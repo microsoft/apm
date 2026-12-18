@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -101,13 +102,22 @@ def _record_after(
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _unsettled_line(text: str) -> str | None:
-    """The first warning or error line that is not a live-rejudged notice (A2)."""
+def live_notice(line: str) -> bool:
+    """Whether *line* is a notice the project record re-judges live on a hit."""
+    return any(p.match(line) for p in vr._LIVE_NOTICES)
+
+
+def unsettled_line(text: str, allowed: Callable[[str], bool] = live_notice) -> str | None:
+    """The first warning or error line *allowed* rejects (A2); the one owner of that check.
+
+    Terminal styling (SGR) is stripped before a line is judged; a line still holding
+    any other escape is not understood, so it is returned (fail closed).
+    """
     for raw in text.splitlines():
         line = _SGR.sub("", raw)
         if "\x1b" in line:
             return repr(raw)
-        if vr._WARNING_LINE.match(line) and not any(p.match(line) for p in vr._LIVE_NOTICES):
+        if vr._WARNING_LINE.match(line) and not allowed(line):
             return line.strip()
     return None
 
@@ -148,16 +158,15 @@ def _orphans_settled() -> bool:
 
 
 def _targets_settled(announced: str) -> bool:
-    """The target line a fresh resolution announces now equals the run's (A1)."""
+    """The target line a replay announces now equals the run's (A1): the same owner
+    (fast_output.announced_line), so a run naming personal harnesses can settle (#6616)."""
     from apm_cli.core.scope import manifest_file
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import APMPackage, package_target_declaration
+    from apm_cli.install.fast_output import announced_line
+    from apm_cli.models.apm_package import APMPackage
 
     root = Path.cwd()
     try:
-        manifest = APMPackage.from_apm_yml(manifest_file(root))
-        restriction = package_target_declaration(manifest).restriction()
-        return format_provenance(resolve_targets(root, yaml_targets=restriction)) == announced
+        return announced_line(root, APMPackage.from_apm_yml(manifest_file(root))) == announced
     except Exception:
         return False
 
@@ -202,6 +211,20 @@ def _write_at_entry(
         vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = None, None
 
 
+def _discovery_unproven(root: Path) -> str | None:
+    """Why no record may stand in for this run's policy discovery, else None."""
+    from apm_cli.install import verdict_policy
+    from apm_cli.policy._remote import GitRemoteUnreadableError
+
+    try:
+        identity = vr._policy_identity(root)
+    except GitRemoteUnreadableError:
+        return "no record (the git remote could not be read)"
+    if verdict_policy._discovery_unproven(root, identity):
+        return "no record (discovery would fetch a policy candidate)"
+    return None
+
+
 def _write(
     argv: list[str],
     stdout_text: str,
@@ -232,8 +255,9 @@ def _write(
             if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
                 vr._trace("no record (clock-dependent output)")
                 return  # O1: only the elapsed seconds may depend on the clock
-        if verdict_policy._discovery_unproven(root, vr._policy_identity(root)):
-            vr._trace("no record (discovery would fetch a policy candidate)")
+        unproven = _discovery_unproven(root)
+        if unproven:
+            vr._trace(unproven)
             return
         from apm_cli.install import verdict_inputs
         from apm_cli.update_notice import NEW_VERSION_NOTICE
@@ -256,11 +280,29 @@ def _write(
             and name not in vr.ENV_NOT_VERDICT
         )
         surfaces = sorted({*vr._owner_surfaces(root), *verdict_inputs.tls_surfaces(vr._ENTRY_ENV)})
-        from apm_cli.install import verdict_git, verdict_policy
+        from apm_cli.install import lock_projection, verdict_git, verdict_policy
+        from apm_cli.policy.opened_files import opened_policy_files
 
         git_system = verdict_git._git_system()
-        digest = vr._Digest(key)
-        vr._inputs(digest, root, argv, lock_text, run_env, surfaces, git_system, deployed, notice)
+        policy_files = opened_policy_files()
+        from apm_cli.install.overlay_withhold import home_harness_roots
+
+        home_roots = home_harness_roots()
+        digest = vr._Digest(key, tagged=True)
+        vr._inputs(
+            digest,
+            root,
+            argv,
+            lock_text,
+            run_env,
+            surfaces,
+            git_system,
+            deployed,
+            notice,
+            policy_files,
+            home_roots,
+            lock=lock_projection.load_lock(lock_text),
+        )
         if kind == ATTESTED:
             if not vr._RUN_FROZEN:
                 vr._trace("no record (frozen disposition unknown)")
@@ -281,6 +323,8 @@ def _write(
             "expires_at": min(verdict_policy._expiry(issued), due or float("inf")),
             "run_env": run_env,
             "surfaces": surfaces,
+            "policy_files": policy_files,
+            "home_roots": home_roots,
             "git_system": git_system,
             "notice": notice,
             "kind": kind,
@@ -290,7 +334,11 @@ def _write(
             record["argv"], record["disposition"] = list(argv), vr.run_disposition()
         vr._body(digest, record)
         record["mac"] = digest.hexdigest()
-        record["tags"] = digest.tags
+        tags = digest.tags
+        lock_tag = dict(tags).get("lock", "")
+        if (projection := _lock_projection(key, lock_tag, lock_text)) is not None:
+            record[lock_projection.FIELD] = projection  # keyed on its own, outside the MAC
+        record["tags"] = tags
         import tempfile
 
         path = vr._record_path(root)
@@ -307,3 +355,17 @@ def _write(
     except (OSError, ValueError, TypeError) as exc:
         vr._trace(f"no record ({type(exc).__name__})")
         return
+
+
+def _lock_projection(key: bytes, lock_tag: str, lock_text: bytes) -> str | None:
+    """The replay's byte-bound lock fields (#6338); best effort: without them a
+    hit parses the YAML lock."""
+    from apm_cli.install import lock_projection
+
+    if (verified := lock_projection.verified(key, lock_tag)) is not None:
+        return verified  # this run's hit proved it for these exact lock bytes
+    try:
+        return lock_projection.encode(key, lock_tag, lock_projection.load_lock(lock_text))
+    except Exception as exc:
+        vr._trace(f"no lock projection ({type(exc).__name__})")
+        return None

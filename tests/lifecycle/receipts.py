@@ -25,6 +25,12 @@ DIRECTORY_ENV = "APM_LIFECYCLE_RECEIPTS_DIR"
 SESSION_ENV = "APM_LIFECYCLE_RECEIPTS_SESSION"
 OWNER_MODULE = "tests.lifecycle.oracles"
 OUTCOMES = ("success", "refusal")
+# Dimensions every oracle receipt records as observed, never as declared (#5511):
+# the world the step started from, the scope it ran at and whether the install
+# fast path served it. A cell id that claims one (``SCOPE=user``, ``WORLD=locked``,
+# ``SERVED=fast``, or a G1 id's scope field) is credited only by a receipt whose
+# observed value equals the claim; a dimension that did not vary earns nothing.
+DIMENSIONS = ("world", "scope", "served")
 
 _EARNED: list[Receipt] = []
 
@@ -56,6 +62,29 @@ class Receipt:
         data = json.loads(line)
         data["argv"] = tuple(data["argv"])
         return cls(**data)
+
+
+def claimed_dimensions(cell_id: str) -> dict[str, str]:
+    """The dimension values *cell_id* claims: ``NAME=value`` fields and a G1 id's scope."""
+    parts = cell_id.split("|")
+    claims: dict[str, str] = {}
+    for part in parts[1:]:
+        name, separator, value = part.partition("=")
+        if separator and name.lower() in DIMENSIONS:
+            claims[name.lower()] = value
+    if parts[0] == "G1" and len(parts) >= 5:
+        claims.setdefault("scope", parts[4])
+    return claims
+
+
+def unexercised_dimensions(cell_id: str, params: Mapping[str, object]) -> list[str]:
+    """Each dimension *cell_id* claims that the receipt *params* did not observe."""
+    return [
+        f"{cell_id} claims {name}={value} but the step observed "
+        f"{name}={params.get(name, 'unrecorded')}; nothing exercised it"
+        for name, value in sorted(claimed_dimensions(cell_id).items())
+        if params.get(name) != value
+    ]
 
 
 def emit(receipt: Receipt) -> None:

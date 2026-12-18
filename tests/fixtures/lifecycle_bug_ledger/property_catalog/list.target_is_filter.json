@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "apm list -t HARNESS shows exactly the rows of apm list whose copies sit under that harness's folders, and reads no path that apm list without -t does not read.",
-  "forward": "#5745"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list",
+    "fault": "list-law-target-widens"
+  }
 }

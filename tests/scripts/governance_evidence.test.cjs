@@ -8,6 +8,7 @@ const path = require('node:path');
 const authority = require('../../scripts/governance/authority.cjs');
 const eligibility = require('../../scripts/governance/eligibility.cjs');
 const runner = require('../../scripts/governance/run.cjs');
+const { execFileSync } = require('node:child_process');
 
 const repository = 'microsoft/apm';
 const root = path.resolve(__dirname, '../..');
@@ -43,7 +44,7 @@ function api(overrides = {}) {
   const calls = [];
   const data = {
     [`/repos/${repository}`]: { default_branch: 'main' },
-    [`/repos/${repository}/commits/main`]: { sha: baseSha },
+    [`/repos/${repository}/git/ref/heads/main`]: { object: { type: 'commit', sha: baseSha } },
     [`/repos/${repository}/contents/GOVERNANCE.md?ref=${baseSha}`]:
       { type: 'file', encoding: 'base64', content: Buffer.from(policyText).toString('base64') },
     [`/repos/${repository}/issues/2960`]: issue(),
@@ -247,9 +248,66 @@ test('trusted gh resolution excludes project PATH entries and symlink targets', 
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
-test('reference limit is checked before issue API fanout', async () => {
+// Runs the requested output through the real execFileSync so its maxBuffer semantics apply.
+function ghEmitting(text, { status = 0, execute } = {}) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-gh-'));
+  const [project, trusted] = [path.join(temp, 'project'), path.join(temp, 'trusted')];
+  for (const directory of [project, trusted]) fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(trusted, process.platform === 'win32' ? 'gh.exe' : 'gh'), 'stub', { mode: 0o755 });
+  const payload = path.join(temp, 'payload');
+  fs.writeFileSync(payload, text);
+  const script = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(payload)}));`
+    + `process.exitCode = ${status};`;
+  const client = eligibility.ghClient({ cwd: project, env: { PATH: trusted },
+    execute: execute || ((_file, _args, options) => execFileSync(process.execPath, ['-e', script], options)) });
+  return { client, cleanup: () => fs.rmSync(temp, { recursive: true, force: true }) };
+}
+
+test('a gh response larger than 1 MiB is read whole, not refused', async () => {
+  const large = { sha: baseSha, files: [{ patch: 'x'.repeat(1.5 * 1024 * 1024) }] };
+  const { client, cleanup } = ghEmitting(JSON.stringify(large));
+  try {
+    const result = await client.get('/repos/microsoft/apm/issues/2960/comments?per_page=100&page=1');
+    assert.equal(result.sha, baseSha);
+    assert.equal(result.files[0].patch.length, large.files[0].patch.length);
+  } finally { cleanup(); }
+});
+
+test('gh output past the operation budget, a failed exit or truncated JSON fail closed', async () => {
+  const cases = [
+    ['x'.repeat(eligibility.LIMITS.bytes + 1), 0],
+    [JSON.stringify({ sha: baseSha }), 1],
+    [JSON.stringify({ sha: baseSha }).slice(0, -1), 0],
+  ];
+  const enobufs = () => { throw Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }); };
+  for (const [text, status, execute] of [...cases, ['', 0, enobufs]]) {
+    const { client, cleanup } = ghEmitting(text, { status, execute });
+    try {
+      let thrown;
+      await client.get('/repos/microsoft/apm/commits/main').catch(error => { thrown = error; });
+      assert.ok(thrown, 'a failed read must reject');
+      const result = eligibility.errorEvidence(thrown);
+      assert.equal(result.state, 'error');
+      assert.equal(result.authorizes_implementation, false);
+    } finally { cleanup(); }
+  }
+});
+
+test('the trusted SHA comes from the default-branch ref, never the whole tip commit', async () => {
+  const client = api({ [`/repos/${repository}/commits/main`]: () => assert.fail('whole commit read') });
+  const trusted = await eligibility.trustedPolicy(client, repository);
+  assert.equal(trusted.sha, baseSha);
+  assert.ok(client.calls.includes(`/repos/${repository}/git/ref/heads/main`));
+  assert.ok(client.calls.includes(`/repos/${repository}/contents/GOVERNANCE.md?ref=${baseSha}`));
+  for (const object of [{ type: 'tag', sha: baseSha }, { type: 'commit', sha: 'short' }, undefined]) {
+    const broken = api({ [`/repos/${repository}/git/ref/heads/main`]: { object } });
+    await assert.rejects(eligibility.trustedPolicy(broken, repository));
+  }
+});
+
+test('reference limit is checked before issue API fanout and names the limit hit', async () => {
   assert.deepEqual(eligibility.LIMITS,
-    { references: 25, pages: 10, targets: 100, requests: 500, bytes: 32 * 1024 * 1024 });
+    { references: 100, pages: 10, targets: 100, requests: 500, bytes: 32 * 1024 * 1024 });
   const atLimit = Array.from({ length: eligibility.LIMITS.references }, (_, i) => `#${i + 1}`);
   assert.equal(eligibility.references(atLimit.join(' '), repository).issues.length, atLimit.length);
   const client = api();
@@ -259,6 +317,82 @@ test('reference limit is checked before issue API fanout', async () => {
   assert.equal(result.authorizes_implementation, false);
   assert.deepEqual(result.issues, []);
   assert.deepEqual(client.calls, []);
+  assert.deepEqual(result.budget, { limit: 'references', value: eligibility.LIMITS.references });
+  assert.match(result.reason, /Budget exceeded: Issue reference limit exceeded \(references: 100\)/);
+  assert.doesNotMatch(result.reason, /evidence is unknown/);
+  const env = environment(api({ [`/repos/${repository}/pulls/3000`]:
+    pr({ body: [...atLimit, `#${atLimit.length + 1}`].join(' ') }) }));
+  await runner.run(env);
+  assert.equal(env.writes[0].output.title, 'error');
+  assert.deepEqual(env.failures,
+    ['Eligibility budget exceeded: references limit (100) hit; evidence is incomplete, not a read failure.']);
+});
+
+// A landing train: 12 member PRs, each closing two scope issues, and a 104-commit log.
+function trainFixture({ missingRecord, failedRead } = {}) {
+  const members = Array.from({ length: 12 }, (_, i) => ({ pr: 6440 + i, issues: [6400 + 2 * i, 6401 + 2 * i] }));
+  const approval = number => `https://github.com/${repository}/issues/${number}#issuecomment-${number * 10 + 1}`;
+  const commits = Array.from({ length: 104 }, (_, i) =>
+    `- ${(0xc0ffee0 + i).toString(16)} member change ${i + 1} (#${members[i % 12].pr})`);
+  const body = [
+    'Landing train for the members below.',
+    '',
+    '| Member | Closes | Approval |',
+    '| --- | --- | --- |',
+    ...members.map(m => `| #${m.pr} | ${m.issues.map(n => `#${n}`).join(', ')} | ${m.issues.map(approval).join(' ')} |`),
+    '',
+    '## Commits',
+    ...commits,
+  ].join('\n');
+  const train = pr({ number: 6454, body });
+  const responses = { [`/repos/${repository}/pulls/6454`]: train };
+  for (const member of members) {
+    responses[`/repos/${repository}/issues/${member.pr}`] = issue({ number: member.pr, pull_request: {} });
+    for (const number of member.issues) {
+      responses[`/repos/${repository}/issues/${number}`] = issue({ number });
+      responses[`/repos/${repository}/issues/${number}/comments?per_page=100&page=1`] =
+        number === missingRecord ? [] : number === failedRead ? httpError(502) : [comment({ id: number * 10 + 1 })];
+    }
+  }
+  return { members, train, responses };
+}
+
+test('a 12-member, 104-commit train gets full evidence instead of a reference-cap error', async () => {
+  const { members, train, responses } = trainFixture();
+  const client = api(responses);
+  const result = await eligibility.evaluatePull({ client, repository, policy, pr: train });
+  assert.equal(result.state, 'record-present');
+  assert.equal(result.issues.length, 36);
+  assert.deepEqual(result.issues.filter(value => value.state === 'not-an-issue').map(value => value.number),
+    members.map(member => member.pr));
+  assert.equal(result.issues.filter(value => value.state === 'record-present').length, 24);
+  const env = environment(api(responses), 'pull_request_target', { pull_request: train });
+  await runner.run(env);
+  assert.equal(env.writes[0].output.title, 'record-present');
+  assert.deepEqual(env.failures, []);
+});
+
+test('a train member without a scope record is named, not hidden behind a budget error', async () => {
+  const { train, responses } = trainFixture({ missingRecord: 6417 });
+  const result = await eligibility.evaluatePull({ client: api(responses), repository, policy, pr: train });
+  assert.equal(result.state, 'needs-evidence');
+  const lacking = result.issues.filter(value => !['record-present', 'not-an-issue'].includes(value.state));
+  assert.deepEqual(lacking.map(value => [value.number, value.state]), [[6417, 'needs-evidence']]);
+  assert.match(runner.render(result), /- Issue #6417: needs-evidence\./);
+});
+
+test('a genuine metadata read failure on a large train still fails closed as unknown evidence', async () => {
+  const { train, responses } = trainFixture({ failedRead: 6409 });
+  const result = await eligibility.evaluatePull({ client: api(responses), repository, policy, pr: train });
+  assert.equal(result.state, 'error');
+  assert.equal(result.budget, undefined);
+  assert.deepEqual(result.issues.filter(value => value.state === 'error').map(value => value.number), [6409]);
+  assert.match(result.issues.find(value => value.number === 6409).reason, /HTTP 502\); evidence is unknown/);
+  const env = environment(api(responses), 'pull_request_target', { pull_request: train });
+  await runner.run(env);
+  assert.equal(env.writes[0].output.title, 'error');
+  assert.equal(env.writes[0].conclusion, 'neutral');
+  assert.deepEqual(env.failures, ['One or more metadata reads failed; evidence is unknown.']);
 });
 
 test('pagination and shared operation budgets stop without partial evidence', async () => {

@@ -134,7 +134,7 @@ def test_source_plan_deploys_referenced_hook_bundle_for_copilot_and_kiro(tmp_pat
     hooks_dir.mkdir(parents=True)
     (hooks_dir / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     (hooks_dir / "hooks.json").write_text(
-        json.dumps(_session_start_hook("./run.sh")),
+        json.dumps(_session_start_hook("./run.sh", matcher="")),
         encoding="utf-8",
     )
     package_info = _package_info(package_path)
@@ -293,8 +293,9 @@ def test_copilot_merges_duplicate_event_aliases_to_camel_case(tmp_path: Path) ->
         (project / ".github" / "hooks" / "superpowers-hooks.json").read_text(encoding="utf-8")
     )
     assert set(output["hooks"]) == {"preToolUse"}
-    commands = [entry["hooks"][0]["command"] for entry in output["hooks"]["preToolUse"]]
-    assert commands == ["echo pascal", "echo camel"]
+    entries = output["hooks"]["preToolUse"]
+    assert all("hooks" not in entry for entry in entries), entries  # flat (#6061)
+    assert [entry["command"] for entry in entries] == ["echo pascal", "echo camel"]
 
 
 def test_claude_hook_script_path_no_doubling(tmp_path: Path) -> None:
@@ -317,7 +318,7 @@ def test_claude_hook_script_path_no_doubling(tmp_path: Path) -> None:
 
 
 def _setup_commonjs_hook_package(
-    tmp_path: Path, target_manifest: str = "hooks.json"
+    tmp_path: Path, target_manifest: str = "hooks.json", *, matcher: str = "startup"
 ) -> PackageInfo:
     package_path = tmp_path / "ponytail"
     hooks_dir = package_path / "hooks"
@@ -346,7 +347,11 @@ def _setup_commonjs_hook_package(
         encoding="utf-8",
     )
     (hooks_dir / target_manifest).write_text(
-        json.dumps(_session_start_hook("${CLAUDE_PLUGIN_ROOT}/hooks/ponytail.js session-start")),
+        json.dumps(
+            _session_start_hook(
+                "${CLAUDE_PLUGIN_ROOT}/hooks/ponytail.js session-start", matcher=matcher
+            )
+        ),
         encoding="utf-8",
     )
     return _package_info(package_path, "ponytail")
@@ -390,7 +395,7 @@ def test_copilot_deploys_hook_directory_siblings_without_package_json_sidecar(
     project = tmp_path / "project"
     project.mkdir()
     (project / "package.json").write_text(json.dumps({"type": "module"}), encoding="utf-8")
-    pkg_info = _setup_commonjs_hook_package(tmp_path, "hooks-copilot.json")
+    pkg_info = _setup_commonjs_hook_package(tmp_path, "hooks-copilot.json", matcher="")
     caplog.set_level(logging.DEBUG, logger="apm_cli.integration.hook_bundle")
 
     result = HookIntegrator().integrate_package_hooks(pkg_info, project)
@@ -981,3 +986,26 @@ def test_overlapping_hook_roots_keep_nested_module_metadata_on_reinstall(
         assert json.loads((deployed / "package.json").read_text(encoding="utf-8")) == {
             "type": "commonjs"
         }
+
+
+@pytest.mark.parametrize(
+    ("event", "matcher"),
+    [("PostToolUse", "write_to_file"), ("SessionStart", "startup")],
+)
+def test_a_package_with_only_copilot_skipped_groups_writes_no_copilot_file(
+    tmp_path: Path, event: str, matcher: str
+) -> None:
+    """#6261 item 3: the inputs the deploy cells used before now deploy nothing for Copilot."""
+    package = tmp_path / "pkg"
+    hooks_dir = package / ".apm" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    group = {"matcher": matcher, "hooks": [{"type": "command", "command": "echo x"}]}
+    (hooks_dir / "hooks.json").write_text(json.dumps({"hooks": {event: [group]}}), encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    result = HookIntegrator().integrate_package_hooks(_package_info(package), project)
+
+    assert result.files_integrated == 0
+    assert result.target_paths == []
+    assert not list(project.glob(".github/hooks/*.json"))

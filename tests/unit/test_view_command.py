@@ -364,9 +364,15 @@ class TestViewCommand(_InfoCmdBase):
         """--registry UNKNOWN exits 1 and names the missing registry in the error message."""
         with self._chdir_tmp() as tmp:
             (tmp / "apm.yml").write_text("name: testproject\nversion: 1.0.0\n")
-            with patch(
-                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
-                return_value=({"known-registry": "https://example.com/r"}, "known-registry"),
+            with (
+                patch(
+                    "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                    return_value=({"known-registry": "https://example.com/r"}, "known-registry"),
+                ),
+                patch(
+                    "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                    return_value=True,
+                ),
             ):
                 result = self.runner.invoke(
                     cli, ["view", "myorg/myrepo", "versions", "--registry", "nonexistent"]
@@ -707,6 +713,132 @@ class TestLookupLockfileRef(_InfoCmdBase):
         assert commit == ""
 
 
+class TestViewLockfileNameMatch(_InfoCmdBase):
+    """`apm view` matches a lockfile key exactly or on a whole path segment (#5996)."""
+
+    @staticmethod
+    def _lock(root: Path, *deps: tuple[str, str | None, str | None]) -> None:
+        # Written as text: importing the lockfile owner here would make every
+        # I/O patch of it in this module an owner patch (AQ004).
+        (root / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+        rows = []
+        for repo_url, host, source in deps:
+            rows.append(f"- repo_url: {repo_url}")
+            if host:
+                rows.append(f"  host: {host}")
+            rows.append(f"  resolved_commit: {'a' * 40}")
+            rows.append("  resolved_ref: v1.0.0")
+            if source:
+                rows.append(f"  source: {source}")
+        body = "\n".join(rows)
+        (root / "apm.lock.yaml").write_text(
+            f"lockfile_version: '2'\ndependencies:\n{body}\ndeployments: []\n"
+        )
+
+    def test_versions_uses_the_matched_dependency_source(self):
+        """`team/foo` routes by `gitlab.com/team/foo`, not the registry dep `dreamteam/foo-tools`."""
+        with self._chdir_tmp() as tmp:
+            self._lock(
+                tmp,
+                ("dreamteam/foo-tools", None, "registry"),
+                ("team/foo", "gitlab.com", None),
+            )
+            with (
+                # No default registry: the lockfile source alone decides the route.
+                patch(
+                    "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                    return_value=False,
+                ),
+                patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh,
+                patch("apm_cli.commands.view.AuthResolver"),
+            ):
+                mock_gh.return_value.list_remote_refs.return_value = []
+                result = self.runner.invoke(cli, ["view", "team/foo", "versions"])
+        assert result.exit_code == 0, result.output
+        # The git source of team/foo is listed, not dreamteam/foo-tools's registry.
+        mock_gh.return_value.list_remote_refs.assert_called_once()
+
+    def test_short_name_matches_only_a_whole_path_segment(self):
+        """`foo` shows `zeta/foo`'s ref, never `alpha/foo-utils` listed before it."""
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+            (tmp / "apm.lock.yaml").write_text(
+                "lockfile_version: '2'\ndependencies:\n"
+                f"- repo_url: alpha/foo-utils\n  resolved_commit: {'b' * 40}\n"
+                "  resolved_ref: v9.9.9\n"
+                f"- repo_url: zeta/foo\n  resolved_commit: {'a' * 40}\n"
+                "  resolved_ref: v1.0.0\ndeployments: []\n"
+            )
+            self._make_package(tmp, "zeta", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+        assert result.exit_code == 0, result.output
+        assert "v1.0.0" in result.output
+        assert "a" * 12 in result.output
+        assert "v9.9.9" not in result.output
+
+    def test_ambiguous_short_name_asks_for_the_full_name(self):
+        """`foo` with `a/foo` and `b/foo` locked names both instead of picking one."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("a/foo", None, None), ("b/foo", None, None))
+            self._make_package(tmp, "a", "foo")
+            self._make_package(tmp, "b", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+            full = self.runner.invoke(cli, ["view", "b/foo"])
+        assert result.exit_code == 1
+        assert "'foo' matches more than one dependency: a/foo, b/foo" in result.output
+        assert "apm view a/foo" in result.output
+        assert "Ref:" not in result.output
+        assert full.exit_code == 0
+
+    def test_ambiguous_name_across_hosts_suggests_an_installed_name(self):
+        """The suggested command opens the package: install paths carry no host."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("a/foo", "gitlab.com", None), ("b/foo", "git.example.com", None))
+            self._make_package(tmp, "a", "foo")
+            self._make_package(tmp, "b", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+            suggested = self.runner.invoke(cli, ["view", "a/foo"])
+        assert result.exit_code == 1
+        assert "git.example.com/b/foo, gitlab.com/a/foo" in result.output
+        assert "for example 'apm view a/foo'" in result.output
+        assert suggested.exit_code == 0, suggested.output
+
+    def test_ambiguous_name_for_versions_asks_for_the_full_name(self):
+        """`acme/foo` locked on two hosts stops before any remote lookup."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("acme/foo", "gitlab.com", None), ("acme/foo", "git.example.com", None))
+            with patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh:
+                result = self.runner.invoke(cli, ["view", "acme/foo", "versions"])
+        assert result.exit_code == 1
+        assert "'acme/foo' matches more than one dependency" in result.output
+        assert "apm view git.example.com/acme/foo versions" in result.output
+        assert "Available versions" not in result.output
+        mock_gh.return_value.list_remote_refs.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("args", "name"),
+        [(["view", "foo"], "foo"), (["view", "acme/foo", "versions"], "acme/foo")],
+        ids=["info", "versions"],
+    )
+    def test_ambiguity_error_prints_lock_keys_as_safe_ascii(self, args, name):
+        """Lock keys come from a file: control and non-ASCII characters never reach output."""
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+            (tmp / "apm.lock.yaml").write_text(
+                "lockfile_version: '2'\ndependencies:\n"
+                f'- repo_url: "ev\\x1b[31mil\\u00e9/{name}"\n  resolved_ref: v1.0.0\n'
+                f"- repo_url: zeta/{name}\n  resolved_ref: v1.0.0\ndeployments: []\n"
+            )
+            self._make_package(tmp, "zeta", "foo")
+            with patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh:
+                result = self.runner.invoke(cli, args)
+        assert result.exit_code == 1, result.output
+        assert "matches more than one dependency" in result.output
+        assert "\x1b" not in result.output
+        assert result.output.isascii(), result.output
+        mock_gh.return_value.list_remote_refs.assert_not_called()
+
+
 class TestInfoAlias(_InfoCmdBase):
     """Verify ``apm info`` still works as a hidden backward-compatible alias."""
 
@@ -986,6 +1118,177 @@ class TestDisplayRegistryVersions:
             _display_registry_versions(
                 dep_ref.repo_url, dep_ref, logger, registry_name="no-such-reg"
             )
+
+    def test_an_unreadable_project_registry_names_the_refusal(self, tmp_path, monkeypatch) -> None:
+        """--registry NAME on an apm.yml that is refused reports the refusal and its
+        hint, never "not configured" (the same text install prints)."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n"
+            "  corp:\n    url: https://u:Pa0q/Ss0q@reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with patch(
+            "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+            return_value=True,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml" in result.output, result.output
+        assert "percent-encode" in result.output, result.output
+        assert "not configured" not in result.output, result.output
+        for part in ("Pa0q", "Ss0q"):
+            assert part not in result.output, result.output
+
+    def _view_registry(self, tmp_path, monkeypatch, manifest: str, *, enabled: bool):
+        (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        with patch(
+            "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+            return_value=enabled,
+        ):
+            return self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+
+    def test_a_malformed_registries_block_is_named(self, tmp_path, monkeypatch) -> None:
+        result = self._view_registry(
+            tmp_path,
+            monkeypatch,
+            "name: p\nversion: 0.1.0\nregistries:\n  corp: https://reg.example/apm\n",
+            enabled=True,
+        )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml" in result.output, result.output
+        assert "must be a mapping" in result.output, result.output
+        assert "not configured" not in result.output, result.output
+
+    def test_a_disabled_registries_feature_is_named_not_a_parse_failure(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A valid apm.yml with registries while the feature is off names the feature
+        and how to enable it; it is not reported as a parse failure."""
+        result = self._view_registry(
+            tmp_path,
+            monkeypatch,
+            "name: p\nversion: 0.1.0\nregistries:\n  corp:\n    url: https://reg.example/apm\n",
+            enabled=False,
+        )
+        assert result.exit_code == 1, result.output
+        assert "experimental registries feature" in result.output, result.output
+        assert "apm experimental enable registries" in result.output, result.output
+        assert "Failed to parse" not in result.output, result.output
+        assert "not configured" not in result.output, result.output
+
+    def test_a_yaml_syntax_error_is_located_without_quoting_the_file(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        result = self._view_registry(
+            tmp_path,
+            monkeypatch,
+            "name: p\nversion: 0.1.0\nenv:\n  API_KEY: [ViewOnlyValue1234\n",
+            enabled=True,
+        )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml: invalid YAML at line 4" in result.output, result.output
+        assert "ViewOnlyValue1234" not in result.output, result.output
+        assert "API_KEY" not in result.output, result.output
+
+    @pytest.mark.parametrize(
+        ("value", "manifest"),
+        [
+            ("Pw0q", "name: p\nversion: 0.1.0\nx: !<https://u:Pw0q@host.example/t> v\n"),
+            ("Val0qSecret", "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !!int Val0qSecret\n"),
+            ("ViewOnlyValue1234", "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !ViewOnlyValue1234\n"),
+            (
+                "viewonlyvalue1234",
+                "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !!bool viewonlyvalue1234\n",
+            ),
+        ],
+        ids=["tag-with-user-info", "int-value", "bare-tag", "bool-value"],
+    )
+    def test_a_yaml_error_never_prints_a_value_from_the_file(
+        self, tmp_path, monkeypatch, value: str, manifest: str
+    ) -> None:
+        result = self._view_registry(tmp_path, monkeypatch, manifest, enabled=True)
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml: invalid YAML" in result.output, result.output
+        assert value not in result.stdout, result.stdout
+        assert value not in result.stderr, result.stderr
+
+    def test_a_refused_project_registry_never_falls_back_to_a_same_name_registry(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A refused project override stops with its diagnostic before the user-level
+        registry of the same name is used."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n"
+            "  corp:\n    url: https://u:Pa0q/Ss0q@reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=True,
+            ),
+            patch(
+                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                return_value=({"corp": "https://user.example/r"}, None),
+            ),
+            patch("requests.sessions.Session.request", side_effect=AssertionError) as sent,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml" in result.output, result.output
+        assert "percent-encode" in result.output, result.output
+        assert "user.example" not in result.output, result.output
+        sent.assert_not_called()
+
+    def test_a_disabled_feature_never_falls_back_to_a_same_name_registry(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Feature off, the project declares corp and the user level has corp too:
+        the feature is named and no registry is queried."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n  corp:\n    url: https://reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=False,
+            ),
+            patch(
+                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                return_value=({"corp": "https://user.example/r"}, None),
+            ),
+            patch("requests.sessions.Session.request", side_effect=AssertionError) as sent,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "apm experimental enable registries" in result.output, result.output
+        assert "user.example" not in result.output, result.output
+        sent.assert_not_called()
+
+    def test_an_unknown_registry_with_the_feature_off_is_not_configured(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Flag OFF, readable apm.yml without registries: --registry NAME reports the
+        name as not configured (no parse failure, no feature message)."""
+        result = self._view_registry(
+            tmp_path, monkeypatch, "name: p\nversion: 0.1.0\n", enabled=False
+        )
+        assert result.exit_code == 1, result.output
+        assert "Registry 'corp' is not configured" in result.output, result.output
+        assert "Failed to parse" not in result.output, result.output
 
     def test_no_registry_configured_exits_with_error(self, tmp_path) -> None:
         """When no registry is configured at all, _display_registry_versions exits 1."""

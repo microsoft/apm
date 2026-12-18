@@ -32,6 +32,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import ApmPolicy
 
@@ -72,6 +73,7 @@ def _make_dep(repo_url: str, reference: str = "main"):
     dep.repo_url = repo_url
     dep.reference = reference
     dep.case_insensitive_identity_prefix_segments = 2
+    dep.deny_case_insensitive_identity_prefix_segments = 2
     dep.get_unique_key.return_value = repo_url
     dep.get_canonical_dependency_string.return_value = repo_url
     return dep
@@ -399,8 +401,9 @@ class TestDryRunMcpDenied:
             return_value=fetch_result,
         ):
             result_fetch, result_active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake"),
-                mcp_deps=[denied_mcp],
+                mcp_deps=McpPolicySubjects([denied_mcp], [denied_mcp]),
                 no_policy=False,
                 logger=logger,
                 dry_run=True,
@@ -434,8 +437,9 @@ class TestDryRunMcpDenied:
             pytest.raises(PolicyBlockError),
         ):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake"),
-                mcp_deps=[denied_mcp],
+                mcp_deps=McpPolicySubjects([denied_mcp], [denied_mcp]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,

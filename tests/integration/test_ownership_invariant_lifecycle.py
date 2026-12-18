@@ -33,6 +33,7 @@ from tests.utils.artifact_snapshot import (
     assert_snapshot_changes_within,
     assert_snapshot_set_unchanged,
 )
+from tests.utils.empty_lock import is_empty_lock_text
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackage
 
@@ -794,7 +795,7 @@ def test_apm_only_touches_owned_state_across_lifecycle(
 
     _assert_sentinels_unchanged((*project_sentinels, *user_sentinels), "uninstall")
     _assert_owned_files_removed(owned_paths)
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert after_uninstall.deployment_records == ()
     assert b"fixture-mcp" not in after_uninstall.mcp_state_bytes
     if mcp_config is not None:

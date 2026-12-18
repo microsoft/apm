@@ -39,6 +39,7 @@ from apm_cli.integration.skill_integrator import (
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from apm_cli.models.validation import PackageType
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1157,7 +1158,12 @@ class TestMCPIntegratorRemoveStale:
         mcp_json.write_text(
             json.dumps({"servers": {"stale-srv": {"cmd": "x"}, "keep-me": {"cmd": "y"}}})
         )
-        MCPIntegrator.remove_stale({"stale-srv"}, runtime="vscode", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale-srv"},
+            runtime="vscode",
+            project_root=tmp_path,
+            **owned_baseline("vscode", {"stale-srv"}, project_root=tmp_path),
+        )
         config = json.loads(mcp_json.read_text())
         assert "stale-srv" not in config["servers"]
         assert "keep-me" in config["servers"]
@@ -1172,7 +1178,12 @@ class TestMCPIntegratorRemoveStale:
         mcp_json.write_text(
             json.dumps({"mcpServers": {"stale": {"cmd": "x"}, "keep": {"cmd": "y"}}})
         )
-        MCPIntegrator.remove_stale({"stale"}, runtime="cursor", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime="cursor",
+            project_root=tmp_path,
+            **owned_baseline("cursor", {"stale"}, project_root=tmp_path),
+        )
         config = json.loads(mcp_json.read_text())
         assert "stale" not in config["mcpServers"]
         assert "keep" in config["mcpServers"]
@@ -1184,7 +1195,12 @@ class TestMCPIntegratorRemoveStale:
         opencode_json.write_text(
             json.dumps({"mcp": {"stale-oc": {"cmd": "x"}, "keep": {"cmd": "y"}}})
         )
-        MCPIntegrator.remove_stale({"stale-oc"}, runtime="opencode", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale-oc"},
+            runtime="opencode",
+            project_root=tmp_path,
+            **owned_baseline("opencode", {"stale-oc"}, project_root=tmp_path),
+        )
         config = json.loads(opencode_json.read_text())
         assert "stale-oc" not in config["mcp"]
         assert "keep" in config["mcp"]
@@ -1194,7 +1210,12 @@ class TestMCPIntegratorRemoveStale:
         gemini_dir.mkdir()
         settings = gemini_dir / "settings.json"
         settings.write_text(json.dumps({"mcpServers": {"stale-gem": {}, "keep": {}}}))
-        MCPIntegrator.remove_stale({"stale-gem"}, runtime="gemini", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale-gem"},
+            runtime="gemini",
+            project_root=tmp_path,
+            **owned_baseline("gemini", {"stale-gem"}, project_root=tmp_path),
+        )
         config = json.loads(settings.read_text())
         assert "stale-gem" not in config["mcpServers"]
 
@@ -1237,21 +1258,24 @@ class TestMCPIntegratorRemoveStale:
         config = json.loads(mcp_json.read_text())
         assert "srv" in config["servers"]  # unchanged
 
-    def test_expanded_short_name_also_removed(self, tmp_path: Path) -> None:
-        """Full ref 'io.github.owner/my-server' also matches short name 'my-server'."""
+    def test_a_short_name_entry_vscode_never_writes_is_kept(self, tmp_path: Path) -> None:
+        """VS Code keys APM's entries by the full reference, so a short-name entry is
+        not APM's and a stale full reference never removes it (#4792)."""
         vscode = tmp_path / ".vscode"
         vscode.mkdir()
         mcp_json = vscode / "mcp.json"
         mcp_json.write_text(
             json.dumps({"servers": {"my-server": {"cmd": "x"}, "keep": {"cmd": "y"}}})
         )
-        # Pass full reference; short name should also be matched
+        stale = {"io.github.owner/my-server"}
         MCPIntegrator.remove_stale(
-            {"io.github.owner/my-server"}, runtime="vscode", project_root=tmp_path
+            stale,
+            runtime="vscode",
+            project_root=tmp_path,
+            **owned_baseline("vscode", stale, project_root=tmp_path),
         )
         config = json.loads(mcp_json.read_text())
-        assert "my-server" not in config["servers"]
-        assert "keep" in config["servers"]
+        assert set(config["servers"]) == {"my-server", "keep"}
 
     def test_windsurf_cleanup(self, tmp_path: Path) -> None:
         """remove_stale handles windsurf config from home directory."""

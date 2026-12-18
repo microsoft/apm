@@ -47,6 +47,7 @@ from .identity import (
     build_canonical_dependency_string,
     build_dependency_unique_key,
     case_insensitive_identity_prefix_segments,
+    deny_identity_prefix_segments,
     effective_policy_host,
     is_case_insensitive_package_identity,
     normalise_local_path_separators,
@@ -70,6 +71,11 @@ if TYPE_CHECKING:
 from . import reference_support as _support
 
 _REF_VERSION_SUFFIX_RE = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][A-Za-z0-9][A-Za-z0-9._-]*)?$")
+_SOURCE_PREFIX_RE = re.compile(r"^(github|gitlab):", re.IGNORECASE)
+_SOURCE_PREFIX_FORMS = {
+    "github": "'owner/repo' or 'https://github.com/owner/repo'",
+    "gitlab": "'gitlab.com/group/repo' or 'https://gitlab.com/group/repo'",
+}
 
 
 @dataclass
@@ -105,6 +111,14 @@ class DependencyReference(ProviderCoordinateMixin):
     pinned_by_parent: bool = field(default=False, repr=False, compare=False)
     # #5525: update fetches at this commit, the one its same-repo children got.
     fetch_commit: str | None = field(default=None, repr=False, compare=False)
+    # #6797 (req-rs-001): a version-range diamond's pick, the highest release every
+    # reachable range admits, and the forcing chain's range and parent to record.
+    range_pick: str | None = field(default=None, repr=False, compare=False)
+    range_constraint: str | None = field(default=None, repr=False, compare=False)
+    range_parent: "DependencyReference | None" = field(default=None, repr=False, compare=False)
+    # The picked release's concrete tag and commit: materialization fetches exactly these.
+    range_tag: str | None = field(default=None, repr=False, compare=False)
+    range_sha: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
 
@@ -200,6 +214,18 @@ class DependencyReference(ProviderCoordinateMixin):
         )
 
     @property
+    def deny_case_insensitive_identity_prefix_segments(self) -> int:
+        """Return the repository-prefix length a policy deny compares without case."""
+        return deny_identity_prefix_segments(
+            self.repo_url,
+            host=self.host,
+            source=self.source,
+            registry_prefix=self.artifactory_prefix,
+            is_local=self.is_local,
+            is_marketplace=self.is_marketplace,
+        )
+
+    @property
     def policy_host(self) -> str | None:
         """Return the effective host compared by host-qualified policy patterns."""
         return effective_policy_host(self.host, is_local=self.is_local)
@@ -211,7 +237,9 @@ class DependencyReference(ProviderCoordinateMixin):
         Returns one of:
 
         * ``"semver"`` -- ``reference`` parses as a valid semver range
-          (``^1.2.0``, ``~2.1``, ``>=1.0 <2.0``, ``1.2.x``, exact ``1.2.3``).
+          (``^1.2.0``, ``~2.1``, ``>=1.0 <2.0``, ``1.2.x``, ``^1 || ^2``,
+          exact ``1.2.3``) under OpenAPM v0.1 section 7.3.1. A bare partial
+          such as ``1.4`` is a literal branch or tag, not a range.
           The install pipeline resolves it against the remote's tags via
           :class:`~apm_cli.deps.git_semver_resolver.GitSemverResolver`.
         * ``"literal"`` -- ``reference`` is a non-empty string that does
@@ -238,11 +266,12 @@ class DependencyReference(ProviderCoordinateMixin):
         if _is_valid_registry_semver_range(self.reference):
             return "semver"
         if _looks_like_invalid_semver_range(self.reference):
+            from ...marketplace.semver import RANGE_FORMS_HINT
+
             raise InvalidSemverRangeError(
                 f"Invalid semver range in ref {self.reference!r}. "
-                "The ref field expects a plain semver range. "
-                "Use a range like '^1.2.0' or pin a literal tag like "
-                "'pkg-a-v1.2.0'."
+                f"Use a range such as {RANGE_FORMS_HINT}, or pin a literal "
+                "tag like 'pkg-a-v1.2.0'."
             )
         return "literal"
 
@@ -581,9 +610,7 @@ class DependencyReference(ProviderCoordinateMixin):
             _, _, ref_suffix = ref_part.rpartition("@")
             if _REF_VERSION_SUFFIX_RE.fullmatch(ref_suffix):
                 return
-        preview = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in stripped)
-        if len(preview) > 160:
-            preview = f"{preview[:157]}..."
+        preview = _support.source_preview(stripped)
         raise ValueError(
             f"Shorthand '@alias' is not supported in '{preview}'. "
             f"Use object form with 'git:', optional 'path:', and 'alias:' "
@@ -689,7 +716,7 @@ class DependencyReference(ProviderCoordinateMixin):
         """Raise the canonical recovery error for an embedded primitive path."""
         raise ValueError(
             "A subpath cannot be embedded in a git URL. "
-            f"Got: `{raw}`. "
+            f"Got: `{_support.source_preview(raw)}`. "
             "Use the `path:` key instead: "
             "`git: <repo-url>` + `path: <primitive>/<name>` "
             "(or the shorthand `org/repo/<primitive>/<name>`). "
@@ -743,7 +770,9 @@ class DependencyReference(ProviderCoordinateMixin):
                 )
             _MARKETPLACE_KEYS = {"name", "marketplace", "version"}
             unknown = set(entry.keys()) - _MARKETPLACE_KEYS
-            if unknown:
+            from ..manifest_contract import unknown_fields_ignored
+
+            if unknown and not unknown_fields_ignored():
                 raise ValueError(
                     f"Unknown keys in marketplace dependency: {sorted(unknown)}. "
                     f"Allowed keys: {sorted(_MARKETPLACE_KEYS)}"
@@ -771,6 +800,11 @@ class DependencyReference(ProviderCoordinateMixin):
                 if not isinstance(version_spec, str) or not version_spec.strip():
                     raise ValueError("'version' field must be a non-empty string")
                 version_spec = version_spec.strip()
+                from ...marketplace.version_resolver import unreadable_version_reason
+
+                reason = unreadable_version_reason(version_spec)
+                if reason is not None:
+                    raise ValueError(reason)
             return cls(
                 repo_url=f"_marketplace/{marketplace}/{name}",
                 is_marketplace=True,
@@ -878,6 +912,7 @@ class DependencyReference(ProviderCoordinateMixin):
             if not isinstance(ref_override, str) or not ref_override.strip():
                 raise ValueError("'ref' field must be a non-empty string")
             dep.reference = ref_override.strip()
+            _support.screen_ref(dep.reference, f"{git_url}#{dep.reference}")
 
         # Apply sub-path as virtual package
         if sub_path:
@@ -1681,6 +1716,7 @@ class DependencyReference(ProviderCoordinateMixin):
 
         if any(ord(c) < 32 for c in dependency_str):
             raise ValueError("Dependency string contains invalid control characters")
+        _support.screen_source(dependency_str)
 
         # --- Local path detection (must run before URL/host parsing) ---
         if cls.is_local_path(dependency_str):
@@ -1703,6 +1739,22 @@ class DependencyReference(ProviderCoordinateMixin):
             raise ValueError(
                 unsupported_host_error("//...", context="Protocol-relative URLs are not supported")
             )
+
+        prefix = _SOURCE_PREFIX_RE.match(dependency_str.strip())
+        if prefix:
+            name = prefix.group(1).lower()
+            raise ValueError(
+                f"The '{name}:' source prefix is not supported. "
+                f"Use {_SOURCE_PREFIX_FORMS[name]} instead."
+            )
+        # A browser URL is read only by ``apm install <url>`` (from_web_source);
+        # as a dependency string it is refused, never misread.
+        try:
+            web_source = _support.parse_web_source_url(dependency_str, host_type=host_type)
+        except ValueError as exc:
+            raise _support.WebSourceInManifestError(dependency_str) from exc
+        if web_source is not None:
+            raise _support.WebSourceInManifestError(dependency_str)
 
         cls._reject_shorthand_alias(dependency_str)
         reject_unsupported_ado_server_base_path(dependency_str)
@@ -1757,6 +1809,7 @@ class DependencyReference(ProviderCoordinateMixin):
         )
 
         alias = parse_alias_override(alias)
+        _support.screen_ref(reference, dependency_str)
 
         # Extract Artifactory prefix from the original path if applicable
         is_ado_final = host and is_azure_devops_hostname(host)
@@ -1781,6 +1834,27 @@ class DependencyReference(ProviderCoordinateMixin):
             is_insecure=urllib.parse.urlparse(dependency_str).scheme.lower() == "http",
             ssh_user=ssh_user,
         )
+
+    @classmethod
+    def from_web_source(
+        cls, source: "_support.WebSourceUrl", *, host_type: str | None = None
+    ) -> "DependencyReference":
+        """Build the reference a forge web URL names: repository + ref + subpath."""
+        dep = cls.parse(source.repo_url, host_type=host_type)
+        if source.subpath:
+            if dep.is_virtual:
+                raise ValueError(
+                    f"The path is given twice in '{_support.source_preview(source.raw)}' "
+                    "(in the URL path and in "
+                    "'path='). Give it once."
+                )
+            validate_path_segments(source.subpath, context="path")
+            dep.virtual_path = source.subpath
+            dep.is_virtual = True
+        if source.ref is not None:
+            dep.reference = source.ref
+            _support.screen_ref(dep.reference, source.raw)
+        return dep
 
     def to_apm_yml_entry(self):
         """Return the entry to store in apm.yml.
@@ -1832,6 +1906,8 @@ class DependencyReference(ProviderCoordinateMixin):
             host = self.host or default_host()
             netloc = f"{host}:{self.port}" if self.port else host
             entry = {"git": f"http://{netloc}/{self.repo_url}"}
+            if self.virtual_path:
+                entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:

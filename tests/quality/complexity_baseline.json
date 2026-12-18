@@ -309,11 +309,6 @@
         "PLR0912"
       ]
     },
-    "src/apm_cli/deps/plugin_parser.py": {
-      "_map_plugin_artifacts": [
-        "C901"
-      ]
-    },
     "src/apm_cli/deps/registry/outdated.py": {
       "check_registry_locked_dep": [
         "PLR0911"
@@ -470,10 +465,7 @@
     },
     "src/apm_cli/integration/mcp_integrator_install.py": {
       "_install_registry_group": [
-        "C901",
-        "PLR0912",
-        "PLR0913",
-        "PLR0915"
+        "PLR0913"
       ],
       "_install_self_defined_deps": [
         "PLR0913"
@@ -519,11 +511,6 @@
     "src/apm_cli/marketplace/ref_resolver.py": {
       "RefResolver.__init__": [
         "PLR0913"
-      ]
-    },
-    "src/apm_cli/marketplace/semver.py": {
-      "_satisfies_single": [
-        "PLR0911"
       ]
     },
     "src/apm_cli/marketplace/version_resolver.py": {

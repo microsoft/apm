@@ -44,6 +44,7 @@ steps:
     files:
       - apm.lock.yaml
       - .gitignore
+      - .gitattributes
       - .agents/skills/review/SKILL.md
       - .claude/skills/review/SKILL.md
     docs:

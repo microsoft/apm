@@ -14,15 +14,15 @@ import os
 import re
 import shutil
 import tarfile
+import tempfile
+import threading
 import unicodedata
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
-from typing import IO, TypeVar
+from typing import IO, TYPE_CHECKING, TypeVar
 from urllib.parse import urlparse
-
-import requests
 
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -40,8 +40,12 @@ _TAR_HEADER_ALLOWANCE = 16 * 1024 * 1024
 _MAX_ARCHIVE_DOWNLOAD_BYTES = _MAX_UNCOMPRESSED_BYTES
 _COPY_CHUNK_BYTES = 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
-_ARCHIVE_SESSION = requests.Session()
-_ARCHIVE_SESSION.max_redirects = 5
+# Built on first download: a no-op install reads archive limits, never the network.
+_ARCHIVE_SESSION: requests.Session | None = None
+_ARCHIVE_SESSION_LOCK = threading.Lock()
+
+if TYPE_CHECKING:
+    import requests
 
 _ErrorT = TypeVar("_ErrorT", bound=Exception)
 
@@ -383,6 +387,13 @@ def _write_planned(
     return names
 
 
+def _is_vcs_member(name: str) -> bool:
+    """Version-control metadata is never extracted: no archive ships it as content (#6016)."""
+    from apm_cli.security.gate import has_vcs_metadata_part
+
+    return has_vcs_metadata_part(name)
+
+
 def safe_extract_tar(
     tar: tarfile.TarFile,
     dest_root: Path,
@@ -423,6 +434,8 @@ def safe_extract_tar(
                 error_type,
                 f"Archive uncompressed size exceeds size limit: {size_limit // (1024 * 1024)} MB",
             )
+        if _is_vcs_member(member.name):
+            continue
         target = _archive_member_target(member.name, dest_root, error_type=error_type)
         if target is None:
             continue
@@ -437,6 +450,20 @@ def safe_extract_tar(
     return _write_planned(plan, size_limit, error_type=error_type)
 
 
+def _link_refusal(
+    name: str,
+    transform: Callable[[str], str | None] | None,
+    describe: Callable[[str], str] | None,
+) -> str:
+    if describe is None:
+        return f"Refusing to extract symlink: {name}"
+    try:
+        shown = transform(name) if transform is not None else name
+    except Exception:
+        shown = None
+    return describe(shown or name)
+
+
 def safe_extract_zip(
     zf: zipfile.ZipFile,
     dest_root: Path,
@@ -445,14 +472,17 @@ def safe_extract_zip(
     max_uncompressed: int | None = None,
     error_type: type[_ErrorT] = ValueError,
     member_name_transform: Callable[[str], str | None] | None = None,
+    describe_link: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Safely stream-extract *zf* under *dest_root* with the shared archive limits.
 
     The uncompressed-size limit is enforced against bytes actually read from
     each entry, not against attacker-controlled ZipInfo.file_size metadata.
-    Every entry is validated before the first file is written.
-    ``member_name_transform`` can strip or reject names before validation; the
-    returned list contains the transformed member names that were written.
+    Every entry is validated before the first file is written, and a link
+    member always refuses the archive. ``member_name_transform`` can strip or
+    reject names before validation; the returned list contains the
+    transformed member names that were written. ``describe_link`` words the
+    link refusal from the member's transformed name.
     """
     max_entries = MAX_ZIP_ENTRIES if max_entries is None else max_entries
     max_uncompressed = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
@@ -467,7 +497,7 @@ def safe_extract_zip(
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
         if file_type == _ZIP_SYMLINK:
-            _raise(error_type, f"Refusing to extract symlink: {info.filename}")
+            _raise(error_type, _link_refusal(info.filename, member_name_transform, describe_link))
         if file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")
         # zipfile cuts a name at its first NUL; judge the name the archive stores.
@@ -477,7 +507,7 @@ def safe_extract_zip(
         member_name = info.filename
         if member_name_transform is not None:
             member_name = member_name_transform(member_name)
-        if member_name is None:
+        if member_name is None or _is_vcs_member(member_name):
             continue
         target = _archive_member_target(member_name, dest_root, error_type=error_type)
         if target is None:
@@ -491,6 +521,55 @@ def safe_extract_zip(
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
     return _write_planned(plan, max_uncompressed, error_type=error_type)
+
+
+# Name prefix of the private container ``staged_directory`` promotes from; a
+# package scan skips everything below one (``commands/deps/_utils``).
+STAGE_PREFIX = ".apm-stage-"
+
+
+@contextlib.contextmanager
+def staged_directory(target: Path) -> Iterator[Path]:
+    """Yield an empty directory that replaces *target* only if the block completes.
+
+    The payload lives in a private (0700) container beside *target*, on the
+    same filesystem, so promotion is two renames through ``robust_replace``
+    (which releases Windows directory holds first): the old *target* moves
+    into the container, then the payload moves in. A failure leaves *target*
+    as it was. If even the restoring rename fails, the container is kept,
+    since it then holds the only copy, and the error names where it is and
+    when the staging folder may be deleted.
+    """
+    from apm_cli.utils.file_ops import robust_replace, robust_rmtree
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    container = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=target.parent))
+    previous = container / ".previous"
+    try:
+        payload = container / ".payload"
+        payload.mkdir()
+        yield payload
+        try:
+            if os.path.lexists(target):
+                robust_replace(target, previous)
+            robust_replace(payload, target)
+        except BaseException as exc:
+            if os.path.lexists(previous) and not os.path.lexists(target):
+                try:
+                    robust_replace(previous, target)
+                except BaseException:
+                    raise RuntimeError(
+                        f"Could not restore {target}: the previous copy is kept at "
+                        f"{previous}; move it back to {target}. Confirm the previous "
+                        f"copy is back at {target}. Only then delete the staging "
+                        f"folder {container} and its contents. If you cannot confirm "
+                        "the restore, keep the folder."
+                    ) from exc
+            raise
+    finally:
+        # Remove the container only while it holds no unique copy (#3110).
+        if os.path.lexists(target) or not os.path.lexists(previous):
+            robust_rmtree(container, ignore_errors=True)
 
 
 def read_zip_member(
@@ -596,18 +675,39 @@ def _stream_download_to_file(response: object, output_path: Path, url: str) -> N
         raise ArchiveError(f"Archive download from {url!r} returned an empty body")
 
 
+def _archive_session() -> requests.Session:
+    """The one archive download session, built on first use."""
+    global _ARCHIVE_SESSION
+    if _ARCHIVE_SESSION is None:
+        import requests
+
+        with _ARCHIVE_SESSION_LOCK:
+            if _ARCHIVE_SESSION is None:
+                session = requests.Session()
+                session.max_redirects = 5
+                _ARCHIVE_SESSION = session
+    return _ARCHIVE_SESSION
+
+
 def _archive_get(url: str, **kwargs: object):
     """Issue archive HTTP GET through a cookie-cleared session."""
-    _ARCHIVE_SESSION.cookies.clear()
+    _archive_session().cookies.clear()
     response = _ARCHIVE_SESSION.get(url, **kwargs)
     _ARCHIVE_SESSION.cookies.clear()
     return response
+
+
+def _remove_archive_staging(staging_root: Path) -> None:
+    """Remove a download's '.apm-archive-staging-' directory, a volatile name never held."""
+    shutil.rmtree(staging_root, ignore_errors=True)
 
 
 def download_and_extract_archive(
     url: str, dest_dir: str, *, headers: dict[str, str] | None = None
 ) -> list[str]:
     """Download an HTTPS archive URL and extract it safely into *dest_dir*."""
+    import requests
+
     if urlparse(url).scheme.lower() != "https":
         raise ArchiveError(f"Only HTTPS URLs are supported for archive download: {url!r}")
 
@@ -642,4 +742,4 @@ def download_and_extract_archive(
             close = getattr(response, "close", None)
             if callable(close):
                 close()
-        shutil.rmtree(staging_root, ignore_errors=True)
+        _remove_archive_staging(staging_root)

@@ -535,7 +535,7 @@ def test_antigravity_bundle_reinstall_skips_only_the_untranslatable_entry(
     assert "Hook entry not supported by Antigravity" in second.output
     assert "'run_.*'" in second.output
     entries = json.loads(hooks_json.read_bytes())["apm"]["PreToolUse"]
-    assert [entry["matcher"] for entry in entries] == ["view_file"]
+    assert [entry["matcher"] for entry in entries] == ["read_file"]
 
 
 def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> None:
@@ -631,7 +631,7 @@ def test_antigravity_hooks_translate_claude_matchers_and_anchor_at_hooks_json(
     pre, post = container["PreToolUse"][0], container["PostToolUse"][0]
     # Tool names from https://antigravity.google/docs/hooks ("Supported tools").
     assert pre["matcher"] == "run_command"
-    assert post["matcher"] == "write_to_file|replace_file_content|multi_replace_file_content"
+    assert post["matcher"] == "write_file|edit_file"
     assert pre["hooks"][0]["command"] == "./hooks/pkg/scripts/check.sh"
     assert post["hooks"][0]["command"] == "./hooks/pkg/scripts/check.sh"
     assert (tmp_path / ".agents" / "hooks" / "pkg" / "scripts" / "check.sh").is_file()
@@ -640,9 +640,17 @@ def test_antigravity_hooks_translate_claude_matchers_and_anchor_at_hooks_json(
 @pytest.mark.parametrize(
     ("matcher", "expected"),
     [
-        ("run_command|view_file", "run_command|view_file"),
+        ("run_command|read_file", "run_command|read_file"),
         ("Bash|run_command", "run_command"),
-        ("Edit|MultiEdit", "replace_file_content|multi_replace_file_content"),
+        # #5922: agy matches the active tool name verbatim (read_file, write_file,
+        # edit_file); retired names such as write_to_file never fire.
+        ("Write|Edit", "write_file|edit_file"),
+        ("Write", "write_file"),
+        ("Edit", "edit_file"),
+        ("MultiEdit", "edit_file"),
+        ("Edit|MultiEdit", "edit_file"),
+        ("Read", "read_file"),
+        ("read_file|write_file|edit_file", "read_file|write_file|edit_file"),
         ("*", "*"),
         ("", "*"),
         # The hooks doc shows `browser_.*` as a valid matcher.
@@ -667,7 +675,7 @@ def test_antigravity_hook_matcher_passthrough_and_dedupe(
 @pytest.mark.parametrize(
     ("matchers", "kept", "skipped"),
     [
-        (["Bash", "Read"], ["run_command", "view_file"], []),
+        (["Bash", "Read"], ["run_command", "read_file"], []),
         (["NotebookEdit", "Bash"], ["run_command"], ["NotebookEdit"]),
         (["Bash", "run_.*", "*"], ["run_command", "*"], ["run_.*"]),
         (
@@ -675,9 +683,15 @@ def test_antigravity_hook_matcher_passthrough_and_dedupe(
             [],
             ["Glob", "TodoWrite", "mcp__.*", "Bash.*", "Bash | Write"],
         ),
-        (["", "Write"], ["*", "write_to_file"], []),
+        (["", "Write"], ["*", "write_file"], []),
+        # #5922: the hooks doc names these retired; agy never fires them.
+        (
+            ["Bash", "view_file", "write_to_file", "replace_file_content"],
+            ["run_command"],
+            ["view_file", "write_to_file", "replace_file_content"],
+        ),
     ],
-    ids=["all-kept", "one-skipped", "regex-skipped", "all-skipped", "match-all"],
+    ids=["all-kept", "one-skipped", "regex-skipped", "all-skipped", "match-all", "retired"],
 )
 def test_antigravity_untranslatable_matcher_skips_only_its_entry(
     tmp_path: Path, matchers: list[str], kept: list[str], skipped: list[str]

@@ -5,7 +5,10 @@ Each owner names one source file, the functions to mutate and the test seams
 expected to kill them (#4121). ``tests/mutation/baseline.json`` records, per
 owner, a kill-rate floor and every surviving mutant: equivalent survivors carry
 a reason, and only the five original pilot owners keep an unexplained legacy
-allowlist. A run fails on a new survivor, a kill rate below its floor, or an
+allowlist. An equivalent survivor that also pins its mutmut diff digest
+(``{"reason", "diff_sha256"}``) is left out of the adjusted kill rate while the
+digest still matches; a changed diff makes it stale, so it counts again. A run
+fails on a new or stale survivor, an adjusted kill rate below its floor, or an
 incomplete outcome. ``--owner`` runs one owner (the scheduled job shards on it)
 and ``--negative-control`` proves that losing one killed mutant fails the floor.
 """
@@ -13,9 +16,13 @@ and ``--negative-control`` proves that losing one killed mutant fails the floor.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
+import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -186,7 +193,10 @@ OWNERS = (
             "_normalize_lockfile_host_type",
             "_normalize_exec_status",
         ),
-        test_seams=("tests/unit/deps/test_lockfile_field_properties.py",),
+        test_seams=(
+            "tests/unit/deps/test_lockfile_field_properties.py",
+            "tests/unit/deps/test_lockfile_unsupported_value_read.py",
+        ),
     ),
 )
 
@@ -399,14 +409,55 @@ def _owner_report(owner: Owner, repo_root: Path) -> dict[str, Any]:
         "functions": list(owner.functions),
         "outcomes": {status: names for status, names in sorted(outcomes.items())},
         "source": owner.source,
+        "survivor_digests": _survivor_digests(owner, repo_root, outcomes.get("survived", [])),
         "test_seams": list(owner.test_seams),
     }
 
 
-def kill_rate(report: dict[str, Any]) -> float:
-    """Return killed / (killed + survived) for one owner report (1.0 when nothing ran)."""
+def mutant_diff_digest(diff: str) -> str:
+    """sha256 of a mutant's diff lines, without its file headers or line offsets."""
+    body = [line for line in diff.splitlines() if not line.startswith(("---", "+++", "@@"))]
+    return hashlib.sha256("\n".join(body).encode("utf-8")).hexdigest()
+
+
+def _survivor_digests(owner: Owner, repo_root: Path, survivors: list[str]) -> dict[str, str]:
+    """Digest each survivor's diff from the module mutmut wrote, through mutmut's own
+    renderer. No mutated module (metadata-only fixtures) means no digest: a pinned
+    equivalent then reads stale and counts, which fails closed."""
+    mutated = repo_root / "mutants" / owner.source
+    if not survivors or not mutated.is_file():
+        return {}
+    from mutmut.__main__ import get_diff_for_mutant
+
+    source = mutated.read_text(encoding="utf-8")
+    raw_by_name = {_canonical_mutant_name(raw): raw for raw in _raw_mutant_names(owner, repo_root)}
+    digests: dict[str, str] = {}
+    for name in survivors:
+        with contextlib.redirect_stdout(io.StringIO()):
+            diff = get_diff_for_mutant(raw_by_name[name], source=source, path=owner.source)
+        digests[name] = mutant_diff_digest(diff)
+    return digests
+
+
+def _raw_mutant_names(owner: Owner, repo_root: Path) -> list[str]:
+    """mutmut's own names for *owner*'s mutants, as its metadata records them."""
+    meta = json.loads((repo_root / "mutants" / f"{owner.source}.meta").read_text("utf-8"))
+    return [
+        raw
+        for raw in meta["exit_code_by_key"]
+        if any(fnmatch.fnmatchcase(raw, pattern) for pattern in owner.patterns)
+    ]
+
+
+def kill_rate(report: dict[str, Any], excluded: frozenset[str] = frozenset()) -> float:
+    """Return killed / (killed + survived) for one owner report (1.0 when nothing ran).
+
+    *excluded* names equivalent survivors whose pinned diff digest still matches; they
+    leave the denominator (the adjusted rate). A survivor that can never be killed
+    otherwise makes a floor unreachable once the owner grows.
+    """
     killed = len(report["outcomes"].get("killed", []))
-    survived = len(report["outcomes"].get("survived", []))
+    survived = len(set(report["outcomes"].get("survived", [])) - excluded)
     return 1.0 if killed + survived == 0 else killed / (killed + survived)
 
 
@@ -455,11 +506,13 @@ def _baseline_payload(
                 f"and no equivalent reason: {unexplained}"
             )
         accepted = unexplained
+        pinned, _ = _pinned_equivalents(report, {"equivalent_survivors": equivalent})
         owners[owner.key] = {
             "accepted_survivors": accepted,
             "equivalent_survivors": equivalent,
             "functions": report["functions"],
-            "kill_rate_floor": _floor(kill_rate(report)),
+            # The adjusted rate, so losing one kill still fails the floor (negative control).
+            "kill_rate_floor": _floor(kill_rate(report, excluded=pinned)),
             "source": report["source"],
             "test_seams": report["test_seams"],
         }
@@ -499,12 +552,12 @@ def _validate_owner_entry(owner: Owner, entry: object) -> dict[str, Any]:
         )
     equivalent = entry.get("equivalent_survivors")
     if not isinstance(equivalent, dict) or not all(
-        isinstance(name, str) and isinstance(reason, str) and reason.strip()
-        for name, reason in equivalent.items()
+        isinstance(name, str) and _equivalent_entry_valid(value)
+        for name, value in equivalent.items()
     ):
         raise BaselineError(
             f"invalid mutation baseline: {owner.key} equivalent_survivors must map each "
-            "mutant to a non-empty reason"
+            'mutant to a non-empty reason, or to {"reason", "diff_sha256"}'
         )
     floor = entry.get("kill_rate_floor")
     if not isinstance(floor, int | float) or isinstance(floor, bool) or not 0 <= floor <= 1:
@@ -512,6 +565,24 @@ def _validate_owner_entry(owner: Owner, entry: object) -> dict[str, Any]:
             f"invalid mutation baseline: {owner.key} kill_rate_floor must be between 0 and 1"
         )
     return entry
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _equivalent_entry_valid(value: object) -> bool:
+    """A reason string, or a reason plus the mutant's pinned diff digest."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if not isinstance(value, dict) or set(value) != {"reason", "diff_sha256"}:
+        return False
+    reason, digest = value["reason"], value["diff_sha256"]
+    return (
+        isinstance(reason, str)
+        and bool(reason.strip())
+        and isinstance(digest, str)
+        and _DIGEST.fullmatch(digest) is not None
+    )
 
 
 def _validate_baseline(payload: dict[str, object]) -> dict[str, dict[str, Any]]:
@@ -526,20 +597,43 @@ def _validate_baseline(payload: dict[str, object]) -> dict[str, dict[str, Any]]:
     return {owner.key: _validate_owner_entry(owner, owners.get(owner.key)) for owner in OWNERS}
 
 
+def _pinned_equivalents(
+    report: dict[str, Any], entry: dict[str, Any]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(matching, stale)``: surviving equivalents whose pinned diff digest does or
+    does not match this run's diff. A reason-only entry is neither."""
+    survived = set(report["outcomes"].get("survived", []))
+    digests = report.get("survivor_digests", {})
+    pinned = {
+        name: value["diff_sha256"]
+        for name, value in entry["equivalent_survivors"].items()
+        if isinstance(value, dict) and name in survived
+    }
+    matching = frozenset(name for name, digest in pinned.items() if digests.get(name) == digest)
+    return matching, frozenset(pinned) - matching
+
+
 def _compare_owner(report: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    """Compare one owner's outcomes with its survivor allowlist and kill-rate floor."""
-    allowed = set(entry["accepted_survivors"]) | set(entry["equivalent_survivors"])
+    """Compare one owner's outcomes with its survivor allowlist and kill-rate floor.
+
+    The floor is held against the adjusted rate (matching pinned equivalents left out);
+    the raw rate is reported beside it.
+    """
+    matching, stale = _pinned_equivalents(report, entry)
+    allowed = (set(entry["accepted_survivors"]) | set(entry["equivalent_survivors"])) - stale
     survivors = set(report["outcomes"].get("survived", []))
     unexpected_survivors = sorted(survivors - allowed)
     fatal_outcomes = _fatal_outcomes(report)
-    rate = kill_rate(report)
-    below_floor = rate < entry["kill_rate_floor"]
+    adjusted = kill_rate(report, excluded=matching)
+    below_floor = adjusted < entry["kill_rate_floor"]
     failed = bool(unexpected_survivors or fatal_outcomes or below_floor)
     return {
+        "adjusted_kill_rate": round(adjusted, 4),
         "fatal_outcomes": fatal_outcomes,
-        "kill_rate": round(rate, 4),
+        "kill_rate": round(kill_rate(report), 4),
         "kill_rate_floor": entry["kill_rate_floor"],
         "resolved_survivors": sorted(allowed - survivors),
+        "stale_equivalents": sorted(stale),
         "status": "regression" if failed else "accepted",
         "unexpected_survivors": unexpected_survivors,
     }
@@ -734,8 +828,14 @@ def _print_summary(
         print(
             f"[i] {key}: total={counts['total']} killed={counts.get('killed', 0)} "
             f"survived={counts.get('survived', 0)} kill_rate={comparison['kill_rate']:.4f} "
+            f"adjusted={comparison['adjusted_kill_rate']:.4f} "
             f"floor={comparison['kill_rate_floor']:.4f}"
         )
+        if comparison["stale_equivalents"]:
+            print(
+                f"[!] {key}: {len(comparison['stale_equivalents'])} equivalent survivor(s) "
+                "changed since their reason was recorded and count again; re-argue them."
+            )
         if comparison["resolved_survivors"]:
             print(
                 f"[i] {key}: {len(comparison['resolved_survivors'])} recorded survivor(s) are "

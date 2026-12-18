@@ -53,6 +53,7 @@ _KNOWN_DICT_KEYS = frozenset(
         "resolved_by",
         "approval_keys",
         "declared_depth",
+        "root_authored",
         # Selects which install targets receive the server; never rendered (#2606).
         "targets",
     }
@@ -214,6 +215,11 @@ class MCPDependency:
     # a config-only kept entry (bundle-owned or consent-retained), which the
     # trust owner already decided when it was written. Never serialized.
     declared_depth: int = field(default=0, compare=False)
+    # True only for a server the root manifest declares, set by the MCP view where
+    # it collects the root's servers. Grants host-environment reads where a
+    # harness expands no reference; absence never does. Never parsed from a
+    # manifest, serialized or compared.
+    root_authored: bool = field(default=False, compare=False)
 
     @classmethod
     def from_string(cls, s: str) -> "MCPDependency":
@@ -259,7 +265,9 @@ class MCPDependency:
                 f"MCP dependency '{safe_name}': reserved passthrough key(s) ignored "
                 f"(cannot override a modeled MCP field): {safe_reserved}"
             )
-        if passthrough_unknown:
+        from ..manifest_contract import unknown_fields_ignored
+
+        if passthrough_unknown and not unknown_fields_ignored():
             safe_keys = ", ".join(ascii(k)[1:-1] for k in passthrough_unknown)
             _warn_passthrough_once(
                 f"MCP dependency '{safe_name}': unknown key(s) preserved in extra: {safe_keys}"
@@ -444,14 +452,25 @@ class MCPDependency:
         if self.url is not None:
             if has_parser_dependent_url_chars(self.url):
                 raise ValueError(
-                    f"Invalid MCP url {self.url!r}: backslashes, whitespace and "
+                    f"Invalid MCP url for '{self.name}': backslashes, whitespace and "
                     f"control characters are not allowed. Use a plain "
                     f"http:// or https:// URL."
                 )
-            scheme = urlparse(self.url).scheme.lower()
+            parsed = urlparse(self.url)
+            scheme = parsed.scheme.lower()
             if scheme not in _ALLOWED_URL_SCHEMES:
+                from apm_cli.utils.credential_rendering import redact_url_userinfo
+
+                # A URL without an authority (javascript:, data:) is all payload:
+                # name the dependency, never the URL (#6135).
+                shown = (
+                    f"'{redact_url_userinfo(self.url, drop_query=True)}'"
+                    if parsed.netloc
+                    else f"for '{self.name}'"
+                )
                 raise ValueError(
-                    f"Invalid MCP url '{self.url}': scheme '{scheme}' "
+                    f"Invalid MCP url {shown}: "
+                    f"scheme '{scheme}' "
                     f"is not supported; use http:// or https://. "
                     f"WebSocket URLs (ws/wss) are not supported for MCP transports."
                 )
@@ -460,8 +479,9 @@ class MCPDependency:
                 k_str = str(k) if k is not None else ""
                 v_str = str(v) if v is not None else ""
                 if "\r" in k_str or "\n" in k_str or "\r" in v_str or "\n" in v_str:
+                    shown = k_str.encode("unicode_escape").decode("ascii")
                     raise ValueError(
-                        f"Invalid header '{k_str}={v_str}': control characters "
+                        f"Invalid header '{shown}': control characters "
                         f"(CR/LF) not allowed in keys or values"
                     )
         if self.command is not None:
@@ -479,7 +499,7 @@ class MCPDependency:
                 )
             except PathTraversalError:
                 raise ValueError(
-                    f"Invalid MCP command '{self.command}': must not contain "
+                    f"Invalid MCP command for '{self.name}': must not contain "
                     f"'..' path segments. Use an absolute path or a command "
                     f"name on PATH instead."
                 ) from None
@@ -541,17 +561,15 @@ class MCPDependency:
                         f"'command' is empty or whitespace-only. "
                         f"Set 'command' to a binary path, e.g. command: npx"
                     )
-                first = command_parts[0]
                 rest_tokens = command_parts[1].split() if len(command_parts) > 1 else []
-                suggested_args = "[" + ", ".join(f'"{tok}"' for tok in rest_tokens) + "]"
+                # The command's words are not echoed: an argument can carry a value (#5990).
                 raise ValueError(
                     "\n".join(
                         [
                             f"'command' contains whitespace in MCP dependency '{self.name}'.",
                             f"  Rule: 'command' must be a single binary path -- APM does not split on whitespace. Use 'args' for additional arguments.",  # noqa: F541
-                            f"  Got:  command={first!r} ({len(rest_tokens)} additional args)",
-                            f"  Fix:  command: {first}",
-                            f"        args: {suggested_args}",
+                            f"  Got:  'command' with {len(rest_tokens)} additional word(s)",
+                            "  Fix:  keep the binary in 'command' and move each additional word, in order, into 'args'",
                             f"  See:  https://microsoft.github.io/apm/consumer/install-mcp-servers/",  # noqa: F541
                         ]
                     )

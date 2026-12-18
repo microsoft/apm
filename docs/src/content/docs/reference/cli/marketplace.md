@@ -75,7 +75,13 @@ Accepted forms:
   `#ref` to pin the marketplace, for example
   `https://gitlab.com/acme/marketplace.git#v1.0.0`.
 - Hosted `marketplace.json` URL --
-  `https://catalog.example.com/marketplace.json`.
+  `https://catalog.example.com/marketplace.json`. An explicit HTTPS URL
+  whose file name ends in `marketplace.json`, such as
+  `.../claude-marketplace.json`, is fetched as a hosted catalog; any other
+  HTTPS URL, including other `.json` files and `OWNER/REPO` shorthand, is a
+  git repository (APM prints a hint for a `.json` URL). A git repository
+  whose name ends in `marketplace.json` therefore needs its `.git` URL. APM
+  prints a catalog URL without its query.
 - SSH URL -- SCP-like `git@host:org/repo.git` or fully qualified
   `ssh://git@host[:PORT]/org/repo.git`. Use the fully qualified form when the
   server listens on a non-default SSH port; the port is optional otherwise.
@@ -239,6 +245,11 @@ A hosted `marketplace.json` that requires a login authenticates with:
 `<NAME>` is the `--name` you registered, uppercased, with `-` and `.` mapped
 to `_` (`corp-main` -> `CORP_MAIN`), like the registry variables. Bearer wins
 when both are set.
+
+The catalog URL, including its query, is recorded in `apm.lock.yaml`. Put
+credentials in `APM_MARKETPLACE_TOKEN_<NAME>`, never in the URL; APM warns
+when a query key such as `token` or `sig` names one. Rotate any credential
+you put in a catalog URL.
 
 - **Binding.** Only `apm marketplace add <url> --name NAME` binds NAME to the
   URL. A name taken from the catalog's own `name` field never selects a

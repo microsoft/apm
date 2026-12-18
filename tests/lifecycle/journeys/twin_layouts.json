@@ -1,0 +1,46 @@
+{
+  "description": "Primitive layout of each authored content twin's real upstream at its ref (O10, #6512). Refresh: python -m tests.lifecycle.journeys.twins --record",
+  "twins": {
+    "github/awesome-copilot": {
+      "commit": "09282f29d6d8c7d54a4b503fb9aa02b606f49cf4",
+      "layout": {
+        "skills/review-and-refactor/SKILL.md": [
+          "description",
+          "name"
+        ]
+      },
+      "ref": "main",
+      "scope": [
+        "skills/review-and-refactor/"
+      ]
+    },
+    "microsoft/apm-sample-package": {
+      "commit": "fb2851683be0e0e7711421d518bd8dba23b0b1f6",
+      "layout": {
+        ".apm/agents/design-reviewer.agent.md": [
+          "description"
+        ],
+        ".apm/instructions/design-standards.instructions.md": [
+          "applyTo"
+        ],
+        ".apm/prompts/accessibility-audit.prompt.md": [
+          "description",
+          "mode"
+        ],
+        ".apm/prompts/design-review.prompt.md": [
+          "description",
+          "mode"
+        ],
+        ".apm/skills/style-checker/SKILL.md": [],
+        "apm.yml": [
+          "{\"apm\": [\"github/awesome-copilot/skills/review-and-refactor\"]}"
+        ]
+      },
+      "ref": "v1.0.0",
+      "scope": [
+        ".apm/",
+        "apm.yml"
+      ]
+    }
+  }
+}

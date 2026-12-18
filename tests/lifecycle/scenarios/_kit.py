@@ -50,6 +50,7 @@ from tests.lifecycle.oracles import (
     Operation,
     check_cross_cutting,
     check_obligation,
+    kept_previous_pair,
     newer_writer_problems,
     newer_writer_says,
     operation_for,
@@ -305,12 +306,19 @@ class Step:
 
 
 def changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> frozenset[str]:
-    """Every added, removed or changed path, as ``<root>:<path>``, without bookkeeping."""
+    """Every added, removed or changed path, as ``<root>:<path>``, without bookkeeping.
+
+    One declared expected write (#6330): the kept ``previous/`` pair beside the
+    user lockfile, only when the product's own predicate says this step keeps
+    it (an existing user lockfile changed). Anywhere else it stays a change.
+    """
     changed: set[str] = set()
     for root_id, snapshot in before.snapshots:
-        diff = snapshot.diff(after.snapshot(root_id))
+        later = after.snapshot(root_id)
+        diff = snapshot.diff(later)
+        kept = kept_previous_pair(root_id, snapshot, later)
         for path in diff.added | diff.removed | diff.changed:
-            if not _bookkeeping(path):
+            if not _bookkeeping(path) and path not in kept:
                 changed.add(f"{root_id}:{path}")
     return frozenset(changed)
 
@@ -321,7 +329,15 @@ _BOOKKEEPING = (
     "device-id",
 )
 _BOOKKEEPING_TREES = (
+    # The generated-marking block derived from the lock (#3207); its own
+    # lifecycle cells pin its bytes (test_gitattributes_generated_marking_lifecycle).
+    "project:.gitattributes",
     "home:.apm/deployment-receipts",
+    # The shipped entrypoint's install verdict store (#6295), bookkeeping as in
+    # oracles._VERDICT_STORE; its own scenarios pin its contents
+    # (test_converged_install_writes_nothing.py).
+    "home:.apm/verdicts",
+    "home:.apm/verdict.key",
     "home:.cache",
     "home:.local",
     "home:.apm-local",
@@ -429,6 +445,9 @@ class Scenario:
         """
         self.world = world
         self.scope = scope
+        if scope == "user":
+            # Before any snapshot: the first step's changed set is the command's alone.
+            driver.seed_world_homes(world)
         if not isinstance(packages, Mapping):
             packages = {name: world.packages[name].spec for name in packages}
         self.specs: dict[str, str] = dict(packages)
@@ -833,6 +852,12 @@ class Scenario:
         """Every law-level strict known cell failed where it was declared."""
         missing = sorted(self.expected_all - self.expected_seen)
         assert not missing, f"strict expected failures that no longer fail: {missing}"
+        # Every scenario: the deployed bytes are the locked commits' bytes (#6797).
+        from tests.lifecycle.commit_oracle import assert_deployed_bytes_are_the_locked_commits
+
+        assert_deployed_bytes_are_the_locked_commits(
+            self.world, {self.deploy_root / r: sha for r, sha in self.user_bytes.items()}
+        )
 
     # -- internals ---------------------------------------------------------------
 

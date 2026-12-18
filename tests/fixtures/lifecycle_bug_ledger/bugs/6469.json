@@ -1,0 +1,17 @@
+{
+  "issue": 6469,
+  "pr": 6629,
+  "fixed_in": "Unreleased",
+  "summary": "An explicit bundle install ran the bundle Markdown hook preflight and retirement twice, so each kept-file warning and dry-run preview printed twice; the scope re-check now runs it once.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "why_missed": "the #5308 cells asserted the retirement line was present, not that it appeared once, and none drove a kept file or --dry-run through an explicit bundle reinstall",
+  "regression_tests": [
+    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_an_explicit_bundle_reinstall_reports_each_markdown_retirement_once"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/services.py integrate_local_bundle calls retire_unadmitted_bundle_markdown after _deployable_pack_files -> the regression test fails on 'assert text.count(line) == 1' and the install-deployment-local-bundle-hook-trust guard fails"
+}

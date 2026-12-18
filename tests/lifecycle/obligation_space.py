@@ -250,16 +250,21 @@ def security_obligations(export: dict | None = None) -> dict[str, dict[str, str]
 def journey_obligations(index_path: Path = JOURNEY_INDEX_PATH) -> list[str]:
     """One ``J|<journey>|<step>|<oracle>`` id per step oracle of the journey index.
 
+    The oracles of a step come from ``effective.obligation_oracles`` (derived
+    from each oracle's ``applies`` predicate, plus the hand-listed field).
+
     Empty until the journey index exists, so the core can land before it.
     """
     if not index_path.is_file():
         return []
     index = yaml.safe_load(index_path.read_text(encoding="utf-8"))
+    from tests.lifecycle.journeys.effective import obligation_oracles
+
     return [
         f"J|{journey['id']}|{step['n']}|{oracle}"
         for journey in index["journeys"]
         for step in journey["steps"]
-        for oracle in step.get("oracles", ())
+        for oracle in sorted(obligation_oracles(journey, step))
     ]
 
 

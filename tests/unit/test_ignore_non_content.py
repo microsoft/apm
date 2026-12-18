@@ -146,3 +146,39 @@ class TestIgnoreNonContent:
 
         copied_names = sorted(p.name for p in dest.iterdir())
         assert copied_names == [".apm-pin.bak", ".apm-pins", "SKILL.md", "apm-pin"]
+
+
+def test_skill_copy_drops_vcs_metadata_in_every_spelling(tmp_path: Path) -> None:
+    """A .git directory or gitlink file is never copied, at any depth or spelling."""
+    src = tmp_path / "src"
+    (src / ".git").mkdir(parents=True)
+    (src / ".git" / "config").write_text("[remote]\n", encoding="utf-8")
+    (src / "SKILL.md").write_text("# Skill", encoding="utf-8")
+    (src / ".gitignore").write_text("x\n", encoding="utf-8")
+    (src / ".github").mkdir()
+    (src / ".github" / "notes.md").write_text("kept\n", encoding="utf-8")
+    for folder, name in (
+        ("vendor", ".git"),
+        ("upper", ".GIT"),
+        ("dotted", ".git."),
+        ("short", "git~1"),
+    ):
+        (src / folder).mkdir()
+        (src / folder / name).write_text("gitdir: elsewhere\n", encoding="utf-8")
+        (src / folder / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    dest = tmp_path / "dest"
+    shutil.copytree(src, dest, ignore=ignore_non_content)
+
+    assert (dest / "SKILL.md").exists()
+    assert (dest / ".gitignore").exists()
+    assert (dest / ".github" / "notes.md").exists()
+    assert not (dest / ".git").exists()
+    for folder, name in (
+        ("vendor", ".git"),
+        ("upper", ".GIT"),
+        ("dotted", ".git."),
+        ("short", "git~1"),
+    ):
+        assert (dest / folder / "notes.md").exists()
+        assert not (dest / folder / name).exists()

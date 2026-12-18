@@ -13,12 +13,27 @@ Opens made by the import system itself (module sources, ``__pycache__``
 bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
-``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
-``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery)
-and ``planned_skill_files`` calls, the install hint's instruction walks
-(``_parsed_instructions``) and listed directories (``_hint_listing``) and ``Path.home()`` lookups (the ``calls``
-table, #5838). They are
+``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
+of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
+
+``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls, every
+``shutil.copyfile`` (``copyfile``: each file copy, inside a copytree or not) and
+``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
+``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
+(every skill-folder walk, #5990) calls, the install hint's instruction walks
+(``_parsed_instructions``) and listed directories (``_hint_listing``), retired-shape renders
+(``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
+
+Always (with the log): each in-process ref listing or fetch that falls back to
+git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
+git counter names its cause.
+
+``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
+record hashes ``repr()`` of its timestamps, whose width follows the clock's last
+digits, so hashed_bytes moves by two bytes per character. With the pin every
+timestamp has one width, and two runs hash the same bytes.
 """
 
 import atexit
@@ -29,11 +44,59 @@ import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
 
+
+def whole_seconds(clock):
+    """*clock* truncated to whole seconds: ``repr()`` of each reading and of a whole
+    number of seconds added to it has one width (until the year 2286)."""
+
+    def pinned():
+        return float(int(clock()))
+
+    return pinned
+
+
+if os.environ.get("APM_PERF_PIN_CLOCK") == "1":
+    import time
+
+    time.time = whole_seconds(time.time)
+
 if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
+    _fallbacks = {}
+    # apm's own dist-info RECORD, which the install build identity hashes
+    # (install/verdict_core.compute_build_identity): reported here, never in
+    # fs.hashed_bytes, so a PR that adds or resizes a src file does not move every
+    # no-op row by its RECORD line (QL, RC2 step).
+    _self = {}
+
+    def _own_record():
+        """The installed apm_cli dist-info RECORD, read once before any counter is on.
+
+        Matched by identity (byte-equal), never by content markers, so no other
+        buffer can hide in self_record_bytes (L1c).
+        """
+        for entry in sys.path:
+            try:
+                names = os.listdir(entry or ".")
+            except OSError:
+                continue
+            for name in names:
+                if not (name.startswith("apm_cli-") and name.endswith(".dist-info")):
+                    continue
+                try:
+                    with open(os.path.join(entry or ".", name, "RECORD"), "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                if b"apm_cli/__init__.py," in data:
+                    return data
+        return None
+
+    _SELF_RECORD = _own_record()
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -123,13 +186,50 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _written:
+            record["written"] = _written
         if _calls:
             record["calls"] = _calls
+        if _fallbacks:
+            record["fallbacks"] = _fallbacks
+        if _self:
+            record["self"] = _self
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
     sys.addaudithook(_hook)
     atexit.register(_flush)
+
+    import logging as _logging
+
+    class _FallbackRecorder(_logging.Handler):
+        """Each in-process ref listing that ran ``git ls-remote`` instead, by reason.
+
+        Not a budget row: it names why a run took the git path (one more
+        ``git.ls-remote`` and ``http.connects``), so an over-budget line says it.
+        """
+
+        def emit(self, record):
+            message = record.getMessage()
+            head, sep, reason = message.partition(" falls back to git: ")
+            if sep:
+                _bump(_fallbacks, f"{head}: {reason}"[:120])
+            elif message.startswith("in-process fetch ") and ": " in message:
+                outcome = message.split(": ", 1)[1]  # never the URL
+                if "fallback" in outcome:
+                    _bump(_fallbacks, f"in-process fetch: {outcome}"[:120])
+                elif outcome.startswith("rate limited"):
+                    _bump(_fallbacks, "in-process fetch: skipped, rate limited")
+            # The command's own output is unchanged: a record the root would
+            # show still reaches it; the debug lines this level adds do not.
+            if record.levelno >= _logging.getLogger("apm_cli").getEffectiveLevel():
+                _logging.getLogger().handle(record)
+
+    for _name in ("apm_cli.deps.anonymous_ref_listing", "apm_cli.cache.inprocess_fetch"):
+        _recorded = _logging.getLogger(_name)
+        _recorded.setLevel(_logging.DEBUG)
+        _recorded.propagate = False
+        _recorded.addHandler(_FallbackRecorder(_logging.DEBUG))
 
     if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
         import importlib.abc
@@ -152,13 +252,31 @@ if _LOG:
 
         shutil.copytree = _copytree
 
+        _real_copyfile = shutil.copyfile
+
+        def _copyfile(*a, **k):
+            # Every file copy, top level or inside a copytree (#5838): copy2 and
+            # copytree reach it through the module global.
+            _bump(_calls, "copyfile")
+            return _real_copyfile(*a, **k)
+
+        shutil.copyfile = _copyfile
+
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {
             "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
             "apm_cli.primitives.discovery": ("discover_primitives",),
             "apm_cli.compilation.user_root_context": ("_parsed_instructions", "_hint_listing"),
             "apm_cli.integration.skill_preflight": ("planned_skill_files",),
+            "apm_cli.utils.content_hash": ("package_payload_paths",),
+            "apm_cli.install.source_helpers": ("package_digests",),
+            "apm_cli.integration.skill_discovery": ("discover_skills",),
+            "apm_cli.install.retired_renders": ("render_retired",),
         }
+        if os.environ.get("APM_PERF_COUNT_STAGING") == "1":
+            # Opt-in, never a budget row: each staged copy the resolve phase publishes
+            # (one per fetch it did not reuse; #6901 restart reuse).
+            _COUNTED["apm_cli.install.phases.resolve"] = ("_activate_validated_candidate",)
 
         class _CallCounter(importlib.abc.MetaPathFinder):
             """Wrap each function in ``_COUNTED`` when its module first loads."""
@@ -198,8 +316,46 @@ if _LOG:
 
         pathlib.Path.home = classmethod(_home)
 
+    if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
+        import importlib.abc
+        import importlib.machinery
+
+        # Every durable install-journal write (#6383): a deploy journal line, or a
+        # manifest record (re)write. Counted as calls.journal_writes.
+        _JOURNAL = {
+            "apm_cli.install.journal_modes": "append_held",
+            "apm_cli.install.manifest_journal": "_write",
+        }
+
+        class _JournalCounter(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path, target=None):
+                if name not in _JOURNAL:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real = getattr(module, _JOURNAL[name])
+
+                    def counted(*a, **k):
+                        _bump(_calls, "journal_writes")
+                        return real(*a, **k)
+
+                    setattr(module, _JOURNAL[name], counted)
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _JournalCounter())
+
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
+
+        # Opt-in per-file read counts (``opened.<basename>``), never a budget row.
+        _OPENED = frozenset(filter(None, os.environ.get("APM_PERF_COUNT_OPENED", "").split(",")))
 
         _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
@@ -221,6 +377,27 @@ if _LOG:
             # Only the immediate caller decides: module code an import runs is still counted.
             return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
 
+        # Read plumbing between a reader and the open: attribution skips it (rule (b), Smoke 4).
+        _LOCK_READ_PLUMBING = (
+            "utils/path_security.py",
+            "deps/lockfile_regular.py",
+            "install/read_set.py",
+            "install/verdict_core.py",
+            "utils/atomic_io.py",
+            "utils/yaml_io.py",
+        )
+
+        def _lockfile_reader():
+            """``<module path under apm_cli>:<function>`` of the code that read apm.lock.yaml."""
+            frame = sys._getframe(2)
+            while frame is not None:
+                name = frame.f_code.co_filename.replace("\\", "/")
+                _, found, module = name.rpartition("/apm_cli/")
+                if found and module not in _LOCK_READ_PLUMBING:
+                    return f"{module}:{frame.f_code.co_name}"
+                frame = frame.f_back
+            return "outside apm_cli"
+
         def _fs_hook(event, args):
             if event != "open":
                 return
@@ -232,10 +409,16 @@ if _LOG:
             )
             if writing:
                 _bump(_fs, "files_written")
+                with _bump_lock:
+                    _written.append(str(path))
                 return
             _bump(_fs, "open_reads")
-            if os.path.basename(str(path)) == "apm.lock.yaml":
+            base = os.path.basename(str(path))
+            if base == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
+                _bump(_fs, f"lockfile_read_by.{_lockfile_reader()}")
+            if base in _OPENED:
+                _bump(_fs, f"opened.{base}")
 
         sys.addaudithook(_fs_hook)
 
@@ -258,6 +441,19 @@ if _LOG:
         _counted(os, "lstat", "lstat_calls")
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
+        def _hashed(data):
+            # apm's own installed RECORD, byte-equal: build-identity work, reported as
+            # self_record_bytes; every other byte is hashed_bytes.
+            if (
+                _SELF_RECORD is not None
+                and isinstance(data, (bytes, bytearray, memoryview))
+                and len(data) == len(_SELF_RECORD)
+                and bytes(data) == _SELF_RECORD
+            ):
+                _bump(_self, "self_record_bytes", len(data))
+            else:
+                _bump(_fs, "hashed_bytes", len(data))
+
         class _Hash:
             __slots__ = ("_h",)
 
@@ -265,7 +461,7 @@ if _LOG:
                 self._h = h
 
             def update(self, data):
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
                 self._h.update(data)
 
             def copy(self):
@@ -279,7 +475,7 @@ if _LOG:
                 _bump(_fs, "hash_objects")
                 data = a[0] if a else k.get("data", k.get("string", b""))
                 if data:
-                    _bump(_fs, "hashed_bytes", len(data))
+                    _hashed(data)
                 return _Hash(real(*a, **k))
 
             return make
@@ -294,7 +490,7 @@ if _LOG:
             _bump(_fs, "hash_objects")
             data = a[0] if a else k.get("data", k.get("string", b""))
             if data:
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
             return _Hash(_real_new(name, *a, **k))
 
         hashlib.new = _new
@@ -304,24 +500,21 @@ def _chain_next_sitecustomize():
     """Run the next ``sitecustomize`` on ``sys.path`` (e.g. a test network guard).
 
     Prepending this directory shadows it, and the counters must never drop
-    the isolation the measured environment installs.
+    the isolation the measured environment installs. The visited directories are
+    shared with the entry guard and the launcher's preloads
+    (tests/utils/apm_launcher.py), so chained ``sitecustomize`` files never recurse.
     """
-    here = os.path.dirname(os.path.abspath(__file__))
-    found_self = False
-    for entry in sys.path:
-        directory = os.path.abspath(entry or os.curdir)
-        if directory == here:
-            found_self = True
-            continue
-        candidate = os.path.join(directory, "sitecustomize.py")
-        if found_self and os.path.isfile(candidate):
-            import importlib.util
+    import importlib.machinery
+    import importlib.util
 
-            spec = importlib.util.spec_from_file_location("_chained_sitecustomize", candidate)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            return
+    seen = sys.__dict__.setdefault("_apm_test_sitecustomize_dirs", set())
+    seen.add(os.path.dirname(os.path.realpath(__file__)))
+    rest = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) not in seen]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is None or spec.loader is None:
+        return
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-_chain_next_sitecustomize()
+if __name__ == "sitecustomize":  # a test loading this file by path chains nothing
+    _chain_next_sitecustomize()

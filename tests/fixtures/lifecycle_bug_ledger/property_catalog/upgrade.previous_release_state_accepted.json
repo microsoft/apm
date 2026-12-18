@@ -1,0 +1,6 @@
+{
+  "id": "upgrade.previous_release_state_accepted",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A previous release's project and user state is accepted by the candidate: install changes nothing outside the reviewed deltas, the result equals a fresh install, commands exit as before, and the previous release can still install --frozen and audit --ci the candidate's state."
+}

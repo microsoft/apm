@@ -137,6 +137,8 @@ def test_cursor_universal_apply_to_installs_always_apply(
         if record["target"] == "cursor" and record["value"] == ".cursor/rules/scalar.mdc":
             record["content_hash"] = _sha(legacy)
     dump_yaml(lock, lock_path())
+    edited_lock = lock_path().read_bytes()
+    manifest_before = (state_root / "apm.yml").read_bytes() if user_scope else b""
 
     # A lockfile hash is not deployment evidence (#4360): install keeps the
     # legacy rule, names it with the remedy, and exits 1.
@@ -146,13 +148,35 @@ def test_cursor_universal_apply_to_installs_always_apply(
     assert refused.returncode == 1, text
     assert "Kept .cursor/rules/scalar.mdc:" in text and "Move it aside, then run" in text, text
     assert legacy.read_bytes() == legacy_bytes
+    assert not (state_root / "previous").exists()  # a refused install keeps nothing (#6330)
     # The printed remedy converges: move it aside, then install.
     legacy.unlink()
     run(*install)
     assert legacy.read_text(encoding="utf-8") == _expected("scalar")
     assert cursor_records()[".cursor/rules/scalar.mdc"]["content_hash"] == _sha(legacy)
     assert handwritten.read_text(encoding="utf-8") == _HANDWRITTEN
-    assert snapshot() == before
+    if user_scope:
+        # The converging install -g rewrote the hand-edited user lockfile, so it
+        # kept the pair it started from under ~/.apm/previous/ (#6330).
+        kept = state_root / "previous"
+        assert (kept / "apm.lock.yaml").read_bytes() == edited_lock
+        assert (kept / "apm.yml").read_bytes() == manifest_before
+        assert _only_kept_pair_differs(before, snapshot())
+        before_with_pair = snapshot()
+    else:
+        assert snapshot() == before
+        before_with_pair = before
 
     run(*install)
-    assert snapshot() == before
+    assert snapshot() == before_with_pair
+
+
+def _only_kept_pair_differs(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> bool:
+    """Whether *after* differs from *before* only by the state root's previous/ pair."""
+    kept = {"previous", "previous/apm.yml", "previous/apm.lock.yaml"}
+    for root_id, snapshot in before.snapshots:
+        diff = snapshot.diff(after.snapshot(root_id))
+        changed = diff.added | diff.removed | diff.changed
+        if changed - (kept if root_id == "state" else set()):
+            return False
+    return True

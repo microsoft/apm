@@ -52,8 +52,8 @@ class ScriptExecutionFormatter:
 
         # Parameters tree if any exist
         if params:
-            for param_name, param_value in params.items():
-                param_line = f"  - {param_name}: {param_value}"
+            for param_name in params:
+                param_line = f"  - {param_name}"  # never its value (#5990)
                 if self.use_color:
                     lines.append(self._styled(param_line, "dim"))
                 else:
@@ -127,7 +127,9 @@ class ScriptExecutionFormatter:
             lines.append(f"Executing {runtime} runtime...")
 
         # Command structure
-        command_line = f"|- Command: {command}"
+        from apm_cli.hook_contract import display_hook_command
+
+        command_line = f"|- Command: {display_hook_command(command)}"
         if self.use_color:
             lines.append(self._styled(command_line, "dim"))
         else:
@@ -210,7 +212,7 @@ class ScriptExecutionFormatter:
             lines.append("Environment setup:")
 
         for env_var in env_vars_set:
-            env_line = f"|- {env_var}: configured"
+            env_line = f"|- {env_var.split('=', 1)[0]}: configured"  # the name only (#5990)
             if self.use_color:
                 lines.append(self._styled(env_line, "dim"))
             else:
@@ -299,7 +301,9 @@ class ScriptExecutionFormatter:
             lines.append("Subprocess execution:")
 
         # Show command structure
-        args_display = " ".join(f'"{arg}"' if " " in arg else arg for arg in args)
+        from apm_cli.utils.credential_rendering import shape_argv
+
+        args_display = shape_argv(str(arg) for arg in args)  # values masked (#5990)
         command_line = f"|- Args: {args_display}"
         if self.use_color:
             lines.append(self._styled(command_line, "dim"))

@@ -10,11 +10,13 @@ It never writes hook configuration itself (#3700).
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
@@ -38,6 +40,19 @@ class BundleHookResult:
     verified_configs: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class HookRun:
+    """How one bundle hook registration runs.
+
+    *deployed* are the bundle files the install deploys before its hooks
+    (#5488): a dry run previews the target roots they create.
+    """
+
+    force: bool = False
+    dry_run: bool = False
+    deployed: Sequence[str] = ()
+
+
 def integrate_local_bundle_hooks(
     bundle_info: Any,
     pack_files: dict[str, str],
@@ -47,8 +62,7 @@ def integrate_local_bundle_hooks(
     slug: str,
     allow_executables: Any,
     approval_key: str | None,
-    force: bool,
-    dry_run: bool,
+    run: HookRun,
     scope: Any,
     diagnostics: Any = None,
     logger: Any = None,
@@ -59,6 +73,7 @@ def integrate_local_bundle_hooks(
     denies this exact bundle's hooks, and a reinstall shipping no hooks
     retires earlier hooks it no longer admits as a revocation (#5667).
     """
+    force, dry_run = run.force, run.dry_run
     hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
 
@@ -157,6 +172,7 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
+            materialized=created_roots(run.deployed, project_root),
         )
         return result
 
@@ -316,6 +332,7 @@ def _preview_hook_claims(
     scope: Any,
     *,
     force: bool,
+    materialized: frozenset[str] = frozenset(),
 ) -> None:
     """List what the hook install writes, by running it in a scratch project (#4956).
 
@@ -323,8 +340,11 @@ def _preview_hook_claims(
     over a copy of the destinations it reads (hook scripts, merged configs,
     sidecars, ``apm.yml``), so a script the real run would skip is no claim and
     every file written is a script claim, a hook config or an ownership
-    sidecar. The project and its lockfile are untouched. A user-scope install
-    writes under HOME, which a scratch project cannot stand in for.
+    sidecar. A target root the bundle's own files create (*materialized*)
+    exists in the scratch project too (#5488). The project and its lockfile
+    are untouched. A user-scope install writes under HOME, which a scratch
+    project cannot stand in for, so its hook configs are planned read-only and
+    only its scripts come from the scratch run, under the roots that plan reaches.
     """
     from ..core.scope import InstallScope
     from ..integration.config_file_provenance import replay_render
@@ -332,13 +352,28 @@ def _preview_hook_claims(
     from ..utils.content_hash import compute_file_hash
     from ..utils.paths import portable_relpath
 
-    if scope == InstallScope.USER:
-        return
-    managed_files = _prior_bundle_claims(project_root)
+    # A user-scope install writes under HOME, which the scratch project only stands in
+    # for when planning scripts (#6826 FfeD9); its configs are planned read-only.
+    user = scope == InstallScope.USER
+    planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
+    reached = None if planned is None else _scratch_roots(planned)
+    if reached is not None:
+        hook_targets = [t for t in hook_targets if _target_root(t) in reached]
+        if not hook_targets:
+            result.configs = planned
+            return
+    managed_files = _prior_bundle_claims(project_root, user_scope=user)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
-        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets)
+        # The destinations the writers read are seeded (regular files only), so the
+        # writers' own adopt, collision and descriptor decisions run here as they will
+        # in the install (#6927); a user-scope run seeds only roots inside HOME.
+        for root in reached or ():  # reached roots (nested or linked) exist before seeding
+            (scratch / root).mkdir(parents=True, exist_ok=True)
+        spec_files = _seed_preview_destinations(
+            project_root, scratch, hook_targets, materialized, through_links=user
+        )
         seeded = _file_hashes(scratch)
         try:
             package_info = _bundle_hook_package(
@@ -373,10 +408,22 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
+                if reached is not None and (
+                    not _under_roots(record, reached)
+                    # A link is never seeded; the install refuses to write through it.
+                    or HookIntegrator.collision_verdict(
+                        project_root / record, record, managed_files, force
+                    )
+                    == "refuse"
+                ):
+                    continue  # unreached under HOME, or the real install refuses it
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
         integrator.take_rendered_writes()
+        if planned is not None:
+            result.configs = planned
+            return
         after = _file_hashes(scratch)
         result.configs = [
             rel
@@ -397,23 +444,130 @@ def _file_hashes(root: Path) -> dict[str, str]:
     }
 
 
-def _seed_preview_destinations(project_root: Path, scratch: Path, hook_targets: Any) -> set[str]:
+def root_key(path: str) -> str:
+    """One normal form for comparing deploy roots (#5488).
+
+    POSIX separators, no trailing "/", and on Windows the case-insensitive
+    spelling folded (``C:\\Users\\Me\\codex`` matches ``c:/users/me/codex``).
+    """
+    key = PurePath(path).as_posix().rstrip("/")
+    return os.path.normcase(key).replace("\\", "/") if os.name == "nt" else key
+
+
+def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:
+    """The directories under *root* that writing the *deployed* files creates.
+
+    Every ancestor directory of each file counts (``.kiro`` and
+    ``.kiro/steering`` for ``.kiro/steering/a.md``). A relative record is
+    relative to *root*; an absolute one under *root* is made relative, and one
+    outside it keeps its absolute ancestors.
+    """
+    rels: list[str] = []
+    for record in deployed:
+        path = Path(record)
+        if path.is_absolute() and root is not None and path.is_relative_to(root):
+            path = path.relative_to(root)
+        # A record outside *root* (a configured user root such as CODEX_HOME) keeps
+        # its absolute ancestors, the format that target's root_dir takes.
+        rels.extend(
+            parent.as_posix() for parent in path.parents if parent.parts and parent != parent.parent
+        )
+    return frozenset(rels)
+
+
+def _target_root(target: Any) -> str:
+    return Path(str(target.root_dir)).as_posix().rstrip("/")
+
+
+def _scratch_roots(planned: list[str]) -> set[str]:
+    """The planned roots a scratch project can stand in for: plain paths inside HOME.
+
+    Any anchor (POSIX '/', a Windows drive or UNC share), a '..' part, or an empty
+    root (CLAUDE_CONFIG_DIR=/ normalizes to '') leaves HOME, where joining it to the
+    scratch dir would reach the real disk (#6927 Fkvv2, Fnd36).
+    """
+    roots = {config.rsplit("/", 1)[0] for config in planned}
+    return {
+        root
+        for root in roots
+        if root not in ("", "/")
+        and not PurePosixPath(root).is_absolute()
+        and not PureWindowsPath(root).anchor
+        and ".." not in PurePosixPath(root).parts
+    }
+
+
+def _under_roots(record: str, roots: set[str]) -> bool:
+    """Whether *record* sits under one of *roots* by ancestry ('.' is HOME itself)."""
+    path = PurePosixPath(record)
+    return any(path.is_relative_to(PurePosixPath(root)) for root in roots)
+
+
+def _planned_user_hook_configs(
+    home: Path, hook_targets: Any, materialized: frozenset[str]
+) -> list[str]:
+    """The hook config files a user-scope hook install writes, planned read-only (#5488).
+
+    Each hook target writes its ownership sidecar, and a merge target also its
+    native config, when its writer reaches the root: the root exists, the
+    bundle's own files create it (*materialized*), or the writer creates it
+    (``require_dir=False`` or an ``auto_create`` target). A root reached through
+    a link counts, as the writer follows it. Only path metadata is read;
+    nothing under HOME is written.
+    """
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from ..integration.hook_root_rule import hook_writer_reaches
+
+    created = {root_key(root) for root in materialized}
+    planned: list[str] = []
+    for target in hook_targets:
+        root = _target_root(target)
+        merge = _MERGE_HOOK_TARGETS.get(target.name)
+        auto_create = bool(getattr(target, "auto_create", False))
+        # The writers' own rule, asked of the root as it will stand at write time.
+        reached = root_key(root) in created or hook_writer_reaches(
+            target.name, home / root, auto_create=auto_create
+        )
+        if not reached:
+            continue
+        if merge is not None:
+            planned.append(f"{root}/{merge.config_filename}")
+        planned.append(f"{root}/{_APM_HOOKS_SIDECAR}")
+    return planned
+
+
+def _seed_preview_destinations(
+    project_root: Path,
+    scratch: Path,
+    hook_targets: Any,
+    materialized: frozenset[str],
+    *,
+    through_links: bool = False,
+) -> set[str]:
     """Copy the destinations a hook install reads into *scratch*; return its config files.
 
-    Opt-in targets (Kiro) write only into a directory that already exists.
+    Opt-in targets (Kiro) write only into a directory that already exists, or
+    that the bundle's own files create first (*materialized*, #5488). With
+    *through_links* (user scope), a root or hooks directory that is a link to a
+    directory is read through, as the writers write through it (#6927 FpmUw);
+    a linked file is still never seeded.
     """
+    is_dir = (lambda path: path.is_dir()) if through_links else _is_regular_dir
     from ..core.scope import manifest_file
     from .manifest_reconcile import merge_hook_config_projection_specs
 
     specs = merge_hook_config_projection_specs(list(hook_targets))
     config_files = {*specs, *(sidecar for sidecar, _key in specs.values())}
+    created = {root_key(root) for root in materialized}
     for target in hook_targets:
         root = project_root / target.root_dir
-        if not _is_regular_dir(root):
+        if not is_dir(root):
+            if root_key(str(target.root_dir)) in created and not os.path.lexists(root):
+                (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
             continue
-        (scratch / target.root_dir).mkdir(exist_ok=True)
+        (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
         hooks = root / "hooks"
-        if _is_regular_dir(hooks):
+        if is_dir(hooks):
             shutil.copytree(
                 hooks,
                 scratch / target.root_dir / "hooks",

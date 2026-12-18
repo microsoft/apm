@@ -11,8 +11,8 @@ records the exact result in `apm.lock.yaml`, and writes files in the format each
 reads.
 
 If you know Rust, this is `Cargo.toml` and `Cargo.lock`. The manifest is your intent, the
-lockfile is the record of what you got, and the files APM writes are build output you can
-regenerate at any time.
+lockfile is the record of what you got, and the files APM writes are generated output you
+commit, like `go generate` output ([what to commit](#what-to-commit)).
 
 ## Seven ideas
 
@@ -124,14 +124,66 @@ compiled output. Change a package at its source, in the package's repository or 
 `apm audit` reports drift, and `apm install --frozen` fails. `apm export-patch` turns the edit
 into a patch for the package's author; moving the file aside and running `apm install` puts the locked version back.
 
+## What to commit
+
+Commit the files APM writes. Harnesses and cloud coding agents read them straight from the
+repository and never run APM, so a clone must work as checked out. Treat them like
+`go generate` output: generated, reviewed in pull requests, and committed.
+
+| Files | Commit? |
+|---|---|
+| `apm.yml`, `apm.lock.yaml`, `.gitignore`, `.gitattributes`, and `.apm/` if you author primitives | Always |
+| Native plugins and settings: `.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`, MCP configs such as `.mcp.json` | Always |
+| Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Always |
+| Deployed skills, agents, instructions, prompts and hooks under `.github/`, `.claude/`, `.agents/` and other harness folders | Yes, by default |
+| `apm_modules/` | Never; APM adds it to `.gitignore` |
+
+APM marks the deployed files as generated in a block it keeps at the top of `.gitattributes`, so
+GitHub collapses them in pull request diffs. Commit that block with the files; see
+[Mark deployed files as generated](../../consumer/install-packages/#mark-deployed-files-as-generated).
+
+A deployed file can link to package resources under `apm_modules/`, for example an agent that
+reads a package's context file. A fresh clone does not have those resources until
+`apm install --frozen` runs; `apm compile` and `apm audit` warn about each such link. If your
+deployed files link into `apm_modules/`, add the install step below even though you commit them.
+
+You can gitignore deployed skills, agents, instructions and prompts, but you pay for it in two
+places:
+
+- **Less drift coverage.** Pull requests no longer show what changed in the agent's context, and
+  `apm audit --ci` checks only the copies CI just installed, so it cannot catch a hand edit.
+- **An install step everywhere.** CI and every cloud agent must run `apm install --frozen`
+  before they read the files. For GitHub Copilot's cloud agent, add it to
+  `.github/workflows/copilot-setup-steps.yml`:
+
+  ```yaml title=".github/workflows/copilot-setup-steps.yml"
+  name: Copilot Setup Steps
+  on: workflow_dispatch
+  jobs:
+    copilot-setup-steps:
+      runs-on: ubuntu-latest
+      permissions:
+        contents: read
+      steps:
+        - uses: actions/checkout@v4
+        - uses: microsoft/apm-action@v1
+          with:
+            setup-only: 'true'
+            apm-version: '0.40.4'
+        - run: apm install --frozen
+  ```
+
+  Pin `apm-version` to a release that reads your lockfile, as in
+  [Run in CI](../../consumer/run-in-ci/). For private packages, add a `GITHUB_APM_PAT`
+  **Agents** secret in the repository settings; Copilot exposes it to setup steps as an
+  environment variable.
+
 ## Common questions
 
 **Should I commit the files APM writes?**
-Always commit `apm.yml` and `apm.lock.yaml`, never `apm_modules/`. Deployed files are
-optional: a clone rebuilds them with `apm install --frozen`. Commit them when something reads
-the repository without running APM, such as a cloud coding agent. Commit native plugins
-(`.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`) as well: harnesses
-load them from the repository. [Run in CI](../../consumer/run-in-ci/).
+Yes. Commit everything APM writes except `apm_modules/`; harnesses and cloud agents read the
+files without running APM. Links from deployed files into `apm_modules/` still need
+`apm install --frozen` in a fresh clone. [What to commit](#what-to-commit).
 
 **Where did this file come from?**
 `apm find .claude/skills/style-checker/SKILL.md` prints the package that wrote it; add `--source`

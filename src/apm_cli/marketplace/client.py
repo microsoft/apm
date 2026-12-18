@@ -471,7 +471,7 @@ def _try_proxy_fetch_raw(
     from ..deps.artifactory_entry import fetch_entry_from_archive
 
     return fetch_entry_from_archive(
-        host=cfg.host,
+        host=cfg.authority,
         prefix=cfg.prefix,
         owner=owner,
         repo=repo,
@@ -1089,6 +1089,26 @@ def _fetch_local_via_git_show(
         raise MarketplaceFetchError(source.name, f"invalid JSON in {file_path}: {exc}") from exc
 
 
+def local_catalog_present(source: MarketplaceSource) -> bool:
+    """Whether a local marketplace's catalog file exists now (#6448).
+
+    The topology is the one ``_fetch_local`` selects: a direct ``marketplace.json``
+    file is present; a bare repository or a checkout with ``.git`` is read through
+    git at the source ref, never from the working tree, so it counts as present;
+    a plain directory needs one of the catalog locations on disk.
+    """
+    root = Path(source.local_path or source.url).expanduser()
+    if root.is_file():
+        return True  # a direct catalog file, as _fetch_local reads it
+    if not root.is_dir():
+        return False
+    bare = (root / "HEAD").is_file() and (root / "objects").is_dir()
+    if bare or (root / ".git").exists():
+        return True  # read through git at the source ref, as _fetch_local does
+    paths = (source.path,) if source.path else _MARKETPLACE_PATHS
+    return any((root / path).is_file() for path in paths)
+
+
 def _fetch_local_direct_read(
     source: MarketplaceSource, file_path: str, repo_root: Path
 ) -> dict | None:
@@ -1626,6 +1646,31 @@ def _cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
     if cached is None:
         raise MarketplaceNotCachedError(source.name)
     return cached
+
+
+def cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
+    """The catalog for *source* without any network request (#6406).
+
+    The answer this invocation already read for *source*, else the last cached
+    one (:func:`_cached_catalog`); raises :class:`MarketplaceNotCachedError`
+    when neither exists.
+    """
+    invocation = _invocation
+    if invocation is not None:
+        known = invocation.results.get(f"{source.kind}:{_cache_key(source)}")
+        if known is not None and not isinstance(known, MarketplaceFetchError):
+            return known
+    return _cached_catalog(source)
+
+
+@contextlib.contextmanager
+def catalog_reads_once() -> Iterator[None]:
+    """Read each catalog at most once in this block, unless a command scope already does."""
+    if _invocation is not None:
+        yield
+        return
+    with catalog_freshness_scope(require_fresh=False):
+        yield
 
 
 def fetch_or_cache(

@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "Every apm list -f json outcome is one document carrying schema_version, command, apm_version and ok that validates against the published schema, and summary.items counts logical items: sum(apm.*) + not_apm + not_checked.",
-  "forward": "#5745"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document",
+    "fault": "law-error-drops-schema-version"
+  }
 }

@@ -12,6 +12,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -209,7 +210,7 @@ def test_uninstall_preserves_unmanaged_skills(
     _assert_success(removed)
     for expected, root in zip(before, skill_roots, strict=True):
         assert_unchanged(expected, ArtifactSnapshot.capture(root))
-    assert not (project.root / "apm.lock.yaml").exists()
+    assert is_empty_lock(project.root / "apm.lock.yaml")
     assert not (project.root / "apm_modules" / "_local" / package.name).exists()
     assert not load_yaml(project.manifest_path).get("dependencies", {}).get("apm", [])
     # APM created .mcp.json and its last entry left: the file goes (#4852).

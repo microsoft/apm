@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_ENV_VARS
+from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_ENV_VARS, USER_ROOT_VARIABLES
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.local_github_https_fixture import openssl_executable
@@ -203,7 +203,10 @@ def test_env_rooted_legacy_skill_layout_survives_audit_and_uninstall(
     _user_manifest(world, [bundle, c], targets=(target,))
     apm_home = world.isolated.config_root
     home = world.isolated.home
-    skills_root = env_root / "skills"
+    variable = USER_ROOT_VARIABLES.get(target)
+    # An XDG base variable selects <value>/<xdg_subdir> (OpenCode, #5844).
+    selected = env_root / variable.xdg_subdir if variable and variable.xdg_subdir else env_root
+    skills_root = selected / "skills"
     cwd = world.isolated.work_root
     with world.serve() as env:
         world.run(

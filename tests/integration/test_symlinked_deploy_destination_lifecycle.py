@@ -86,7 +86,8 @@ def test_install_refuses_a_broken_project_skills_link_before_any_write(
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
     refusal = (
-        f"Refusing deployment through a symlinked path component: .claude/skills. {_remedy(kind)}"
+        f"Refusing deployment through a symlinked path component: .claude/skills -> {target}. "
+        f"{_remedy(kind)}"
     )
     assert text.count(refusal) == 1, text
     assert not outside.exists(), "wrote through the link"
@@ -111,7 +112,10 @@ def test_install_g_refuses_a_broken_skills_link_before_any_write(
 
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
-    refusal = f"Refusing deployment through a symlinked path component: skills. {_remedy(kind)}"
+    refusal = (
+        f"Refusing deployment through a symlinked path component: skills -> {target}. "
+        f"{_remedy(kind)}"
+    )
     assert text.count(refusal) == 1, text  # #5174's one refusal, worded per fact (R126)
     assert world.state() == before, text
     assert (world.home / "skills").is_symlink() and not outside.exists()
@@ -129,10 +133,12 @@ def test_a_symlinked_deploy_refusal_names_the_link_and_next_step(
     """One refusal whatever the scope or link kind: the link, then the next step (#5174)."""
     if scope == "project":
         world, _outside = _project(tmp_path, apm_binary_path, kind)
-        result, link = world.apm("install", expect=None), ".claude/skills"
+        target = os.readlink(world.project / ".claude" / "skills")
+        result, link = world.apm("install", expect=None), f".claude/skills -> {target}"
     else:
         world, _outside = _user(tmp_path, apm_binary_path, kind)
-        result, link = world.install(), "skills"
+        target = os.readlink(world.home / "skills")
+        result, link = world.install(), f"skills -> {target}"
     text = _squeezed(result)
 
     standard = f"Refusing deployment through a symlinked path component: {link}. {_remedy(kind)}"
@@ -180,8 +186,37 @@ def test_install_g_refuses_a_nested_skills_link_another_user_owns(
 
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
-    refusal = f"Refusing deployment through a symlinked path component: skills/demo. {_REMEDY}"
+    refusal = (
+        f"Refusing deployment through a symlinked path component: skills/demo -> {pointer}. "
+        f"{_REMEDY}"
+    )
     assert text.count(refusal) == 1, text  # R81 / I9: the refused link, named once
     assert inner.is_symlink() and os.readlink(inner) == pointer
     assert not any(foreign.iterdir()), "wrote through a foreign link"
     assert world.state() == before, text
+
+
+@pytest.mark.parametrize("kind", ["dangling", "outside"])
+def test_a_linked_parent_of_the_skills_folder_is_named_with_its_target(
+    kind: str, tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Codex deploys skills to .agents/skills; when .agents itself is the link, the
+    refusal names that link and where it points (#5657), once, before any write."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _skill_package(world.project / "vendor" / "e", "e")
+    _manifest(world, ["./vendor/e"], [])
+    outside = world.project.parent / "outside-agents"
+    if kind == "outside":
+        outside.mkdir()
+    (world.project / ".agents").symlink_to(outside, target_is_directory=True)
+    target = os.readlink(world.project / ".agents")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", "--target", "codex", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    refusal = f"Refusing deployment through a symlinked path component: .agents -> {target}. "
+    assert text.count(refusal + _REMEDY) == 1, text
+    assert tree_digest(world.project) == before, text
+    assert not outside.exists() or not any(outside.iterdir()), "wrote through the link"

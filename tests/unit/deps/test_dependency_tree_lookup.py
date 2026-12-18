@@ -73,3 +73,49 @@ class TestDependencyTreeGetNode:
         tree.add_node(second_node)
 
         assert tree.get_node("owner/repo") is first_node
+
+
+class TestClaimMarketplaceSource:
+    """Two root marketplace declarations may not share one Git source (#6406)."""
+
+    @staticmethod
+    def _declared(marketplace: str) -> DependencyReference:
+        return DependencyReference.parse_from_dict({"name": "review", "marketplace": marketplace})
+
+    def test_a_second_label_for_one_source_is_refused_by_name(self):
+        tree = DependencyTree(root_package=APMPackage(name="root", version="1.0.0"))
+        source = DependencyReference.parse("git.example.invalid/acme/skills")
+
+        assert tree.claim_marketplace_source(self._declared("acme"), source) is source
+        assert tree.claim_marketplace_source(self._declared("mirror"), source) is None
+
+        assert tree.shared_marketplace_source is True
+        assert tree.declaration_errors == [
+            "review@acme and review@mirror resolve to the same Git source "
+            "git.example.invalid/acme/skills; apm.lock.yaml records one marketplace per "
+            "Git source, so the project could not be updated. Keep one of them in apm.yml, "
+            "then run 'apm install' to record the one you keep in apm.lock.yaml, then run "
+            "'apm update'."
+        ]
+
+    def test_distinct_sources_and_a_repeated_label_are_not_this_rule(self):
+        tree = DependencyTree(root_package=APMPackage(name="root", version="1.0.0"))
+        one = DependencyReference.parse("git.example.invalid/acme/skills")
+        other = DependencyReference.parse("git.example.invalid/acme/other")
+
+        assert tree.claim_marketplace_source(self._declared("acme"), one) is one
+        assert tree.claim_marketplace_source(self._declared("mirror"), other) is other
+        assert tree.claim_marketplace_source(self._declared("acme"), one) is one
+        assert tree.claim_marketplace_source(self._declared("acme"), None) is None
+        assert tree.declaration_errors == []
+        assert tree.shared_marketplace_source is False
+
+    def test_a_repeated_declaration_in_another_letter_case_is_not_this_rule(self):
+        tree = DependencyTree(root_package=APMPackage(name="root", version="1.0.0"))
+        source = DependencyReference.parse("git.example.invalid/acme/skills")
+        recased = DependencyReference.parse_from_dict({"name": "Review", "marketplace": "ACME"})
+
+        assert tree.claim_marketplace_source(self._declared("acme"), source) is source
+        assert tree.claim_marketplace_source(recased, source) is source
+        assert tree.declaration_errors == []
+        assert tree.shared_marketplace_source is False

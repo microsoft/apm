@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import tarfile
 import threading
 from collections.abc import Iterator, Mapping
@@ -17,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.apm_launcher import apm_command, guarded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -454,15 +454,9 @@ def test_self_update_with_real_installer_preserves_shell_setup_state(
         lib_dir = Path(environment["APM_LIB_DIR"])
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         lib_dir.mkdir(parents=True)
-        (lib_dir / "apm").write_text(
-            f"#!{sys.executable}\n"
-            "import sys\n"
-            f"sys.path.insert(0, {str(INSTALLER.parent / 'src')!r})\n"
-            "from apm_cli.cli import main\n"
-            "main()\n",
-            encoding="ascii",
-        )
-        (lib_dir / "apm").chmod(0o755)
+        # The installer must replace the fixture's copy, never the environment's original.
+        (console,) = apm_command(instrumented=True)
+        shutil.copy2(console, lib_dir / "apm")
         (lib_dir / ".apm-installed").touch()
         launcher = install_dir / "apm"
         launcher.symlink_to(lib_dir / "apm")
@@ -502,7 +496,7 @@ def test_self_update_with_real_installer_preserves_shell_setup_state(
             ("self-update",),
             scenario_id="self-update-real-installer-shell-state",
             cwd=isolated.work_root,
-            env=environment,
+            env=guarded_env(environment),
         )
 
     assert result.returncode == 0, result.stderr or result.stdout

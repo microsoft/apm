@@ -42,7 +42,7 @@ class _Scenario:
         """Run the installed CLI and return the result whatever its exit code."""
         return self.runner.run(args, cwd=self.project, env=self.env)
 
-    def audit(self, *, passed: bool) -> dict:
+    def audit(self, *, passed: bool, check_name: str = "config-consistency") -> dict:
         """Observe all durable bytes and metadata independently of the lockfile."""
         roots = {
             "home": self.isolated.home,
@@ -69,7 +69,7 @@ class _Scenario:
         assert ArtifactSnapshotSet.capture(roots) == before
         assert _metadata(roots) == metadata
         payload = json.loads(report.read_text(encoding="utf-8"))
-        check = next(item for item in payload["checks"] if item["name"] == "config-consistency")
+        check = next(item for item in payload["checks"] if item["name"] == check_name)
         assert check["passed"] is passed, (check, result.stdout, result.stderr)
         assert result.returncode == (0 if passed else 1), payload
         return check
@@ -281,7 +281,8 @@ def test_direct_mcp_admission_supersedes_prior_omission(
 
 
 def _assert_root_mcp_drift_is_reported(scenario: _Scenario) -> None:
-    """A changed or removed root MCP declaration is real drift audit reports."""
+    """A changed or removed root MCP declaration is real drift audit reports. A removed one
+    whose claimed entry is still present is a kept entry (#4864 I3.1: one check id)."""
     source_manifest = scenario.project / "apm.yml"
     original = source_manifest.read_bytes()
     for mutation in ("changed", "removed"):
@@ -291,8 +292,12 @@ def _assert_root_mcp_drift_is_reported(scenario: _Scenario) -> None:
         else:
             data["dependencies"].pop("mcp")
         dump_yaml(data, source_manifest)
-        check = scenario.audit(passed=False)
-        assert any(detail.startswith("root-service:") for detail in check["details"])
+        if mutation == "changed":
+            check = scenario.audit(passed=False)
+            assert any(detail.startswith("root-service:") for detail in check["details"])
+        else:
+            check = scenario.audit(passed=False, check_name="kept-mcp-entries")
+            assert any("'root-service'" in detail for detail in check["details"]), check
         source_manifest.write_bytes(original)
 
 

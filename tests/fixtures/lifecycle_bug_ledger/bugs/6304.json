@@ -1,0 +1,23 @@
+{
+  "issue": 6304,
+  "pr": 6319,
+  "fixed_in": "Unreleased",
+  "summary": "A single star in src/*.py placed a compiled instruction in src/api/AGENTS.md instead of src/AGENTS.md.",
+  "why_missed": "Placement cells used ** patterns, so routing never checked that a single star stays at its own directory level",
+  "failure_modes": [
+    "routing",
+    "portability"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_file_type_rule_placement_e2e.py::test_a_single_star_rule_is_not_placed_in_a_subfolder",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_compile_routes_directory_globs_without_changing_bare_patterns",
+    "tests/unit/compilation/test_apply_to_escaped_comma_matching.py::test_a_single_star_stays_within_one_folder",
+    "tests/unit/compilation/test_apply_to_escaped_comma_matching.py::test_windows_separators_in_apply_to",
+    "tests/unit/compilation/test_apply_to_escaped_comma_matching.py::test_slash_free_patterns_keep_relative_path_and_basename_matching",
+    "tests/unit/compilation/test_apply_to_escaped_comma_matching.py::test_posix_backslash_is_not_a_directory_separator"
+  ],
+  "negative_control": "tests/integration/test_compile_file_type_rule_placement_e2e.py::test_a_single_star_rule_is_not_placed_in_a_subfolder"
+}

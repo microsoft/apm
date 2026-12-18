@@ -32,9 +32,9 @@ from __future__ import annotations
 import atexit
 import tempfile
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from shutil import copytree, rmtree
+from shutil import rmtree
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -54,7 +54,7 @@ from apm_cli.install.audit_target_roots import (
     governed_root_dirs as _governed_root_dirs,
 )
 from apm_cli.install.deployment_plan import finish_replayed_package
-from apm_cli.install.drift_records import ReplayRecords, replay_all_live
+from apm_cli.install.drift_records import ReplayRecords
 from apm_cli.install.drift_render import (
     _INLINE_DIFF_BYTE_CAP as _INLINE_DIFF_BYTE_CAP,
 )
@@ -77,13 +77,17 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    _assert_scratch_bound,
     _clear_path,
+    _copy_install_tree,
     _make_integrators,
     _only_retired_sources_differ,
     _owned_entries_by_source,
     _walk_managed,
+    replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
+from apm_cli.install.skill_winners import ranked
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
 from apm_cli.integration.canvas_integrator import CanvasIntegrator
 from apm_cli.utils.console import STATUS_SYMBOLS
@@ -145,6 +149,7 @@ class DriftFinding:
     # Drift in a shared merged-hook config is only APM entries the gate no longer
     # deploys: 'apm install' retires them, so never a local edit (RA-028).
     owned_entries_only: bool = False
+    kept_unaccounted: bool = False  # a kept hook entry no lock row accounts for (#6260)
 
 
 # Errors
@@ -176,24 +181,6 @@ from apm_cli.utils.normalization import (  # noqa: E402, F401  -- re-exported; t
 # ---------------------------------------------------------------------------
 
 
-def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
-    """Defense-in-depth: a scratch dir must NOT live inside the project tree.
-
-    Prevents the replay engine from accidentally writing into the live
-    project (which would defeat the read-only contract).
-    """
-    project_root = project_root.resolve()
-    scratch_root = scratch_root.resolve()
-    try:
-        scratch_root.relative_to(project_root)
-    except ValueError:
-        return
-    raise RuntimeError(
-        f"drift scratch dir {scratch_root!s} is inside project tree "
-        f"{project_root!s}; refusing to proceed"
-    )
-
-
 def _make_scratch_root(project_root: Path) -> Path:
     """Allocate a scratch dir outside the project tree, with atexit cleanup."""
     scratch = Path(tempfile.mkdtemp(prefix="apm_drift_"))
@@ -210,13 +197,6 @@ def _make_scratch_root(project_root: Path) -> Path:
 
     atexit.register(_cleanup)
     return scratch
-
-
-def _copy_install_tree(source: Path, target: Path) -> None:
-    """Clone one materialized package tree into the scratch modules root."""
-    _clear_path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copytree(source, target, symlinks=True)
 
 
 # ---------------------------------------------------------------------------
@@ -483,7 +463,10 @@ def _normalize_legacy_local_plugin_for_replay(
 
     # install_path is the scratch image from materialize_local_package_for_replay;
     # the canonical loader has already excluded native Agent Plugin inputs.
-    normalize_plugin_directory(install_path, plugin_json)
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():  # a local package, raw-hashed (#5838)
+        normalize_plugin_directory(install_path, plugin_json)
     return install_path
 
 
@@ -584,8 +567,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     ``config.records`` lets packages proven by their render record be served
     (``install/drift_records.py``); ``False`` replays every package live.
 
-    The scratch directory is registered for atexit cleanup so callers do
-    not need to manage its lifetime.
+    The scratch directory is registered for atexit cleanup; callers never manage it.
 
     Raises
     ------
@@ -617,6 +599,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         _root_holds_only_hook_primitives,
     )
     from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.install.retired_renders import begin_capture
     from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
     from apm_cli.integration.targets import resolve_audit_targets
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -652,6 +635,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
+    begin_capture(scratch_root)
     apm_modules_dir, live_modules_dir = replay_module_roots(
         config, scratch_root, project_root, patched=bool(patches.records)
     )
@@ -705,7 +689,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
     gated_allow_map = ReplayExecAllowMap(
-        project_root, config.policy_provider, user_scope=config.user_scope
+        project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     patches.enforce_policy(gated_allow_map.policy)
     verify_replay_services(
@@ -725,6 +709,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                 config_file_provenance.replay_render(),
                 ExitStack() as patch_images,
             ):
+                prepared = []
                 for lock_dep in lock.get_all_dependencies():
                     if lock_dep.local_path == _SELF_KEY:
                         # Synthesized self-entry: the root's own local content,
@@ -759,9 +744,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     if lock_dep.local_path == _SELF_KEY:
                         package_info = build_project_local_package_info(install_path)
                         package_info.root_local_project_root = self_source_root
-                        # The root package deploys from where install read it;
-                        # its links render in the live frame like any dependency
-                        # (#4832: a user-root context link from ~/.apm).
+                        # The root deploys from where install read it; links render live (#4832).
                         package_info.deployment_package_root = self_source_root
                     else:
                         native_verified, install_path = retained_replay_source(
@@ -787,10 +770,18 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
-                    dep_key = lock_dep.get_unique_key()
-
-                    # Replay deploys the locked selection, as uninstall does (#3760).
+                    # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
+                    prepared.append((lock_dep, install_path, package_info, selection))
+                integrators["skill"].skill_winners = replay_skill_winners(
+                    prepared,
+                    converged_targets,
+                    skill_integrator=integrators["skill"],
+                    config=config,
+                )
+                ordered = ranked(prepared, config, lock, scratch_root)
+                for lock_dep, install_path, package_info, selection in ordered:
+                    dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
                     # Withhold what the install gate withheld (#3924) or would
@@ -905,9 +896,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     finally:
         finish_replay_memory_trace(snapshot_started)
 
-    if not served.finish(logger, replayed_count):
-        # A live package rendered onto a served destination: replay all live.
-        return replay_all_live(replace(config, records=False), logger, scratch_root, run_replay)
+    served.finish(logger, replayed_count)
     return scratch_root
 
 
@@ -967,16 +956,16 @@ def diff_scratch_against_project(
     scratch_root = scratch_root.resolve()
     project_root = project_root.resolve()
     governed = governed_roots if governed_roots is not None else _governed_root_dirs(targets)
-    scratch_files = _walk_managed(scratch_root, governed)
+    from apm_cli.install.drift_replay_support import merged_config_paths, without_personal
+
+    scratch_files = without_personal(project_root, _walk_managed(scratch_root, governed))
     # A -g audit reads a config link -g writes through; scope from the targets (#5587).
     user_scope = any(getattr(target, "user_scope", False) is True for target in targets or ())
-    from apm_cli.install.drift_replay_support import merged_config_paths
-
     linked = merged_config_paths(project_root, targets) if user_scope else frozenset()
-    project_files = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
-    # Hook merge targets are shared with the user, never in deployed_files, so never
-    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars
-    # compare all owned content, ignoring the live merge's JSON key order.
+    walked = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
+    project_files = without_personal(project_root, walked)
+    # Hook merge targets (shared with the user, never in deployed_files) are never
+    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars too.
     from apm_cli.install.drift_replay_support import compare_replay_files, own_hook_entries_remain
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 

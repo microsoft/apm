@@ -175,12 +175,13 @@ def _manifest(ref: str, *, name: str = "consumer") -> dict:
 def _committed_kit_project(world: _World, ref: str) -> None:
     dump_yaml(_manifest(ref), world.project / "apm.yml")
     _write(world.project / ".gitignore", "apm_modules/\n.apm-local/\n")
+    # A git repository first, so the commit carries the .gitattributes block (#3207).
+    _init_repo(world)
     first = world.apm("install")
     assert first.returncode == 0, _output(first)
     rendered = (world.project / ".agents/skills/alpha/SKILL.md").read_text(encoding="ascii")
     assert "](../../../docs/guide.md)" not in rendered, "fixture must exercise link rendering"
     assert (world.project / ".github/instructions/style.instructions.md").is_file()
-    _init_repo(world)
     _commit_all(world, "deploy kit")
 
 

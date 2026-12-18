@@ -231,8 +231,10 @@ def test_vscode_alias_deploys_exactly_like_copilot(
         output = _flat(project.install(*flags))
         if label == "vscode":
             assert output.count(warning) == 1, output
-            assert "will be removed in a future release" in output
-            assert not re.search(r"will be removed in v\d", output)
+            if "target" not in declared:
+                # The vscode alias names no removal release; under 'target:' it is a note.
+                assert "will be removed in a future release" in output
+            assert not re.search(r"`vscode`[^.]*will be removed in v\d", output)
         assert not (project.root / ".vscode").exists()
         assert "vscode" not in (project.root / "apm.lock.yaml").read_text(encoding="utf-8")
         results[label] = (
@@ -313,8 +315,10 @@ def test_target_warning_suggests_a_value_that_deploys_identically(
         if form == "legacy":
             flat = _flat(output)
             assert "uses the deprecated 'target:' key" in flat
-            assert "'target:' will be removed in a future release" in flat
-            assert not re.search(r"'target:' will be removed in v\d", flat)
+            assert (
+                "'target:' will be removed in v2.0.0 or later (not before 2027-02-17) "
+                "in favor of 'targets:'"
+            ) in flat
             assert _suggested_targets(output) == suggestion
         deployments[form] = (project.deployed_files(), project.lock()["mcp_target_servers"])
 

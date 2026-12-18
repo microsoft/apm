@@ -1,0 +1,21 @@
+{
+  "issue": 5865,
+  "pr": 6142,
+  "fixed_in": "Unreleased",
+  "summary": "Install carried a package's prior lockfile claim forward on a file APM never wrote (a forged row with a matching hash), although no receipt named it and the locked render ran without it, so audit counted the file as managed and uninstall refused.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_install_drops_a_disproved_claim_and_keeps_the_file",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_an_orphans_disproved_claim_is_dropped_with_its_row",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_a_version_move_judges_the_claim_by_the_locked_render",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_only_a_rendered_target_disproves_its_claim",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_an_orphans_claim_of_an_unrendered_target_stays"
+  ],
+  "why_missed": "ownership.preserve_unowned was checked only on file deletions, never on the lockfile claims install carries forward, so no cell held a claim on a user file that the receipts and the locked render both disprove.",
+  "negative_control": "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_only_a_rendered_target_disproves_its_claim[narrowed]"
+}

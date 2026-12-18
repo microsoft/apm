@@ -78,12 +78,13 @@ class TestExtractOrgFromGitRemote(unittest.TestCase):
             text=True,
             encoding="utf-8",
             cwd=Path("/fake"),
-            timeout=5,
+            timeout=ANY,
+            env=ANY,
         )
 
     @patch("subprocess.run")
     def test_git_command_fails(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="")
+        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
         result = _extract_org_from_git_remote(Path("/fake"))
         self.assertIsNone(result)
 
@@ -672,7 +673,9 @@ class TestDiscoverPolicy(unittest.TestCase):
 
     @patch("subprocess.run")
     def test_no_git_remote(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="")
+        mock_run.return_value = MagicMock(
+            returncode=2, stdout="", stderr="error: No such remote 'origin'\n"
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             result = discover_policy(Path(tmpdir), no_cache=True)

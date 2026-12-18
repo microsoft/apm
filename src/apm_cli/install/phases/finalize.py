@@ -16,8 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.remediation import ROOT_CONTEXT_COMPILE, USER_ROOT_CONTEXT_COMPILE
-from apm_cli.utils.console import _rich_success
+from apm_cli.core.remediation import (
+    ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_DECLARE,
+)
+from apm_cli.utils.console import _rich_info, _rich_success
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -390,11 +394,57 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     if not target_names:
         return
 
-    if ctx.logger:
-        targets = ", ".join(target_names)
-        advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
-        message = f"Applicable instructions are available. {advice}"
+    covered, undeclared, declaration = _split_by_declaration(target_names, source_root)
+    advice = []
+    if covered:
+        advice.append(USER_ROOT_CONTEXT_COMPILE.bind(targets=", ".join(covered)))
+    if undeclared:
+        from apm_cli.compilation.root_context_protection import _user_display
+        from apm_cli.core.scope import manifest_file
+
+        manifest = _user_display(manifest_file(source_root))
+        targets = ", ".join(undeclared)
+        change: str | None = f"add {targets} to targets:"
+        if declaration is not None and declaration.spelling == "target":
+            # target: and targets: cannot both be declared: the declaration owner
+            # respells it (None: no targets: list deploys the same, so no advice).
+            listed = declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))
+            change = (
+                None if listed is None else f"replace target: with targets: [{', '.join(listed)}]"
+            )
+        if change is not None:
+            advice.append(
+                USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, change=change, manifest=manifest)
+            )
+    for remedy in advice:
+        message = f"Applicable instructions are available. {remedy.sentence()}"
         ctx.logger.info(message, symbol="info")
+
+
+def _split_by_declaration(names: list[str], source_root: Path) -> tuple[list[str], list[str], Any]:
+    """Split hinted targets into those 'apm compile -g' writes and those it skips (#6572).
+
+    ``apm compile -g`` writes only the targets the user manifest declares, or
+    every target when it declares none. A manifest it cannot read leaves the
+    hint unchanged: ``apm compile -g`` then reports the manifest problem itself.
+    Also returns the user manifest's target declaration (``None`` when absent).
+    """
+    import yaml
+
+    from apm_cli.compilation.user_root_context import compile_target_declaration
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models.manifest_io import InvalidManifestError
+
+    try:
+        declared, declaration = compile_target_declaration(source_root)
+    except (OSError, yaml.YAMLError, InvalidManifestError, TargetResolutionError):
+        return names, [], None
+    if declared is None:
+        return names, [], declaration
+    written = {normalize_target_name(name) for name in declared}
+    covered = [name for name in names if normalize_target_name(name) in written]
+    return covered, [name for name in names if name not in covered], declaration
 
 
 def _hint_project_trust(ctx: InstallContext) -> None:
@@ -420,6 +470,21 @@ def emit_trust_hints(hints: Any, info: Any) -> None:
         if shown is not None:
             shown[hint] = True
         info(hint)
+
+
+def _report_skill_read_overlap(ctx: InstallContext) -> None:
+    """Print one line naming each harness that reads a skill from two written folders."""
+    if ctx.dry_run or not ctx.logger:
+        return
+    from apm_cli.install.skill_read_overlap import report_skill_read_overlap
+
+    entries = [entry for files in ctx.package_deployed_files.values() for entry in files]
+    report_skill_read_overlap(
+        ctx.logger,
+        [*entries, *ctx.local_deployed_files],
+        (target.name for target in ctx.targets),
+        root=Path(ctx.project_root),
+    )
 
 
 def run(ctx: InstallContext) -> InstallResult:
@@ -458,16 +523,36 @@ def run(ctx: InstallContext) -> InstallResult:
 
     if ctx.scope is InstallScope.USER:
         _hint_global_root_context(ctx)
+        _report_skill_read_overlap(ctx)
     elif ctx.scope is InstallScope.PROJECT:
         _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
         _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
+    _disclose_absolute_anchors(ctx)
 
     from apm_cli.install.outcome import result_from_install_context
 
     return result_from_install_context(ctx)
+
+
+def _disclose_absolute_anchors(ctx: InstallContext) -> None:
+    """One [i] line per absolute anchored_local_path this run writes to the lockfile (#2818 G4)."""
+    refs = getattr(ctx, "deps_to_install", None) or ()
+    if not refs:
+        return
+    from apm_cli.install.service import InstallService
+
+    if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+        return  # a --frozen replay writes no lock entry
+    from apm_cli.deps.local_identity import absolute_anchor_disclosures
+
+    for line in absolute_anchor_disclosures(refs, getattr(ctx, "existing_lockfile", None)):
+        if ctx.logger is not None:
+            ctx.logger.info(line, symbol="info")
+        else:
+            _rich_info(line, symbol="info")
 
 
 def kept_overwrites_fail_install(ctx: InstallContext) -> bool:
@@ -484,6 +569,7 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     """
     if not ctx.kept_overwrites:
         return
+    from apm_cli.core.deployment_personal import personal_edit_refusal
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.base_integrator import kept_edit_message
 
@@ -492,7 +578,10 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     blocking = 0
     for owner, entry in ctx.kept_overwrites:
         kind = kinds.get(entry)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=kind is not None)
+        # Under deny, the one refusal line names the policy (#6608 R17c, E2 7e001634).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=kind is not None
+        )
         if kind == "drift":
             # A user edit with nothing new to deploy: kept and reported, not a failure.
             ctx.diagnostics.warn(message, package=owner)

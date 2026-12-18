@@ -13,7 +13,7 @@ Per-command pages live under [`reference/cli/`](./cli/install/). Grouped by life
 
 | Phase                  | Commands                                                                         |
 |------------------------|----------------------------------------------------------------------------------|
-| Project setup          | [`init`](./cli/init/), [`auth`](./cli/auth/), [`install`](./cli/install/), [`lock`](./cli/lock/), [`update`](./cli/update/), [`uninstall`](./cli/uninstall/) |
+| Project setup          | [`init`](./cli/init/), [`auth`](./cli/auth/), [`install`](./cli/install/), [`lock`](./cli/lock/), [`update`](./cli/update/), [`uninstall`](./cli/uninstall/), [`profile`](./cli/profile/) |
 | Inspect and audit      | [`view`](./cli/view/), [`deps`](./cli/deps/), [`outdated`](./cli/outdated/), [`list`](./cli/list/), [`find`](./cli/find/), [`audit`](./cli/audit/), [`doctor`](./cli/doctor/) |
 | Compile and integrate  | [`compile`](./cli/compile/), [`prune`](./cli/prune/), [`targets`](./cli/targets/), [`runtime`](./cli/runtime/) |
 | Cache and config       | [`cache`](./cli/cache/), [`config`](./cli/config/)                               |
@@ -24,14 +24,15 @@ Per-command pages live under [`reference/cli/`](./cli/install/). Grouped by life
 
 ## Deprecations
 
-Deprecated surfaces still work. Each row names the replacement, the release that deprecated it, and the removal version its warning announces. "Not scheduled" means no removal version is set. A removal version older than your APM still works: that horizon passed without a removal.
+Deprecated surfaces still work. Each row names the replacement, the release that deprecated it, and the removal version its warning announces. "Not scheduled" means no removal version is set. A removal version older than your APM still works: that horizon passed without a removal. From 0.41.0, removals follow the [deprecation policy](./compatibility/#versions-and-deprecations).
 
 <!-- BEGIN GENERATED: deprecations (scripts/render_deprecations_table.py) -->
 | Deprecated | Use instead | Deprecated since | Removal | How APM tells you |
 |---|---|---|---|---|
 | `apm config` key `auto-integrate` | None (it has no effect); remove it | v0.37.0 | not scheduled | Warning |
+| `apm config` key `target` | `apm targets add <harness> --local` (just you) or `apm targets add <harness>` (the team) | unknown | not scheduled | Warning |
 | `vscode` target alias | `copilot` | v0.37.0 | not scheduled | Warning |
-| Singular `target:` in `apm.yml` | `targets:` (the warning prints the exact value) | v0.37.0 | not scheduled | Warning |
+| Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v2.0.0 or later (not before 2027-02-17) | Warning |
 | `compilation.target` in `apm.yml` | None (ignored); delete it | v0.37.0 | not scheduled | Warning |
 | `all` in `apm.yml` `targets:` | Omit the field | unknown | not scheduled | Warning |
 | `apm compile --target all` | `apm compile --all` | unknown | not scheduled | Warning |
@@ -74,6 +75,7 @@ Deprecated without a warning today:
 |--------------------------------------------------------------|------------------------------------------------------------------|
 | [Manifest schema](./manifest-schema/)                        | Every field in `apm.yml`                                         |
 | [Lockfile spec](./lockfile-spec/)                            | `apm.lock.yaml` schema, semantics, and integrity contract        |
+| [Compatibility guarantees](./compatibility-guarantees/)      | What stays stable across releases, per surface, and what enforces it |
 | [Policy schema](./policy-schema/)                            | `apm-policy.yml` rules, merge semantics, severity                |
 | [Registry HTTP API](./registry-http-api/)                    | Wire contract for APM registry servers: endpoints, auth, errors  |
 | [Targets matrix](./targets-matrix/)                          | Which primitive types each target (Copilot, Claude, ...) supports |

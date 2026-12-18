@@ -17,11 +17,30 @@ Commands (run from the repository root, or pass ``--root``):
   CHANGELOG.md under an empty ``## [Unreleased]`` and delete the fragments.
 - ``check-unreleased --base-ref REF``: fail when CHANGELOG.md adds a net-new
   bullet under ``## [Unreleased]`` compared with the merge base with REF.
+
+A release reads as breaking only when it is: ``Breaking changes`` holds only
+``**BREAKING:**`` lines, and every ``**BREAKING:**`` line goes there. Must-act
+changes that break nothing go under ``Upgrade notes`` in a minor release.
+
+``render --version`` and ``assemble`` also enforce the release policy
+(docs/src/content/docs/reference/compatibility.md, "Versions and deprecations"):
+
+- a patch release (X.Y.Z with Z > 0) refuses ``Breaking changes``; from
+  0.41.0 it carries fixes only, so it also refuses ``Added``, ``Removed``
+  and ``Upgrade notes`` entries;
+- a deprecation leaves ``src/apm_cli/core/deprecations.py`` only in a minor
+  release at least two minors after the one that first shipped its warning.
+  A removal already announced in a release before 0.41.0 is grandfathered.
+  Removals are the catalog keys present at ``--base-ref`` (default: the latest
+  ``v*`` tag) and gone from the working tree; deleting the catalog removes
+  every entry. A base ref that does not resolve, or a catalog that cannot be
+  read there, fails the release instead of skipping the check.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import shutil
 import subprocess
@@ -35,9 +54,13 @@ FRAGMENT_DIR = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 UNRELEASED = "## [Unreleased]"
 HIGHLIGHTS = "Highlights"
+BREAKING = "Breaking changes"
+UPGRADE_NOTES = "Upgrade notes"
+BREAKING_MARKER = "**BREAKING:**"
 # Release order. PRs never write Highlights; cut-release adds them at release.
 SECTIONS = (
-    "Breaking changes and upgrade notes",
+    BREAKING,
+    UPGRADE_NOTES,
     "Added",
     "Changed",
     "Deprecated",
@@ -48,12 +71,26 @@ SECTIONS = (
 SECTION_SLUGS: Mapping[str, str] = {
     section.lower().replace(" ", "-"): section for section in SECTIONS
 }
+# The old combined section, still accepted from fragments and [Unreleased]:
+# each line goes to Breaking changes or Upgrade notes by its marker.
+LEGACY_SECTION = "Breaking changes and upgrade notes"
+LEGACY_SLUG = LEGACY_SECTION.lower().replace(" ", "-")
 NON_FRAGMENT_FILES = frozenset({"README.md", ".gitkeep"})
 
 _FRAGMENT_NAME = re.compile(r"(?P<pr>[1-9][0-9]*)\.(?P<slug>[a-z-]+)\.md")
 _TRAILING_REFS = re.compile(r"\(([^()]*)\)$")
+# A fixed fragment may close with this one comment line: why it has no bug-ledger row.
+_LEDGER_NOT_APPLICABLE = re.compile(r"<!-- ledger: n/a [ -~]+ -->")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[0-9A-Za-z.]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_PATCH = re.compile(r"[0-9]+\.[0-9]+\.(?P<patch>[0-9]+)")
+_MINOR = re.compile(r"(?P<major>[0-9]+)\.(?P<minor>[0-9]+)")
+# A patch never breaks; from POLICY_START it also carries fixes only.
+PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added", "Removed")
+DEPRECATIONS = "src/apm_cli/core/deprecations.py"
+# Only removal dates already announced before this minor are grandfathered.
+POLICY_START = (0, 41)
+WARNING_MINORS = 2
 
 
 class ChangelogError(ValueError):
@@ -70,8 +107,36 @@ class Fragment:
 
 
 def fragment_line(text: str) -> str:
-    """Return the fragment body: CRLF or LF line endings, one trailing newline dropped."""
-    return text.replace("\r\n", "\n").removesuffix("\n")
+    """Return the fragment body: CRLF or LF line endings, one trailing newline dropped.
+
+    A closing ``<!-- ledger: n/a <reason> -->`` line is for the bug-ledger gate, never the
+    changelog.
+    """
+    body = text.replace("\r\n", "\n").removesuffix("\n")
+    line, newline, marker = body.partition("\n")
+    return line if newline and _LEDGER_NOT_APPLICABLE.fullmatch(marker) else body
+
+
+def route_section(section: str, line: str) -> str:
+    """Return the release section of ``line`` filed under ``section``.
+
+    Only the legacy combined section is rerouted, by the line's marker.
+    """
+    if section != LEGACY_SECTION:
+        return section
+    return BREAKING if line.startswith(f"- {BREAKING_MARKER} ") else UPGRADE_NOTES
+
+
+def marker_problem(section: str, line: str) -> str | None:
+    """Return why ``line`` cannot sit under ``section``, or None."""
+    if section == BREAKING and not line.startswith(f"- {BREAKING_MARKER} "):
+        return (
+            f"a {BREAKING} line must start with '- {BREAKING_MARKER} '; "
+            f"a must-act change that breaks nothing goes in {UPGRADE_NOTES}"
+        )
+    if section != BREAKING and BREAKING_MARKER in line:
+        return f"a {BREAKING_MARKER} line goes only in {BREAKING}, starting with the marker"
+    return None
 
 
 def fragment_problems(name: str, text: str) -> list[str]:
@@ -83,7 +148,7 @@ def fragment_problems(name: str, text: str) -> list[str]:
     if match is None:
         return [f"name must be <pr>.<section>.md, with section one of: {', '.join(SECTION_SLUGS)}"]
     problems = []
-    if match["slug"] not in SECTION_SLUGS:
+    if match["slug"] not in SECTION_SLUGS and match["slug"] != LEGACY_SLUG:
         problems.append(
             f"unknown section '{match['slug']}'; use one of: {', '.join(SECTION_SLUGS)}"
         )
@@ -98,6 +163,11 @@ def fragment_problems(name: str, text: str) -> list[str]:
     numbers = re.findall(r"#([0-9]+)", refs.group(1)) if refs else []
     if not numbers or numbers[-1] != match["pr"]:
         problems.append(f"the line must end with the PR reference, as in '(#{match['pr']})'")
+    section = LEGACY_SECTION if match["slug"] == LEGACY_SLUG else SECTION_SLUGS.get(match["slug"])
+    if section is not None:
+        problem = marker_problem(route_section(section, body), body)
+        if problem is not None:
+            problems.append(problem)
     return problems
 
 
@@ -121,7 +191,9 @@ def read_fragments(root: Path) -> list[Fragment]:
             problems.extend(f"{relative}: {problem}" for problem in found)
             continue
         pr, slug = path.name.split(".")[:2]
-        fragments.append(Fragment(int(pr), SECTION_SLUGS[slug], fragment_line(text)))
+        line = fragment_line(text)
+        section = LEGACY_SECTION if slug == LEGACY_SLUG else SECTION_SLUGS[slug]
+        fragments.append(Fragment(int(pr), route_section(section, line), line))
     if problems:
         raise ChangelogError("\n".join(problems))
     return sorted(fragments, key=lambda fragment: (fragment.pr, fragment.section))
@@ -161,11 +233,11 @@ def legacy_sections(changelog: str) -> dict[str, list[str]]:
             continue
         if line.startswith("### "):
             current = line[4:].strip()
-            if current not in (HIGHLIGHTS, *SECTIONS):
+            if current not in (HIGHLIGHTS, LEGACY_SECTION, *SECTIONS):
                 raise ChangelogError(f"{CHANGELOG} [Unreleased]: unknown section '{current}'")
-            sections.setdefault(current, [])
         elif line.startswith("- ") and current is not None:
-            sections[current].append(line.rstrip())
+            bullet = line.rstrip()
+            sections.setdefault(route_section(current, bullet), []).append(bullet)
         else:
             raise ChangelogError(f"{CHANGELOG} [Unreleased]: unexpected line: {line}")
     return sections
@@ -189,22 +261,223 @@ def render_sections(sections: Mapping[str, Sequence[str]]) -> str:
     return "\n".join(blocks)
 
 
-def release_block(root: Path, version: str | None = None, date: str | None = None) -> str:
+def release_block(
+    root: Path,
+    version: str | None = None,
+    date: str | None = None,
+    base_ref: str | None = None,
+) -> str:
     """Render the release block from legacy bullets and fragments."""
     changelog = (root / CHANGELOG).read_text(encoding="utf-8")
     sections = merge_sections(legacy_sections(changelog), read_fragments(root))
     if not sections:
         raise ChangelogError("nothing to release: no fragments and no [Unreleased] bullets")
+    problems = [
+        f"{CHANGELOG} [Unreleased] {section}: {problem}: {line}"
+        for section, lines in sections.items()
+        for line in lines
+        if (problem := marker_problem(section, line)) is not None
+    ]
+    if problems:
+        raise ChangelogError("\n".join(problems))
     body = render_sections(sections)
     if version is None:
         return body
     _require_version(changelog, version, date)
+    problems = [
+        f"{version} is a patch release but has {section}; a patch carries fixes only: "
+        f"cut a minor release, or move a fix to Fixed or Changed"
+        for section in PATCH_FORBIDDEN
+        if section in sections
+        and (is_policy_patch(version) or (section == BREAKING and is_patch(version)))
+    ]
+    problems += removal_problems(root, version, base_ref, date)
+    if problems:
+        raise ChangelogError("\n".join(problems))
     return f"## [{version}] - {date}\n\n{body}"
 
 
-def assemble(root: Path, version: str, date: str) -> list[Path]:
+def is_patch(version: str) -> bool:
+    """Return True for X.Y.Z with Z > 0."""
+    match = _PATCH.match(version)
+    return match is not None and int(match["patch"]) > 0
+
+
+def is_policy_patch(version: str) -> bool:
+    """Return True for a patch release the release policy governs (0.41.0 on)."""
+    return is_patch(version) and minor_of(version) >= POLICY_START
+
+
+def minor_of(version: str) -> tuple[int, int]:
+    """Return ``(major, minor)`` of ``X.Y`` or ``X.Y.Z``."""
+    match = _MINOR.match(version)
+    if match is None:
+        raise ChangelogError(f"not a version: '{version}'")
+    return int(match["major"]), int(match["minor"])
+
+
+@dataclass(frozen=True)
+class CatalogEntry:
+    """A deprecation catalog entry: when its warning first shipped and when it goes."""
+
+    key: str
+    since: str | None
+    removal: str | None
+    removal_floor: str | None = None
+
+
+def catalog_entries(source: str) -> dict[str, CatalogEntry]:
+    """Read every ``Deprecation(key=..., since=..., removal=...)`` in ``source``."""
+    entries: dict[str, CatalogEntry] = {}
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Deprecation"):
+            continue
+        fields = {
+            kw.arg: kw.value.value
+            for kw in node.keywords
+            if kw.arg in ("key", "since", "removal", "removal_floor")
+            and isinstance(kw.value, ast.Constant)
+        }
+        # Positional indices follow the Deprecation dataclass constructor.
+        for index, name in ((0, "key"), (5, "since"), (6, "removal"), (7, "removal_floor")):
+            if index < len(node.args) and isinstance(arg := node.args[index], ast.Constant):
+                fields[name] = arg.value
+        if isinstance(fields.get("key"), str):
+            entries[fields["key"]] = CatalogEntry(
+                fields["key"],
+                fields.get("since"),
+                fields.get("removal"),
+                fields.get("removal_floor"),
+            )
+    return entries
+
+
+def _warning_minors(
+    root: Path, base_ref: str, entry: CatalogEntry, start: tuple[int, int], stop: tuple[int, int]
+) -> set[tuple[int, int]]:
+    """Collect distinct reachable minors with the same notice, up to the policy threshold."""
+    tags = _git(root, "tag", "--merged", base_ref, "--sort=-v:refname", "--list", "v[0-9]*")
+    if tags.returncode:
+        raise ChangelogError(f"cannot check warning history at {base_ref}: {tags.stderr.strip()}")
+    warned: set[tuple[int, int]] = set()
+    for tag in tags.stdout.splitlines():
+        if not _PATCH.fullmatch(tag[1:]):
+            continue
+        minor = minor_of(tag[1:])
+        if minor in warned or not start <= minor < stop:
+            continue
+        prior = catalog_entries(base_catalog(root, tag) or "").get(entry.key)
+        if prior is not None and prior.removal == entry.removal:
+            warned.add(minor)
+            if len(warned) == WARNING_MINORS or (entry.removal and minor < POLICY_START):
+                break
+    return warned
+
+
+def removal_problem(
+    root: Path, base_ref: str, entry: CatalogEntry, version: str, date: str | None = None
+) -> str | None:
+    """Return why ``version`` (released on ``date``) may not remove ``entry``, or None."""
+    where = f"{version} removes deprecation '{entry.key}'"
+    if is_policy_patch(version):
+        return f"{where}, but removals ship only in minor releases"
+    release = minor_of(version)
+    if entry.removal is not None and release < minor_of(entry.removal):
+        return f"{where} before its announced removal in {entry.removal}"
+    if entry.removal_floor and (date is None or date < entry.removal_floor):
+        return (
+            f"{where} dated {date}, but its removal was announced as not before "
+            f"{entry.removal_floor}"
+        )
+    if entry.since is None:
+        if entry.removal and _warning_minors(root, base_ref, entry, (0, 0), POLICY_START):
+            return None
+        return f"{where}, but its catalog entry has no 'since'; the warning's age is unknown"
+    since = minor_of(entry.since)
+    # 'since' bounds the search; it is not evidence that the notice shipped.
+    warned = _warning_minors(root, base_ref, entry, since, release)
+    if entry.removal is not None and any(minor < POLICY_START for minor in warned):
+        return None
+    earliest = (since[0], since[1] + WARNING_MINORS)
+    if release < earliest:
+        return (
+            f"{where}, but its warning first shipped in {entry.since}; it must warn for "
+            f"{WARNING_MINORS} minor releases first (earliest removal: "
+            f"{earliest[0]}.{earliest[1]}.0)"
+        )
+    if len(warned) < WARNING_MINORS:
+        return (
+            f"{where}, but it must warn for {WARNING_MINORS} minor releases; "
+            f"distinct earlier minors with matching tagged notices: {len(warned)}"
+        )
+    return None
+
+
+def _previous_release(root: Path) -> str:
+    described = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD")
+    if described.returncode != 0:
+        raise ChangelogError(
+            f"cannot find the previous release tag to check removals; pass --base-ref "
+            f"({described.stderr.strip()})"
+        )
+    return described.stdout.strip()
+
+
+def base_catalog(root: Path, base_ref: str) -> str | None:
+    """Return the catalog source at ``base_ref``, or None when it has no catalog.
+
+    Anything else -- a ref that does not resolve, an unreadable tree -- raises,
+    so a typo or a shallow clone cannot skip the removal check.
+    """
+    resolved = _git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+    if resolved.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: --base-ref '{base_ref}' is not a commit here "
+            f"(fetch it, or pass an existing ref)"
+        )
+    commit = resolved.stdout.strip()
+    listed = _git(root, "ls-tree", "--name-only", commit, "--", DEPRECATIONS)
+    if listed.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: cannot list {DEPRECATIONS} at {base_ref}: "
+            f"{listed.stderr.strip()}"
+        )
+    if not listed.stdout.strip():
+        return None
+    shown = _git(root, "show", f"{commit}:{DEPRECATIONS}")
+    if shown.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: cannot read {DEPRECATIONS} at {base_ref}: "
+            f"{shown.stderr.strip()}"
+        )
+    return shown.stdout
+
+
+def removal_problems(
+    root: Path, version: str, base_ref: str | None, date: str | None = None
+) -> list[str]:
+    """Check every catalog key removed since ``base_ref`` against the policy.
+
+    A deleted catalog removes every entry the base release shipped. ``date`` is
+    the release date, held against each entry's announced removal floor.
+    """
+    base_ref = base_ref or _previous_release(root)
+    source = base_catalog(root, base_ref)
+    if source is None:
+        return []
+    before = catalog_entries(source)
+    current = root / DEPRECATIONS
+    after = catalog_entries(current.read_text(encoding="utf-8")) if current.is_file() else {}
+    return [
+        problem
+        for key in sorted(before.keys() - after.keys())
+        if (problem := removal_problem(root, base_ref, before[key], version, date)) is not None
+    ]
+
+
+def assemble(root: Path, version: str, date: str, base_ref: str | None = None) -> list[Path]:
     """Write the version block into CHANGELOG.md and delete the fragments."""
-    block = release_block(root, version, date)
+    block = release_block(root, version, date, base_ref)
     path = root / CHANGELOG
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     span = _unreleased_span(lines)
@@ -274,9 +547,11 @@ def _parser() -> argparse.ArgumentParser:
     render = commands.add_parser("render", help="print the release block (dry run)")
     render.add_argument("--version")
     render.add_argument("--date")
+    render.add_argument("--base-ref", help="previous release for the removal check")
     assemble_cmd = commands.add_parser("assemble", help="write the version block")
     assemble_cmd.add_argument("--version", required=True)
     assemble_cmd.add_argument("--date", required=True)
+    assemble_cmd.add_argument("--base-ref", help="previous release for the removal check")
     unreleased = commands.add_parser("check-unreleased", help="reject new [Unreleased] bullets")
     unreleased.add_argument("--base-ref", required=True)
     return parser
@@ -293,9 +568,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "render":
             if (args.version is None) != (args.date is None):
                 raise ChangelogError("pass --version and --date together")
-            sys.stdout.write(release_block(root, args.version, args.date))
+            sys.stdout.write(release_block(root, args.version, args.date, args.base_ref))
         elif args.command == "assemble":
-            removed = assemble(root, args.version, args.date)
+            removed = assemble(root, args.version, args.date, args.base_ref)
             print(f"[+] wrote [{args.version}] to {CHANGELOG}; removed {len(removed)} fragment(s)")
         else:
             added = check_unreleased(root, args.base_ref)

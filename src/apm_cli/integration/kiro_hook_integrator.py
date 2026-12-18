@@ -66,6 +66,20 @@ def _kiro_action(handler: HookHandler) -> dict | None:
     return action
 
 
+def _kiro_hook_name(package_name: str, handler: HookHandler, event_name: str, index: int) -> str:
+    """Name one Kiro hook after the handler's own ``name``, else its event and position.
+
+    Kiro shows the name in its UI, so the package's label is kept on one line
+    without control or format characters, and always follows the package name.
+    """
+    label = handler.metadata.get("name")
+    if isinstance(label, str):
+        label = " ".join("".join(c if c.isprintable() else " " for c in label).split())
+        if label:
+            return f"{package_name} {label}"
+    return f"{package_name} {event_name} {index}"
+
+
 def _kiro_hook_document(
     *,
     name: str,
@@ -102,7 +116,7 @@ def _write_kiro_hook_docs(
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
-    hooks, _ = representable_hooks(rewritten, "kiro", {}, (package_name, hook_file))
+    hooks, _ = representable_hooks(rewritten, "kiro", _KIRO_EVENT_MAP, (package_name, hook_file))
     _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
     per_event_counts: dict[str, int] = {}
     for raw_event_name, entries in hooks.items():
@@ -120,7 +134,7 @@ def _write_kiro_hook_docs(
                 per_event_counts[event_name] = per_event_counts.get(event_name, 0) + 1
                 index = per_event_counts[event_name]
                 doc = _kiro_hook_document(
-                    name=f"{package_name} {event_name} {index}",
+                    name=_kiro_hook_name(package_name, handler, event_name, index),
                     event_name=event_name,
                     matcher=matcher,
                     action=action,
@@ -192,6 +206,8 @@ def _display_payload(
     rendered: str,
 ) -> dict:
     """Build install-log metadata for one generated Kiro hook file."""
+    from apm_cli.hook_contract import display_hook_document
+
     summary = (
         integrator._summarize_command({"command": action.get("command", "")})
         if action.get("type") == "command"
@@ -202,7 +218,7 @@ def _display_payload(
         "output_path": target_filename,
         "source_hook_file": hook_file.name,
         "actions": [{"event": event_name, "summary": summary}],
-        "rendered_json": rendered.rstrip("\n"),
+        "rendered_json": display_hook_document(rendered),
     }
 
 
@@ -251,9 +267,11 @@ def integrate_kiro_hooks(
     source_plan=None,
 ) -> HookIntegrationResult:
     """Integrate hooks as one Kiro JSON file per hook action."""
+    from apm_cli.integration.hook_root_rule import hook_writer_reaches
+
     root_dir = target.root_dir if target else ".kiro"
     target_dir = project_root / root_dir
-    if not target_dir.exists():
+    if not hook_writer_reaches("kiro", target_dir, auto_create=False):
         return HookIntegrationResult(0, 0, 0, [])
 
     package_name = integrator._get_package_name(package_info, project_root)

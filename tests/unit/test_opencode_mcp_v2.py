@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = pytest.mark.component
 
@@ -230,7 +231,12 @@ class TestRemoveStaleV2(unittest.TestCase):
     def remove_stale(self, names: set[str]) -> dict:
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
-        MCPIntegrator.remove_stale(names, runtime="opencode", project_root=self.root)
+        MCPIntegrator.remove_stale(
+            names,
+            runtime="opencode",
+            project_root=self.root,
+            **owned_baseline("opencode", names, project_root=self.root),
+        )
         return json.loads(self.config_path.read_text(encoding="utf-8"))
 
     def test_removes_native_entry_and_preserves_settings(self):
@@ -279,9 +285,49 @@ class TestRemoveStaleV2(unittest.TestCase):
             json.dumps({"mcp": {"pkg": {"type": "local"}, "servers": {}}}), encoding="utf-8"
         )
 
-        mcp = self.remove_stale({"pkg"})["mcp"]
+        from apm_cli.factory import ClientFactory
+        from apm_cli.install.mcp.fingerprint import managed_fingerprint_of
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        client = ClientFactory.create_client("opencode", project_root=self.root)
+        recorded = managed_fingerprint_of(client, client.managed_server_config({"type": "local"}))
+        MCPIntegrator.remove_stale(
+            {"pkg"},
+            runtime="opencode",
+            project_root=self.root,
+            stored_configs={"pkg": {"name": "pkg"}},
+            native_hashes={"opencode": {"pkg": recorded}},
+        )
+        mcp = json.loads(self.config_path.read_text(encoding="utf-8"))["mcp"]
 
         self.assertEqual(mcp, {"servers": {}})
+
+    def test_an_edited_v1_entry_in_a_v2_file_is_preserved(self):
+        """The v2 view hides a top-level v1 entry; it is proven on its own bytes (#4792)."""
+        from apm_cli.factory import ClientFactory
+        from apm_cli.install.errors import RequiredIntegrationError
+        from apm_cli.install.mcp.fingerprint import managed_fingerprint_of
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        written = {"type": "local", "command": ["node", "srv.js"]}
+        client = ClientFactory.create_client("opencode", project_root=self.root)
+        recorded = managed_fingerprint_of(client, client.managed_server_config(written))
+        edited = {**written, "environment": {"TOKEN": "mine"}}
+        self.config_path.write_text(
+            json.dumps({"mcp": {"pkg": edited, "servers": {}}}), encoding="utf-8"
+        )
+        before = self.config_path.read_bytes()
+
+        with self.assertRaisesRegex(RequiredIntegrationError, "Preserved MCP connection"):
+            MCPIntegrator.remove_stale(
+                {"pkg"},
+                runtime="opencode",
+                project_root=self.root,
+                stored_configs={"pkg": {"name": "pkg"}},
+                native_hashes={"opencode": {"pkg": recorded}},
+            )
+
+        self.assertEqual(self.config_path.read_bytes(), before)
 
     def test_stale_name_never_removes_the_servers_map(self):
         self.config_path.write_text(

@@ -1,0 +1,37 @@
+{
+  "issue": 6557,
+  "pr": 6557,
+  "fixed_in": "Unreleased",
+  "summary": "MCP server arguments are rendered from declared references only; a value read from the environment is never written into project files.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_environment_value_is_written_as_the_harness_reference",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_project_file_without_argument_references_skips_the_server_once",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_next_install_removes_an_earlier_value_and_names_the_file",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_home_file_keeps_the_resolved_value",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_next_install_rewrites_an_earlier_value_to_the_reference",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_unused_launcher_alternative_never_skips_the_selected_one",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_earlier_value_is_rewritten_whatever_the_environment_holds_now",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_unset_required_variable_is_written_as_a_reference_with_a_warning",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_unset_required_variable_skips_the_server_once",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_unset_required_variable_at_user_scope_fails_as_before",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_server_never_fills_a_template_from_another_servers_value",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_declared_secret_no_argument_uses_keeps_the_server",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_user_scope_server_never_fills_a_template_from_another_servers_value",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_user_scope_server_renders_its_own_declared_value_as_before",
+    "tests/integration/test_noncontainer_mcp_lifecycle_contract.py::test_noncontainer_launchers_converge_across_install_update_and_audit",
+    "tests/integration/test_oci_mcp_lifecycle_contract.py::test_mcp_runtime_variable_default_override_lifecycle",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_a_declared_variable_left_unset_is_written_empty",
+    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_an_unset_launcher_variable_is_written_as_ruled",
+    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_non_boolean_secret_marker_is_written_as_ruled",
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_the_resolved_value_signal_comes_from_the_value_source",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_server_authored_in_apm_yml_renders_as_before"
+  ],
+  "why_missed": "a registry argument variable without isSecret, filled from the environment by the collector, rendered as its value on every target; no cell installed one with the variable set; the cells covered only the npm launcher on fresh installs; runtime values were shared across servers and migration keyed on the current env value; an existing lifecycle cell asserted the literal as correct.",
+  "negative_control": "revert src/apm_cli/mcp_env_reference.py to main (git checkout -- src) -> 10 cells fail: test_an_environment_value_is_written_as_the_harness_reference[npm-claude|npm-copilot|npm-cursor|npm-gemini|npm-kiro|npm-opencode] (the value is in the argument) and test_a_project_file_without_argument_references_skips_the_server_once[codex-secret|codex-required|codex-runtime-secret|pi-required] (the value is written, no warning)"
+}

@@ -137,7 +137,6 @@ def test_predicate_pending_fields_only_shrink() -> None:
         "capability.commands",
         "capability.runtimes",
         "capability.accepts_agent_skills_packages",
-        "warn_unsupported_primitives",
     }
 
 
@@ -353,11 +352,34 @@ def test_the_test_session_scrubs_every_harness_user_root_variable() -> None:
     assert sorted(SCRUBBED_USER_ROOT_VARIABLES) == registered
 
 
+def test_the_isolated_environment_strips_every_harness_user_root_variable(
+    tmp_path: Path,
+) -> None:
+    """No catalog user-root variable survives into an isolated child env (#6371)."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES
+    from tests.utils.isolated_apm_environment import (
+        ISOLATED_USER_ROOT_ENV_NAMES,
+        IsolatedApmEnvironment,
+    )
+
+    registered = {variable.env_var for variable in USER_ROOT_VARIABLES.values()}
+    assert registered == ISOLATED_USER_ROOT_ENV_NAMES
+    machine = tmp_path / "machine"
+    inherited = {**os.environ, **{name: str(machine / name) for name in registered}}
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=inherited)
+    for env in (isolated.process_environment, isolated.subprocess_env()):
+        leaked = {
+            name: env[name]
+            for name in registered
+            if name in env and not Path(env[name]).is_relative_to(isolated.home)
+        }
+        assert not leaked, f"user-root variables escape the scenario home: {leaked}"
+
+
 def test_every_required_known_failing_row_reaches_the_open_issue_gate() -> None:
     from tests.quality.known_cell_issues import known_cells
 
     rows = ratchet.load_ratchet().required_known_failing
-    assert rows, "precondition: the ledger has required_known_failing rows"
     gated = known_cells()
     missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
     assert not missing, f"required_known_failing rows the open-issue gate does not see: {missing}"
@@ -662,6 +684,61 @@ def test_a_skipped_required_witness_fails_the_gate(
     result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*", f"*{_CELL}*"])
 
 
+_ENGINE_ONLY_NODE = "tests/lifecycle/scenarios/test_list_conformance.py::test_hc_list_12"
+
+
+@pytest.mark.parametrize(
+    ("driver_name", "node", "reason", "allowed"),
+    [
+        ("binary", f"{_ENGINE_ONLY_NODE}[claude-project]", "allowlisted", True),
+        ("engine", f"{_ENGINE_ONLY_NODE}[claude-project]", "allowlisted", False),
+        ("binary", f"{_ENGINE_ONLY_NODE}[claude-project]", "Skipped: platform", False),
+        (
+            "binary",
+            "tests/lifecycle/scenarios/test_other.py::test_x[t-project]",
+            "allowlisted",
+            False,
+        ),
+    ],
+    ids=["binary-allowlisted", "engine-driver", "other-reason", "other-node"],
+)
+def test_only_an_allowlisted_binary_driver_skip_passes_the_no_skip_gate(
+    monkeypatch: pytest.MonkeyPatch, driver_name: str, node: str, reason: str, allowed: bool
+) -> None:
+    """Mutation: the exemption holds for the named witness, the binary driver and the exact
+    reason only; any other skip of a required cell still fails (#6389)."""
+    from tests.lifecycle.obligations import (
+        ENGINE_ONLY_PROBE,
+        Catalog,
+        Obligation,
+        skipped_witness_failure,
+    )
+
+    monkeypatch.setenv("APM_LIFECYCLE_DRIVER", driver_name)
+    cells = {_CELL: node}
+    catalog = Catalog(
+        obligations={},
+        required={},
+        baseline={},
+        lanes={},
+        raw={},
+        generated={_CELL: Obligation(_CELL, strength="e2e")},
+        generated_required=cells,
+    )
+    said = f"Skipped: {ENGINE_ONLY_PROBE}" if reason == "allowlisted" else reason
+    failure = skipped_witness_failure(catalog, node, said, set(cells))
+    assert (failure is None) is allowed, failure
+
+
+def test_every_binary_driver_skip_names_an_existing_required_witness() -> None:
+    from tests.lifecycle.obligations import BINARY_DRIVER_SKIPS
+
+    current = ratchet.load_ratchet()
+    witnesses = {node.split("[", 1)[0] for node in current.required.values()}
+    assert BINARY_DRIVER_SKIPS, "precondition: the allowlist is checked"
+    assert sorted(set(BINARY_DRIVER_SKIPS) - witnesses) == []
+
+
 @pytest.mark.parametrize("kind", ["skip", "setup", "raw", "lax", "imperative", "known"])
 def test_outcomes_of_nodes_witnessing_no_required_cell_are_untouched(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -758,11 +835,7 @@ def test_a_ledger_row_citing_a_closed_issue_is_refused() -> None:
     """Mutation: the closed-issue gate covers the ledger, whose rows are known cells."""
     from tests.quality import known_cell_issues
 
-    cells = known_cell_issues.known_cells()
-    ledger = {
-        f"harness:{cell}": issue
-        for cell, issue in ratchet.load_ratchet().required_known_failing.items()
-    }
-    assert ledger.items() <= cells.items()
-    states = {**known_cell_issues.load_snapshot(), "5797": "CLOSED"}
-    assert known_cell_issues.closed_cells(cells, states).keys() >= ledger.keys()
+    cells = known_cell_issues.harness_cells(ratchet.Ratchet(required_known_failing=_LEDGER))
+    assert cells == {f"harness:{_CELL}": "#5797"}
+    assert not known_cell_issues.closed_cells(cells, {"5797": "OPEN"})
+    assert known_cell_issues.closed_cells(cells, {"5797": "CLOSED"}).keys() == cells.keys()

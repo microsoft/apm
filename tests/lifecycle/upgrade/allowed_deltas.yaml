@@ -1,0 +1,18 @@
+# Reviewed deltas between a previous release's state and the candidate's (#5515 O17).
+# Each row names a lock field (audit naming: <key>, dependencies[].<key>,
+# deployments[].<key>) or a state path glob (<root>/<posix path>), why it may
+# differ (reason), the release that introduced it, the issue or PR that
+# reviewed it (review: "#1234") and whether it is an additive lock field (the
+# only kind U4b lets a previous release refuse to certify).
+# tests/quality/test_upgrade_allowed_deltas.py refuses a row the base ref lacks
+# unless it is reviewed and introduced by the release being made.
+#
+# incompatibilities: documented reverse breaks, keyed by producer series, world
+# and back-step. The lane drops that one U4a finding only when the documented
+# refusal reproduces (a silent pass or another failure stays red), and the row
+# drops when its producer series leaves the matrix.
+schema_version: 1
+deltas: []
+# The 0.39.x install --frozen row (#6377, reference/compatibility/#upgrade-order)
+# dropped at 0.41.0, when 0.39.x left the producer matrix (its remove_when).
+incompatibilities: []

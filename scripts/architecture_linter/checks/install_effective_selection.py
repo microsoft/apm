@@ -9,6 +9,12 @@ target resolution (``resolve_effective_package_targets``). ``skill_subset`` is
 a required keyword of the deploy functions, so an omitted selection is a
 ``TypeError`` instead of "deploy every skill". Aliased imports of a deploy
 function are resolved, so renaming a call does not bypass the guard.
+
+The same-name skill decision (#5832) is part of that selection: install,
+audit replay, uninstall survivors and the uninstall re-anchor each ask the one
+selector (``install/skill_winners.py``) before any skill write, and every
+skill route of ``SkillIntegrator.integrate_package_skill`` deploys only the
+children ``keep_won_skills`` returns, forwarded unchanged to the member writes.
 """
 
 from __future__ import annotations
@@ -67,6 +73,51 @@ _PLAN_DERIVED: dict[tuple[str, str], str] = {
     ): "mirrors the already-authorized plan's selected_skill_names for a locked source",
 }
 _SELECTION_FIELDS = {"skill_subset": "skill_subset", "dep_target_subset": "target_subset"}
+# (path, function) -> the same-name skill decision it must make before any skill write.
+_SKILL_DECISIONS: dict[tuple[str, str], str] = {
+    ("src/apm_cli/install/template.py", "preflight_skill_materializations"): (
+        "install_skill_winners"
+    ),
+    ("src/apm_cli/install/skill_winners.py", "install_skill_winners"): "select_skill_winners",
+    ("src/apm_cli/install/drift.py", "run_replay"): "replay_skill_winners",
+    ("src/apm_cli/install/drift_replay_support.py", "replay_skill_winners"): (
+        "select_skill_winners"
+    ),
+    ("src/apm_cli/commands/uninstall/engine.py", "_sync_integrations_after_uninstall"): (
+        "survivor_skill_winners"
+    ),
+    ("src/apm_cli/commands/uninstall/local_survivors.py", "survivor_skill_winners"): (
+        "select_skill_winners"
+    ),
+    ("src/apm_cli/commands/uninstall/local_reanchor_writers.py", "_shallowest"): (
+        "select_skill_winners"
+    ),
+}
+# (path, function) -> the same-name agent, prompt and instruction decision it routes
+# through (integration/same_name_winners.py, #6610): install ranks and claims, replay
+# and the uninstall rebuild rank, and the shared write path asks for the claim.
+_PRIMITIVE_DECISIONS: dict[tuple[str, str], str] = {
+    ("src/apm_cli/install/phases/integrate.py", "run"): "integration_order",
+    ("src/apm_cli/integration/base_integrator.py", "BaseIntegrator._check_adopt_or_skip"): (
+        "_lost_same_name_claim"
+    ),
+    ("src/apm_cli/integration/base_integrator.py", "BaseIntegrator._lost_same_name_claim"): (
+        "claim"
+    ),
+    ("src/apm_cli/install/drift.py", "run_replay"): "ranked",
+    ("src/apm_cli/install/fast_output.py", "render"): "locked_integration_order",
+    ("src/apm_cli/commands/uninstall/engine.py", "_sync_integrations_after_uninstall"): (
+        "rebuild_rank"
+    ),
+}
+_SKILL_INTEGRATOR = "src/apm_cli/integration/skill_integrator.py"
+_SKILL_ENTRY = "SkillIntegrator.integrate_package_skill"
+_SKILL_CONSUMER = "keep_won_skills"
+# Skill routes the entry dispatches to; each forwards ``source_paths`` to its member writes.
+_SKILL_ROUTES = frozenset(
+    {"_promote_sub_skills_standalone", "_integrate_native_skill", "_integrate_skill_bundle"}
+)
+_SKILL_MEMBER_WRITERS = frozenset({"_promote_sub_skills"})
 
 
 def _dotted(node: ast.AST) -> str:
@@ -242,9 +293,105 @@ def _required_keyword_failures(provider: FactsProvider) -> list[Violation]:
     return findings
 
 
+def _call_name(node: ast.AST) -> str | None:
+    return _dotted(node.func).split(".")[-1] if isinstance(node, ast.Call) else None
+
+
+def _skill_decision_failures(provider: FactsProvider) -> list[Violation]:
+    """Every lifecycle that deploys skills asks the one same-name selector first."""
+    findings: list[Violation] = []
+    tables = (
+        (_SKILL_DECISIONS, "before any skill write (install/skill_winners.py, #5832)"),
+        (
+            _PRIMITIVE_DECISIONS,
+            "so same-name agents, prompts and instructions keep one winner "
+            "(integration/same_name_winners.py, #6610)",
+        ),
+    )
+    for table, why in tables:
+        for (path, qualname), decision in table.items():
+            index = provider.tree_index(path)
+            function = index.function(qualname) if index is not None else None
+            if function is None or not any(
+                _call_name(node) == decision for node in index.own_scope(function)
+            ):
+                findings.append(
+                    _summary(
+                        GUARD_EFFECTIVE_SELECTION,
+                        path,
+                        f"{qualname} must call {decision}(...) {why}",
+                    )
+                )
+    return findings
+
+
+def _keyword(call: ast.Call, name: str) -> ast.AST | None:
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+
+
+def _skill_consumption_failures(provider: FactsProvider) -> list[Violation]:
+    """Every skill route deploys only the children the decision kept, end to end."""
+    index = provider.tree_index(_SKILL_INTEGRATOR)
+    entry = index.function(_SKILL_ENTRY) if index is not None else None
+    if entry is None:
+        return [
+            _summary(GUARD_EFFECTIVE_SELECTION, _SKILL_INTEGRATOR, f"{_SKILL_ENTRY} is missing")
+        ]
+    kept: set[str] = set()
+    for node in index.own_scope(entry):
+        if isinstance(node, ast.Assign) and _call_name(node.value) == _SKILL_CONSUMER:
+            kept.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    findings: list[Violation] = []
+    routed = 0
+    for node in index.own_scope(entry):
+        if _call_name(node) not in _SKILL_ROUTES:
+            continue
+        routed += 1
+        value = _keyword(node, "source_paths")
+        if not (
+            isinstance(value, ast.Attribute)
+            and value.attr == "children"
+            and isinstance(value.value, ast.Name)
+            and value.value.id in kept
+        ):
+            findings.append(
+                _report(
+                    _SKILL_INTEGRATOR,
+                    node,
+                    f"Skill routes must deploy source_paths=<{_SKILL_CONSUMER}(...)>.children; "
+                    "any other source list bypasses the same-name decision (#5832)",
+                )
+            )
+    if not routed:
+        findings.append(
+            _summary(
+                GUARD_EFFECTIVE_SELECTION,
+                _SKILL_INTEGRATOR,
+                f"{_SKILL_ENTRY} must dispatch to its skill routes with the kept children",
+            )
+        )
+    for route in sorted(_SKILL_ROUTES):
+        function = index.function(f"SkillIntegrator.{route}")
+        for node in index.own_scope(function) if function is not None else ():
+            if _call_name(node) not in _SKILL_MEMBER_WRITERS:
+                continue
+            value = _keyword(node, "source_paths")
+            if not (isinstance(value, ast.Name) and value.id == "source_paths"):
+                findings.append(
+                    _report(
+                        _SKILL_INTEGRATOR,
+                        node,
+                        f"{route} must forward source_paths=source_paths to its member writes",
+                    )
+                )
+    return findings
+
+
 def check_effective_selection(provider: FactsProvider) -> tuple[Violation, ...]:
     """Every deploy call takes its selection from the one owner."""
     findings = _required_keyword_failures(provider)
+    findings.extend(_skill_decision_failures(provider))
+    findings.extend(_skill_consumption_failures(provider))
     owner_definitions: list[str] = []
     tracked = _DEPLOY_FUNCTIONS | {_TARGET_FUNCTION, _OWNER_INTERNAL}
     for path in _python_paths(provider, _SRC_PREFIX):

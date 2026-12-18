@@ -97,7 +97,7 @@ def parse_primitive_file(file_path: str | Path, source: str = None) -> Primitive
             raise ValueError(f"Unknown primitive file type: {file_path}")
 
     except Exception as e:
-        raise ValueError(f"Failed to parse primitive file {file_path}: {e}")  # noqa: B904
+        raise ValueError(f"Failed to parse primitive file {file_path}: {e}") from e
 
 
 def _parse_chatmode(

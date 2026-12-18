@@ -37,6 +37,7 @@ from apm_cli.native_plugins.scopes import (
     PROJECT_MARKETPLACE_PATH,
     project_marketplace_name,
 )
+from tests.utils.apm_launcher import guarded_env
 
 pytestmark = [
     pytest.mark.component,
@@ -506,6 +507,7 @@ def _apm_install(cli: tuple[str, ...], project: Path, *args: str) -> str:
     result = subprocess.run(
         [*cli, "install", "--no-policy", *args],
         cwd=project,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=300,
@@ -632,6 +634,7 @@ def _apm(cli: tuple[str, ...], project: Path, *args: str) -> tuple[int, str]:
     result = subprocess.run(
         [*cli, *args],
         cwd=project,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=300,

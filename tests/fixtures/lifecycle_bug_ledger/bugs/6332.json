@@ -1,0 +1,29 @@
+{
+  "issue": 6332,
+  "pr": [
+    6594,
+    6824
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, a project or user root recreated with byte-identical files (copied, moved, restored or re-cloned) keeps installing: the recreated-root proof-by-files now runs on every OS for deployment and MCP write receipts, and still refuses when a recorded file changed. A converged catalog plugin that Copilot loads natively (an agent_plugin under .agents/plugins) is now served by the verified-state record: before, every native row was refused a record, so each repeat re-proved the whole deployment at about 3.7x the plain-repository control.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_deployment_materialization_receipts.py::test_a_recreated_root_with_crlf_files_is_proven_on_every_os",
+    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_crlf_skill_the_candidate_installed_is_accepted_on_a_recreated_root",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_rebinds_evidence_its_entries_prove",
+    "tests/lifecycle/scenarios/test_marketplace_noop_record.py::test_a_converged_native_catalog_plugin_replays_its_record",
+    "tests/integration/test_verdict_record.py::test_a_native_root_mode_change_misses",
+    "tests/integration/test_verdict_record.py::test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog",
+    "tests/integration/test_verdict_record.py::test_a_claude_row_records_before_any_claude_session",
+    "tests/integration/test_verdict_record.py::test_a_native_source_exec_bit_change_misses",
+    "tests/integration/test_verdict_record.py::test_revoked_claude_trust_under_claude_config_dir_misses",
+    "tests/lifecycle/scenarios/test_marketplace_noop_record.py::test_a_claude_only_catalog_plugin_replays_before_any_claude_session"
+  ],
+  "why_missed": "The proof-by-files rebind (#5611) sat behind the st_dev-only platform flag (_ROOT_DEVICE_REBIND_SUPPORTED, false on win32); Linux reuses inodes so a recreated root looks unchanged, and no cell faked a Windows root identity change. #6824: the record cells only built loose rows, and the #6361 native exclusion (verdict_record.unknown(\"native plugin\")) was asserted as intended; no cell compared a native catalog row's repeat against the plain control, and a converged native row's summary line ('Installed 1 APM dependency in N.Ns.') was never templated, so lifting the exclusion alone still refused the record as clock-dependent output. #6824 step 2: the Claude cells seeded installed_plugins.json as a Claude session would, but Seat J's real layout (APM registered the marketplace and Claude never ran) has no such file, so the key raised and the row never recorded (comment 7788205483); the cells now include that layout.",
+  "negative_control": "test_a_recreated_root_with_crlf_files_is_proven_on_every_os[edited]: one recorded file changed on a recreated root is still refused ('appears to have been recreated ... not every file it records still holds the bytes APM wrote'); restoring the win32 gate in core/receipt_root.py::rebinds turns the [identical] cell red #6824: restoring the unconditional verdict_record.unknown(\"native plugin\") in install/native_replay.py fails test_a_converged_native_catalog_plugin_replays_its_record ('no record (no-op form unknown: native plugin)', as on main 9d6584c0); dropping _key_modes from verdict_record._inputs fails test_a_native_root_mode_change_misses (a chmod replayed, as on main)."
+}

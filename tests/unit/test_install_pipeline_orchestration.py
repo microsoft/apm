@@ -179,6 +179,7 @@ class TestRunInstallPipelinePlanCallback:
         dep = MagicMock()
         mock_ctx.deps_to_install = [dep]
         mock_ctx.root_has_local_primitives = False
+        mock_ctx.refused_remote_local_keys = set()
         mock_ctx.tui = MagicMock()
 
         plan_callback = MagicMock(return_value=False)  # user says "no"
@@ -219,6 +220,7 @@ class TestRunInstallPipelinePlanCallback:
         dep = MagicMock()
         mock_ctx.deps_to_install = [dep]
         mock_ctx.root_has_local_primitives = False
+        mock_ctx.refused_remote_local_keys = set()
         mock_ctx.tui = MagicMock()
         mock_ctx.transitive_failures = []
         mock_ctx.existing_lockfile = None
@@ -297,6 +299,7 @@ class TestRunInstallPipelinePlanCallback:
         copy_digests.framed = "sha256:" + "b" * 64
         mock_ctx.deps_to_install = [dep]
         mock_ctx.root_has_local_primitives = False
+        mock_ctx.refused_remote_local_keys = set()
         mock_ctx.tui = MagicMock()
         mock_ctx.only_packages = ["selected"]
         mock_ctx.update_plan_complete_dep_keys = {"selected", "unselected"}
@@ -338,6 +341,7 @@ class TestRunInstallPipelinePlanCallback:
             [dep],
             complete_resolved_dep_keys={"selected", "unselected"},
             resolved_content_hashes={"selected": "sha256:" + "a" * 64},
+            verified_sources={},
         )
         assert mock_ctx.package_framed_hashes == {"selected": "sha256:" + "b" * 64}
 
@@ -351,6 +355,7 @@ class TestRunInstallPipelinePlanCallback:
         dep = MagicMock()
         mock_ctx.deps_to_install = [dep]
         mock_ctx.root_has_local_primitives = False
+        mock_ctx.refused_remote_local_keys = set()
         mock_ctx.tui = MagicMock()
         mock_ctx.only_packages = None
         mock_ctx.transitive_failures = []

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .attribution import allow_hit
 from .models import CheckResult, PolicySubject
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ _KIND_SUFFIXES = (
     (".memory.md", "context"),
 )
 _NOT_PACKAGE_CONTENT = frozenset({"apm_modules", ".git", "node_modules"})
+_RULE = "manifest.content_types"
 
 
 def content_kind(entry: str) -> str:
@@ -60,10 +63,8 @@ def package_content_kinds(package_path: Path) -> frozenset[str]:
     from ..bundle.plugin_layout import PLUGIN_HOOKS_CONFIG, PLUGIN_ROOT_DIRS
 
     kinds: set[str] = set()
-    for path in package_path.rglob("*"):
+    for path in _content_files(package_path):
         relative = path.relative_to(package_path).parts
-        if _NOT_PACKAGE_CONTENT.intersection(relative) or not path.is_file():
-            continue
         name = path.name
         kinds.update(kind for suffix, kind in _KIND_SUFFIXES if name.endswith(suffix))
         if name == "SKILL.md":
@@ -75,6 +76,24 @@ def package_content_kinds(package_path: Path) -> frozenset[str]:
         elif relative[0] in PLUGIN_ROOT_DIRS and len(relative) > 1:
             kinds.add(content_kind(relative[0]))
     return frozenset(kinds | _declared_plugin_kinds(package_path))
+
+
+def _content_files(package_path: Path) -> list[Path]:
+    """Every file of a package, never entering ``apm_modules``, ``node_modules`` or ``.git``.
+
+    The excluded trees are pruned during the walk, so the cost follows the
+    package's own content, not the size of its dependency trees.
+    """
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(package_path):
+        dirnames[:] = [d for d in dirnames if d not in _NOT_PACKAGE_CONTENT]
+        here = Path(dirpath)
+        files.extend(
+            here / name
+            for name in filenames
+            if name not in _NOT_PACKAGE_CONTENT and (here / name).is_file()
+        )
+    return files
 
 
 def _declared_plugin_kinds(package_path: Path) -> set[str]:
@@ -128,6 +147,7 @@ def check_content_types(
         )
     allowed = ", ".join(sorted(allow)) or "none"
     subjects = []
+    hits = []
     for name, roots in sorted(packages.items()):
         roots = tuple(roots)
         if not roots:
@@ -135,10 +155,18 @@ def check_content_types(
                 "its content is not on disk, so org policy manifest.content_types "
                 "cannot be verified"
             )
+            hits.append(allow_hit(len(subjects), _RULE, lambda _listed: True))
         else:
             blocked = frozenset().union(*map(package_content_kinds, roots)) - allow
             if not blocked:
                 continue
+            hits.append(
+                allow_hit(
+                    len(subjects),
+                    _RULE,
+                    lambda listed, kinds=blocked: bool(kinds - {content_kind(k) for k in listed}),
+                )
+            )
             reason = (
                 f"ships {', '.join(sorted(blocked))}; org policy manifest.content_types "
                 f"allows only: {allowed}"
@@ -154,6 +182,7 @@ def check_content_types(
         message=f"{len(subjects)} package(s) ship content types the policy does not allow",
         details=[f"{subject.ref}: {subject.reason}" for subject in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(hits),
     )
 
 

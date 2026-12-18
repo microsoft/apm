@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from apm_cli.integration.mcp_integrator import MCPIntegrator, _is_vscode_available
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = [
     pytest.mark.component,
@@ -251,13 +252,19 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"old-server"}, runtime="vscode")
+            MCPIntegrator.remove_stale(
+                {"old-server"},
+                runtime="vscode",
+                **owned_baseline("vscode", {"old-server"}, project_root=tmp_path),
+            )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
         assert "old-server" not in remaining["servers"]
         assert "keep-server" in remaining["servers"]
 
-    def test_short_name_matched_for_path_reference(self, tmp_path):
+    def test_a_short_name_entry_vscode_never_writes_is_kept(self, tmp_path):
+        """VS Code keys APM's entries by the full reference, so a short-name entry is
+        not APM's and a stale full reference never removes it (#4792)."""
         vscode_dir = tmp_path / ".vscode"
         self._write_vscode_mcp(vscode_dir, {"github-mcp-server": {}, "keep": {}})
 
@@ -265,10 +272,13 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"io.github.github/github-mcp-server"}, runtime="vscode")
+            stale = {"io.github.github/github-mcp-server"}
+            MCPIntegrator.remove_stale(
+                stale, runtime="vscode", **owned_baseline("vscode", stale, project_root=tmp_path)
+            )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
-        assert "github-mcp-server" not in remaining["servers"]
+        assert set(remaining["servers"]) == {"github-mcp-server", "keep"}
 
     def test_empty_stale_set_is_noop(self, tmp_path):
         vscode_dir = tmp_path / ".vscode"
@@ -318,7 +328,11 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="vscode")
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="vscode",
+                **owned_baseline("vscode", {"stale"}, project_root=tmp_path),
+            )
 
         # vscode cleaned; copilot untouched
         vscode_remaining = json.loads((vscode_dir / "mcp.json").read_text())
@@ -339,6 +353,7 @@ class TestRemoveStaleVscode:
                 {"old-server"},
                 runtime="vscode",
                 project_root=nested,
+                **owned_baseline("vscode", {"old-server"}, project_root=nested),
             )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
@@ -573,7 +588,9 @@ class TestRemoveStaleCopilot:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"old"}, runtime="copilot")
+            MCPIntegrator.remove_stale(
+                {"old"}, runtime="copilot", **owned_baseline("copilot", {"old"})
+            )
 
         remaining = json.loads(cfg.read_text())
         assert "old" not in remaining["mcpServers"]
@@ -772,9 +789,8 @@ class TestGateProjectScopedRuntimes:
         )
         assert result == ["copilot"]
 
-    def test_no_targets_with_ambiguous_signals_fails_closed(self, tmp_path):
-        # >=2 signals + no flag + no targets: -> AmbiguousHarnessError.
-        # Strict v2 contract: gate writes nothing, surfaces red [x].
+    def test_no_targets_with_several_signals_writes_for_each(self, tmp_path):
+        # >=2 root signals + no flag + no targets: their union (#5955 T3).
         _make_signal_dir(tmp_path, "copilot")
         _make_signal_dir(tmp_path, "claude")
         result = self._gate(
@@ -784,7 +800,7 @@ class TestGateProjectScopedRuntimes:
             apm_config={},
             explicit_target=None,
         )
-        assert result == []
+        assert sorted(result) == ["claude", "copilot"]
 
     # -- explicit_target CLI flag overrides config -------------------------
 
@@ -873,7 +889,7 @@ class TestGateProjectScopedRuntimes:
         assert result == []
 
     def test_empty_targets_list_fails_closed(self, tmp_path):
-        # `targets: []` -> EmptyTargetsListError.
+        # `targets: []` is the empty team (req-mf-030): no MCP runtime, no discovery.
         result = self._gate(
             ["claude", "copilot", "codex"],
             user_scope=False,
@@ -988,3 +1004,32 @@ class TestGateProjectScopedRuntimes:
         # contributor collapsing to a single space would silently break
         # provenance-line parity with the install phase.
         assert re.search(r"Skipped MCP config for [^(]+  \(active targets:", out)
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_a_repeated_gate_reports_each_skipped_set_once_per_command(
+        self, tmp_path, capsys, user_scope
+    ):
+        """I9: the team pass, the personal pass and LSP all gate the same runtimes.
+
+        One command prints each distinct skip line once; a different active set
+        still prints its own line.
+        """
+        from apm_cli.core.invocation_memo import invocation_scope
+
+        def gate(targets: list[str]) -> None:
+            self._gate(
+                ["copilot", "claude", "codex"],
+                user_scope=user_scope,
+                project_root=tmp_path,
+                apm_config={"targets": targets},
+                explicit_target=None,
+            )
+
+        with invocation_scope():
+            gate(["copilot"])
+            gate(["copilot"])
+            gate(["claude"])
+            gate(["copilot"])
+        lines = [line for line in capsys.readouterr().out.splitlines() if "Skipped MCP" in line]
+        assert len(lines) == 2, lines
+        assert "claude, codex" in lines[0] and "codex, copilot" in lines[1]

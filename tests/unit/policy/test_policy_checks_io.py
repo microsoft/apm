@@ -501,6 +501,61 @@ class TestUnmanagedFiles:
         assert not inside.passed
         assert self._flagged(inside) == [".claude/commands/x.md"], inside.details
 
+    @staticmethod
+    def _linked(root, link: str, target: str) -> None:
+        (root / target).mkdir(parents=True, exist_ok=True)
+        (root / link).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            (root / link).symlink_to(root / target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+
+    def test_a_projected_write_through_a_linked_entry_is_judged_at_its_real_path(self, tmp_path):
+        """#5507: ``.claude/commands`` links to ``tools/cmds``; an install writes
+        ``tools/cmds/x.md`` through it, so the gate judges it (a managed one passes)."""
+        self._linked(tmp_path, ".claude/commands", "tools/cmds")
+        policy = UnmanagedFilesPolicy(action="deny", directories=[".claude/commands"])
+        lock = _make_lockfile([{"repo_url": "org/pkg", "deployed_files": ["tools/cmds/y.md"]}])
+
+        unmanaged = _check_unmanaged_files(
+            tmp_path, lock, policy, projected_writes=["tools/cmds/x.md"]
+        )
+        managed = _check_unmanaged_files(
+            tmp_path, lock, policy, projected_writes=["tools/cmds/y.md"]
+        )
+
+        assert not unmanaged.passed
+        assert self._flagged(unmanaged) == ["tools/cmds/x.md"], unmanaged.details
+        assert managed.passed, managed.details
+
+    def test_a_governed_subfolder_beneath_a_linked_parent_is_judged_at_its_real_path(
+        self, tmp_path
+    ):
+        """#5507: ``.claude`` links to ``tools/claude``; the entry ``.claude/commands``
+        writes land in ``tools/claude/commands``."""
+        self._linked(tmp_path, ".claude", "tools/claude")
+        (tmp_path / "tools" / "claude" / "commands").mkdir()
+        policy = UnmanagedFilesPolicy(action="deny", directories=[".claude/commands"])
+
+        result = _check_unmanaged_files(
+            tmp_path, None, policy, projected_writes=["tools/claude/commands/x.md"]
+        )
+
+        assert not result.passed
+        assert self._flagged(result) == ["tools/claude/commands/x.md"], result.details
+
+    def test_a_sibling_of_the_link_target_stays_ungoverned(self, tmp_path):
+        """#5507: only the link target is governed, never the folders beside it."""
+        self._linked(tmp_path, ".claude/commands", "tools/cmds")
+        (tmp_path / "tools" / "other").mkdir()
+        policy = UnmanagedFilesPolicy(action="deny", directories=[".claude/commands"])
+
+        result = _check_unmanaged_files(
+            tmp_path, None, policy, projected_writes=["tools/other/x.md", "tools/x.md"]
+        )
+
+        assert result.passed, result.details
+
     def test_deny_skips_only_the_link_path_of_a_symlinked_harness_local_file(self, tmp_path):
         """#5472: a symlinked local settings file skips its link path only; the governed
         file it points to is still reported at its own path."""
@@ -935,8 +990,9 @@ class TestUnmanagedNonDuplication:
 
 # -- Integration: run_policy_checks ---------------------------------
 class TestRunPolicyChecks:
-    def test_returns_all_22_checks(self, tmp_path):
-        """Full run should produce exactly 22 checks."""
+    def test_returns_all_24_checks(self, tmp_path):
+        """Full run should produce exactly 24 checks (explicit-targets is #1882,
+        mcp-pinned-version is #5542)."""
         _write_apm_yml(
             tmp_path,
             {
@@ -959,8 +1015,15 @@ class TestRunPolicyChecks:
         (tmp_path / ".github" / "prompts" / "x.md").write_text("ok", encoding="utf-8")
 
         policy = ApmPolicy()
-        result = run_policy_checks(tmp_path, policy)
-        assert len(result.checks) == 22
+        result = run_policy_checks(tmp_path, policy, audit=True)
+        assert len(result.checks) == 24
+        assert "mcp-pinned-version" in {check.name for check in result.checks}
+        # The install no-op path runs the same checks without the audit-only ones.
+        install_view = run_policy_checks(tmp_path, policy)
+        assert len(install_view.checks) == 23
+        assert [c.name for c in install_view.checks] == [
+            c.name for c in result.checks if c.name != "explicit-targets"
+        ]
         # Default policy = all checks pass
         assert result.passed
 

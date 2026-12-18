@@ -387,12 +387,7 @@ EOF
     
     # Test installation
     log_info "Testing Codex installation..."
-    if "$codex_binary" --version >/dev/null 2>&1; then
-        local version=$("$codex_binary" --version)
-        log_success "Codex runtime installed successfully! Version: $version"
-    else
-        log_warning "Codex binary installed but version check failed. It may still work."
-    fi
+    require_runnable "$codex_binary" "Codex runtime" "Reinstall it with 'apm runtime setup codex', or pin a known-good release with 'apm runtime setup codex --version <version>'."
     
     # Show next steps
     echo ""
@@ -404,7 +399,7 @@ EOF
         echo "2. Set your GitHub token: export GITHUB_TOKEN=your_token_here (or GITHUB_APM_PAT=your_token_here)"
         echo "3. Then run: apm run start --param name=YourName"
         echo ""
-        log_success "✨ Codex installed and configured with GitHub Models!"
+        log_success "Codex installed and configured with GitHub Models!"
         echo "   - Use 'apm install' to configure MCP servers for your projects"
         echo "   - GitHub Models provides free access to OpenAI models with your GitHub token"
     else

@@ -96,6 +96,8 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "skill_subset": _A,
         "target_subset": _A,
         "subset_pairings": _A,
+        # Written only when the discovered skills differ from the legacy lookup (#5990).
+        "skill_paths": _A,
         "package_targets": _A,
         "resolved_url": _A,
         "resolved_hash": _A,

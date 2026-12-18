@@ -1,0 +1,21 @@
+{
+  "issue": 4864,
+  "fixed_in": "Unreleased",
+  "summary": "A refused MCP deselection dropped the lockfile's claim on the deselected runtime when another runtime newly claimed the server, leaving the user-edited entry unowned forever. The refusal now marks that runtime's machine-local write receipt unowned, and a later complete install retires the entry only when the receipt proves it is exactly what APM last wrote there (config and native key) and no claimed server deploys to that destination; a masked fingerprint or an edited entry is kept and reported, and apm audit --ci reports both from the same evidence. No lockfile format change.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored",
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last",
+    "tests/unit/install/test_mcp_write_receipts.py::test_an_unowned_leftover_its_record_proves_is_retired",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_masked_fingerprint_keeps_and_reports_even_a_matching_leftover",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_claimed_leftover_or_destination_is_never_retired",
+    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
+  ]
+}

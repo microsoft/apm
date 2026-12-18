@@ -259,43 +259,54 @@ class TestValidateDependencyReference:
 
 
 class TestIsRemoteParent:
+    """The declarer's reference decides, never ``pkg.source`` (req-mf-016 (e), #2818)."""
+
     def test_none_parent_returns_false(self) -> None:
-        assert APMDependencyResolver._is_remote_parent(None) is False
+        assert APMDependencyResolver._is_remote_parent(None, None) is False
 
     def test_parent_with_no_source_returns_false(self) -> None:
         pkg = MagicMock()
         pkg.source = None
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        local = DependencyReference.parse("./mypkg")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_local_prefix_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "_local/mypkg"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "https://github.com/org/repo"
+        local = DependencyReference(
+            repo_url="_local/mypkg", source="local", is_local=True, local_path="./mypkg"
+        )
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_https_source_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "https://github.com/org/repo"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "./looks/local"
+        remote = DependencyReference.parse("https://github.com/org/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_git_at_source_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "git@github.com:org/repo.git"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "_local/repo"
+        remote = DependencyReference.parse("git@github.com:org/repo.git")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_owner_repo_shorthand_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "org/repo"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "mystery-kind"
+        remote = DependencyReference.parse("org/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_relative_local_path_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "../relative/path"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "org/repo"
+        local = DependencyReference.parse("../relative/path")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_absolute_local_path_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "/abs/local/path"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "org/repo"
+        local = DependencyReference.parse("/abs/local/path")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +577,74 @@ class TestOneAnchoredDirectoryIsOneDependency:
         edge = self._edge(tmp_path, "a\\b", {})
 
         assert edge.get_unique_key() == "local:vendor/a\\b"
+
+    @pytest.mark.parametrize(
+        "second_spelling",
+        ["./vendor/a/", "./vendor/./a"],
+        ids=["trailing-slash", "dot"],
+    )
+    def test_find_duplicate_local_declarations_flags_same_directory(
+        self, tmp_path: Path, second_spelling: str
+    ) -> None:
+        """#5455: two spellings of the same local directory are reported as a pair."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        (tmp_path / "vendor" / "a").mkdir(parents=True)
+        refs = [
+            DependencyReference.parse("./vendor/a"),
+            DependencyReference.parse(second_spelling),
+        ]
+
+        assert find_duplicate_local_declarations(refs) == [("./vendor/a", second_spelling)]
+
+    def test_find_duplicate_local_declarations_allows_distinct_or_single(
+        self, tmp_path: Path
+    ) -> None:
+        """#5455: distinct directories or a single declaration produce no duplicates."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        (tmp_path / "vendor" / "a").mkdir(parents=True)
+        (tmp_path / "vendor" / "b").mkdir(parents=True)
+        refs = [
+            DependencyReference.parse("./vendor/a"),
+            DependencyReference.parse("./vendor/b"),
+        ]
+
+        assert find_duplicate_local_declarations(refs) == []
+        assert find_duplicate_local_declarations([DependencyReference.parse("./vendor/a")]) == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
+    def test_a_posix_backslash_is_part_of_a_name(self) -> None:
+        """#5455: on POSIX './vendor/a\\b' and './vendor/a/b' name two directories."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        refs = [
+            DependencyReference.parse("./vendor/a\\b"),
+            DependencyReference.parse("./vendor/a/b"),
+        ]
+
+        assert [ref.local_path for ref in refs] == ["./vendor/a\\b", "./vendor/a/b"]
+        assert find_duplicate_local_declarations(refs) == []
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            ("./vendor/a", "./vendor/a", []),
+            ("./vendor/a", "./vendor/x/../a", []),
+            ("./vendor/a", ".\\vendor\\a\\", [("./vendor/a", "./vendor/a/")]),
+        ],
+        ids=["same-spelling-twice", "dot-dot-not-folded", "backslash-trailing"],
+    )
+    def test_find_duplicate_local_declarations_is_lexical(
+        self, first: str, second: str, expected: list[tuple[str, str]]
+    ) -> None:
+        """#5455: only a trailing separator or a '.' segment makes two spellings one;
+        the same spelling twice is left to the existing dedupe and '..' is not folded."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        refs = [DependencyReference.parse(first), DependencyReference.parse(second)]
+
+        assert find_duplicate_local_declarations(refs) == expected
 
     @staticmethod
     def _lockfile(*rows: tuple[str, str, str | None]) -> LockFile:
@@ -966,6 +1045,25 @@ class TestRepositoryRelativeAnchorIdentity:
             path.mkdir(parents=True)
         assert portable_anchor_identity(home, app) == home.resolve().as_posix()
         assert portable_anchor_identity(above, app) == above.resolve().as_posix()
+
+    @pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+    def test_a_case_variant_home_spelling_whose_stat_fails_is_still_the_ceiling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+    ) -> None:
+        """#5500 (fail closed): a spelling of HOME or a HOME parent that differs only in
+        case, whose identity check raises (a permission change or deletion racing the
+        walk on a folding volume), is still home-or-above, never a project root."""
+        from apm_cli.utils.executable_exclusion import is_home_or_above as home_or_above
+
+        home = self._home(monkeypatch, tmp_path / "Users" / "Me").resolve()
+
+        def unexaminable(first, second) -> bool:
+            raise error(13, "cannot stat", os.fspath(first))
+
+        monkeypatch.setattr(os.path, "samefile", unexaminable)
+        assert home_or_above(tmp_path / "users" / "me", home)
+        assert home_or_above(tmp_path / "USERS", home)
+        assert not home_or_above(tmp_path / "users" / "other", home)  # no spelling match
 
     def test_a_case_variant_home_spelling_is_home_where_the_volume_folds(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

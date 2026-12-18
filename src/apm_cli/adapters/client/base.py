@@ -11,12 +11,13 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
-from ...mcp_env_reference import RuntimeEnvSubstitution
+from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
+from . import config_journal
 from .config_journal import journal_config_write, journal_config_written
 from .fingerprint_final import FinalFingerprint
 
@@ -203,11 +204,6 @@ class _MCPLauncherArgumentGroup:
     values: tuple[str, ...]
 
 
-def registry_field_is_required(field: dict[str, Any]) -> bool:
-    """Return True unless registry metadata explicitly marks a field optional."""
-    return field.get("required", field.get("is_required", True)) is not False
-
-
 def _translate_env_placeholder(value):
     """Pure-textual translation of env-var placeholders to the canonical
     ``${VAR}`` runtime-substitution syntax.
@@ -327,12 +323,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
     # (only Claude Code ends its JSON configs with a newline).
     json_config_trailing_newline: bool = False
 
-    # Whether an existing native entry with the requested name is compared by
-    # content before writing, so a differing user connection is preserved and
-    # reported as a conflict instead of "already configured" (#3239, #3681).
-    # Consumed only through ``install.mcp.ownership.native_comparison_clients``.
-    compares_native_connections: bool = True
-
     # Whether an unchanged declaration still rewrites an APM-written entry whose
     # render now differs only through the install environment (credential
     # source precedence, resolved values). Claude and Codex reconcile those; the
@@ -394,14 +384,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         @functools.wraps(formatter)
         def _format_with_plugin_root(self, *args, **kwargs):
             from ...deps.plugin_root_render import finalize_project_root
-            from ...mcp_env_reference import refuses_render
+            from ...mcp_env_reference import refuses_render, render_guarded
 
             if refuses_render(self, args[0] if args else kwargs.get("server_info")):
                 return None
-
-            return finalize_project_root(
-                formatter(self, *args, **kwargs), self._plugin_root_reference()
-            )
+            rendered = render_guarded(self, formatter, args, kwargs)
+            return finalize_project_root(rendered, self._plugin_root_reference())
 
         _format_with_plugin_root._finalizes_plugin_root = True
         cls._format_server_config = _format_with_plugin_root
@@ -570,6 +558,14 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         """Extra target-specific guidance for a preserved conflicting entry."""
         return None
 
+    def refreshes_render(self, native: object, requested: object) -> bool:
+        """Whether an unchanged declaration still rewrites this APM-written entry."""
+        from ...registry.operations import entry_holds_environment_resolved_value
+
+        return self.refreshes_environment_renders or entry_holds_environment_resolved_value(
+            self, native, requested
+        )
+
     def managed_server_config(self, native: dict) -> dict:
         """Return connection data for an actual-write fingerprint."""
         return dict(native)
@@ -706,30 +702,31 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Entries can carry env values resolved at install time. ``shared``
         marks a committed project config file: it keeps its existing or
-        umask mode instead; paths outside the project stay owner-only. A
-        project-scope path that is, or is reached
-        through, a symbolic link is refused with ``OSError``.
+        umask mode instead, unless it stores a resolved value (#5822); paths
+        outside the project stay owner-only. A project-scope path that is, or
+        is reached through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
             raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
-        journal_config_write(
-            config_path,
-            json_config_text(config_path, config, default_trailing_newline=trailing_newline),
-        )
+        text = json_config_text(config_path, config, default_trailing_newline=trailing_newline)
+        journal_config_write(config_path, text)
         from ...integration.config_file_provenance import recorded_install_write
 
         project = shared and self._is_project_config_path(config_path)
         if not project and config_path.is_file():
             os.chmod(config_path, 0o600)  # tighten first: the atomic write keeps the mode
         mode = umask_file_mode(config_path) if project else 0o600
+        modes = config_journal.resolved_write_modes(self, config_path, mode)
         # The config file record (#4867) lands before the journal seals the write (#5009).
         with recorded_install_write(config_path, self.project_root, self.user_scope):
-            write_json_config(
-                config_path, config, default_trailing_newline=trailing_newline, new_file_mode=mode
+            written = write_json_config(
+                config_path, config, default_trailing_newline=trailing_newline, **modes
             )
         if not project:
             os.chmod(config_path, 0o600)
+        elif config_journal.stores_resolved_value(self):
+            config_journal.restrict_config_after_resolved_write(config_path, written=written)
         journal_config_written(config_path)
 
     @abstractmethod
@@ -851,6 +848,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             ValueError: If registry argument metadata is malformed or a required
                 variable cannot be resolved.
         """
+        from ...mcp_required_marker import registry_required_marker
+
         if arguments is None:
             return []
         if not isinstance(arguments, list):
@@ -868,10 +867,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             if arg_type not in ("", "positional", "named"):
                 raise ValueError("MCP package argument type must be 'positional' or 'named'")
 
-            required_marker = entry.get(
-                "is_required",
-                entry.get("isRequired", entry.get("required")),
-            )
+            required_marker = registry_required_marker(entry)
             if required_marker is not None and not isinstance(required_marker, bool):
                 raise ValueError("MCP package argument required marker must be a boolean")
             required = True if required_marker is None else required_marker
@@ -1494,20 +1490,16 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
     @staticmethod
     def _should_skip_env_prompts(env_overrides):
-        """True when the caller has already collected env vars (managed mode),
-        when APM_E2E_TESTS is set, or when stdin/stdout is not a TTY.
+        """True when the caller has already collected env vars (managed mode)
+        or when ``env_prompts_allowed`` refuses a prompt (CI, E2E, no TTY).
 
         Centralising this policy keeps the resolver paths consistent and
         avoids subtle drift between ``_resolve_environment_variables`` and
         ``_resolve_env_variable``.
         """
-        import sys
+        from apm_cli.utils.env_prompt import env_prompts_allowed
 
-        if env_overrides:
-            return True
-        if os.getenv("APM_E2E_TESTS") == "1":
-            return True
-        return not (sys.stdin.isatty() and sys.stdout.isatty())
+        return bool(env_overrides) or not env_prompts_allowed(require_stdout_tty=True)
 
     def _resolve_explicit_environment_values(
         self,
@@ -1551,6 +1543,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             dict: ``{name: value}`` -- placeholder string in translate
             mode, literal value in legacy mode.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         # ---- translate mode, dict shape (self-defined stdio in apm.yml) ----
         if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
             # Value type is intentionally untyped: most entries are translated
@@ -1630,7 +1624,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             return resolved
 
         # ---- legacy mode, registry list shape ----
-        from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
@@ -1652,13 +1645,13 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description := env_var.get("description", ""):
                     prompt_text += f" ({description})"
-                value = Prompt.ask(
-                    prompt_text,
-                    password="token" in name.lower() or "key" in name.lower(),
-                )
+                from apm_cli.utils import interactive
+
+                value = interactive.rich_prompt(prompt_text, password=True)
 
             if value and value.strip():
                 resolved[name] = value
+                config_journal.note_resolved_value(self, value)
             elif name in self._DEFAULT_GITHUB_ENV and (
                 name in empty_value_vars or not required or skip_prompting
             ):
@@ -1689,8 +1682,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
 
-        from rich.prompt import Prompt
-
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
 
@@ -1702,15 +1693,17 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_name = match.group(1) or match.group(2)
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
-                env_value = Prompt.ask(
-                    f"Enter value for {env_name}",
-                    password="token" in env_name.lower() or "key" in env_name.lower(),
-                )
+                from apm_cli.utils import interactive
+
+                env_value = interactive.rich_prompt(f"Enter value for {env_name}", password=True)
+            config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
 
-    def _resolve_variable_placeholders(self, value, resolved_env, runtime_vars):
+    def _resolve_variable_placeholders(
+        self, value, resolved_env, runtime_vars, *, host_environment=False
+    ):
         """Resolve env-var and APM template placeholders in argument strings.
 
         Translate mode rewrites all three env-var placeholder syntaxes to
@@ -1726,6 +1719,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             resolved_env: Resolved env-var literals (legacy mode) or
                 placeholder strings (translate mode).
             runtime_vars: Resolved APM template variables.
+            host_environment: A root-authored server may read the host environment.
 
         Returns:
             str: ``value`` with placeholders translated or resolved.
@@ -1735,16 +1729,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         processed = str(value)
 
-        if self._supports_runtime_env_substitution:
-            self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
-            processed = self._translate_env_placeholder_for_runtime(processed)
-        else:
-            # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
-            # preserved verbatim for backward compatibility.
-            def _replace_legacy_angle(match):
-                return resolved_env.get(match.group(1), match.group(0))
-
-            processed = _LEGACY_ANGLE_VAR_RE.sub(_replace_legacy_angle, processed)
+        if not self._supports_runtime_env_substitution:
+            return resolve_launcher_argument(
+                self, processed, resolved_env, runtime_vars, host_environment
+            )
+        self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
+        processed = self._translate_env_placeholder_for_runtime(processed)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative
         # lookbehind on ``$`` ensures we never accidentally match the brace
@@ -1988,6 +1978,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         env_vars: list,
         env_overrides: dict,
         default_github_env: dict,
+        sources: set | None = None,
     ) -> dict:
         """Resolve *env_vars* from overrides, environment, or interactive prompts.
 
@@ -2007,30 +1998,35 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Returns:
             ``resolved`` dict mapping each env-var name to its resolved value
-            (empty string when unresolvable).
+            (empty string when unresolvable). *sources*, when given, gets the
+            names whose value came from an override, the environment or a prompt.
         """
-        import sys
+        from ...mcp_required_marker import registry_field_is_required
 
         env_overrides = env_overrides or {}
         resolved: dict = {}
+        mark = sources.add if sources is not None else (lambda _name: None)
 
-        # Determine whether interactive prompting is available.
         # If env_overrides is provided the CLI has already collected variables -- never prompt again.
-        skip_prompting = (
-            bool(env_overrides)
-            or bool(os.getenv("CI"))
-            or bool(os.getenv("APM_E2E_TESTS"))
-            or not sys.stdout.isatty()
-            or not sys.stdin.isatty()
-        )
+        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)
 
-        # First pass: identify variables with empty values to warn the user.
+        # First pass: name the required variables nothing will fill. One already set
+        # (override, environment or GitHub default) is resolved, so it is never named.
+        def _unfilled(ev: dict) -> bool:
+            name = ev.get("name", "")
+            override = env_overrides.get(name)
+            filled = isinstance(override, str) and bool(override.strip())
+            return not (filled or name in default_github_env or os.getenv(name))
+
         empty_value_vars = [
-            ev for ev in env_vars if registry_field_is_required(ev) and not ev.get("value")
+            ev
+            for ev in env_vars
+            if registry_field_is_required(ev) and not ev.get("value") and _unfilled(ev)
         ]
         if empty_value_vars and skip_prompting:
             var_names = [printable_ascii_text(str(ev.get("name"))) for ev in empty_value_vars]
-            library_logger().warning(
+            # Each render of one install meets the same variables; name them once.
+            library_logger().warning_once(
                 f"Required environment variables have no default value and cannot be "
                 f"prompted in non-interactive mode: {var_names}. "
                 + MCP_ENV_VARS_UNRESOLVED.bind(names="them").sentence()
@@ -2053,17 +2049,22 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                         continue
                 else:
                     resolved[name] = override_value
+                    if override_value != env_var.get("value"):
+                        mark(name)  # not the registry default the installer passed on
                     continue
 
             # Priority 2: check GitHub-specific defaults (values are literal defaults, not env-var names)
             if name in default_github_env:
                 resolved[name] = os.getenv(name) or default_github_env[name]
+                if os.getenv(name):
+                    mark(name)
                 continue
 
             # Priority 3: environment variable with the same name
             env_val = os.getenv(name, "")
             if env_val:
                 resolved[name] = env_val
+                mark(name)
                 continue
 
             # Priority 4: interactive prompt
@@ -2071,21 +2072,20 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             required = registry_field_is_required(env_var)
 
             if not skip_prompting and required:
-                from rich.prompt import Prompt
-
                 description = env_var.get("description", "")
                 prompt_text = f"Enter value for {name}"
                 if description:
                     prompt_text += f" ({description})"
+                # A value with no registry default is usually a credential: never echo it.
                 is_secret = "token" in name.lower() or "key" in name.lower()
-                user_input = Prompt.ask(
-                    prompt_text,
-                    default=default_value,
-                    password=True  # noqa: SIM210
-                    if is_secret
-                    else False,
+                from apm_cli.utils import interactive
+
+                user_input = interactive.rich_prompt(
+                    prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input
+                if user_input != default_value:
+                    mark(name)  # typed, not the registry default accepted
             elif default_value:
                 resolved[name] = default_value
             elif required:

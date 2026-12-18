@@ -244,7 +244,7 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
-    notes: "target and identity reconciliation preserves legitimate, indeterminate, and freshly redeployed paths while dropping inactive-target ghosts"
+    notes: "target and identity reconciliation preserves legitimate, indeterminate, and freshly redeployed paths while dropping inactive-target ghosts. Amendment 0.1.86, adopted by the editor 2026-12-15, before 1.0 (#5865): a preserved prior path the install neither deploys nor keeps MAY leave the entry, with its hash, only when the local deployment records were read cleanly and hold nothing for it, the produced locked render of every owner, for the current install target the path is attributable to, lacks it (a path of another declared or implementation-recognized target is not disproved), and the file still matches any recorded hash; inconclusive evidence or an edited file keeps it; the file is never touched and each removed path is named once"
   - id: req-lk-021
     keyword: MUST
     section: "5.2"
@@ -264,11 +264,17 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
-    notes: "Amendment 0.1.69, adopted 2026-11-20 (issue #3701): lockfile-driven deletion needs a matching local deployment record or byte equality with the locked render; a lockfile hash alone never authorizes it; unproven or differing files are kept and named. Proposed amendment 0.1.77 (issue #4295): one per-invocation consented-uninstall exception for files whose readable record store holds no record and for which no render could be produced, whose bytes equal the one distinct hash the lockfile records for the path across owners (compared per req-lk-016); rechecked before removal; surviving-dependency paths excluded"
+    notes: "Amendment 0.1.69, adopted 2026-11-20 (issue #3701): lockfile-driven deletion needs a matching local deployment record or byte equality with the locked render; a lockfile hash alone never authorizes it; unproven or differing files are kept and named. Proposed amendment 0.1.77 (issue #4295): one per-invocation consented-uninstall exception for files whose readable record store holds no record and for which no render could be produced, whose bytes equal the one distinct hash the lockfile records for the path across owners (compared per req-lk-016); rechecked before removal; surviving-dependency paths excluded. Proposed amendment 0.1.84 (issue #3188): a complete, successful, non-narrowed install or prune MAY delete a file no current lock entry claims only when this installation's own deployment record for the same project root lists it, the file holds the recorded bytes, the record names a dependency (not the project or a local bundle) and the file is no hook or extension of a still-locked dependency; candidates are native-input paths of the targets the operation deploys (legacy locations included, no recursive sweep); merged hook or settings files are never deleted whole and claim the files they reference; an edited or unrecorded file is kept and named; audit reports such files read-only"
+  - id: req-lk-025
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "Proposed amendment 0.1.83 (issue #5990): skills found outside the legacy lookup are recorded as skill_paths {deployed name: package-relative folder}, omitted when the set equals the legacy lookup's; keys are bound to the folder's last segment and folders follow a fixed path grammar, else invalid lock state refused by install, frozen and audit before any write; an applicable lock entry replays exactly the recorded folders (legacy set when absent) without searching and never widens; every segment of a recorded folder must be a real directory holding SKILL.md"
   - id: req-pl-001
     keyword: MUST
     section: "6.1"
     conformance_class: governance
+    notes: "Proposed amendment 0.1.85 (issue #5547): an operator-selected policy source (APM_POLICY_SOURCE, a local file or https URL) replaces the discovery providers for project operations, with no provider invoked and no policy request derived from the git remote; it fails closed like an explicit source, pin mismatch and stale cache included, and is named as the active source"
   - id: req-pl-002
     keyword: MUST
     section: "6.2"
@@ -356,7 +362,7 @@ requirements:
     keyword: MUST
     section: "6.1"
     conformance_class: governance
-    notes: "Amendment 0.1.75, adopted 2026-11-21 (CEO sign-off D5, #1925): an explicit install/update policy source composes tighten-only with discovered policy; an unloadable explicit source fails closed whatever policy.fetch_failure_default says"
+    notes: "Amendment 0.1.75, adopted 2026-11-21 (CEO sign-off D5, #1925): an explicit install/update policy source composes tighten-only with discovered policy; an unloadable explicit source fails closed whatever policy.fetch_failure_default says. Proposed extension (#5992, not adopted): apply the same rules in order to audit --ci --policy-add after base selection."
   - id: req-rs-001
     keyword: MUST
     section: "7.2"

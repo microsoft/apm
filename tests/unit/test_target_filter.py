@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from apm_cli.core.errors import ConflictingTargetsError
+from apm_cli.core.scope import InstallScope
 from apm_cli.install.target_filter import (
     filter_targets_for_dependency,
     resolve_effective_package_targets,
+    retired_hook_lines,
 )
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage
@@ -136,3 +139,23 @@ def test_conflicting_dependency_target_keys_fail_before_authorization() -> None:
             DiagnosticCollector(),
             "owner/conflicting-hooks",
         )
+
+
+def test_retired_hook_lines_prefix_only_paths_under_the_deploy_root(tmp_path: Path) -> None:
+    """At -g a config under HOME reads ~/...; a link target outside it stays absolute (#5541)."""
+    home, outside = tmp_path / "home", tmp_path / "dotfiles"
+    home.mkdir()
+    outside.mkdir()
+    entries = [
+        (home / ".claude" / "settings.json", "PreToolUse", "Bash"),
+        (outside / "settings.json", "Stop", ""),
+    ]
+
+    user = retired_hook_lines(entries, home, InstallScope.USER)
+    project = retired_hook_lines(entries[:1], home, InstallScope.PROJECT)
+
+    assert user[0] == ("~/.claude/settings.json", "PreToolUse", "Bash")
+    shown = user[1][0]
+    assert not shown.startswith("~"), shown
+    assert Path(shown).is_absolute() and shown.endswith("/dotfiles/settings.json"), shown
+    assert project == [(".claude/settings.json", "PreToolUse", "Bash")]

@@ -8,6 +8,7 @@ output when many packages are involved.
 """
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from apm_cli.core.remediation import LOCAL_FILES_COLLIDE
@@ -57,6 +58,23 @@ def printable_ascii_text(value: str) -> str:
     return "".join("?" if ord(char) < 0x20 or ord(char) == 0x7F else char for char in ascii_only)
 
 
+def terminal_safe_text(value: str, *, multiline: bool = False) -> str:
+    """*value* with each control character shown as a visible ``\\xNN`` escape (#5990).
+
+    Tabs stay, and line breaks stay only in a *multiline* field (a message or
+    detail), so a package name cannot forge another summary line.
+    Non-ASCII stays for the console's own visible escaping. Render-time only:
+    callers group and count by the original value.
+    """
+    kept = "\n\t" if multiline else "\t"
+    return "".join(f"\\x{ord(char):02x}" if _is_control(char, kept) else char for char in value)
+
+
+def _is_control(char: str, kept: str) -> bool:
+    code = ord(char)
+    return (code < 0x20 and char not in kept) or 0x7F <= code <= 0x9F
+
+
 @dataclass(frozen=True)
 class Diagnostic:
     """Single diagnostic message produced during an operation."""
@@ -79,6 +97,9 @@ class DiagnosticCollector:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
+        self._named_elsewhere: frozenset[str] = frozenset()
+        self._warned_once: set[tuple[str, str]] = set()
+        self._grouped: dict[str, tuple[int, list[str]]] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -88,6 +109,8 @@ class DiagnosticCollector:
     def skip(self, path: str, package: str = "") -> None:
         """Record a collision skip (file exists, not managed by APM)."""
         with self._lock:
+            if self._covers(path):
+                return
             self._diagnostics.append(
                 Diagnostic(
                     message=path,
@@ -95,6 +118,29 @@ class DiagnosticCollector:
                     package=package,
                 )
             )
+
+    def retract_skips(self, paths) -> None:
+        """Withdraw collision skips for files another line already names (#6608 R8b).
+
+        A skip for a kept path, or for the skill folder holding it, is dropped now
+        and refused later in the run, so the generic skipped-files count never
+        names that file a second time.
+        """
+        kept = {str(path).replace("\\", "/") for path in paths}
+        if not kept:
+            return
+        with self._lock:
+            self._named_elsewhere = self._named_elsewhere | kept
+            self._diagnostics = [
+                d
+                for d in self._diagnostics
+                if d.category != CATEGORY_COLLISION or not self._covers(d.message)
+            ]
+
+    def _covers(self, path: str) -> bool:
+        folder = path.replace("\\", "/").rstrip("/")
+        named = self._named_elsewhere
+        return folder in named or any(kept.startswith(f"{folder}/") for kept in named)
 
     def overwrite(self, path: str, package: str = "", detail: str = "") -> None:
         """Record a sub-skill or file overwrite."""
@@ -132,6 +178,42 @@ class DiagnosticCollector:
                     detail=detail,
                     severity=severity,
                 )
+            )
+
+    def warn_grouped(self, key: str, item: str, render: Callable[[list[str]], str]) -> None:
+        """One warning per *key* for the whole operation, naming every *item* (I9).
+
+        The first call records ``render([item])``; each later new item re-renders
+        the same warning in place, so N packages give one line, not N.
+        """
+        with self._lock:
+            index, items = self._grouped.get(key, (len(self._diagnostics), []))
+            if item in items:
+                return
+            items.append(item)
+            diagnostic = Diagnostic(message=render(list(items)), category=CATEGORY_WARNING)
+            if key in self._grouped:
+                self._diagnostics[index] = diagnostic
+            else:
+                self._grouped[key] = (index, items)
+                self._diagnostics.append(diagnostic)
+
+    def warn_once(
+        self, message: str, package: str = "", *, key: str = "", per_package: bool = True
+    ) -> None:
+        """Record a warning once per package and *key* (I9: named once).
+
+        For a per-file finding that every target's pass rediscovers; *key* is the
+        file's identity, so two files with the same message are both named.
+        With *per_package* false, the first package to report *key* names it once.
+        """
+        with self._lock:
+            ident = (package if per_package else "", key or message)
+            if ident in self._warned_once:
+                return
+            self._warned_once.add(ident)
+            self._diagnostics.append(
+                Diagnostic(message=message, category=CATEGORY_WARNING, package=package)
             )
 
     def agent_plugin_target_excluded(
@@ -419,14 +501,14 @@ class DiagnosticCollector:
             )
             _rich_info("    Run 'apm audit' for full details")
             for detail in dict.fromkeys(d.detail for d in critical if d.detail):
-                _rich_info(f"    {detail}")
+                _rich_info(f"    {_shown_detail(detail)}")
             if self.verbose:
                 by_pkg = _group_by_package(critical)
                 for pkg, diags in by_pkg.items():
                     if pkg:
-                        _rich_echo(f"    [{pkg}]", color="dim")
+                        _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                     for d in diags:
-                        _rich_echo(f"      +- {d.message}", color="red")
+                        _rich_echo(f"      +- {_shown_detail(d.message)}", color="red")
 
         if warnings:
             _rich_warning(f"  [!] {len(warnings)} file(s) contain hidden characters")
@@ -436,9 +518,9 @@ class DiagnosticCollector:
                 by_pkg = _group_by_package(warnings)
                 for pkg, diags in by_pkg.items():
                     if pkg:
-                        _rich_echo(f"    [{pkg}]", color="dim")
+                        _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                     for d in diags:
-                        _rich_echo(f"      +- {d.message}", color="dim")
+                        _rich_echo(f"      +- {_shown_detail(d.message)}", color="dim")
 
         if info and self.verbose:
             _rich_info(f"  [i] {len(info)} file(s) contain unusual characters")
@@ -460,19 +542,19 @@ class DiagnosticCollector:
                 bold=True,
             )
             for d in blocked:
-                pkg_prefix = f"{d.package} -- " if d.package else ""
-                _rich_echo(f"    +- {pkg_prefix}{d.message}", color="red")
+                pkg_prefix = f"{_shown(d.package)} -- " if d.package else ""
+                _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="red")
                 if d.detail:
-                    _rich_echo(f"         {d.detail}", color="dim")
+                    _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
         if warnings:
             noun = "policy warning" if len(warnings) == 1 else "policy warnings"
             _rich_warning(f"  [!] {len(warnings)} {noun}")
             for d in warnings:
-                pkg_prefix = f"[{d.package}] " if d.package else ""
-                _rich_echo(f"    +- {pkg_prefix}{d.message}", color="yellow")
+                pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
+                _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="yellow")
                 if d.detail and self.verbose:
-                    _rich_echo(f"         {d.detail}", color="dim")
+                    _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_auth_group(self, items: list[Diagnostic]) -> None:
         """Render auth diagnostics group."""
@@ -480,10 +562,10 @@ class DiagnosticCollector:
         noun = "issue" if count == 1 else "issues"
         _rich_warning(f"  [!] {count} authentication {noun}")
         for d in items:
-            pkg_prefix = f"[{d.package}] " if d.package else ""
-            _rich_echo(f"    +- {pkg_prefix}{d.message}", color="yellow")
+            pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
+            _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="yellow")
             if d.detail and self.verbose:
-                _rich_echo(f"         {d.detail}", color="dim")
+                _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
         if not self.verbose:
             _rich_info("    Run with --verbose for auth resolution details")
 
@@ -501,25 +583,25 @@ class DiagnosticCollector:
     def _render_overwrite_group(self, items: list[Diagnostic]) -> None:
         count = len(items)
         noun = "skill" if count == 1 else "skills"
-        _rich_warning(f"  [!] {count} {noun} replaced by a different package (last installed wins)")
+        _rich_warning(f"  [!] {count} {noun} replaced by a different package")
         if not self.verbose:
             _rich_info("    Run with --verbose to see details")
         else:
             by_pkg = _group_by_package(items)
             for pkg, diags in by_pkg.items():
                 if pkg:
-                    _rich_echo(f"    [{pkg}]", color="dim")
+                    _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                 for d in diags:
-                    _rich_echo(f"      +- {d.message}", color="dim")
+                    _rich_echo(f"      +- {_shown_detail(d.message)}", color="dim")
                     if d.detail:
-                        _rich_echo(f"         {d.detail}", color="dim")
+                        _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_warning_group(self, items: list[Diagnostic]) -> None:
         for d in items:
-            pkg_prefix = f"[{d.package}] " if d.package else ""
-            _rich_warning(f"  [!] {pkg_prefix}{d.message}")
+            pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
+            _rich_warning(f"  [!] {pkg_prefix}{_shown_detail(d.message)}")
             if d.detail and self.verbose:
-                _rich_echo(f"    +- {d.detail}", color="dim")
+                _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 
     def _render_lossy_agent_compilation_group(self, items: list[Diagnostic]) -> None:
         """Render per-agent losses and deduplicate their shared remediation."""
@@ -527,11 +609,11 @@ class DiagnosticCollector:
         noun = "warning" if count == 1 else "warnings"
         _rich_warning(f"  [!] {count} lossy agent compilation {noun}")
         for diagnostic in items:
-            package = f"[{diagnostic.package}] " if diagnostic.package else ""
-            _rich_echo(f"    +- {package}{diagnostic.message}", color="yellow")
+            package = f"[{_shown(diagnostic.package)}] " if diagnostic.package else ""
+            _rich_echo(f"    +- {package}{_shown_detail(diagnostic.message)}", color="yellow")
         fixes = tuple(dict.fromkeys(item.detail for item in items if item.detail))
         for fix in fixes:
-            _rich_info(f"    {fix}")
+            _rich_info(f"    {_shown_detail(fix)}")
 
     def _render_error_group(self, items: list[Diagnostic]) -> None:
         # One package can record several errors; count each attributed
@@ -542,16 +624,16 @@ class DiagnosticCollector:
         noun = "package" if count == 1 else "packages"
         _rich_echo(f"  [x] {count} {noun} failed:", color="red")
         for d in items:
-            pkg_prefix = f"{d.package} -- " if d.package else ""
-            _rich_echo(f"    +- {pkg_prefix}{d.message}", color="red")
+            pkg_prefix = f"{_shown(d.package)} -- " if d.package else ""
+            _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="red")
             if d.detail and self.verbose:
-                _rich_echo(f"         {d.detail}", color="dim")
+                _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_info_group(self, items: list[Diagnostic]) -> None:
         for d in items:
-            _rich_info(f"  [i] {d.message}")
+            _rich_info(f"  [i] {_shown_detail(d.message)}")
             if d.detail and self.verbose:
-                _rich_echo(f"    +- {d.detail}", color="dim")
+                _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 
     def _render_drift_group(self, items: list[Diagnostic]) -> None:
         """Render drift findings: modified / unintegrated / orphaned files.
@@ -575,11 +657,21 @@ class DiagnosticCollector:
                 continue
             _rich_echo(f"    {len(group)} {label}:", color="yellow")
             for d in group:
-                pkg_prefix = f"[{d.package}] " if d.package else ""
-                _rich_echo(f"      {marker}  {pkg_prefix}{d.message}", color="yellow")
+                pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
+                _rich_echo(
+                    f"      {marker}  {pkg_prefix}{_shown_detail(d.message)}", color="yellow"
+                )
                 if d.detail and self.verbose:
-                    for line in d.detail.splitlines():
+                    # Escape first: splitlines() also breaks on \r, \x0b, \x0c, \x1c and \x85.
+                    for line in _shown_detail(d.detail).split("\n"):
                         _rich_echo(f"         {line}", color="dim")
+
+
+_shown = terminal_safe_text
+
+
+def _shown_detail(value: str) -> str:
+    return terminal_safe_text(value, multiline=True)
 
 
 def _group_by_package(items: list[Diagnostic]) -> dict[str, list[Diagnostic]]:

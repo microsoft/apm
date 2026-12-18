@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.scope import manifest_file
 
@@ -320,15 +320,18 @@ def union_preserving(
 
 
 def _declared_manifest_profiles(
-    project_root: Path, *, user_scope: bool
+    project_root: Path, *, user_scope: bool, data: Any = None
 ) -> list[TargetProfile] | None:
-    """The profiles apm.yml's ``target:``/``targets:`` names; None without a declaration."""
+    """The profiles apm.yml's (or pending *data*'s) target fields name; None without one."""
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.target_catalog import normalize_target_name
     from apm_cli.integration.targets import KNOWN_TARGETS
-    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+    from apm_cli.models import manifest_targets as mt
 
-    declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    if data is not None:  # a manifest the caller writes next (init --discover --apply)
+        declaration = mt.ManifestTargetDeclaration.from_mapping(data)
+    else:
+        declaration = mt.read_manifest_target_declaration(manifest_file(project_root), lenient=True)
     if declaration is None:
         return None
     try:
@@ -346,13 +349,9 @@ def _declared_manifest_profiles(
     return profiles
 
 
-def declared_target_names(project_root: Path, *, user_scope: bool = False) -> list[str]:
-    """The target names apm.yml declares ([] for auto-detect), as the lock records them.
-
-    Only the declaration: never the gated and always-on targets
-    :func:`declared_target_profiles` adds to its reconcile universe (#4517).
-    """
-    profiles = _declared_manifest_profiles(project_root, user_scope=user_scope)
+def declared_target_names(project_root: Path, *, user_scope: bool = False, data=None) -> list[str]:
+    """Locked target names apm.yml (or pending *data*) declares; [] auto-detects (#4517)."""
+    profiles = _declared_manifest_profiles(project_root, user_scope=user_scope, data=data)
     return sorted({profile.name for profile in profiles or ()})
 
 
@@ -408,25 +407,24 @@ def reconcile_dropped_merge_hook_targets(
     set as rebuild (#2250/#2252) and never clean a dropped target's residue
     by design.
 
-    Mirrors :func:`reconcile_deployed_state`'s own
-    ``allowed = active_targets union declared_targets`` semantics exactly,
-    including the ``declared_targets is None`` legacy preserve-all no-op
-    (issue #2059 symmetry: with no declared universe there is no dropped-
-    target detection to perform). A known target name outside that allowed
-    set is a candidate drop; this function only computes WHICH names
-    dropped -- exactly as :func:`reconcile_deployed_state` already does for
-    file-based state -- and delegates ALL merge-hook JSON/sidecar mutation
-    to ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which
-    skips names that are not merge-hook targets (e.g. ``copilot``).
+    Mirrors :func:`reconcile_deployed_state`'s ``allowed = active_targets
+    union declared_targets`` semantics, including the ``declared_targets is
+    None`` legacy preserve-all (#2059: no declared universe, no dropped-target
+    detection). An active target whose registry profile retired hooks
+    (Windsurf, #6694) is retired either way. A known name outside the allowed
+    set is a candidate drop; this function only computes WHICH names dropped
+    and delegates ALL merge-hook JSON/sidecar mutation to
+    ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which skips
+    names that are not merge-hook targets (e.g. ``copilot``).
     """
-    if declared_targets is None:
-        return {"files_removed": 0, "errors": 0}
-
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_native_formats import retired_hook_target
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
-    dropped_names = [name for name in KNOWN_TARGETS if name not in allowed_names]
+    dropped_names = [t.name for t in active_targets if retired_hook_target(t.name)]
+    if declared_targets is not None:
+        allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
+        dropped_names += [name for name in KNOWN_TARGETS if name not in allowed_names]
     if not dropped_names:
         return {"files_removed": 0, "errors": 0}
     return HookIntegrator().reconcile_dropped_targets(
@@ -642,11 +640,13 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
             return files, hashes, ledger
         return files, hashes
 
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import remove_stale_deployed_files
 
+    keep = frozenset() if user_scope else cleanup_keeps(project_root, list(dropped))  # t5a
     cleanup = remove_stale_deployed_files(
-        dropped,
+        [rel for rel in dropped if rel not in keep],
         project_root,
         dep_key=dep_key,
         targets=None,

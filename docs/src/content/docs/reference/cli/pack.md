@@ -40,11 +40,12 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 | `--include-prerelease` | off | Marketplace: allow pre-release tags to satisfy version ranges. |
 | `-m`, `--marketplace FORMATS` | all configured | Comma-separated list of marketplace formats to build. Sentinels: `all` (every configured format), `none` (skip marketplace entirely). |
 | `--marketplace-path FORMAT=PATH` | manifest default | Override the output path for a specific format. Repeatable. Example: `--marketplace-path codex=./dist/codex.json`. |
-| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
+| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `schema_version` (`1`), `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
 | `--legacy-skill-paths` | off | Bundle skills under per-client paths (e.g. `.cursor/skills/`) instead of the converged `.agents/skills/`. Compatibility flag. |
 | `--check-versions` | off | Release gate: verify per-package versions agree with the configured `marketplace.versioning.strategy` (`lockstep`, `tag_pattern`, or `per_package`). Exits `3` on misalignment. Composes with `--check-clean` and `--dry-run`. |
 | `--check-clean` | off | Read-only release gate: regenerate every configured marketplace output in memory and diff against the same effective path used by `apm pack`, including `--marketplace-path` overrides. Exits `4` for drift or uncertifiable remote Claude metadata. It automatically suppresses normal pack writes. |
 | `--strict-metadata` | off | Claude marketplace: fail before writing when remote package metadata cannot be fetched. Use it in publishing CI to require those fetches to succeed. Exits `5` before `--check-clean` runs when both flags are present. |
+| `--strict-lock` | off | Marketplace: fail before writing when a remote Git catalog commit differs from `apm.lock.yaml`, or has no single lock row to compare. Local and archive-only entries never fail. Exits `6`; see [Lockfile commit check](#lockfile-commit-check). |
 | `--target`, `-t VALUE` | auto-detect | **Deprecated.** Recorded as informational `pack.target` metadata only; ignored by `apm install`. Will be removed in a future release. |
 
 :::caution[Migrating automation from `.tar.gz`?]
@@ -165,7 +166,7 @@ apm pack --archive --dry-run -v
 
 A Claude Code plugin directory under `--output`. Contains:
 
-- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. If `apm pack` generated that file from `target:`, re-run with `--force` to regenerate it (see [Overwrite and dry-run](#overwrite-and-dry-run)).
+- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. A manifest the same pack writes into the project is never read as its input (see [Overwrite and dry-run](#overwrite-and-dry-run)).
 - Plugin-native subdirs populated from local source and installed dependencies: `agents/`, `skills/`, `commands/`, `instructions/`, `hooks/`, `extensions/` (canvas extensions, when the `canvas` experimental flag is enabled).
   - When `.apm/` exists, local primitives and hooks are sourced from `.apm/`. Root convention sources are skipped with actionable warnings, except a root `skills/` when `.apm/skills/` has no skill: `apm install` deploys those skills, so pack ships them too.
   - Symlinked source files are not followed, matching own-project `apm install`; each skipped link is named in a warning. Replace it with a regular file to ship it.
@@ -227,6 +228,33 @@ lockfile_version: '1'
 dependencies:
   - repo_url: owner/repo
 ```
+
+### Lockfile commit check
+
+Before writing a catalog, `apm pack` compares each remote Git entry's resolved
+commit (the peeled commit for annotated tags) with the one `apm.lock.yaml` row
+for the same host, repository and subdirectory. It never fetches, never
+rewrites the lockfile and never changes the catalog.
+
+- A different commit prints a `[!]` warning naming the entry and both commits.
+  Keep the reviewed commit with `ref: <locked sha>` on the marketplace entry,
+  or review the change, point the `apm.yml` dependency at the new commit and
+  run `apm install` to record it.
+- Entries with nothing to compare are listed once as not verified: local
+  paths, listings with no lock row (or no lockfile), several matching rows,
+  and rows locked by an archive hash instead of a commit. `--verbose` names
+  the reason for each.
+- `--strict-lock` turns mismatches and unverifiable remote Git entries into
+  exit `6` before any output is written. Local and archive-only entries never
+  fail.
+
+With `--json`, `lock_check` (`null` when no marketplace output is built) names
+the `lockfile` it read and lists `verified`, `mismatched` and `not_verified`
+package names, and `entries` carries each `package`, `status` (`verified`,
+`mismatch`, `no_lock_row`, `ambiguous`, `no_lock_commit`, `no_catalog_commit`,
+`lock_unreadable`, `local` or `archive_only`), `source`, `catalog_commit` and
+`lock_commit`. A `--strict-lock` failure reports `lock_commit_mismatch` or
+`lock_commit_unverified` errors.
 
 ### Marketplace artifacts
 
@@ -308,6 +336,8 @@ A warning lists everything dropped or redacted, led by the consequence (secrets 
 
 If a `plugin.json` already exists at the target path it is **preserved**: `apm pack` warns and skips the write. Re-run with `--force` to overwrite it (the same flag that governs bundle collisions). The `--dry-run` flag prevents any writes -- the manifest content is computed but not persisted.
 
+A bundle build never reads back a manifest the same pack writes (`.claude-plugin/plugin.json` for `claude` in the Claude plugin format, `.github/plugin/plugin.json` for `copilot`): the bundle's `plugin.json` comes from `apm.yml`, or from a root `plugin.json` you write. So an `apm.yml` edit always reaches the next bundle, even while the project copy stays as it was until `--force`. When a kept manifest differs from `apm.yml`, `apm pack` prints `[i] <path> differs from apm.yml; the bundle manifest comes from apm.yml. Move custom fields to a root plugin.json to keep them.`
+
 :::note[Planned]
 The generated manifest is intentionally minimal. Enrichment fields (`homepage`, `repository`, `keywords`, `author.url`) are planned for a follow-up release ([#1621](https://github.com/microsoft/apm/issues/1621)).
 :::
@@ -337,6 +367,7 @@ Plugin manifest generation runs after BUNDLE and MARKETPLACE phases so the gener
 | `3` | `--check-versions` failed: per-package versions disagree with the configured marketplace versioning strategy. |
 | `4` | `--check-clean` failed: marketplace working tree is dirty (regenerated output differs from on-disk file), or remote Claude metadata could not be fetched to certify the comparison. |
 | `5` | `--strict-metadata` failed: remote marketplace metadata was unavailable, so APM did not write the artifact. |
+| `6` | `--strict-lock` failed: a remote Git catalog commit differs from `apm.lock.yaml` or has no single lock row to compare, so APM wrote nothing. |
 
 ## Related
 

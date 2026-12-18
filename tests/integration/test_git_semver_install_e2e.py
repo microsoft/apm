@@ -53,6 +53,7 @@ from apm_cli.models.apm_package import (
     clear_apm_yml_cache,
 )
 from apm_cli.models.dependency.types import GitReferenceType, ResolvedReference
+from tests.utils.apm_launcher import apm_command, guarded_env
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
@@ -305,21 +306,13 @@ def _run_install(
 
 
 def _source_cli_environment(child_env: dict[str, str]) -> dict[str, str]:
-    """Return a child environment that imports this checkout's CLI sources."""
-    env = dict(child_env)
-    source_root = str(Path(__file__).resolve().parents[2] / "src")
-    python_paths = [
-        source_root,
-        *(path for path in sys.path if path and Path(path).exists()),
-        *(env.get("PYTHONPATH", "").split(os.pathsep)),
-    ]
-    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(path for path in python_paths if path))
-    return env
+    """Keep the local Git rewrite and isolation behind the console entry guard."""
+    return guarded_env(child_env)
 
 
 def _source_cli_command(*args: str) -> tuple[str, ...]:
-    """Run the source checkout as a real CLI process."""
-    return (sys.executable, "-c", "from apm_cli.cli import main; main()", *args)
+    """Run the installed engine through the shipped apm command (#6295)."""
+    return (*apm_command(instrumented=True), *args)
 
 
 def _file_tree_bytes(root: Path) -> dict[str, bytes]:
@@ -485,6 +478,74 @@ class TestPositionalVirtualSubdirectorySemver:
         )
         assert second.returncode == 0, f"stdout={second.stdout!r}\nstderr={second.stderr!r}"
         assert lock_path.read_bytes() == first_lock
+
+    @pytest.mark.parametrize(
+        ("constraint", "expected_tag", "expected_version"),
+        [
+            ("4.0.1-b9ba1bf9fe7d0.1", "pkg-v4.0.1-b9ba1bf9fe7d0.1", "4.0.1-b9ba1bf9fe7d0.1"),
+            (">=4.0.1-a <4.0.2", "pkg-v4.0.1-b9ba1bf9fe7d0.1", "4.0.1-b9ba1bf9fe7d0.1"),
+            (">=1.0.0", "pkg-v1.0.0", "1.0.0"),
+        ],
+        ids=("exact-prerelease-pin", "range-naming-the-prerelease", "plain-range-skips-it"),
+    )
+    def test_a_prerelease_tag_resolves_only_when_named(
+        self,
+        tmp_path: Path,
+        constraint: str,
+        expected_tag: str,
+        expected_version: str,
+    ) -> None:
+        """#5982: OpenAPM section 7.3.1 on a real bare remote, then a frozen replay."""
+        isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+        environment = isolated.subprocess_env()
+        source = isolated.package_root / "mono"
+        package = source / "packages" / "pkg"
+        package.mkdir(parents=True)
+        (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+        instructions = package / ".apm" / "instructions"
+        instructions.mkdir(parents=True)
+        (instructions / "fixture.instructions.md").write_text("# Fixture\n", encoding="utf-8")
+        repositories = LocalGitRepositoryFactory(isolated.repository_root, env=environment)
+        repository = repositories.create("mono", source_tree=source)
+        release = repositories.commit(repository, message="pkg v1.0.0")
+        repositories.tag(repository, "pkg-v1.0.0", release)
+        (repository.worktree / "packages" / "pkg" / "README.md").write_text(
+            "# prerelease\n", encoding="utf-8"
+        )
+        prerelease = repositories.commit(repository, message="pkg prerelease")
+        repositories.tag(repository, "pkg-v4.0.1-b9ba1bf9fe7d0.1", prerelease)
+        child_env = _source_cli_environment(
+            repositories.url_rewrite_subprocess_env(repository, "https://github.com/acme/mono.git")
+        )
+        project = isolated.work_root / "consumer"
+        _write_apm_yml(project, [])
+        raw_reference = f"acme/mono/packages/pkg#{constraint}"
+
+        def apm(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                _source_cli_command(*args),
+                cwd=project,
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+        first = apm("install", "--no-policy", "--https", "--parallel-downloads", "0", raw_reference)
+
+        assert first.returncode == 0, f"stdout={first.stdout!r}\nstderr={first.stderr!r}"
+        locked = _find_locked(_read_lockfile(project), "acme/mono")
+        assert locked is not None
+        assert locked["constraint"] == constraint
+        assert locked["resolved_tag"] == expected_tag
+        assert locked["version"] == expected_version
+        assert locked["resolved_commit"] == (
+            prerelease.sha if expected_tag.startswith("pkg-v4") else release.sha
+        )
+        lock_bytes = (project / "apm.lock.yaml").read_bytes()
+        frozen = apm("install", "--no-policy", "--frozen")
+        assert frozen.returncode == 0, f"stdout={frozen.stdout!r}\nstderr={frozen.stderr!r}"
+        assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
 
     @pytest.mark.parametrize(
         ("virtual_path", "tag", "create_unmarked_package"),

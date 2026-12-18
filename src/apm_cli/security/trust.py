@@ -107,6 +107,16 @@ class Admission:
     # The whole-plugin pin that admitted a native plugin; deploy re-checks it.
     pin: str | None = None
 
+    @property
+    def exec_status(self) -> str:
+        """The lockfile ``exec_status`` this verdict records: deployed, denied (an
+        explicit deny approval cannot lift) or gated pending approval (#6825)."""
+        from apm_cli.security.executables import TRUST_DENIED, TRUST_DEPLOYED, TRUST_GATED
+
+        if self.allowed:
+            return TRUST_DEPLOYED
+        return TRUST_DENIED if self.reason == REASON_DENIED else TRUST_GATED
+
 
 def trust_transitive_summary(count: int) -> str:
     """The audit headline for *count* transitive servers outside ``mcp.allow``."""
@@ -520,21 +530,38 @@ def hook_subject(
 class HookFileAdmission:
     """Per-hook-file admission predicate; remembers what it parked and why."""
 
-    def __init__(self, ctx: ExecTrustContext, package_keys: tuple[str, ...], package_path: Path):
+    def __init__(
+        self,
+        ctx: ExecTrustContext,
+        package_keys: tuple[str, ...],
+        package_path: Path,
+        *,
+        seal: bool = False,
+    ):
         self._ctx = ctx
         self._keys = package_keys
         self._path = package_path
+        self._seal = seal
         self.parked: list[tuple[str, str]] = []
         self._verdicts: dict[str, bool] = {}
 
     def __call__(self, hook_file: Path) -> bool:
         item = hook_item_key(self._path, hook_file)
         if item not in self._verdicts:
+            if self._seal:
+                from .trust_fingerprint import seal_hook_bundle
+
+                seal_hook_bundle(self._path, hook_file)
             verdict = admit(self._ctx, hook_subject(self._keys, self._path, hook_file))
             if not verdict.allowed:
                 self.parked.append((item, str(verdict.reason)))
             self._verdicts[item] = verdict.allowed
         return self._verdicts[item]
+
+    def fresh(self) -> HookFileAdmission:
+        """The admission a package's write uses: each hook file's bundle is read once
+        and sealed, then judged on those bytes, which are the bytes written (#6802)."""
+        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)
 
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""
@@ -724,6 +751,8 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     for name, exec_type in markers.items():
         if (root / name).exists():
             found[exec_type] = None
+    if _publisher_skill_bins(root):
+        found["bin"] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
@@ -737,6 +766,44 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
                 if data.get(key):
                     found[exec_type] = None
     return tuple(found)
+
+
+def _publisher_skill_bins(root: Path) -> bool:
+    """Whether a plugin ships a file in a skill's ``bin/`` (#6940 review).
+
+    The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
+    which a native plugin's sealed view excludes; the plugin's own skill roots
+    (the default ``skills/<skill>/`` or each supported manifest's declared ones,
+    nested or custom, unioned) are resolved by the parser's owner,
+    ``plugin_skill_dirs``, so the classifier and install read the same set.
+
+    cost: one manifest read plus one listing per skill root and per ``bin/``.
+    """
+    import json
+
+    from apm_cli.deps.plugin_parser import plugin_skill_dirs
+
+    # Every supported manifest's skill roots count: one never shadows another.
+    manifests: list[dict] = []
+    for name in _PLUGIN_MANIFESTS:
+        path = root / name
+        if path.is_file() and not path.is_symlink():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                manifests.append(data)
+    skills = {
+        skill for manifest in manifests or [{}] for skill in plugin_skill_dirs(root, manifest)
+    }
+    for skill in sorted(skills):
+        folder = skill / "bin"
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        if any(f.is_file() and not f.name.startswith(".") for f in folder.iterdir()):
+            return True
+    return False
 
 
 # Executable surfaces of a native plugin whose text may reference other files.
@@ -813,6 +880,26 @@ def _trust_context(allow_executables: Any) -> ExecTrustContext | None:
     return ctx
 
 
+def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | None, str | None]:
+    """``(exec types, APM-owned reference, why unverifiable)`` judged on the sealed bytes
+    the copy publishes (:func:`~.trust_fingerprint.sealed_view`, #6825 review).
+
+    A member the seal cannot verify fails closed: the plugin counts as declaring
+    hooks and MCP servers (so a transitive one needs trust even with the gate off)
+    and the admission refuses it as changed (#6825 review).
+    """
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    from .trust_fingerprint import sealed_view
+
+    try:
+        with sealed_view(plugin_root) as judged:
+            return native_plugin_exec_types(judged), apm_owned_reference(judged), None
+    except (SealedImageChangedError, OSError) as exc:
+        why = str(exc) or "a sealed member could not be verified"
+        return (EXEC_TYPE_HOOKS, EXEC_TYPE_MCP), None, why
+
+
 def admit_native_plugin(
     allow_executables: Any,
     package_keys: tuple[str, ...],
@@ -847,7 +934,7 @@ def admit_native_plugin(
     gate_on = ctx is not None and ctx.gate_enabled
     if not gate_on and not transitive:
         return Admission(True, None, LAYER_GATE_DISABLED)
-    exec_types = native_plugin_exec_types(plugin_root)
+    exec_types, owned_reference, unverified = _sealed_classification(Path(plugin_root))
     needs_trust = transitive and EXEC_TYPE_MCP in exec_types
     if not gate_on:
         if not needs_trust:
@@ -874,9 +961,16 @@ def admit_native_plugin(
             decision = resolve_exec_decision(ctx, key, exec_type)
             if decision.trust_state == TRUST_DENIED:
                 return Admission(False, REASON_DENIED, decision.deciding_layer)
-    reference = apm_owned_reference(Path(plugin_root)) or unpinned_apm_copy(Path(plugin_root))
+    reference = owned_reference or unpinned_apm_copy(Path(plugin_root))
     if reference is not None:
         return Admission(False, REASON_APM_REFERENCE, LAYER_DEFAULT_DENY, detail=reference)
+    from .trust_fingerprint import native_seal_changed
+
+    # The checks above read the sealed bytes; the copy publishes them only while the
+    # live tree still equals its seal (#6802).
+    changed = unverified or native_seal_changed(Path(plugin_root))
+    if changed is not None:
+        return Admission(False, REASON_DEFINITION_CHANGED, LAYER_DEFAULT_DENY, detail=changed)
     if pinned is not None:
         layer, pin = pinned
         try:
@@ -899,10 +993,12 @@ def admit_native_plugin(
 
 
 def native_declaration(declaration: Any, plugin_root: Path) -> Any:
-    """Return *declaration* carrying the native gate's type set for *plugin_root*."""
+    """Return *declaration* as the native gate judges it: one plugin, its type set."""
     from dataclasses import replace
 
-    return replace(declaration, native_exec_types=native_plugin_exec_types(plugin_root))
+    return replace(
+        declaration, native_plugin=True, native_exec_types=native_plugin_exec_types(plugin_root)
+    )
 
 
 def parked_plugin_message(
@@ -1296,8 +1392,16 @@ def package_exec_decision(
     exec_types: tuple[str, ...] | list[str],
     *,
     native: bool = False,
+    withheld: tuple[str, ...] = (),
+    transitive: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return the worst-case ``exec_status`` and the declared types still allowed.
+
+    *transitive* is the package's place in the graph (below a direct dependency), so a
+    replay judges a locked transitive package as install did (#6940 review).
+
+    A *withheld* type is one the write leaves out (#6825 review): an allowed one
+    counts as pending approval and is never listed allowed; a deny stays a deny.
 
     The allowed types are what a gated or denied row records as
     ``exec_allowed_types`` (#3991): the worst case alone cannot show a partial
@@ -1309,10 +1413,14 @@ def package_exec_decision(
         return None, ()
     status: str | None = None
     allowed: set[str] = set()
-    verdicts = package_type_verdicts(ctx, package_keys, install_path, exec_types, native=native)
+    verdicts = package_type_verdicts(
+        ctx, package_keys, install_path, exec_types, native=native, transitive=transitive
+    )
     for exec_type, verdict in verdicts.items():
-        status = more_severe_exec_status(status, "deployed" if verdict.allowed else verdict.state)
-        if verdict.allowed:
+        held = verdict.allowed and exec_type in withheld
+        state = TRUST_GATED if held else "deployed" if verdict.allowed else verdict.state
+        status = more_severe_exec_status(status, state)
+        if verdict.allowed and not held:
             allowed.add(exec_type)
     partial = allowed and len(allowed) < len(verdicts)
     return status, tuple(sorted(allowed)) if partial else ()
@@ -1522,6 +1630,10 @@ class PinnedItem:
     fingerprint: str | None
     summary: str
     error: str | None = None
+    # Every further command the item runs, one masked line each, and where the
+    # full text is on disk (G1/G2): an approval sees all of it, not the first.
+    details: tuple[str, ...] = ()
+    source: str | None = None
 
 
 def _ascii(text: str) -> str:
@@ -1533,25 +1645,30 @@ def _ascii(text: str) -> str:
 def _env_summary(env: Any) -> str:
     if not isinstance(env, dict) or not env:
         return ""
+    from apm_cli.utils.credential_rendering import is_variable_reference
+
+    # Names only; a value shows only when it is a pure $NAME reference (#5990).
     parts = []
     for key in sorted(env, key=str):
-        value = env[key]
-        text = str(value)
-        if str(key) in _CODE_LOADING_ENV or str(key).startswith("DYLD_") or text.startswith("$"):
-            parts.append(f"{key}={text}")
-        else:
-            parts.append(str(key))
+        text = str(env[key])
+        parts.append(f"{key}={text.strip()}" if is_variable_reference(text) else str(key))
     return "env: " + ", ".join(parts)
 
 
 def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -> str:
-    """One-line description of what an MCP server runs (values hidden)."""
+    """One-line description of what an MCP server runs (values hidden).
+
+    The URL shows its scheme and host, the command its S-1 outline
+    (``utils/credential_rendering``); env and headers show names only.
+    """
+    from apm_cli.utils.credential_rendering import COMMAND_PLACEHOLDER, shape_argv, shape_url
+
     transport = dependency.transport or ("stdio" if dependency.command else "http")
     if dependency.url:
-        target = str(dependency.url)
+        target = shape_url(str(dependency.url)) or COMMAND_PLACEHOLDER
     elif dependency.command:
         args = dependency.args if isinstance(dependency.args, list) else []
-        target = " ".join([str(dependency.command), *(str(a) for a in args)])
+        target = shape_argv([str(dependency.command), *(str(a) for a in args)])
     elif registry_entry is not None:
         version = registry_entry.get("version")
         target = f"registry {registry_entry.get('name', dependency.name)}" + (
@@ -1566,21 +1683,73 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
     return f"{_ascii(transport)}  {_ascii(target)}" + (f"  ({detail})" if detail else "")
 
 
-def _hook_summary(hook_file: Path) -> str:
+# At most this many commands of one hook file are listed for review (#6255).
+HOOK_LINES_SHOWN = 10
+
+
+def _shown_path(path: Path) -> str:
+    """Where *path* is on disk as the user opens it (#6255).
+
+    Relative to the current directory inside the project, absolute otherwise:
+    user-scope packages live outside any project.
+    """
+    import os
+
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+
+    absolute = Path(os.path.abspath(path))
+    user_modules = Path(os.path.abspath(get_modules_dir(InstallScope.USER)))
+    if not absolute.is_relative_to(user_modules):
+        try:
+            relative = os.path.relpath(absolute)
+        except ValueError:  # another drive on Windows
+            relative = ""
+        if relative and not relative.startswith(".."):
+            return _ascii(Path(relative).as_posix())
+    return _ascii(absolute.as_posix())
+
+
+def _hook_lines(hook_file: Path, data: Any = None, *, read: bool = True) -> tuple[str, ...]:
+    """``<event>: <command>`` for each distinct command *hook_file* runs (#6255).
+
+    Pairs are deduplicated on their raw values, then each goes through the one
+    display owner (S-1 shaped, values masked, bounded). At most
+    :data:`HOOK_LINES_SHOWN` are listed; when more exist, or a command is cut
+    at the bound, a last line says so and names the file on disk.
+    """
     import logging
 
-    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands, walk_hook_handlers
     from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
-    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
-    commands = list(dict.fromkeys(d.command for d in walk_hook_commands(data) if d.command))
-    if not commands:
-        return "no commands"
-    first = _ascii(commands[0])
-    if len(first) > 72:
-        first = first[:69] + "..."
-    more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
-    return first + more
+    if read:
+        data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+    if data is None:
+        # It deploys nothing either (same parser), but a review never shows nothing.
+        return (f"commands could not be listed; full text in {_shown_path(hook_file)}",)
+    pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
+    # A prompt or agent handler runs no shell; it is still named (#6261).
+    others = list(
+        dict.fromkeys(
+            (handler.event, kind)
+            for handler in walk_hook_handlers(data)
+            if (kind := handler.value.get("type")) in ("prompt", "agent")
+        )
+    )
+    entries = [*pairs, *((event, None, kind) for event, kind in others)]
+    lines = [
+        f"{_ascii(entry[0])}: "
+        + (display_hook_command(entry[1]) if entry[1] is not None else f"[{entry[2]} hook]")
+        for entry in entries[:HOOK_LINES_SHOWN]
+    ]
+    hidden = len(entries) - len(lines)
+    cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
+    notes = [f"{hidden} not shown"] if hidden else []
+    notes += [f"{cut} cut at the display bound"] if cut else []
+    if notes:
+        lines.append(f"{', '.join(notes)}; full text in {_shown_path(hook_file)}")
+    return tuple(lines)
 
 
 def package_pins(
@@ -1598,7 +1767,10 @@ def package_pins(
     resolves the registry entry, so it fails offline rather than pinning
     something unverified.
     """
+    import logging
+
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     root = install_path.resolve()
     if native:
@@ -1608,18 +1780,23 @@ def package_pins(
         return [native_plugin_pin(root), *(pin for pin in split if pin.fingerprint is not None)]
     pins: list[PinnedItem] = []
     for hook_file in HookIntegrator().find_hook_files(root):
+        # One read serves the commands shown and the pin that binds them (#6261).
+        document = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
         try:
-            fingerprint = hook_file_fingerprint(root, hook_file)
+            fingerprint = hook_file_fingerprint(root, hook_file, document=document)
             error = None
         except (UnfingerprintableError, OSError, ValueError) as exc:
             fingerprint, error = None, str(exc)
+        lines = _hook_lines(hook_file, document, read=False) or ("no commands",)
         pins.append(
             PinnedItem(
                 EXEC_TYPE_HOOKS,
                 hook_item_key(root, hook_file),
                 fingerprint,
-                _hook_summary(hook_file),
+                lines[0],
                 error,
+                details=lines[1:],
+                source=_shown_path(hook_file),
             )
         )
 

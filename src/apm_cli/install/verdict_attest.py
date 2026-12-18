@@ -19,7 +19,7 @@ def attest_clean_install(result: Any, *, dry_run: bool) -> Any:
     from apm_cli.models.results import InstallDisposition
 
     # Every warning or error line the run printed, collector summaries included,
-    # is judged by the record itself (W3d A2 allowlist, verdict_record._unsettled_line).
+    # is judged by the record itself (W3d A2 allowlist, verdict_write.unsettled_line).
     if (
         not dry_run
         and result.exit_code == 0
@@ -184,6 +184,9 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:frozen_writes": ("implied", "the hit commits an empty diff"),
     "service:_enforce_frozen_no_rewrite": ("implied", "the hit never writes the lock"),
     "service:enforce_frozen_restored": ("implied", "package copies re-hashed (A7)"),
+    # Residual (AUD, LOW): a same-user out-of-band edit of the receipt store
+    # with the lock unchanged gets an rc0 hit instead of the refusal; nothing is deleted.
+    "service:enforce_frozen_leftovers": ("implied", "lock MAC'd; leftovers need a lock change"),
     "service:_enforce_frozen_deployed_hashes": (
         "live",
         "A7 re-hash; build id MAC'd; native plugins decline",
@@ -192,6 +195,7 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:enforce_frozen_hook_pins": ("implied", "hook bytes A7; approvals MAC'd"),
     "service:reject_frozen_mutation": ("implied", "only bare install argv is served"),
     "service:reject_missing_frozen_root": ("implied", "only bare install argv is served"),
+    "ci_frozen": ("live", "resolve_frozen reads CI and the lock before any fast decision"),
     "frozen_mcp_drift": ("live", "inside enforce_frozen (_frozen_mcp_reasons)"),
     "frozen_selection": ("implied", "manifest, lock and targets MAC'd"),
     "frozen_withdrawal": ("implied", "the hit deploys nothing"),

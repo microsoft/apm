@@ -73,6 +73,10 @@ def _load() -> list[MarketplaceSource]:
             except (KeyError, TypeError, ValueError) as exc:
                 logger.debug("Skipping invalid marketplace entry: %s", exc)
         _registry_cache = sources
+        from .catalog_binding import warn_credential_query
+
+        for source in sources:
+            warn_credential_query(source.url)
         return list(sources)
 
 

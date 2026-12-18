@@ -1,5 +1,6 @@
 """Tests for version checker utility."""
 
+import builtins
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -16,6 +17,9 @@ from apm_cli.utils.version_checker import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+_REAL_IMPORT = builtins.__import__
 
 
 class TestVersionParser(unittest.TestCase):
@@ -171,7 +175,7 @@ class TestGitHubVersionFetch(unittest.TestCase):
         def import_side_effect(name, *args, **kwargs):
             if name == "requests":
                 raise ImportError("No module named 'requests'")
-            return __import__(name, *args, **kwargs)
+            return _REAL_IMPORT(name, *args, **kwargs)
 
         mock_import.side_effect = import_side_effect
 
@@ -236,7 +240,7 @@ class TestGitHubTokenResolution(unittest.TestCase):
         mock_git.assert_not_called()
 
     @patch.dict("os.environ", {"GITHUB_TOKEN": "resolver_token"}, clear=True)
-    @patch("apm_cli.utils.version_checker.AuthResolver")
+    @patch("apm_cli.core.auth.AuthResolver")
     def test_version_check_token_resolution_uses_auth_resolver(self, mock_resolver_cls):
         """Version checks resolve GitHub tokens through AuthResolver."""
         mock_context = Mock(token="resolver_token")
@@ -248,7 +252,7 @@ class TestGitHubTokenResolution(unittest.TestCase):
         mock_resolver.resolve.assert_called_once()
 
     @patch.dict("os.environ", {"GITHUB_TOKEN": "resolver_token"}, clear=True)
-    @patch("apm_cli.utils.version_checker.AuthResolver")
+    @patch("apm_cli.core.auth.AuthResolver")
     def test_version_check_token_resolution_reuses_resolver(self, mock_resolver_cls):
         """Version checks reuse one AuthResolver without stale cache reads."""
         mock_context = Mock(token="resolver_token")

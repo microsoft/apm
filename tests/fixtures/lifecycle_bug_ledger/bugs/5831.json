@@ -1,0 +1,18 @@
+{
+  "issue": 5831,
+  "fixed_in": "Unreleased",
+  "summary": "At user scope apm install -g wrote each OpenCode skill to a separate ~/.config/opencode/skills copy although OpenCode also reads ~/.agents/skills and ~/.claude/skills, so OpenCode loaded every skill up to three times and Cursor twice. OpenCode user skills now go to the shared ~/.agents/skills; install prints one line naming each selected harness that still reads a skill from two written folders; a reinstall removes an identical earlier opencode copy and keeps and names an edited one instead of failing with a migration collision.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_install_writes_skills_once_to_folders_each_harness_reads",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_no_overlap_line_prints_when_each_harness_reads_one_written_folder",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_reinstall_removes_an_identical_earlier_opencode_copy",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy"
+  ]
+}

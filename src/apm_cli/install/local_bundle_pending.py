@@ -31,6 +31,7 @@ class BundlePolicySubject:
     host: str | None
     case_insensitive_identity_prefix_segments: int
     unique_key: str
+    deny_case_insensitive_identity_prefix_segments: int
 
     def get_canonical_dependency_string(self) -> str:
         """Return the canonical identity used by dependency-policy matching."""
@@ -122,12 +123,46 @@ def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[
                 reference.case_insensitive_identity_prefix_segments
             ),
             "unique_key": reference.get_unique_key(),
+            "deny_case_insensitive_identity_prefix_segments": (
+                reference.deny_case_insensitive_identity_prefix_segments
+            ),
         }
 
     return {
         "names": [serialize(reference) for reference in subjects.names],
         "packages": [serialize(reference) for reference in subjects.packages],
     }
+
+
+def _is_prefix(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _derived_deny_prefix(canonical_ref: str, host: str | None, prefix_segments: int) -> int | None:
+    """Derive the deny prefix for a record written before it was stored (#5965).
+
+    The subject is rebuilt as :func:`bundle_policy_subjects` builds it and the
+    owner computes the prefix. It counts only when the rebuilt subject shows
+    the recorded identity; otherwise the record needs a reinstall.
+    """
+    from ..models.dependency.reference import DependencyReference
+
+    try:
+        if canonical_ref.startswith("_local/") and host is None:
+            reference = DependencyReference(repo_url=canonical_ref, is_local=True, source="local")
+        elif host is not None:
+            reference = DependencyReference.parse(f"{host}/{canonical_ref}")
+        else:
+            return None
+    except (ValueError, TypeError):
+        return None
+    if (
+        reference.get_canonical_dependency_string() != canonical_ref
+        or reference.policy_host != host
+        or reference.case_insensitive_identity_prefix_segments != prefix_segments
+    ):
+        return None
+    return reference.deny_case_insensitive_identity_prefix_segments
 
 
 def _deserialize_policy_subjects(value: Any) -> StoredBundlePolicySubjects | None:
@@ -149,14 +184,22 @@ def _deserialize_policy_subjects(value: Any) -> StoredBundlePolicySubjects | Non
                 not isinstance(canonical_ref, str)
                 or not canonical_ref
                 or (host is not None and not isinstance(host, str))
-                or not isinstance(prefix_segments, int)
-                or isinstance(prefix_segments, bool)
-                or prefix_segments < 0
+                or not _is_prefix(prefix_segments)
                 or not isinstance(unique_key, str)
                 or not unique_key
             ):
                 return None
-            references.append(BundlePolicySubject(canonical_ref, host, prefix_segments, unique_key))
+            deny_key = "deny_case_insensitive_identity_prefix_segments"
+            deny_prefix = (
+                item[deny_key]
+                if deny_key in item
+                else _derived_deny_prefix(canonical_ref, host, prefix_segments)
+            )
+            if not _is_prefix(deny_prefix):
+                return None
+            references.append(
+                BundlePolicySubject(canonical_ref, host, prefix_segments, unique_key, deny_prefix)
+            )
         return tuple(references)
 
     names = deserialize(value.get("names"))

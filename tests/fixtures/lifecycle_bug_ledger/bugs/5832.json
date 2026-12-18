@@ -1,0 +1,25 @@
+{
+  "issue": 5832,
+  "pr": 6165,
+  "fixed_in": "Unreleased",
+  "summary": "When two packages shipped a skill with the same name at different depths, the one installed last (the deeper) overwrote the other in every skill folder, so a deep transitive dependency could replace the skill a project declared; the shallower declaration now wins in every folder, the deeper copy is skipped and named in one warning, equal depths keep the documented last-writer behavior, and audit replay and uninstall take the same decision.",
+  "why_missed": "Skill cells installed one package per skill name, so no oracle compared which same-name skill won across dependency depths",
+  "failure_modes": [
+    "outcome",
+    "idempotency",
+    "ownership"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_a_declared_skill_wins_over_a_transitive_one_in_every_folder",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_direct_skill_survives_bundle_selection_and_targeted_install",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_only_an_eligible_skill_source_can_shadow_a_deeper_provider",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_shadowed_native_root_keeps_uncontested_children",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order"
+  ],
+  "negative_control": "tests/integration/test_same_name_skill_winner_lifecycle.py::test_a_declared_skill_wins_over_a_transitive_one_in_every_folder"
+}

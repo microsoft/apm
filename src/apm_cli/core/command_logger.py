@@ -29,6 +29,7 @@ from apm_cli.utils.console import (
     _rich_success,
     _rich_warning,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from apm_cli.deps.revision_pins import RevisionPinSkip
@@ -115,6 +116,7 @@ class CommandLogger:
         self.dry_run = dry_run
         self._diagnostics = None  # Lazy init
         self._targets_announced = False
+        self._warned_once: set[str] = set()
 
     @property
     def diagnostics(self):
@@ -186,6 +188,26 @@ class CommandLogger:
         """Log a warning."""
         _rich_warning(message, symbol=symbol)
 
+    def policy_schema_notice(self, notice: str) -> None:
+        """Warn once per invocation that the policy pins a newer schema minor (#6626)."""
+        self.warning_once(notice)
+
+    def warning_once(self, message: str, symbol: str = "warning") -> None:
+        """Log *message* the first time this command emits it; repeats are dropped.
+
+        One install renders an MCP server entry more than once (the write and
+        the ownership checks), and several servers can need the same variables;
+        each distinct warning prints once per command.
+        """
+        if message in self._warned_once:
+            return
+        self._warned_once.add(message)
+        self.warning(message, symbol=symbol)
+
+    def diagnostic_warning(self, message: str) -> None:
+        """Keep a warning off stdout when the command writes a structured report."""
+        _rich_warning(message, symbol="warning", err=True)
+
     def error(self, message: str, symbol: str = "error"):
         """Log an error."""
         _rich_error(message, symbol=symbol)
@@ -222,15 +244,50 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
+        return self._removed_paths(
+            cleanup.announced_paths,
+            lambda noun: f"deployed {noun} no package in apm.lock.yaml claims",
+        )
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Name each merged hook entry retired because the package stopped shipping it (#5541).
+
+        *entries* are ``(config file, event, matcher)``; the command is never shown.
+        """
+        from apm_cli.utils.diagnostics import printable_ascii_text as shown
+
+        entries = list(dict.fromkeys(entries))  # one line per entry, never repeated (I9)
+        if not entries:
+            return 0
+        noun = "entry" if len(entries) == 1 else "entries"
+        lead = "Would retire" if self.dry_run else "Retired"
+        _rich_info(
+            f"{lead} {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
+            symbol="info",
+        )
+        for config, event, matcher in entries:
+            scope = f"matcher {shown(matcher)}" if matcher else "no matcher"
+            _rich_info(f"  - {shown(config)}: {shown(event)} ({scope})", soft_wrap=True)
+        return len(entries)
+
     @staticmethod
     def _removed_paths(paths: Sequence[str], describe: Callable[[str], str]) -> int:
-        """Render one cleanup header whose count matches the paths listed under it."""
+        """Render one cleanup header whose count matches the paths listed under it.
+
+        Removed version-control metadata is named once per ``.git/`` folder
+        rather than file by file. Returns the number of removed paths.
+        """
         if not paths:
             return 0
-        noun = "path" if any(path.endswith("/") for path in paths) else "file"
-        noun += "" if len(paths) == 1 else "s"
-        _rich_info(f"Cleaned {len(paths)} {describe(noun)}:", symbol="info")
-        for path in paths:
+        from apm_cli.security.gate import group_vcs_metadata
+
+        shown = group_vcs_metadata(paths)
+        noun = "path" if any(path.endswith("/") for path in shown) else "file"
+        noun += "" if len(shown) == 1 else "s"
+        _rich_info(f"Cleaned {len(shown)} {describe(noun)}:", symbol="info")
+        for path in shown:
             _rich_info(f"  - {path}", soft_wrap=True)
         return len(paths)
 
@@ -372,10 +429,15 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
+        self._personal_changed = 0  # personal (receipted) files written or retired
+        self._kept_edited: set[str] = set()  # edited files kept in place, each named once
+        self._kept_unverified: set[str] = set()  # kept because APM could not read them
         # MCP servers this run removed from native config; a change on their own.
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
         self._local_content_updated = False
+        # Merged hook entries this run retired; a config change on their own (#5541).
+        self._hook_entries_retired = 0
         self._failed_install_residue_note = ""
         # Identities `apm install <pkg>` is adding; a refused add never reaches apm.yml.
         self._adding: frozenset[str] = frozenset()
@@ -560,6 +622,14 @@ class InstallLogger(CommandLogger):
         """Keep metadata-only persistence out of the unchanged summary."""
         self._lockfile_written = True
 
+    def record_personal_changes(self, count: int) -> None:
+        """Personal-harness files this run wrote or retired: never an unchanged run."""
+        self._personal_changed += count
+
+    def record_kept_edited(self, paths) -> None:
+        """Edited files this run kept instead of deploying: never an unchanged run."""
+        self._kept_edited.update(paths)
+
     def record_local_content_updated(self) -> None:
         """Record that the project's own .apm/ content changed deployed files (#4184)."""
         self._local_content_updated = True
@@ -619,6 +689,14 @@ class InstallLogger(CommandLogger):
         when downloads are dispatched to a worker pool. A ``--dry-run``
         preview keeps it verbose-only so it lists only what it would install.
         """
+        from .json_envelope import local_path_field
+
+        dep_name = local_path_field(dep_name, mode="text")
+        # Once per package per run: a re-selection pass fetches it again (#6797).
+        announced = self.__dict__.setdefault("_resolving_announced", set())
+        if dep_name in announced:
+            return
+        announced.add(dep_name)
         if self.dry_run:
             self.verbose_detail(f"Resolving {dep_name}...")
             return
@@ -642,18 +720,20 @@ class InstallLogger(CommandLogger):
             cached: Whether this was a cache hit.
             ref_suffix: DEPRECATED — legacy callers still pass this.
         """
+        from .json_envelope import local_path_field
+
         if ref and dep_name.endswith(f"#{ref}"):
             # The header appends the ref itself; never print it twice.
             dep_name = dep_name[: -len(ref) - 1]
-        msg = f"  [+] {dep_name}"
+        msg = f"  [+] {local_path_field(dep_name, mode='text')}"
         if ref_suffix:
             # Legacy path — pass-through until all callers are migrated
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{ref} @{sha}"
+                msg += f" #{display_ref(ref)} @{sha}"
             elif ref:
-                msg += f" #{ref}"
+                msg += f" #{display_ref(ref)}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -697,7 +777,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
+            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
@@ -799,6 +879,22 @@ class InstallLogger(CommandLogger):
         """
         count = super().stale_cleanup(dep_key, cleanup)
         self._stale_cleaned_total += count
+        return count
+
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
+        count = super().receipt_orphan_cleanup(cleanup)
+        self._stale_cleaned_total += count
+        # An edited leftover cleanup kept and named: the summary never says unchanged.
+        unreadable = set(cleanup.unreadable)
+        self.record_kept_edited(p for p in cleanup.skipped_user_edit if p not in unreadable)
+        self._kept_unverified.update(unreadable)  # kept unread: never edited, never unchanged
+        return count
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Announce retired hook entries and count them, so the summary never says unchanged."""
+        count = super().hook_entries_retired(dep_key, entries)
+        self._hook_entries_retired += count
         return count
 
     def frozen_orphans_kept(self, dep_keys: list[str]) -> None:
@@ -942,12 +1038,19 @@ class InstallLogger(CommandLogger):
             )
             return
 
-        if outcome == "empty":
-            src = source or "this project"
+        if outcome == "remote_unreadable":
             _rich_warning(
-                f"Org policy at {src} is present but empty; no enforcement applied",
+                f"Could not read the project's git remote for org policy discovery "
+                f"({err_text}); proceeding without policy enforcement",
                 symbol="warning",
             )
+            return
+
+        if outcome == "empty":
+            from apm_cli.install.verdict_record import EMPTY_POLICY_BANNER
+
+            src = source or "this project"
+            _rich_warning(EMPTY_POLICY_BANNER.format(src=src), symbol="warning")
             return
 
         if outcome == "malformed":
@@ -1299,6 +1402,9 @@ class InstallLogger(CommandLogger):
             summary = " and ".join(parts)
             if self._local_content_updated:
                 summary = f"{summary} and updated local content"
+            if self._personal_changed:  # personal writes are named too (#6608 R5)
+                noun = "file" if self._personal_changed == 1 else "files"
+                summary = f"{summary} and updated {self._personal_changed} personal {noun}"
             if errors > 0:
                 _rich_warning(
                     f"Installed {summary}{cleanup_suffix}{timing_suffix} with {errors} error(s).",
@@ -1331,6 +1437,10 @@ class InstallLogger(CommandLogger):
                 f"Cleaned {stale_cleaned} stale {file_noun}{timing_suffix}.",
                 symbol="sparkles",
             )
+        elif self._hook_entries_retired:
+            count = self._hook_entries_retired
+            noun = "entry" if count == 1 else "entries"
+            _rich_success(f"Retired {count} stale hook {noun}{timing_suffix}.", symbol="sparkles")
         elif self._mcp_removed:
             count = len(self._mcp_removed)
             noun = "server" if count == 1 else "servers"
@@ -1340,6 +1450,23 @@ class InstallLogger(CommandLogger):
             )
         elif self._lockfile_written:
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
+        elif self._personal_changed:
+            count = self._personal_changed
+            noun = "file" if count == 1 else "files"
+            _rich_success(f"Updated {count} personal {noun}{timing_suffix}.", symbol="success")
+        elif self._kept_edited or self._kept_unverified:
+            kept = [
+                f"{len(paths)} {kind} {'file' if len(paths) == 1 else 'files'}"
+                for kind, paths in (
+                    ("edited", self._kept_edited),
+                    ("unverified", self._kept_unverified),
+                )
+                if paths
+            ]
+            _rich_info(
+                f"{' and '.join(kept)} left in place; nothing else changed{timing_suffix}.",
+                symbol="info",
+            )
         else:
             _rich_info(
                 f"No changes -- install state already up to date{timing_suffix}.",

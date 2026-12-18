@@ -44,6 +44,19 @@ lock entry goes, and its deployed files go only where APM can prove it wrote
 them. If a retained package's manifest cannot be read, prune keeps such
 packages rather than guess, and names each one it kept.
 
+When prune removes the package a survivor was recorded under, and the
+survivor now resolves under another identity (`apm.yml` declares it directly,
+its remaining parent reaches it through a symlinked directory name, or the
+lock keys it by an older absolute path), prune moves its lock entry,
+`apm_modules/` copy and deployment owners to the identity `apm install`
+records, so `apm install --frozen` accepts the result. Its former parents that no
+remaining package declares or needs are then orphans and are pruned with it.
+
+When prune removes anything, a package `apm.yml` now declares directly is
+recorded as a direct dependency even if its former parent stays, and the
+packages it is now the nearest parent of move under it, as `apm install`
+records them. A following `apm install` leaves `apm.lock.yaml` unchanged.
+
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or
 `apm update` trims the old checkout to the requested subdirectories.
@@ -75,6 +88,13 @@ cleanup `apm uninstall` uses: only entries the lockfile records as APM-owned
 are removed, and user-authored entries stay. If an LSP config cannot be
 updated, it is left as is, its lockfile records stay, and prune exits 1; fix
 the config, then run `apm install`.
+
+Prune also removes deployed files that this machine's deployment receipt
+lists but no lock entry claims any more, for example after a `git pull`
+dropped their package from `apm.yml` and `apm.lock.yaml`, when they still hold
+the bytes APM wrote. Only the targets `apm.yml` deploys are cleaned, and a hook
+script a merged hook config still runs stays. An edited file is kept with a
+warning naming it; delete it manually if no longer needed.
 
 `apm prune` also parses and reconciles the lockfile's canonical deployment
 ownership metadata on every run, even when `apm_modules/` does not exist or

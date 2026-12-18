@@ -667,7 +667,10 @@ def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
 ) -> None:
     """#5664: a BOM-prefixed JetBrains MCP config is valid input (#5596 owner parser):
     the package's server merges, the BOM and the user's server stay; a malformed
-    config is still refused by name with the file unchanged."""
+    config is still refused by name with the file unchanged, and the printed remedy
+    converges. Since #4792 (record v3) JetBrains compares entries like every other
+    runtime, so the refusal uses the shared adapter wording ("Error configuring MCP
+    server: ...") instead of the v0.39.2 one (PGM/QL ruling C on #6070)."""
     isolated = _create_environment(tmp_path, "bom")
     package = isolated.package_root / "agent-config"
     package.mkdir()
@@ -704,14 +707,30 @@ def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
 
     text, compact = _text(refused), _compact(refused)
     assert refused.returncode == 1, text
-    # The shipped JetBrains refusal (wording unchanged since v0.39.2), named exactly
-    # once on its runtime line, then the [x] install failure for that runtime.
+    # The shared adapter refusal, named exactly once on its runtime line, then the
+    # [x] install failure for that runtime.
     assert text.count("is malformed JSON") == 1, text
+    assert text.isascii(), text
     refusal = (
-        "Error installing package managed-server for intellij: JetBrains Copilot MCP "
+        "Error configuring MCP server: JetBrains Copilot MCP "
         f"config at '{canonical}' is malformed JSON ("
     )
     assert compact.count("".join(refusal.split())) == 1, text
     assert compact.count("[x]Failedtoinstallmanaged-serverforJetBrainsCopilot") == 1, text
     # Full state: config bytes, manifest and lockfile unchanged on the refusal.
     assert {path: path.read_bytes() for path in state} == before
+    assert "run 'apm install --target intellij'" in text, text
+
+    # The printed remedy: fix the file, then run the printed command (Step 9).
+    canonical.write_bytes(bom + _json_bytes({"servers": {"user-server": user}}))
+    fixed = _runner(apm_binary_path).run(
+        ("install", "--target", "intellij"),
+        scenario_id="intellij-bom-remedy",
+        cwd=project,
+        env=environment,
+    )
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert "is malformed JSON" not in fixed.stdout + fixed.stderr
+    remedied = canonical.read_bytes()
+    assert remedied.startswith(bom), remedied[:16]
+    assert json.loads(remedied[len(bom) :].decode("utf-8"))["servers"]["user-server"] == user

@@ -13,6 +13,7 @@ from typing import ClassVar
 from ...core.command_logger import library_logger
 from ...core.docker_args import DockerArgsProcessor
 from ...core.remediation import MCP_CONTAINER_OPTION_UNRESOLVED
+from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -22,7 +23,6 @@ from .base import (
     _INPUT_VAR_RE,
     _RUNTIME_TEMPLATE_VARIABLE_RE,
     MCPClientAdapter,
-    registry_field_is_required,
 )
 
 # Legacy ``<VAR>`` placeholder (Copilot CLI / Codex only). VS Code does not
@@ -824,9 +824,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
                     )
                 if value:
                     extracted.append(value)
-            elif argument.get("value_hint") and (
-                argument.get("is_required", False) or "is_required" not in argument
-            ):
+            elif argument.get("value_hint") and registry_field_is_required(argument):
                 extracted.append(argument["value_hint"])
         return extracted
 
@@ -965,8 +963,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
             # v0.1 marks optional entries with ``isRequired``; only package-level
             # keys get camelCase-normalized, so accept either spelling here. An
             # explicit null means "unspecified", not "optional".
-            required = arg.get("is_required", arg.get("isRequired"))
-            required = True if required is None else bool(required)
+            required = registry_field_is_required(arg)
             if not required and "variables" not in arg:
                 continue
 

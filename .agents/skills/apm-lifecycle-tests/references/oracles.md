@@ -23,7 +23,7 @@ before and after (`tests/utils/artifact_snapshot.py`).
 | I1 lock matches deployed | every recorded deployment exists on disk with a matching hash; no APM-owned file lacks a record | for each `record` in `after.deployment_records`, `(root / record.locator.value).exists()`; compare lockfile `deployed_file_hashes` to sha256 of the files. `audit --ci` is a second opinion, not a substitute |
 | I2 idempotence | rerunning the converged command leaves lockfile and deployed bytes unchanged | `_assert_same_state(after, after_rerun)` or snapshot equality; compare `lockfile_bytes` and `files`, not only `semantic_bytes` |
 | I3 frozen equals audit | `install --frozen` exits 0 iff `audit --ci` exits 0 on the same state, and both name the same remediation | run both; compare exit codes and the remediation line (`_install_audit_replay_kit.py` worlds) |
-| I4 gate monotonicity | after a deny, revoke or stricter policy the deployed set is a subset of the previous one; after the next mutating command the disallowed items are gone, announced | snapshot-absence on hook, bin, MCP config entry and LSP config (`assert_paths_absent`) |
+| I4 gate monotonicity | after a deny, revoke or stricter policy the deployed set is a subset of the previous one; after the next mutating command the disallowed items are gone, announced; a failed mutating command deploys nothing the gate disallows; a verdict (approve, deny) defers to the next install | snapshot-absence on hook, bin, MCP config entry and LSP config (`assert_paths_absent`) |
 | I5 write set and scope | only the declared paths changed; project commands never touch user scope and vice versa | `assert_snapshot_changes_within(...)` / `assert_only_snapshot_paths_changed(...)` per root id |
 | I6 ASCII | stdout and stderr are ASCII | `result.stdout.isascii() and result.stderr.isascii()` |
 | I7 no silent success | every skip, park or fallback is announced with a reason; a failed command leaves state unchanged | assert the announcement line; `_assert_same_state(before, after)` on failure |
@@ -114,6 +114,13 @@ Before claiming coverage, delete or invert the decisive assertion (or
 the oracle call) and rerun: the test must stop detecting the defect.
 Restore it and record the command and result.
 
+A new journey oracle also registers a seeded fault in
+`tests/lifecycle/journeys/controls.py` (a clean and a faulted step). The
+PR-tier gate `test_negative_controls.py` fails when an oracle the journeys
+credit has no control or a control stays green, and prints the adequacy rate
+per oracle. An oracle that cannot kill its fault yet is a named known survivor
+and earns no journey credit.
+
 ## Receipts (TARGET family, when present)
 
 When `tests/lifecycle/receipts.py` is present, credit is issued only
@@ -121,5 +128,8 @@ through `receipts.emit` from the oracles (any other caller raises
 `ReceiptForgeryError`), never by the test body or a marker. A receipt records
 node and parameters, pre-state digest, argv and scope, post-state
 evidence (snapshot digest, egress log or transcript), oracle id,
-outcome and CI lane. Skips, early returns, labels, markers and
+outcome and CI lane. Its parameters also record the observed `world`, `scope`
+and `served` (fast path) of the step; a cell id that claims one of them
+(`SCOPE=user`, a G1 scope field, `WORLD=`, `SERVED=`) is credited only when
+the step observed that value. Skips, early returns, labels, markers and
 Hypothesis events earn nothing. Do not write receipts by hand.

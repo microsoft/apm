@@ -92,6 +92,16 @@ def _read_yaml_targets(ctx) -> list[str] | None:
     return package_target_declaration(ctx.apm_package).restriction()
 
 
+def _empty_team_targets(ctx):
+    """apm.yml ``targets: []`` selects no team target, never auto-detect (req-mf-030 (a))."""
+    from apm_cli.core.target_detection import ResolvedTargets, declares_empty_team
+
+    decision = getattr(ctx, "target_decision", None)
+    if decision is None or not declares_empty_team(decision):
+        return None
+    return ResolvedTargets(targets=[], source="apm.yml targets: []", auto_create=False)
+
+
 def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     """Return the scope-applied target profiles whose lockfile entries are legitimate.
 
@@ -281,15 +291,16 @@ def _gate_cowork_target(
                     ctx.logger.error(_cowork_msg, symbol="cross")
                 raise SystemExit(1)
 
-    # Amendment 5: project-scope gate for cowork target.
+    # Amendment 5: project-scope gate. The profile owner decides eligibility
+    # (TargetProfile.project_scope_supported), as init's discovery reads it (#6784).
     if not is_user:
-        _cowork_in_set = any(t.name == "copilot-cowork" for t in targets)
-        if _cowork_in_set:
+        _user_only = [t.name for t in targets if not t.project_scope_supported]
+        if _user_only:
             if ctx.logger:
                 from apm_cli.core.remediation import COWORK_TARGET_USER_SCOPE
 
                 ctx.logger.error(
-                    "The 'copilot-cowork' target requires --global (user scope). "
+                    f"The '{_user_only[0]}' target requires --global (user scope). "
                     + COWORK_TARGET_USER_SCOPE.sentence()
                 )
             raise SystemExit(1)
@@ -357,7 +368,7 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
-    from apm_cli.core.target_detection import format_provenance
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -421,19 +432,35 @@ def _resolve_targets_by_scope(
     if _skip_v2:
         return targets
 
-    try:
-        _resolved = _resolve_targets_v2(
-            ctx.project_root,
-            flag=_v2_flag,
-            yaml_targets=_v2_yaml,
-            flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
-        )
-    except _click.UsageError as exc:
-        if ctx.logger:
-            ctx.logger.error(str(exc), symbol="error")
-        raise SystemExit(2) from exc
+    from apm_cli.install.team_split import inferred_resolution, untracked_only_resolution
 
-    _provenance_msg = format_provenance(_resolved)
+    # An inferred team with nothing chosen resolves from the team set, never detection:
+    # an untracked folder is this developer's, not the team's (#6616 targets:437, :213).
+    _inferred = _v2_flag is None and _v2_yaml is None and ctx.target_override is None
+    _resolved = None
+    if _inferred:
+        _resolved = inferred_resolution(ctx) or untracked_only_resolution(ctx)
+    try:
+        if _resolved is None:
+            _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
+                ctx.project_root,
+                flag=_v2_flag,
+                yaml_targets=_v2_yaml,
+                flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
+            )
+    except _click.UsageError as exc:
+        # An inferred team needs no marker in the checkout (#6616): it deploys its
+        # team, and this developer's harnesses, instead of "No harness detected".
+        _resolved = inferred_resolution(ctx) if isinstance(exc, NoHarnessError) else None
+        if _resolved is None:
+            if ctx.logger:
+                ctx.logger.error(str(exc), symbol="error")
+            raise SystemExit(2) from exc
+
+    from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
+    from apm_cli.install.harness_overlay import selection_line
+
+    _provenance_msg = selection_line(_resolved, ctx)
     from apm_cli.install import verdict_attest
 
     verdict_attest.note_run_targets(_provenance_msg)
@@ -448,7 +475,9 @@ def _resolve_targets_by_scope(
 
     try:
         _v2_targets = materialize_project_target_profiles(
-            ctx.project_root, _resolved.targets, ctx.created_target_roots
+            ctx.project_root,
+            [*_resolved.targets, *(t for t in ctx.personal_targets if t not in _resolved.targets)],
+            ctx.created_target_roots,
         )
     except PermissionError as exc:
         if ctx.logger:
@@ -458,6 +487,7 @@ def _resolve_targets_by_scope(
             )
         raise SystemExit(1) from None
 
+    _v2_targets = selection_personal_profiles(ctx, _v2_targets)
     _v2_names = {t.name for t in _v2_targets}
     _legacy_only = [t for t in targets if t.name not in _v2_names and t.name not in _CANONICAL]
     return _v2_targets + _legacy_only
@@ -508,11 +538,38 @@ def run(ctx: InstallContext) -> None:
         ctx.target_override = target_decision.value
         ctx.target_override_source = target_decision.source
 
+    from apm_cli.install.team_split import announce_inferred_team, team_decision, team_split
+
+    if ctx.scope is not InstallScope.USER:
+        team_split(ctx)
+        teamed = team_decision(ctx, target_decision)
+        if teamed is not target_decision:
+            target_decision = ctx.target_decision = teamed
+            ctx.target_override = teamed.value
+            ctx.target_override_source = teamed.source
+        announce_inferred_team(ctx)
     _explicit = target_decision.value
     if _explicit == "all":
         from apm_cli.core.target_catalog import expand_all
 
         _explicit = list(expand_all("install"))
+    from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    from apm_cli.install.target_hints import gate_personal_targets
+
+    gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
+    from apm_cli.install.overlay_policy import withhold_before_roots
+
+    withhold_before_roots(ctx)  # #5955 clause 8: before any personal root is checked or made
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
+        # Before any write: a pull can destroy an edit (#5955), also one a local remove
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
+        warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)
@@ -549,9 +606,11 @@ def run(ctx: InstallContext) -> None:
     # Resolve v2 targets for project scope, or set up user-scope dirs.
     _targets = _resolve_targets_by_scope(ctx, _targets, _explicit, _is_user)
     if _is_user and ctx.logger:
-        from apm_cli.core.scope import warn_unsupported_user_scope
+        from apm_cli.install import static_notices
 
-        if scope_warning := warn_unsupported_user_scope(t.name for t in _targets):
+        # Noted: a replayed no-op may repeat this pure notice (install/static_notices.py).
+        names = tuple(t.name for t in _targets)
+        if scope_warning := static_notices.note("unsupported_user_scope", names):
             ctx.logger.warning(scope_warning)
 
     # Legacy detect_target call -- return values are not consumed by any

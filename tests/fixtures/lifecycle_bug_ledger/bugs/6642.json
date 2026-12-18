@@ -1,0 +1,21 @@
+{
+  "issue": 6642,
+  "pr": 6642,
+  "fixed_in": "Unreleased",
+  "summary": "#6609 fork slice: A fork, mirror or local-path clone derives another project marketplace name from its origin, so apm refused to list the name the committed lock records, and Claude Code's first session there loaded the plugin without its skills or hooks. apm now lists the committed name at this checkout when no registry entry holds it, with one information line; an entry naming another checkout is never overwritten.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.fork_clone_first_session_loads",
+    "team.committed_files_path_independent"
+  ],
+  "why_missed": "every world had one developer clone whose origin derived the committed name; no world cloned from another remote, and the registration guard was pinned by a test asserting the refusal.",
+  "negative_control": "tests/unit/test_claude_marketplaces_registry.py::test_a_fork_never_overwrites_another_checkouts_entry_under_the_committed_name",
+  "regression_tests": [
+    "tests/unit/test_claude_marketplaces_registry.py::test_a_fork_clone_lists_the_committed_name_at_this_checkout",
+    "tests/unit/test_claude_marketplaces_registry.py::test_the_checkouts_own_name_lists_without_an_information_line",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_fork_clone_lists_the_teams_marketplace_on_its_first_install",
+    "tests/lifecycle/scenarios/test_team_onboard_journey.py::test_j_onboard_a_fork_clone_loads_the_team_plugin_on_session_one"
+  ]
+}

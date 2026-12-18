@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "No APM-written list text, JSON key or enum value uses loaded, active, allowed, blocked, enforced, effective, safe, verified, healthy, trusted or wins, and no list output claims which harness reads or loads a copy.",
-  "forward": "#5745"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word",
+    "fault": "law-state-renamed"
+  }
 }

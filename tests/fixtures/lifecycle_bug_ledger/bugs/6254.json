@@ -1,0 +1,32 @@
+{
+  "issue": 6254,
+  "pr": 6437,
+  "fixed_in": "Unreleased",
+  "summary": "Follow-ups from #5831. apm install -g <bundle> printed no skill read-overlap line, a HOME path holding a skills component suppressed that line, and a user-scope bundle reinstall kept an identical earlier ~/.config/opencode/skills copy. A bundle install now reports through the same reporter, overlap grouping matches the resolved skill roots, and the bundle's legacy-skill migration takes the scope's legacy roots, so it retires an identical copy and keeps and names an edited one.",
+  "why_missed": "The user-scope skill cells covered package installs only, never a -g bundle or a HOME path holding a skills component",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_names_a_harness_reading_a_skill_twice",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_keeps_and_names_an_edited_earlier_opencode_copy",
+    "tests/unit/install/test_skill_read_overlap.py::test_a_harness_reading_a_skill_twice_is_named_under_any_home",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_keeps_a_legacy_folder_holding_a_user_file",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_never_removes_through_a_linked_legacy_folder",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_same_named_skill_folder_outside_the_legacy_roots_survives",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_names_each_removal_and_a_dry_run_removes_nothing",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_project_bundle_install_never_reaches_a_user_legacy_copy",
+    "tests/unit/install/test_skill_read_overlap.py::test_a_folding_volume_is_asked_through_the_os_boundary",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_a_legacy_copy_goes_only_after_its_canonical_copy_is_verified",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_the_migration_removes_nothing_when_the_new_copy_is_missing",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_a_reparse_point_inside_a_legacy_folder_keeps_the_whole_folder",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_a_real_junction_inside_a_legacy_folder_keeps_the_whole_folder",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_an_unreadable_legacy_file_keeps_and_names_its_folder"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_names_a_harness_reading_a_skill_twice"
+}

@@ -67,6 +67,7 @@ apm lock --verbose
 
 ## Behavior
 
+- **Project root.** From a subfolder, `apm lock` uses the nearest parent `apm.yml`. It never uses one in or above your home directory from a folder below it: it exits 1 naming that file and writes nothing. To fix it, run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm lock -g` for the user scope, or run `apm lock` from that file's directory. `apm lock export` and `apm update` follow the same rule.
 - **Resolve and download.** Every dependency in `apm.yml` is resolved and, if not already cached, downloaded. Fresh downloads pin the commit SHA and compute a content hash.
 - **Freshness under `--update`.** Mutable Git refs must resolve from upstream. If that check fails, lock generation fails instead of substituting a stale local bare-repository ref.
 - **Write `apm.lock.yaml`.** The lockfile records every pinned ref, resolved commit, and content hash. Fresh lock-only runs add no deployed files, and existing deployed-file rows, hashes, and deployment-ledger entries stay recorded while those bytes remain on disk.

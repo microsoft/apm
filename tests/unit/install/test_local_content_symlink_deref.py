@@ -11,12 +11,14 @@ Coverage gates (typed: bug):
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 from apm_cli.core.null_logger import NullCommandLogger
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, is_link_stat
 
 pytestmark = pytest.mark.component
 
@@ -405,3 +407,158 @@ class TestUnreadableDirectory:
         with patch.object(Path, "iterdir", side_effect=PermissionError("Permission denied")):
             with pytest.raises(PathTraversalError, match=r"Cannot read package directory"):
                 _copy_tree_dereferencing_validated(pkg_root, dst, pkg_root)
+
+
+def _junction_world(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A valid package, an outside directory holding a sentinel, and the install path."""
+    pkg_root = tmp_path / "pkg"
+    pkg_root.mkdir()
+    _make_valid_package(pkg_root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "sentinel.md").write_text("# Outside\n", encoding="utf-8")
+    return pkg_root, outside, tmp_path / "apm_modules" / "_local" / "test-pkg"
+
+
+def _copy(pkg_root: Path, install_path: Path, tmp_path: Path) -> Path:
+    from apm_cli.install.phases.local_content import _copy_local_package
+
+    return _copy_local_package(
+        _make_dep_ref(str(pkg_root)),
+        install_path,
+        tmp_path,
+        project_root=tmp_path,
+        logger=NullCommandLogger(),
+    )
+
+
+class TestDirectoryLinkTheNameCheckMisses:
+    """A directory link ``Path.is_symlink`` does not report (a Windows junction) is a link."""
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+    def test_a_junction_to_a_directory_outside_the_package_is_refused(self, tmp_path: Path) -> None:
+        import _winapi
+
+        pkg_root, outside, install_path = _junction_world(tmp_path)
+        junction = pkg_root / ".apm" / "skills" / "demo-skill" / "references" / "linked"
+        _winapi.CreateJunction(str(outside), str(junction))
+
+        with pytest.raises(PathTraversalError) as excinfo:
+            _copy(pkg_root, install_path, tmp_path)
+
+        assert str(junction) in str(excinfo.value)
+        assert not list((tmp_path / "apm_modules").rglob("sentinel.md"))
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+    def test_a_junction_to_a_directory_inside_the_package_copies_like_a_symlink(
+        self, tmp_path: Path
+    ) -> None:
+        import _winapi
+
+        pkg_root, _outside, install_path = _junction_world(tmp_path)
+        shared = pkg_root / ".apm" / "shared"
+        shared.mkdir()
+        (shared / "base.md").write_text("# Base\n", encoding="utf-8")
+        _winapi.CreateJunction(
+            str(shared), str(pkg_root / ".apm" / "skills" / "demo-skill" / "references" / "shared")
+        )
+
+        result = _copy(pkg_root, install_path, tmp_path)
+
+        copied = result / ".apm" / "skills" / "demo-skill" / "references" / "shared"
+        assert (copied / "base.md").read_text(encoding="utf-8") == "# Base\n"
+        assert not is_link_stat(copied.lstat())
+
+    def test_a_link_the_name_check_misses_is_judged_by_its_lstat(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CPython reports ``is_symlink() == False`` for a junction; the copy must not rely on it."""
+        pkg_root, outside, install_path = _junction_world(tmp_path)
+        link = pkg_root / ".apm" / "skills" / "demo-skill" / "references" / "linked"
+        _try_symlink(link, outside)
+        monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+
+        with pytest.raises(PathTraversalError) as excinfo:
+            _copy(pkg_root, install_path, tmp_path)
+
+        assert str(link) in str(excinfo.value)
+        assert not list((tmp_path / "apm_modules").rglob("sentinel.md"))
+
+
+def test_the_content_filter_skips_a_link_the_name_check_misses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.security.gate import ignore_non_content
+
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "pkg").mkdir()
+    _try_symlink(tmp_path / "pkg" / "linked", tmp_path / "outside")
+    (tmp_path / "pkg" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    (tmp_path / "outside" / "sentinel.md").write_text("# Outside\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+
+    shutil.copytree(tmp_path / "pkg", tmp_path / "copy", ignore=ignore_non_content)
+
+    assert (tmp_path / "copy" / "notes.md").read_text(encoding="utf-8") == "# Notes\n"
+    assert not (tmp_path / "copy" / "linked").exists()
+
+
+def test_a_plugin_destination_holding_a_link_the_name_check_misses_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.deps.plugin_parser import PluginIntegrityError, _assert_no_symlink_descendants
+
+    (tmp_path / "outside").mkdir()
+    target = tmp_path / "plugin"
+    (target / "skills").mkdir(parents=True)
+    link = target / "skills" / "linked"
+    _try_symlink(link, tmp_path / "outside")
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+
+    with pytest.raises(PluginIntegrityError, match="symlinked entry"):
+        _assert_no_symlink_descendants(target)
+
+
+def test_a_looping_link_in_a_local_package_is_refused_on_every_python(tmp_path: Path) -> None:
+    """A symlink loop inside a local package (#6472) is refused with the existing
+    unresolvable-target message: Python 3.12 raised RuntimeError here, which escaped
+    the OSError-only handler as a crash; 3.13+ raises OSError."""
+    from apm_cli.install.phases.local_content import _copy_tree_dereferencing_validated
+
+    pkg_root = tmp_path / "pkg"
+    pkg_root.mkdir()
+    looping = pkg_root / "loop"
+    try:
+        looping.symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    dst = tmp_path / "dst"
+
+    with pytest.raises(PathTraversalError, match=r"has a broken or unresolvable target"):
+        _copy_tree_dereferencing_validated(pkg_root, dst, pkg_root)
+
+    assert looping.is_symlink()
+    assert not (dst / "loop").exists()
+
+
+def test_a_looping_link_in_an_uninstall_source_is_refused_on_every_python(
+    tmp_path: Path,
+) -> None:
+    """A symlink loop in a local source the uninstall re-anchor hashes (#6472) is refused
+    with the existing unresolvable-symlink message on every Python: 3.12 raised a
+    RuntimeError that escaped the OSError-only handler."""
+    from apm_cli.commands.uninstall.local_reanchor import _unhashed_source_files
+
+    source = tmp_path / "pkg"
+    source.mkdir()
+    (source / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    looping = source / "loop"
+    try:
+        looping.symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    with pytest.raises(PathTraversalError, match=r"^Symlink '.+' is unresolvable: "):
+        _unhashed_source_files(source)
+
+    assert looping.is_symlink()

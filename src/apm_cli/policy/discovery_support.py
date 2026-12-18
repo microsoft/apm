@@ -8,12 +8,16 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
 from ..utils.yaml_io import load_yaml_str
 from .schema import ApmPolicy
+
+if TYPE_CHECKING:
+    from .attribution import RuleOrigins
 
 
 @dataclass
@@ -61,6 +65,9 @@ class PolicyFetchResult:
     # masked private-repo 404 (#3754). Data only: CommandLogger renders it
     # in verbose output, ``apm policy status`` and fail-closed errors.
     discovery_hint: str | None = None
+    # One row per composed policy layer, admin first (#3703 slice 3): each has
+    # ``layer``, ``source`` and ``state``; ``apm policy status`` lists them.
+    layers: tuple[dict[str, str], ...] = field(default=(), repr=False)
 
     # -- Hash-pin fields (#827 supply-chain hardening) --
     # raw_bytes_hash is the digest of the leaf policy bytes off the wire,
@@ -82,6 +89,9 @@ class PolicyFetchResult:
     # Explicit --policy composition (#1925): see policy/explicit_source.py.
     unavailable_sources: list[PolicyFetchResult] = field(default_factory=list)
     explicit: bool = False
+    # Attribution evidence for this exact composition (#6000); ``None`` when
+    # unproven (legacy cache entry, merged without evidence).
+    rule_origins: RuleOrigins | None = field(default=None, repr=False)
 
     @property
     def found(self) -> bool:
@@ -95,13 +105,24 @@ def _strip_source_prefix(src: str) -> str:
 
 def _redact_policy_ref(ref: str) -> str:
     """Return a credential-free policy reference for persistence and output."""
+    if ref.startswith("file:"):
+        # A local policy path: '#' and '?' are part of its filename (#6135).
+        return ref
     prefix = "url:" if ref.startswith("url:") else ""
     bare_ref = ref.removeprefix(prefix)
-    if not bare_ref.startswith(("http://", "https://")):
-        return ref
-
     try:
         parts = urlsplit(bare_ref)
+    except (TypeError, ValueError):
+        return f"{prefix}<redacted-url>"
+    if parts.scheme in ("http", "https") and not parts.netloc:
+        # An http(s) ref without '//' has no parseable authority: never show it.
+        return f"{prefix}<redacted-url>"
+    if not parts.netloc and not bare_ref.startswith("//"):
+        # A relative ref (a redirect Location) keeps its path only (#5990).
+        return f"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}"
+    # A URL with an authority: the scheme is case-insensitive (urlsplit lowers
+    # it), and everything up to the last '@' of the netloc is user information.
+    try:
         host = parts.hostname or ""
         port = parts.port
     except (TypeError, ValueError):
@@ -149,6 +170,7 @@ class _CacheEntry:
     warnings: list[str] = field(default_factory=list)
     fingerprint: str = ""
     raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
+    rule_origins: RuleOrigins | None = None  # bound attribution evidence (#6000)
 
 
 def _github_candidate_refs(
@@ -171,6 +193,31 @@ def _policy_fingerprint(serialized: str) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
 
 
+def with_admin_layer(discover):
+    """Discovery's chain entry composed beneath the admin layer (#3703 slice 2).
+
+    :mod:`admin_source` loads on the first call, not at import, which keeps it out of
+    the install verb's import budget; the composition itself is its ``with_admin_layer``.
+    """
+    import functools
+
+    @functools.wraps(discover)
+    def lazy(project_root, **options):
+        from .admin_source import with_admin_layer as compose
+
+        return compose(discover)(project_root, **options)
+
+    return lazy
+
+
+def merged_outcome(merged: ApmPolicy, outcomes: tuple[str | None, ...]) -> str:
+    """The outcome of a tighten-only merge of layers: judged on the merged policy,
+    never on one layer, so a deny in any layer is never reported as empty."""
+    if "cached_stale" in outcomes:
+        return "cached_stale"
+    return "empty" if _is_policy_empty(merged) else "found"
+
+
 def _is_policy_empty(policy: ApmPolicy) -> bool:
     """Return True only when the policy has no actionable restrictions."""
     return not any(
@@ -188,6 +235,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.mcp.transport.allow is not None,
             policy.mcp.self_defined != "warn",
             policy.mcp.trust_transitive is not None,
+            policy.mcp.require_pinned_version,
             policy.compilation.target.allow is not None,
             policy.compilation.target.enforce is not None,
             policy.compilation.strategy.enforce is not None,
@@ -196,6 +244,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.manifest.scripts != "allow",
             policy.manifest.content_types is not None,
             policy.manifest.require_explicit_includes,
+            policy.manifest.require_explicit_targets,
             policy.unmanaged_files.effective_action != "ignore",
             policy.unmanaged_files.directories is not None,
             policy.unmanaged_files.exclude is not None,
@@ -275,3 +324,13 @@ def _detect_garbage(
         )
 
     return None  # Not garbage -- proceed with normal parsing
+
+
+def _unsupported_schema(error: str, source_label: str, exc: Exception) -> PolicyFetchResult:
+    """The always-blocking result for a policy contract this APM cannot read (#6626)."""
+    from .outcome_routing import UNSUPPORTED_SCHEMA_OUTCOME
+
+    warnings = list(getattr(exc, "warnings", ()) or ())
+    return PolicyFetchResult(
+        error=error, source=source_label, outcome=UNSUPPORTED_SCHEMA_OUTCOME, warnings=warnings
+    )

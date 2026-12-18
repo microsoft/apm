@@ -73,6 +73,7 @@ class _HasArchiveDownloader(Protocol):
         target_path: Path,
         *,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> None: ...
 
 
@@ -119,10 +120,64 @@ class ArtifactoryRouter:
         return is_github_hostname(host)
 
     @staticmethod
-    def parse_proxy_config() -> tuple[str, str, str] | None:
-        """Return ``(host, prefix, scheme)`` from registry-proxy env, or None.
+    def proxy_path_folds_case(dep_ref: DependencyReference) -> bool:
+        """Whether the proxy may also try *dep_ref*'s lowercase owner/repo path (#5984).
 
-        Delegates env-var precedence and deprecation warnings to
+        Only a dependency routed through the transparent proxy whose declared
+        upstream folds repository case by the fixed identity rule (github.com,
+        ``*.ghe.com``). An explicit Artifactory path names its upstream path
+        exactly, and on any other host two casings can be two packages.
+        """
+        from ..models.dependency.identity import folds_repository_case
+
+        if dep_ref.is_artifactory():
+            return False
+        return folds_repository_case(dep_ref.host or default_host())
+
+    @staticmethod
+    def download_file_via_proxy(downloader, dep_ref: DependencyReference, file_path, ref):
+        """Fetch one file over the Artifactory route *dep_ref* takes; ``None`` if it takes none.
+
+        *downloader* is the ``GitHubPackageDownloader`` whose stubs do the fetch.
+        """
+        # Check if this is Artifactory (Mode 1: explicit FQDN)
+        if dep_ref.is_artifactory():
+            target = ArtifactoryRouter.explicit_target(dep_ref)
+            if target is None:
+                return None
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                target[0],
+                target[1],
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+                scheme=target[2],
+            )
+
+        # Check if this should go through Artifactory proxy (Mode 2)
+        art_proxy = downloader._parse_artifactory_base_url()
+        if art_proxy and downloader._should_use_artifactory_proxy(dep_ref):
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                art_proxy[0],
+                art_proxy[1],
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+                scheme=art_proxy[2],
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+            )
+        return None
+
+    @staticmethod
+    def parse_proxy_config() -> tuple[str, str, str] | None:
+        """Return ``(authority, prefix, scheme)`` from registry-proxy env, or None.
+
+        *authority* is ``host[:port]``, so request URLs keep a non-default
+        port. Delegates env-var precedence and deprecation warnings to
         :class:`~apm_cli.deps.registry_proxy.RegistryConfig`.
         """
         from .registry_proxy import RegistryConfig
@@ -130,29 +185,54 @@ class ArtifactoryRouter:
         cfg = RegistryConfig.from_env()
         if cfg is None:
             return None
-        return (cfg.host, cfg.prefix, cfg.scheme)
+        return (cfg.authority, cfg.prefix, cfg.scheme)
+
+    @staticmethod
+    def explicit_target(dep_ref: DependencyReference) -> tuple[str, str, str] | None:
+        """Return ``(authority, prefix, scheme)`` of an explicit registry dependency.
+
+        A dependency that names the configured proxy (its host and prefix,
+        and its port when it spells one), such as a row replayed from the
+        lockfile, goes to the configured origin; any other goes to its own
+        ``host[:port]`` over https. ``None`` when host or prefix are not
+        real strings.
+        """
+        from .registry_proxy import RegistryConfig, proxy_authority
+
+        host, prefix = dep_ref.host, dep_ref.artifactory_prefix
+        if not (isinstance(host, str) and isinstance(prefix, str) and host and prefix):
+            return None
+        port = dep_ref.port if isinstance(dep_ref.port, int) else None
+        cfg = RegistryConfig.from_env()
+        if (
+            cfg is not None
+            and host.lower() == cfg.host.lower()
+            and prefix.strip("/") == cfg.prefix
+            and port in (None, cfg.port)
+        ):
+            return (cfg.authority, cfg.prefix, cfg.scheme)
+        return (proxy_authority(host, port), prefix, "https")
 
     @classmethod
     def routing_target(cls, dep_ref: DependencyReference) -> tuple[str, str, str, bool] | None:
         """Return ``(host, prefix, scheme, is_mode_1)`` if *dep_ref* routes through the proxy.
 
-        * Mode 1 (explicit FQDN): host and prefix come from the dependency ref;
-          scheme is always ``https`` (Mode 1 deps reject ``http://`` upstream).
+        * Mode 1 (explicit FQDN): :meth:`explicit_target` picks host, prefix
+          and scheme from the dependency ref, or from the registry-proxy config
+          when the ref names the configured proxy.
         * Mode 2 (shorthand routed by the registry-proxy config): host,
           prefix, and scheme come from that config, so installs that
           intentionally route through an ``http://`` proxy (isolated networks
           on an explicit http opt-in) probe over the same transport.
 
-        Returns ``None`` when no proxy routing applies (regular GitHub/ADO deps)
-        or when host/prefix are not real strings (e.g. mocked dependency refs
-        in unit tests).
+        *host* is a request authority (``host[:port]``). Returns ``None``
+        when no proxy routing applies (regular GitHub/ADO deps) or when
+        host/prefix are not real strings (e.g. mocked dependency refs in
+        unit tests).
         """
         if dep_ref.is_artifactory():
-            host = dep_ref.host
-            prefix = dep_ref.artifactory_prefix
-            if isinstance(host, str) and isinstance(prefix, str) and host and prefix:
-                return (host, prefix, "https", True)
-            return None
+            target = cls.explicit_target(dep_ref)
+            return None if target is None else (*target, True)
         if not cls.should_use_proxy(dep_ref):
             return None
         cfg = cls.parse_proxy_config()
@@ -180,7 +260,13 @@ class ArtifactoryRouter:
             return False
         host, prefix, _scheme, _is_mode_1 = target
         locked_host = getattr(locked_dep, "host", None) or ""
-        return (host.lower(), prefix.strip("/")) == (locked_host.lower(), locked_prefix.strip("/"))
+        # The lock records the proxy host name only; the configured port is the
+        # current configuration's to supply.
+        from .registry_proxy import proxy_origin
+
+        origin = proxy_origin("https", host)
+        hostname = origin[1] if origin is not None else host.lower()
+        return (hostname, prefix.strip("/")) == (locked_host.lower(), locked_prefix.strip("/"))
 
 
 # ---------------------------------------------------------------------------
@@ -213,13 +299,13 @@ class ArtifactoryOrchestrator:
         registry-proxy config.
         """
         if dep_ref.is_artifactory():
-            host, prefix = dep_ref.host, dep_ref.artifactory_prefix
-            if not host or not prefix:
+            target = ArtifactoryRouter.explicit_target(dep_ref)
+            if target is None:
                 raise ValueError(
                     f"Artifactory dependency '{dep_ref.repo_url}' is missing "
                     "host or artifactory prefix"
                 )
-            return (host, prefix, "https")
+            return target
         if proxy_info:
             return proxy_info
         raise RuntimeError("Artifactory download requires either FQDN or ARTIFACTORY_BASE_URL")
@@ -273,26 +359,26 @@ class ArtifactoryOrchestrator:
         progress_obj=None,
     ) -> PackageInfo:
         """Download a full APM package via Artifactory VCS archive."""
-        from ..utils.file_ops import robust_rmtree
-        from .github_downloader import _debug, _rmtree
+        from .github_downloader import _debug
 
         ref = self._ref_for(dep_ref)
         owner, repo = self._split_owner_repo(dep_ref)
         host, prefix, scheme = self._resolve_host_prefix(dep_ref, proxy_info)
 
         _debug(f"Downloading from Artifactory: {host}/{prefix}/{owner}/{repo}#{ref}")
-        if target_path.exists() and any(target_path.iterdir()):
-            robust_rmtree(target_path)
-        target_path.mkdir(parents=True, exist_ok=True)
         self._progress(progress_obj, progress_task_id, completed=10)
-        try:
-            self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, target_path, scheme=scheme
-            )
-        except RuntimeError:
-            if target_path.exists():
-                _rmtree(target_path)
-            raise
+        # The archive replaces target_path only once fully extracted, so a
+        # failed download keeps the previous install (#3110).
+        self._archive_downloader.download_artifactory_archive(
+            host,
+            prefix,
+            owner,
+            repo,
+            ref,
+            target_path,
+            scheme=scheme,
+            fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+        )
         self._progress(progress_obj, progress_task_id, completed=70)
 
         from ._shared import _validate_and_load_package
@@ -328,7 +414,8 @@ class ArtifactoryOrchestrator:
     ) -> PackageInfo:
         """Download an archive from Artifactory and extract a subdirectory."""
         from ..config import get_apm_temp_dir
-        from ..utils.file_ops import robust_copy2, robust_copytree, robust_rmtree
+        from ..utils.archive import staged_directory
+        from ..utils.file_ops import robust_copy2, robust_copytree
 
         ref = self._ref_for(dep_ref)
         subdir_path = dep_ref.virtual_path
@@ -344,7 +431,14 @@ class ArtifactoryOrchestrator:
         with tempfile.TemporaryDirectory(dir=get_apm_temp_dir()) as temp_dir:
             temp_path = Path(temp_dir) / "full_pkg"
             self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, temp_path, scheme=scheme
+                host,
+                prefix,
+                owner,
+                repo,
+                ref,
+                temp_path,
+                scheme=scheme,
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
             self._progress(progress_obj, progress_task_id, completed=60)
             source_subdir = temp_path / subdir_path
@@ -353,17 +447,14 @@ class ArtifactoryOrchestrator:
                     f"Subdirectory '{subdir_path}' not found in archive from "
                     f"Artifactory ({host}/{prefix}/{owner}/{repo}#{ref})"
                 )
-            target_path.mkdir(parents=True, exist_ok=True)
-            if target_path.exists() and any(target_path.iterdir()):
-                robust_rmtree(target_path)
-                target_path.mkdir(parents=True, exist_ok=True)
-            for item in source_subdir.iterdir():
-                src = source_subdir / item.name
-                dst = target_path / item.name
-                if src.is_dir():
-                    robust_copytree(src, dst)
-                else:
-                    robust_copy2(src, dst)
+            with staged_directory(target_path) as payload:
+                for item in source_subdir.iterdir():
+                    src = source_subdir / item.name
+                    dst = payload / item.name
+                    if src.is_dir():
+                        robust_copytree(src, dst)
+                    else:
+                        robust_copy2(src, dst)
             repository_license = read_repository_license(temp_path, subdir_path)
 
         self._progress(progress_obj, progress_task_id, completed=80)

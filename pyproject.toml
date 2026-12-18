@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
-version = "0.40.0"
+version = "0.42.0"
 description = "MCP configuration tool"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,13 +29,13 @@ dependencies = [
     "llm>=0.28",
     "llm-github-models>=0.18.0",
     "toml>=0.10.2",
-    "tomlkit>=0.13",
+    "tomlkit>=0.15.3",
     "rich>=13.0.0",
     "rich-click>=1.7.0",
     "watchdog>=3.0.0",
     "GitPython>=3.1.41",
     "ruamel.yaml>=0.18.0",
-    "filelock>=4.2.1",
+    "filelock>=4.3.3",
     "websockets>=12,<17",
 ]
 
@@ -196,6 +196,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/compilation/test_link_resolver.py",
     "tests/unit/compilation/test_link_resolver_resolution.py",
     "tests/unit/deps/test_lockfile_field_properties.py",
+    "tests/unit/deps/test_lockfile_unsupported_value_read.py",
     "tests/unit/policy/test_outcome_routing.py",
     "tests/unit/security/test_resolve_exec_decision.py",
     "tests/unit/security/test_exec_trust_context.py",
@@ -220,11 +221,14 @@ markers = [
     "integration: marks tests as integration tests that may require network access",
     "live: marks tests that hit real GitHub repos (requires network + optional GITHUB_TOKEN)",
     "slow: marks tests as slow running tests",
+    "home_harnesses: the lifecycle world keeps its harness home folders (~/.claude, ~/.codex, ~/.copilot) for a project-scope cell; otherwise they appear with a user-scope Scenario or the first user-scope command",
+    "bare_home: the lifecycle world never gets harness home folders, even at user scope, so a harness home the product creates shows in the changed set",
     "benchmark: marks performance benchmark tests (deselected by default, run with -m benchmark)",
     "windows_compat: load-bearing cross-platform regression contract family (CRLF-safe atomic writes, portable path formatting, git-executable resolution, socket/thread shutdown); runs on every OS and is additionally selected by the PR-time Windows Compatibility Gate -- NOT a requires_windows skip-gate, do not use requires_windows for this",
     "trusted_executable: native trusted git/gh discovery and real consumer regressions; additionally selected on Windows Python 3.11",
     "requires_e2e_mode: requires APM_E2E_TESTS=1",
     "requires_github_token: requires GITHUB_APM_PAT or GITHUB_TOKEN",
+    "host_gh_cli: a tests/unit test that may run the host's real gh CLI and see GitHub token variables (opts out of the tests/utils/gh_cli_guard.py refusal; never applied by default)",
     "requires_ado_pat: requires ADO_APM_PAT",
     "requires_ado_bearer: requires az CLI logged in + APM_TEST_ADO_BEARER=1",
     "requires_network_integration: requires APM_RUN_INTEGRATION_TESTS=1",
@@ -241,5 +245,6 @@ markers = [
     "lifecycle_merge_group: unique lifecycle contracts retained in the full merge-group integration suite",
     "architecture_contract: platform-agnostic architecture-linter contract over repository source (applied to tests/integration/test_architecture_*); runs once on Linux, deselected on macOS, Windows and Linux arm64 release lanes",
     "platform_sensitive: integration behavior that varies by OS, filesystem or shell (symlinks, case folding, permissions, shells); also runs on the macOS release lanes",
+    "upgrade_cell: an upgrade-lane cell that installs pinned previous-release wheels; runs only with APM_UPGRADE_LANE=1 (.github/workflows/upgrade-lane.yml, #5515)",
     "xdist_group(name): assigns HOME-mutating tests to one pytest-xdist loadgroup for process-level serialization",
 ]

@@ -319,4 +319,6 @@ def _handle_publish_error(
 
         raise click.ClickException(remediation_message(base_url))
 
-    raise click.ClickException(str(exc))
+    from ..utils.credential_rendering import redact_embedded_urls
+
+    raise click.ClickException(redact_embedded_urls(str(exc), drop_query=True))

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import HIDDEN_CHARACTERS_FLAGGED, HIDDEN_CHARACTERS_STRUCTURED
 from ..utils.diagnostics import printable_ascii_text
+from ..utils.json_output import JSON_SCHEMA_VERSION
 from .content_scanner import ScanFinding
 
 if TYPE_CHECKING:
@@ -126,6 +127,7 @@ def findings_to_json(
     items.extend(_owner_json(violation) for violation in owner_violations)
 
     report = {
+        "schema_version": JSON_SCHEMA_VERSION,
         "version": "1",
         "passed": exit_code == 0,
         "exit_code": exit_code,

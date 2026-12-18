@@ -25,6 +25,7 @@ from apm_cli.core.scope import (
     get_workspace_deploy_root,
     is_user_scope,
     is_user_scope_root,
+    is_user_scope_source_root,
     manifest_file,
     manifest_root,
     policy_discovery_uses_git_remote,
@@ -209,3 +210,77 @@ def test_user_scope_root_check_fails_closed_to_project(
     monkeypatch.setenv("APM_HOME", "rel")
     assert started.is_user_scope_root(dirs["cwd"]) is False
     assert started.policy_discovery_uses_git_remote(dirs["cwd"]) is True
+
+
+def test_user_scope_root_is_answered_once_per_root_within_one_command(
+    dirs: dict[str, Path],
+) -> None:
+    """Inside one command each root keeps its first answer, per root (R-198u).
+
+    The root is a link moved between calls: a recomputed answer would follow it.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    apm_home = dirs["home"] / ".apm"
+    apm_home.mkdir()
+    project = dirs["tmp"] / "project"
+    project.mkdir()
+    link = dirs["tmp"] / "link"
+    try:
+        link.symlink_to(apm_home, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available on this host")
+
+    with invocation_scope():
+        assert is_user_scope_root(link) is True
+        assert is_user_scope_root(project) is False
+        link.unlink()
+        link.symlink_to(project, target_is_directory=True)
+        assert is_user_scope_root(link) is True
+        assert is_user_scope_root(project) is False
+
+    with invocation_scope():
+        assert is_user_scope_root(link) is False
+
+
+def test_unresolvable_root_is_not_the_user_scope_root(dirs: dict[str, Path]) -> None:
+    """A root the OS cannot resolve (an embedded NUL) is classified as a project."""
+    (dirs["home"] / ".apm").mkdir()
+    assert is_user_scope_root(dirs["tmp"] / "bad\x00root") is False
+
+
+def test_home_is_the_user_scope_source_root_only_once_the_user_scope_reads_it(
+    dirs: dict[str, Path],
+) -> None:
+    """#6055: HOME's top level is excluded only where the user scope reads its sources."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    home = dirs["home"]
+    assert is_user_scope_source_root(home) is False  # outside any command
+    with invocation_scope():
+        assert is_user_scope_source_root(home) is False  # a project scope never asks
+        assert get_source_root(USER) == home
+        assert is_user_scope_source_root(home) is True
+        assert is_user_scope_source_root(home / ".apm") is False
+        assert is_user_scope_source_root(dirs["cwd"]) is False
+
+
+def test_a_link_to_home_is_the_user_scope_source_root_and_a_link_loop_is_not(
+    dirs: dict[str, Path],
+) -> None:
+    """A spelling that resolves to HOME is HOME; one that cannot resolve is not."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    link = dirs["tmp"] / "home-link"
+    loop = dirs["tmp"] / "loop-a"
+    try:
+        link.symlink_to(dirs["home"], target_is_directory=True)
+        loop.symlink_to(dirs["tmp"] / "loop-b")
+        (dirs["tmp"] / "loop-b").symlink_to(loop)
+    except OSError:
+        pytest.skip("symlinks are not available on this host")
+
+    with invocation_scope():
+        get_source_root(USER)
+        assert is_user_scope_source_root(link) is True
+        assert is_user_scope_source_root(loop) is False

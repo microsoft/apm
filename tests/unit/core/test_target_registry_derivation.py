@@ -99,7 +99,9 @@ _DESCRIPTIONS = {
     "copilot-app": "unknown target",
     "copilot-cowork": "unknown target",
     "cursor": ".cursor/agents/ + .agents/skills/ + .cursor/rules/",
-    "gemini": "GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+    # Intended delta (#4593): gemini lists .gemini/agents/, where it now deploys agents.
+    "gemini": "GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + "
+    ".gemini/settings.json (MCP/hooks)",
     "grok-bot": "agent-data/workflows/ (project) or ~/agent-data/workflows/ (--global) -- "
     "skills only, explicit --target only",
     "grok-build": "AGENTS.md + .grok/rules/ + .grok/agents/ + .grok/commands/ + .grok/skills/",
@@ -111,8 +113,7 @@ _DESCRIPTIONS = {
     "openclaw": ".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
     "opencode": "AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
     "pi": "AGENTS.md + .pi/prompts/ + .agents/skills/",
-    "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + "
-    ".windsurf/hooks.json",
+    "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/",
     "vscode": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "agents": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + "

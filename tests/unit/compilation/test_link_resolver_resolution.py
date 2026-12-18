@@ -227,3 +227,69 @@ class TestDeployedLinkTargets:
         rendered = self._render(tmp_path, "../../standards/style.md#top")
         expected = "../../../apm_modules/_local/producer/standards/style.md#top"
         assert rendered == f"See [it]({expected})."
+
+
+# ---------------------------------------------------------------------------
+# Compile lookup (#6035): the linking file's own path wins
+# ---------------------------------------------------------------------------
+
+
+def _shipped(root: Path, package: str) -> Path:
+    path = root / package / ".apm" / "context" / "arch.context.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"# {package}\n", encoding="ascii")
+    return path
+
+
+def _instruction(root: Path, package: str) -> Path:
+    path = root / package / ".apm" / "instructions" / "rules.instructions.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("x\n", encoding="ascii")
+    return path
+
+
+def _registered(root: Path, *contexts: Path) -> UnifiedLinkResolver:
+    from types import SimpleNamespace
+
+    resolver = UnifiedLinkResolver(root)
+    winner, *shadowed = contexts
+    resolver.register_contexts(
+        SimpleNamespace(
+            contexts=[SimpleNamespace(file_path=winner, source="local")],
+            shadowed_contexts=[SimpleNamespace(file_path=path) for path in shadowed],
+        )
+    )
+    return resolver
+
+
+class TestCompileLookup:
+    def test_a_path_from_the_instruction_wins_over_the_registry(self, tmp_path: Path) -> None:
+        local, shared = _shipped(tmp_path, "local"), _shipped(tmp_path, "shared")
+        resolver = _registered(tmp_path, local, shared)
+
+        found = resolver._resolve_compile_link(
+            "../context/arch.context.md", _instruction(tmp_path, "shared")
+        )
+
+        assert found == shared.resolve()
+        assert resolver.ambiguous_links == {}
+
+    def test_a_bare_name_one_package_ships_falls_back_to_the_registry(self, tmp_path: Path) -> None:
+        only = _shipped(tmp_path, "only")
+        resolver = _registered(tmp_path, only)
+
+        assert resolver._resolve_compile_link("arch.context.md", _instruction(tmp_path, "x")) == (
+            only
+        )
+
+    def test_a_bare_name_two_packages_ship_is_ambiguous(self, tmp_path: Path) -> None:
+        first, second = _shipped(tmp_path, "first"), _shipped(tmp_path, "second")
+        resolver = _registered(tmp_path, first, second)
+
+        found = resolver._resolve_compile_link("arch.context.md", _instruction(tmp_path, "x"))
+
+        assert found is None
+        assert resolver.ambiguous_links == {"arch.context.md": (first, second)}
+        (warning,) = resolver.ambiguous_link_warnings()
+        assert "first/.apm/context/arch.context.md" in warning
+        assert "second/.apm/context/arch.context.md" in warning

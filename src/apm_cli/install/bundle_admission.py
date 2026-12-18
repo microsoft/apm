@@ -59,12 +59,13 @@ def admit_bundle(
     when the bundle fails it.
     """
     from ..policy.install_preflight import run_policy_preflight
+    from ..policy.mcp_version_pinning import bundle_mcp_policy_subjects
     from .integrity import require_hashes_enabled
 
     policy_fetch, _enforcement_active = run_policy_preflight(
         project_root=policy_root,
         apm_deps=list(apm_deps),
-        mcp_deps=mcp_deps,
+        mcp_deps=bundle_mcp_policy_subjects(mcp_deps),
         no_policy=no_policy,
         logger=logger,
         dry_run=dry_run,
@@ -86,14 +87,16 @@ def refuse_unmanaged_bundle_files(
     user_scope: bool,
     logger: Any,
     dry_run: bool,
-    mcp_writes: tuple[Sequence[Any], Sequence[str]] = ((), ()),
+    service_writes: tuple[Sequence[Any], Sequence[Any], Sequence[str]] = ((), (), ()),
 ) -> None:
     """Judge ``unmanaged_files`` on the claims a bundle install leaves (#4826).
 
     *deploy* is the bundle's ``integrate_local_bundle`` call, run here as a
     dry run, which adopts or skips each file as the deploy does. Its claims
     join the current lockfile's, so a governed file none of them claims
-    refuses the install before the bundle writes anything.
+    refuses the install before the bundle writes anything. *service_writes*
+    (MCP dependencies, LSP dependencies, target names) add the MCP and LSP
+    config files the bundle's servers are written to (#4956).
     """
     from .commit_gate import judges_unmanaged_files
 
@@ -103,8 +106,9 @@ def refuse_unmanaged_bundle_files(
     from ..core.scope import InstallScope
     from ..deps.lockfile import LockFile
     from .commit_gate import refuse_unmanaged_files
-    from .config_writes import mcp_config_files, writing_runtimes
+    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
+    from .local_bundle_hooks import created_roots
 
     project_root = deploy.args[1]
     # The dry run applies the deploy's own adopt-or-skip decision to every file.
@@ -118,6 +122,8 @@ def refuse_unmanaged_bundle_files(
     )
     hashes.update(hook_claims)
     files = sorted(hashes)
+    # The deploy writes these files first, creating their target roots (#5488).
+    roots = () if user_scope else created_roots(files)
     if user_scope:
         files, hashes = _home_relative_claims(files, hashes, project_root)
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
@@ -125,11 +131,15 @@ def refuse_unmanaged_bundle_files(
     DeploymentLedgerCodec.record_local_bundle_files(lockfile, files, hashes, scope=scope)
     # The project's own entry carries those claims, as it does once read back.
     lockfile.dependencies["."] = lockfile.project_self_entry()
-    mcp_deps, mcp_runtimes = mcp_writes
+    mcp_deps, lsp_deps, runtimes = service_writes
     projected += mcp_config_files(
-        writing_runtimes(mcp_runtimes, mcp_deps, lockfile),
+        writing_runtimes(runtimes, mcp_deps, lockfile),
         project_root=Path(project_root),
         user_scope=user_scope,
+        materialized_roots=roots,
+    )
+    projected += lsp_config_files(
+        runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
     )
     refuse_unmanaged_files(
         logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected

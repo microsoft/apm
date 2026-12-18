@@ -13,20 +13,23 @@ from urllib.parse import urlparse
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.lens.ci_scope import CI_ENV_VARS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_govern_core_contract import (
+    _POLICY_SOURCE,
     _initialize_policy_remote,
     _policy_status_args,
-    _write_policy_leaf,
 )
 from tests.integration.test_public_github_anonymous_lifecycle_e2e import _child_environment
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [pytest.mark.e2e, pytest.mark.requires_apm_binary]
 
@@ -210,7 +213,7 @@ def test_project_file_forms_repeat_edit_audit_and_remove(
     assert user_file.read_bytes() == b"User-owned content.\n"
     assert source.read_bytes() == _content("edited")
     assert not load_yaml(scenario.project.manifest_path).get("dependencies", {}).get("apm")
-    assert not (scenario.project.root / "apm.lock.yaml").exists()
+    assert is_empty_lock(scenario.project.root / "apm.lock.yaml")
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
@@ -244,7 +247,7 @@ def test_user_file_absolute_and_home_relative_lifecycle(
     _assert_audit_read_only(scenario, user=True)
     scenario.run("uninstall", "--global", f"_local/{source.name}")
     assert not (deployment / directory / source.name).exists()
-    assert not (root / "apm.lock.yaml").exists()
+    assert is_empty_lock(root / "apm.lock.yaml")
     assert not (root / "apm_modules" / "_local" / source.name).exists()
     assert not load_yaml(root / "apm.yml").get("dependencies", {}).get("apm")
     assert source.read_bytes() == _content("edited")
@@ -417,7 +420,7 @@ def test_project_absolute_and_home_file_claude_lifecycle(
     assert not target.is_symlink()
     assert not materialized.exists()
     assert not materialized.is_symlink()
-    assert not (root / "apm.lock.yaml").exists()
+    assert is_empty_lock(root / "apm.lock.yaml")
     manifest_after = load_yaml(scenario.project.manifest_path)
     assert manifest_after["targets"] == ["claude"]
     assert not manifest_after.get("dependencies", {}).get("apm")
@@ -441,56 +444,63 @@ def test_local_file_policy_denial_preserves_owned_state(
     root = scenario.project.root
     scenario.factory.replace_apm_dependencies(scenario.project, (reference,))
     _initialize_policy_remote(root, env=scenario.env)
+    # The leaf is R's remote, never a local file at R (#6475); every policy
+    # read and install below runs against the served remote.
+    leaf = scenario.isolated.work_root / "remote-policy-leaf.yml"
+    tls = tmp_path / "remote-tls"
+    with remote_policy_leaf(_POLICY_SOURCE, leaf, tls, scenario.env) as (remote_env, _proxy):
+        scenario.env = remote_env
 
-    def prime_policy(*, denied: bool) -> None:
-        policy = scenario.factory.write_policy(
-            scenario.project,
-            {
-                "name": "local-file-policy",
-                "version": "1",
-                "enforcement": "block",
-                "fetch_failure": "block",
-                "dependencies": {
-                    "allow": [reference],
-                    "deny": [reference] if denied else [],
+        def prime_policy(*, denied: bool) -> None:
+            policy = scenario.factory.write_policy(
+                scenario.project,
+                {
+                    "name": "local-file-policy",
+                    "version": "1",
+                    "enforcement": "block",
+                    "fetch_failure": "block",
+                    "dependencies": {
+                        "allow": [reference],
+                        "deny": [reference] if denied else [],
+                    },
                 },
-            },
-        )
-        leaf = _write_policy_leaf(root, policy)
-        for cold in (True, False):
-            if not cold:
-                leaf.unlink()
-            status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
-            assert status["outcome"] == "found"
-            assert status["enforcement"] == "block"
-            assert status["cached"] is (not cold)
+            )
+            dump_yaml(
+                {"name": "local-file-policy-leaf", "extends": policy.relative_to(root).as_posix()},
+                leaf,
+            )
+            for cold in (True, False):
+                status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
+                assert status["outcome"] == "found"
+                assert status["enforcement"] == "block"
+                assert status["cached"] is (not cold)
 
-    prime_policy(denied=False)
-    installed = scenario.run("install", "--target", "copilot")
-    assert "Policy:" in installed.stdout
-    assert "cached" in installed.stdout
-    first = _assert_state(root, root / ".github", source, reference, directory, user=False)
-    user_file = root / ".github" / directory / "personal.md"
-    user_file.write_bytes(b"User-owned content.\n")
-    prime_policy(denied=True)
-    source.write_bytes(_content("policy-blocked"))
-    manifest_before = scenario.project.manifest_path.read_bytes()
-    lock_before = (root / "apm.lock.yaml").read_bytes()
-    target_before = ArtifactSnapshot.capture(root / ".github")
+        prime_policy(denied=False)
+        installed = scenario.run("install", "--target", "copilot")
+        assert "Policy:" in installed.stdout
+        assert "cached" in installed.stdout
+        first = _assert_state(root, root / ".github", source, reference, directory, user=False)
+        user_file = root / ".github" / directory / "personal.md"
+        user_file.write_bytes(b"User-owned content.\n")
+        prime_policy(denied=True)
+        source.write_bytes(_content("policy-blocked"))
+        manifest_before = scenario.project.manifest_path.read_bytes()
+        lock_before = (root / "apm.lock.yaml").read_bytes()
+        target_before = ArtifactSnapshot.capture(root / ".github")
 
-    result = scenario.run("install", "--target", "copilot", expected=1)
+        result = scenario.run("install", "--target", "copilot", expected=1)
 
-    output = " ".join((result.stdout + result.stderr).split())
-    assert "Install blocked by org policy" in output
-    assert "denied by pattern" in output
-    assert reference in output
-    assert scenario.project.manifest_path.read_bytes() == manifest_before
-    assert (root / "apm.lock.yaml").read_bytes() == lock_before
-    assert load_yaml(root / "apm.lock.yaml") == first
-    assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
-    assert (root / ".github" / directory / source.name).read_bytes() == _content()
-    assert user_file.read_bytes() == b"User-owned content.\n"
-    assert source.read_bytes() == _content("policy-blocked")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Install blocked by org policy" in output
+        assert "denied by pattern" in output
+        assert reference in output
+        assert scenario.project.manifest_path.read_bytes() == manifest_before
+        assert (root / "apm.lock.yaml").read_bytes() == lock_before
+        assert load_yaml(root / "apm.lock.yaml") == first
+        assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
+        assert (root / ".github" / directory / source.name).read_bytes() == _content()
+        assert user_file.read_bytes() == b"User-owned content.\n"
+        assert source.read_bytes() == _content("policy-blocked")
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
@@ -670,8 +680,8 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
         )
         scenario.env = _child_environment(scenario.isolated, shim, proxy_url=server.proxy_url)
         scenario.env["APM_TEST_LOOPBACK_PORTS"] = str(urlparse(server.proxy_url).port)
-        # Existing containment handling omits the unsafe child, not the valid parent.
-        result = scenario.run("install", *_INSTALL, "--parallel-downloads", "0")
+        # #2818 G5: refusing the unsafe child fails the install; nothing is committed.
+        result = scenario.run("install", *_INSTALL, "--parallel-downloads", "0", expected=1)
         assert any(
             observation.accepted and observation.authorization_present
             for observation in server.observations
@@ -688,10 +698,7 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     assert token not in result.stdout + result.stderr
     assert scenario.project.manifest_path.read_bytes() == manifest_before
     current = load_yaml(root / "apm.lock.yaml")
-    assert {row["repo_url"] for row in current["dependencies"]} == {
-        f"_local/{source.name}",
-        remote,
-    }
+    assert {row["repo_url"] for row in current["dependencies"]} == {f"_local/{source.name}"}
     assert current["deployments"] == locked["deployments"]
     assert [row for row in current["dependencies"] if row.get("local_path") == reference] == locked[
         "dependencies"
@@ -705,6 +712,140 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     assert source.read_bytes() == _content()
     assert source.with_name("companion.txt").read_bytes() == b"Do not collect me."
     assert not (root / "apm_modules" / "_local" / outside.name).exists()
+
+
+def _install_remote_parent_declaring(
+    scenario: _Scenario, child: str, *, expected: int
+) -> CommandResult:
+    """Install a consumer whose only dependency is a remote package declaring *child*."""
+    root = scenario.project.root
+    parent = LocalPackageFactory(scenario.isolated.package_root).create(
+        "remote-parent", dependencies=({"path": child},), targets=("copilot",)
+    )
+    repositories = LocalGitRepositoryFactory(scenario.isolated.repository_root, env=scenario.env)
+    repository = repositories.create("remote-parent", source_tree=parent.root)
+    repositories.commit(repository, message="remote parent declaring a local path")
+    remote = "fixture-local-file/remote-parent"
+    scenario.factory.replace_apm_dependencies(scenario.project, (f"{remote}#main",))
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run(
+        (git, "init", "--quiet", str(root)),
+        env=scenario.env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    server_factory = LocalGitHttpServerFactory(
+        scenario.isolated.repository_root, real_git=Path(git), env=scenario.env
+    )
+    token = "fixture-remote-parent-token"
+    with server_factory.start(
+        (repository,), private_repositories=(repository,), password=token
+    ) as server:
+        shim = GitCredentialShimFactory(scenario.isolated.root / "shim").create(
+            base_env=scenario.env,
+            real_git=Path(git),
+            remote_map={remote: server.remote_url(repository)},
+            credential="must-not-reach-helper",
+            gh_credential=token,
+        )
+        scenario.env = _child_environment(scenario.isolated, shim, proxy_url=server.proxy_url)
+        scenario.env["APM_TEST_LOOPBACK_PORTS"] = str(urlparse(server.proxy_url).port)
+        return scenario.run("install", *_INSTALL, "--parallel-downloads", "0", expected=expected)
+
+
+def test_a_remote_parent_refusal_names_no_filesystem_location(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G3, proposed OpenAPM 0.1.93 clause (e): refusing a path a remote package
+    declares names the declared path, the declaring package and a fixed reason code,
+    and never a resolved location on the consumer's filesystem."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    outside = scenario.isolated.home / "private.md"
+    outside.write_bytes(_content("consumer-only bytes"))
+    child = f"../../../../../home/{outside.name}"
+
+    result = _install_remote_parent_declaring(scenario, child, expected=1)
+
+    diagnostic = " ".join((result.stdout + result.stderr).split())
+    assert f"Refusing to install local_path dependency '{child}'" in diagnostic, diagnostic
+    assert "declared by remote package 'remote-parent'" in diagnostic, diagnostic
+    for location in {str(tmp_path), str(tmp_path.resolve()), str(scenario.project.root)}:
+        assert location not in diagnostic, diagnostic
+    assert "(reason: outside-repository)" in diagnostic, diagnostic
+    assert outside.read_bytes() == _content("consumer-only bytes")
+
+
+def test_a_refused_remote_parent_path_fails_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G5, proposed OpenAPM 0.1.93 clause (e): refusing a local path a remote
+    package declares fails the install with a non-zero exit before the lockfile is
+    written, so no run that refused an entry exits 0."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    root = scenario.project.root
+    outside = scenario.isolated.home / "private.md"
+    outside.write_bytes(_content("consumer-only bytes"))
+    child = f"../../../../../home/{outside.name}"
+
+    result = _install_remote_parent_declaring(scenario, child, expected=1)
+
+    output = result.stdout + result.stderr
+    diagnostic = " ".join(output.split())
+    assert f"Refusing to install local_path dependency '{child}'" in diagnostic, output
+    assert result.returncode == 1, output
+    assert "Installation failed" in diagnostic, output
+    assert not (root / "apm.lock.yaml").exists(), output
+    assert outside.read_bytes() == _content("consumer-only bytes")
+
+
+def test_each_absolute_local_anchor_is_disclosed_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G4, proposed OpenAPM 0.1.93 clause (h): a local package outside the project's
+    repository and sharing only HOME's parent with it is locked by its absolute path, and
+    the install that writes that lock entry discloses it once; a no-op reinstall repeats
+    nothing, and in CI the line shows a label, never the path."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    packages = LocalPackageFactory(scenario.isolated.package_root)
+    packages.create("lib-b", targets=("copilot",))
+    packages.create("lib-a", dependencies=("../lib-b",), targets=("copilot",))
+    scenario.factory.replace_apm_dependencies(scenario.project, ("../../packages/lib-a",))
+    lock_path = scenario.project.root / "apm.lock.yaml"
+    # Outside CI first, whatever the runner sets: there the line names the path.
+    scenario.env = {key: value for key, value in scenario.env.items() if key not in CI_ENV_VARS}
+
+    result = scenario.run("install", *_INSTALL)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    rows = load_yaml(lock_path)["dependencies"]
+    absolute = sorted(
+        row["anchored_local_path"]
+        for row in rows
+        if Path(row.get("anchored_local_path") or "x").is_absolute()
+    )
+    assert absolute, rows
+    for anchor in absolute:
+        assert output.count(f"by its absolute path {anchor}:") == 1, output
+    assert output.count("by its absolute path") == len(absolute), output
+
+    noop = scenario.run("install", *_INSTALL)
+
+    assert "by its absolute path" not in " ".join((noop.stdout + noop.stderr).split())
+
+    lock_path.unlink()
+    ci = {**scenario.env, "CI": "true", "GITHUB_ACTIONS": "true"}
+    rerun = scenario.runner.run(
+        ("install", *_INSTALL), scenario_id="local-anchor-ci", cwd=scenario.project.root, env=ci
+    )
+
+    ci_output = " ".join((rerun.stdout + rerun.stderr).split())
+    assert rerun.returncode == 0, ci_output
+    assert ci_output.count("by its absolute path [local-path]") == len(absolute), ci_output
+    for anchor in absolute:
+        assert anchor not in ci_output, ci_output
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
@@ -728,9 +869,19 @@ def test_nested_file_anchors_and_redirected_root(
     lock = load_yaml(redirected / "apm.lock.yaml")
     children = [row for row in lock["dependencies"] if row.get("local_path") == f"./{source.name}"]
     assert len(children) == 1
-    assert children[0]["deployed_file_hashes"] == {
-        f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"
-    }
+    assert (children[0]["declaring_parent"], children[0]["anchored_local_path"]) == (
+        "../parent",
+        f"../parent/{source.name}",
+    )
+    hashes = {f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"}
+    if kind == "instructions":
+        assert children[0]["deployed_file_hashes"] == hashes
+    else:
+        # The parent ships the same agent or prompt bytes at the same path and is
+        # shallower: it records the file (the precedence winner, #6693), the child none.
+        parents = [row for row in lock["dependencies"] if row.get("local_path") == "../parent"]
+        assert parents[0]["deployed_file_hashes"] == hashes
+        assert not children[0].get("deployed_files")
     assert source.read_bytes() == _content()
 
 
@@ -777,32 +928,15 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
     )
     before = ArtifactSnapshot.capture(scenario.project.root / ".github")
     lock_before = (scenario.project.root / "apm.lock.yaml").read_bytes()
-    scenario.run("install", *_INSTALL)
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
-    lock = load_yaml(scenario.project.root / "apm.lock.yaml")
-    dependencies = {row["local_path"]: row for row in lock["dependencies"]}
-    assert set(dependencies) == {"./ai/renamed.instructions.md", "./second/renamed.instructions.md"}
-    assert (
-        dependencies["./ai/renamed.instructions.md"]["content_hash"]
-        != dependencies["./second/renamed.instructions.md"]["content_hash"]
-    )
-    assert not dependencies["./ai/renamed.instructions.md"].get("deployed_files")
-    relative = ".github/instructions/renamed.instructions.md"
-    digest = f"sha256:{sha256(second.read_bytes()).hexdigest()}"
-    assert dependencies["./second/renamed.instructions.md"]["deployed_files"] == [relative]
-    assert dependencies["./second/renamed.instructions.md"]["deployed_file_hashes"] == {
-        relative: digest
-    }
-    assert lock["deployments"][0]["owners"] == ["./second/renamed.instructions.md"]
-    assert lock["deployments"][0]["active_owner"] == "./second/renamed.instructions.md"
-    assert lock["deployments"][0]["content_hash"] == digest
-    assert len(lock["deployments"]) == 1
-    assert (scenario.project.root / "apm.lock.yaml").read_bytes() != lock_before
-    assert before.diff(
-        ArtifactSnapshot.capture(scenario.project.root / ".github")
-    ).changed == frozenset({"instructions/renamed.instructions.md"})
+    # Two same-name files share one _local slot: install refuses before any
+    # write instead of letting the second silently replace the first (#6544).
+    refused = scenario.run("install", *_INSTALL, expected=1)
+    out = refused.stdout + refused.stderr
+    assert "./ai/renamed.instructions.md" in out, out
+    assert "./second/renamed.instructions.md" in out, out
+    assert "set 'alias:' on one" in out, out
+    assert (scenario.project.root / "apm.lock.yaml").read_bytes() == lock_before
+    assert_unchanged(before, ArtifactSnapshot.capture(scenario.project.root / ".github"))
     assert renamed.read_bytes() != second.read_bytes()
     scenario.factory.replace_apm_dependencies(
         scenario.project,
@@ -811,18 +945,32 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
             {"path": "./second/renamed.instructions.md", "alias": "second-file"},
         ),
     )
-    scenario.run("install", *_INSTALL)
+    aliased = scenario.run("install", *_INSTALL)
     for alias, original in (("first-file", renamed), ("second-file", second)):
         package = scenario.project.root / "apm_modules" / alias
         assert (package / ".apm/instructions" / original.name).read_bytes() == original.read_bytes()
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
+    # #6610: the first declared same-name instruction wins; the other is skipped, named once.
+    deployed = scenario.project.root / ".github/instructions/renamed.instructions.md"
+    assert deployed.read_bytes() == renamed.read_bytes()
+    out = aliased.stdout + aliased.stderr
+    lost = [line for line in out.splitlines() if "both ship this file" in line]
+    assert len(lost) == 1, out
+    assert "./ai/renamed.instructions.md" in lost[0], lost
+    assert "skipped ./second/renamed.instructions.md" in lost[0], lost
+    github = scenario.project.root / ".github"
+    assert not [
+        path
+        for path in github.rglob("*")
+        if path.is_file() and path.read_bytes() == second.read_bytes()
+    ], "no deployed file carries the skipped package's bytes"
     lock = load_yaml(scenario.project.root / "apm.lock.yaml")
     assert {row["local_path"]: row["alias"] for row in lock["dependencies"]} == {
         "./ai/renamed.instructions.md": "first-file",
         "./second/renamed.instructions.md": "second-file",
     }
+    owners = {row["alias"]: set(row.get("deployed_files") or ()) for row in lock["dependencies"]}
+    assert ".github/instructions/renamed.instructions.md" in owners["first-file"]
+    assert ".github/instructions/renamed.instructions.md" not in owners["second-file"]
     for row in lock["dependencies"]:
         materialized = scenario.project.root / "apm_modules" / row["alias"]
         assert row["content_hash"] == _framed_package_digest(

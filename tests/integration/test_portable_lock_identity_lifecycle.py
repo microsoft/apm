@@ -282,6 +282,74 @@ def test_rekey_leaves_mismatched_mcp_omission_unbound(
     assert "--only apm" in output
 
 
+def _legacy_plugin_mcp_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> tuple[ReplayWorld, Path, dict, set[str]]:
+    """#5505: lib-b is a transitive local Claude plugin (``.mcp.json``, no ``apm.yml``)
+    under a lock written before #5418 with a skills-only (--only apm) MCP omission."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    repo = world.sources / "R"
+    app = _monorepo(world, repo)
+    lib_b = repo / "packages" / "lib-b"
+    (lib_b / "apm.yml").unlink()
+    write(lib_b / ".claude-plugin/plugin.json", json.dumps({"name": "lib-b"}) + "\n")
+    write(lib_b / ".mcp.json", json.dumps({"mcpServers": {"echo-srv": {"command": "echo"}}}) + "\n")
+    _install_before_5418(world, repo, app, "--only", "apm")
+    evidence = load_yaml(app / "apm.lock.yaml")["mcp_omissions"]["echo-srv"]
+    assert evidence["reason"] == "only-apm"
+    world.git(repo, "init", "-q", "--initial-branch=main")
+    return world, app, evidence, _slots(app)
+
+
+def test_rekey_rebinds_a_claude_plugin_s_mcp_omission_from_its_legacy_slot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5505: a lock-only re-key leaves the plugin's synthesized manifest in its legacy
+    apm_modules slot; the omission is rebound from it, so audit --ci is clean and the
+    same selection records nothing new."""
+    world, app, legacy, slots = _legacy_plugin_mcp_lock(tmp_path, apm_binary_path)
+    legacy_slots = {
+        path: data
+        for path, data in _modules_state(app).items()
+        if path.startswith("_local/") and path.split("/")[1] in slots
+    }
+
+    world.apm("lock", cwd=app)
+
+    text = (app / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "anchored_local_path: ../../packages/lib-b" in text
+    after = _modules_state(app)
+    # apm lock re-keys the lock only: every legacy slot stays byte for byte (none is moved).
+    assert {path: after.get(path, "<gone>") for path in legacy_slots} == legacy_slots
+    evidence = load_yaml(app / "apm.lock.yaml")["mcp_omissions"]["echo-srv"]
+    assert evidence["reason"] == "only-apm"
+    assert evidence["declaration"] != legacy["declaration"]
+    world.audit_clean(cwd=app)
+    world.apm("install", "--only", "apm", cwd=app)
+    assert load_yaml(app / "apm.lock.yaml")["mcp_omissions"] == {"echo-srv": evidence}
+
+
+def test_rekey_leaves_a_claude_plugin_s_mismatched_omission_unbound(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5505: the exact legacy-fingerprint comparison still guards the plugin path."""
+    world, app, legacy, _slots_before = _legacy_plugin_mcp_lock(tmp_path, apm_binary_path)
+    lock_path = app / "apm.lock.yaml"
+    forged = "sha256:" + "0" * 64
+    lock_path.write_text(
+        lock_path.read_text(encoding="utf-8").replace(legacy["declaration"], forged),
+        encoding="utf-8",
+    )
+
+    world.apm("lock", cwd=app)
+
+    assert f"declaration: {forged}" in lock_path.read_text(encoding="utf-8")
+    audit = world.apm("audit", "--ci", "--no-policy", "--no-fail-fast", cwd=app, expect=1)
+    assert "omission evidence is missing, damaged or stale" in " ".join(
+        (audit.stdout + audit.stderr).split()
+    )
+
+
 def _modules_state(app: Path) -> dict[str, bytes | None]:
     """Every apm_modules entry: file bytes, or None for a directory."""
     modules = app / "apm_modules"

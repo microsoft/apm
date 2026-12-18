@@ -179,10 +179,10 @@ def test_parallel_resolution_is_deterministic_under_jitter(tmp_path):
     assert all(r == runs[0] for r in runs), runs
 
 
-def test_parallel_local_dependencies_serialize_shared_materialization_path(
+def test_same_basename_root_local_dependencies_are_refused_before_any_copy(
     tmp_path: Path,
 ) -> None:
-    """Same-basename local packages must not race in their shared legacy slot."""
+    """#6544: two root local directories with one name never share a slot or copy."""
     modules = tmp_path / "apm_modules"
     modules.mkdir()
     source_roots = {}
@@ -234,15 +234,13 @@ def test_parallel_local_dependencies_serialize_shared_materialization_path(
         max_parallel=2,
     ).resolve_dependencies(tmp_path)
 
-    versions = {
-        node.dependency_ref.local_path: node.package.version
-        for node in graph.dependency_tree.nodes.values()
-    }
-    assert versions == {
-        "./one/Shared Package": "1.0.0",
-        "./two/Shared Package": "2.0.0",
-    }
-    assert max_active == 1
+    assert graph.dependency_tree.declaration_errors == [
+        "./one/Shared Package and ./two/Shared Package are different packages that would "
+        "both install to apm_modules/_local/Shared Package. Remove one of them, or set "
+        "'alias:' on one so it installs to its own directory."
+    ]
+    assert max_active == 0
+    assert not (modules / "_local").exists()
 
 
 def test_equivalent_refs_select_winner_before_parallel_download(tmp_path):

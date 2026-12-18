@@ -39,6 +39,7 @@ def confirm_update_plan(
         if selected_dependency_failed(ctx):
             raise_selected_dependency_failure(ctx)
         plan = build_resolved_update_plan(ctx, lockfile)
+        plan = plan.with_primitive_changes(_primitive_changes(ctx, lockfile, plan))
         if not plan_callback(plan):
             return False
     from apm_cli.install.service import InstallService
@@ -96,9 +97,93 @@ def build_resolved_update_plan(ctx: InstallContext, lockfile: LockFile | None) -
             digests = package_digests(ctx, dependency.get_install_path(ctx.apm_modules_dir))
         if digests is not None:
             record_package_digests(ctx, key, digests)
+    from apm_cli.install.pipeline_entry import verified_marketplace_sources
+
     return build_update_plan(
         lockfile,
         ctx.deps_to_install,
         complete_resolved_dep_keys=ctx.update_plan_complete_dep_keys if ctx.only_packages else None,
         resolved_content_hashes=ctx.package_hashes,
+        verified_sources=verified_marketplace_sources(ctx),
     )
+
+
+def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: UpdatePlan) -> dict:
+    """Index each moved dependency's old and new copy for the plan (#6331).
+
+    Resolve already fetched the new copy into ``apm_modules`` and kept the
+    copy it replaced until commit or rollback, so nothing is fetched here:
+    one tree walk per moved package per side. The old copy counts only when
+    it matches the hash the lock records (the install's own check); a missing
+    or differing copy falls back to the lockfile rows, by name.
+    """
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.plan import diff_primitives
+    from apm_cli.install.primitive_index import package_primitive_index
+    from apm_cli.lens.apm_layers import recorded_primitive_names
+
+    moved = {entry.dep_key for entry in plan.entries if entry.action == "update"}
+    if not moved or lockfile is None or ctx.apm_modules_dir is None:
+        return {}
+    staging = getattr(getattr(ctx, "transaction", None), "resolution", None)
+    from apm_cli.core.scope import is_user_scope
+
+    user_scope = ctx.scope is not None and is_user_scope(ctx.scope)
+    changes = {}
+    for dependency in ctx.deps_to_install:
+        key = dependency.get_unique_key()
+        locked = lockfile.dependencies.get(key)
+        if key not in moved or locked is None:
+            continue
+        path = dependency.get_install_path(ctx.apm_modules_dir)
+        if staging is not None and not _replaced(staging, path):
+            # Resolve kept the locked copy (a revision pin's dry run fetches no
+            # new revision), so there is no new copy to compare: claim nothing.
+            continue
+        prior = staging.prior_copy(path) if staging is not None else None
+        if prior is not None and not _matches_lock(prior, locked):
+            prior = None
+
+        # Each side under its own selection: the lock row's for the old copy, and
+        # the one deployment applies (effective_dependency_selection) for the new.
+        new_subset = effective_dependency_selection(dependency, ctx, package_root=path).skill_subset
+
+        old_names = {
+            ("prompt" if kind == "command" else kind, name)
+            for kind, name in recorded_primitive_names(locked.deployed_files, user_scope=user_scope)
+            if kind != "canvas"
+        }
+        old_index = (
+            package_primitive_index(prior, path.name, locked.skill_subset, locked.skill_paths)
+            if prior is not None
+            else None
+        )
+        new_index = package_primitive_index(path, path.name, new_subset)
+        changes[key] = diff_primitives(old_index, new_index, old_names)
+    return changes
+
+
+def _replaced(staging, path) -> bool:
+    """Whether resolve staged *path* in this run: O(1), from the staging session itself."""
+    try:
+        return staging.owns_path(path)
+    except Exception:
+        return True  # unknown: compare, never skip a real change
+
+
+def _matches_lock(package_root, locked) -> bool:
+    """Whether the replaced copy is the one the lock records: the install's hash check."""
+    from apm_cli.deps.carried_license import verify_locked_package
+
+    expected = getattr(locked, "content_hash", None)
+    if not expected:
+        return False
+    try:
+        return verify_locked_package(
+            package_root,
+            expected,
+            getattr(locked, "carried_licenses", ()) or (),
+            framed=getattr(locked, "content_hash_framed", True),
+        )
+    except OSError:
+        return False

@@ -197,8 +197,9 @@ def test_codex_bundle_agent_through_a_user_agents_link_loop_is_refused(
 
     text = _output(world.apm(world.root, *install, expect=1))
 
+    pointer = os.readlink(world.isolated.home / ".codex" / "agents")
     refusal = (
-        "Refusing deployment through a symlinked path component: .codex/agents. "
+        f"Refusing deployment through a symlinked path component: .codex/agents -> {pointer}. "
         "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
     )
     assert text.count(refusal) == 1, text  # R126: the one owner's loop wording (#5648)

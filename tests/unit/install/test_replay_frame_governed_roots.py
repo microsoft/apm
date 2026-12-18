@@ -66,11 +66,11 @@ def test_a_legacy_layout_opencode_project_walks_its_converged_skills_root() -> N
     assert {".opencode", ".agents"} <= roots
 
 
-def test_user_scope_opencode_walks_only_its_own_root() -> None:
-    # At user scope OpenCode's skills override owns the skills root: nothing to add.
+def test_user_scope_opencode_walks_its_converged_skills_root() -> None:
+    # At user scope OpenCode skills converge on the shared ~/.agents/skills (#5831).
     user = KNOWN_TARGETS["opencode"].for_scope(user_scope=True)
 
-    assert ".agents" not in governed_root_dirs([user])
+    assert ".agents" in governed_root_dirs([user])
 
 
 def test_a_tampered_converged_skill_beside_legacy_opencode_claims_is_drift(
@@ -123,7 +123,7 @@ def test_a_kept_claim_never_replays_in_a_non_harness_root_nested_inside_its_own(
 def test_the_kept_journal_step_is_a_powershell_command_on_windows() -> None:
     """#5648: on Windows the one next step removes the kept journal with PowerShell, the
     path taken literally (a quote in it doubled); never a POSIX rm."""
-    from apm_cli.install.transaction import kept_journal_remedy
+    from apm_cli.install.transaction_journal import kept_journal_remedy
 
     store = Path("C:/Users/o'neil/.apm/install-snapshots/retained-1")
     remedy = kept_journal_remedy(store, windows=True)

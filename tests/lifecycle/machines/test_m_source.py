@@ -1687,6 +1687,107 @@ def test_git_to_registry_switch_drops_the_stale_cache_pin(
     verify_marker(pin.parent, commit)
 
 
+# Every ordered pair of TARGET_SETS, in one walk: A B C A C B A.
+_EVERY_TARGET_TRANSITION = (*TARGET_SETS, TARGET_SETS[0], TARGET_SETS[2], *TARGET_SETS[1::-1])
+# A harness folder a local source may already sit in -> the harness it deploys in place for.
+_IN_PLACE_ROOTS = {".claude/skills": "claude", ".agents/skills": "copilot"}
+
+# Two local sources whose directories share one name (#6544): one _local/review slot.
+_SAME_BASENAME = ("./vendor-a/review", "./vendor-b/review")
+
+
+def _project_bytes(root: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.promise("P-LAW-ownership.preserve_unowned")
+@pytest.mark.parametrize("folder", sorted(_IN_PLACE_ROOTS))
+def test_retarget_never_retires_a_local_source_inside_a_harness_folder(
+    lifecycle_template, tmp_path: Path, folder: str
+) -> None:
+    """X|install|local-path|TARGETS=switch with the source inside a harness folder (#6553).
+
+    PROMISE: P-LAW-ownership.preserve_unowned -- a local dependency declared at
+    ``./<harness>/skills/<x>`` deploys in place for that harness; no retarget may
+    retire the folder, the user's only copy (owner:
+    src/apm_cli/integration/protected_sources.py). Control: the other harness's
+    copy exists exactly while that harness is targeted, so a switch away still
+    cleans a real deployment.
+    """
+    bench = Bench(WorldPool(lifecycle_template, tmp_path).fresh(), "project")
+    project = bench.manifest_dir
+    source = project / folder / "p-inplace"
+    (source / "resources").mkdir(parents=True)
+    (source / "SKILL.md").write_text(skill_text("p-inplace", "Use p-inplace."), encoding="ascii")
+    (source / "resources" / "notes.txt").write_bytes(b"the user's only copy\n")
+    original = _project_bytes(source)
+    in_place = _IN_PLACE_ROOTS[folder]
+    other = next(root for root, harness in _IN_PLACE_ROOTS.items() if harness != in_place)
+    copy = project / other / "p-inplace" / "SKILL.md"
+    data = bench.manifest()
+    data["dependencies"] = {"apm": [{"path": f"./{folder}/p-inplace"}]}
+    previous: tuple[str, ...] = ()
+    for targets in _EVERY_TARGET_TRANSITION:
+        data["targets"] = list(targets)
+        bench.write_manifest(data)
+        for op in ("install", "prune"):
+            result = bench.run((op,))
+            step = f"{previous} -> {targets} {op}"
+            assert result.returncode == 0, f"{step}: {result.stdout}\n{result.stderr}"
+            assert _project_bytes(source) == original, f"{step} changed the local source"
+            want = any(t != in_place for t in targets)
+            assert copy.is_file() == want, f"{step}: {other} copy present={copy.is_file()}"
+        previous = targets
+
+
+@pytest.mark.promise(
+    "P-LAW-reference.distinct_declarations_distinct_slots", "P-LAW-outcome.status_matches_state"
+)
+def test_local_sources_sharing_a_basename_are_refused_by_every_resolving_op(
+    lifecycle_template, tmp_path: Path
+) -> None:
+    """X|<op>|local-path|SLOT=shared for install, update and lock (#6544).
+
+    PROMISE: P-LAW-reference.distinct_declarations_distinct_slots -- two root local
+    dependencies whose directories share a name never share ``apm_modules/_local/<name>``:
+    each resolving op fails naming both before any write (owner: MaterializationSlots,
+    src/apm_cli/models/dependency/materialization.py). Control: the printed remedy, an
+    ``alias:`` on one, lets every op succeed and deploys both skills.
+    """
+    bench = Bench(WorldPool(lifecycle_template, tmp_path).fresh(), "project")
+    project = bench.manifest_dir
+    for path, skill in zip(_SAME_BASENAME, ("alpha", "beta"), strict=True):
+        root = project / path / ".apm" / "skills" / skill
+        root.mkdir(parents=True)
+        (project / path / "apm.yml").write_text(
+            f"name: {skill}\nversion: 1.0.0\n", encoding="ascii"
+        )
+        (root / "SKILL.md").write_text(skill_text(skill, f"Use {skill}."), encoding="ascii")
+    data = bench.manifest()
+    data["targets"] = ["copilot"]
+    data["dependencies"] = {"apm": list(_SAME_BASENAME)}
+    bench.write_manifest(data)
+    before = _project_bytes(project)
+    for op in ("install", "update", "lock"):
+        result = bench.run((op,))
+        out = result.stdout + result.stderr
+        assert result.returncode == 1, f"{op} exit {result.returncode}: {out}"
+        assert all(path.removeprefix("./") in out for path in _SAME_BASENAME), f"{op}: {out}"
+        assert "set 'alias:' on one" in out, f"{op}: {out}"
+        assert _project_bytes(project) == before, f"{op} wrote before refusing"
+
+    data["dependencies"] = {"apm": [_SAME_BASENAME[0], {"path": _SAME_BASENAME[1], "alias": "b"}]}
+    bench.write_manifest(data)
+    for op in ("install", "update", "lock"):
+        result = bench.run((op,))
+        assert result.returncode == 0, f"aliased {op}: {result.stdout}\n{result.stderr}"
+        for skill in ("alpha", "beta"):
+            assert (project / ".agents" / "skills" / skill / "SKILL.md").is_file(), (op, skill)
+
+
 def test_source_generated_sequences_keep_cross_cutting_laws(
     lifecycle_template, tmp_path: Path
 ) -> None:

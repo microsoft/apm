@@ -18,7 +18,11 @@ import pytest
 
 from apm_cli.hook_contract import HookContractError
 from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
-from apm_cli.integration.hook_integrator import HookIntegrator, native_hook_config
+from apm_cli.integration.hook_integrator import (
+    _MERGE_HOOK_TARGETS,
+    HookIntegrator,
+    native_hook_config,
+)
 from apm_cli.integration.skill_support import SkillIntegrationResult
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
@@ -367,7 +371,15 @@ def _native_hooks(project: Path, target: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))[config.event_container_key]
 
 
-@pytest.mark.parametrize("target", ["claude", "codex", "gemini", "antigravity", "windsurf"])
+# Merged hook targets that accept nested Claude groups, from the registry (#6694).
+_NESTED_MERGE_TARGETS = sorted(
+    name
+    for name, config in _MERGE_HOOK_TARGETS.items()
+    if "hooks" in KNOWN_TARGETS[name].primitives and config.nested_handlers is not False
+)
+
+
+@pytest.mark.parametrize("target", _NESTED_MERGE_TARGETS)
 def test_bare_string_hook_entry_is_skipped_only_for_that_entry(
     tmp_path: Path, target: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -478,7 +490,9 @@ def test_no_target_config_holds_an_unexpanded_plugin_root(
 ) -> None:
     """#5577 record: on every hook target the bare entry is skipped with one [!] naming
     the package and event, the sibling deploys, and nothing holds ${CLAUDE_PLUGIN_ROOT}."""
-    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, _GUARD]}}})
+    # A match-all sibling: Copilot skips a group with a specific matcher (#6061).
+    sibling = {"hooks": [{"type": "command", "command": "guard"}]}
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, sibling]}}})
     project = tmp_path / "project"
     (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
 

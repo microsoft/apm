@@ -41,7 +41,7 @@ from pathlib import Path
 from ..utils.git_env import git_subprocess_env
 from ..utils.git_object_id import git_object_id, object_format
 from ..utils.git_sparse import _LINK_MODE, _TREE_MODE, _LinkResolver, _TreeEntry
-from ..utils.paths import relative_to
+from ..utils.paths import relative_posix, relative_to
 from .cached_repo import cached_repo_env, inert_git_args
 
 _MODES = {"40000": _TREE_MODE, "160000": "160000"}
@@ -50,7 +50,44 @@ _LONE_LF = re.compile(rb"(?<!\r)\n")
 
 
 class CheckoutVerificationError(RuntimeError):
-    """A checkout's bytes do not match the commit it claims."""
+    """A checkout could not be verified against its commit."""
+
+
+class CheckoutAccessError(CheckoutVerificationError):
+    """A checkout could not be read, so its bytes are unproven (still a failure)."""
+
+
+def _access_error(rel: str, action: str, exc: OSError) -> CheckoutAccessError:
+    return CheckoutAccessError(
+        f"{rel} could not be {action}: {exc.strerror or exc}. Check access to the path and retry."
+    )
+
+
+def _io_path(path: Path) -> Path:
+    """*path* in the form the verifier opens it: extended-length on Windows (#6096).
+
+    A staged file can sit past the classic 260-character limit; Win32 opens the
+    ``\\\\?\\`` form whatever ``LongPathsEnabled`` says. A string transform only.
+    """
+    if os.name != "nt":
+        return path
+    full = os.path.abspath(path)
+    if full.startswith(("\\\\?\\", "\\\\.\\")):  # already extended, or a device path
+        return Path(full)
+    if full.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + full[2:])
+    return Path("\\\\?\\" + full)
+
+
+def _walk(root: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` that raises when a directory cannot be listed, never skipping it."""
+
+    def refuse(exc: OSError) -> None:
+        where = Path(exc.filename) if exc.filename else root
+        rel = relative_posix(where, root) if where != root else None
+        raise _access_error(rel or str(where), "listed", exc) from exc
+
+    return os.walk(root, onerror=refuse)
 
 
 @dataclass(frozen=True)
@@ -258,24 +295,11 @@ def _unquote(line: str) -> tuple[str, str] | None:
     return None
 
 
-# Names some file systems resolve to ".git": any case, trailing dots or spaces, 8.3 short names.
-_GIT_DIR_ALIAS = re.compile(r"(?:\.git|git~[0-9]+)[. ]*", re.IGNORECASE | re.ASCII)
-
-
-# Codepoints HFS+ ignores when comparing names (git's is_hfs_dotgit).
-_HFS_IGNORABLE = dict.fromkeys(
-    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
-)
-
-
 def _names_git_dir(name: str) -> bool:
-    """Whether *name* is ``.git`` on any host: NTFS short names and trailing dots/spaces, HFS+ ignorables."""
-    if _GIT_DIR_ALIAS.fullmatch(name) is not None:
-        return True
-    if name.isascii():  # every HFS+ ignorable is non-ASCII
-        return False
-    folded = name.translate(_HFS_IGNORABLE)
-    return folded != name and _GIT_DIR_ALIAS.fullmatch(folded) is not None
+    """Whether *name* is ``.git`` on any host; delegates to the one owner predicate."""
+    from ..security.gate import is_vcs_metadata_name
+
+    return is_vcs_metadata_name(name)
 
 
 class _Attributes:
@@ -435,7 +459,8 @@ def _expected(
 
 def _worktree_files(repo: Path) -> Iterator[tuple[str, Path]]:
     """Every entry to check: files, and directory links (never followed; they never verify)."""
-    for directory, subdirs, names in os.walk(repo):
+    repo = _io_path(repo)
+    for directory, subdirs, names in _walk(repo):
         here = Path(directory)
         if here == repo:
             subdirs[:] = [d for d in subdirs if d != ".git"]
@@ -468,8 +493,11 @@ class _Run:
 
 def _accept_file(run: _Run, rel: str, path: Path, want: _Expect) -> str:
     """Return the blob id of the accepted on-disk bytes, or raise."""
-    _check_mode(rel, os.lstat(path), want.executable)
-    data = path.read_bytes()
+    try:
+        _check_mode(rel, os.lstat(path), want.executable)
+        data = path.read_bytes()
+    except OSError as exc:
+        raise _access_error(rel, "read", exc) from exc
     observed = git_object_id(run.algorithm, "blob", data)
     if observed == want.oid:
         return observed
@@ -578,18 +606,30 @@ def verify_checkout(
     directory's own files too) and nothing else; without it, any other
     present file must still be a verified file of the commit.
     """
+    try:
+        _verify_and_record(Path(repo), sha, paths, cone, git_exe, env)
+    except (CheckoutVerificationError, OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def _verify_and_record(
+    repo: Path,
+    sha: str,
+    paths: Iterable[str] | None,
+    cone: bool,
+    git_exe: str | None,
+    env: dict[str, str] | None,
+) -> None:
+    """Verify *repo* as :func:`verify_checkout` does, raising why it does not verify."""
     scope = tuple(sorted(p.strip("/") for p in paths)) if paths else None
     if git_exe is None:
         from ..utils.git_env import get_git_executable
 
         git_exe = get_git_executable()
-    try:
-        manifest = _verify(Path(repo), sha.lower(), scope, cone, git_exe, env)
-    except (CheckoutVerificationError, OSError, ValueError, subprocess.SubprocessError):
-        return False
+    manifest = _verify(repo, sha.lower(), scope, cone, git_exe, env)
     with _MANIFEST_LOCK:
         _MANIFESTS[_key(repo, sha)] = manifest
-    return True
 
 
 def _full_sha(repo: Path, sha: str | None) -> str:
@@ -611,10 +651,16 @@ def require_verified_checkout(
 ) -> None:
     """Raise unless *repo* is exactly commit *sha* (see :func:`verify_checkout`)."""
     full = _full_sha(repo, sha)
-    if not verify_checkout(Path(repo), full, paths=paths, env=env):
+    try:
+        _verify_and_record(Path(repo), full, paths, False, None, env)
+    except CheckoutAccessError:
+        raise
+    except OSError as exc:
+        raise _access_error(str(exc.filename or repo), "read", exc) from exc
+    except (CheckoutVerificationError, ValueError, subprocess.SubprocessError) as exc:
         raise CheckoutVerificationError(
             f"checkout {Path(repo).name} does not match its commit {(full or '?')[:12]}"
-        )
+        ) from exc
 
 
 def _manifest(
@@ -647,19 +693,21 @@ _READ_FLAGS = (
 
 def _read_regular(rel: str, path: Path) -> tuple[bytes, os.stat_result]:
     """Read *path* only as a regular file: never through a link, a pipe or a device."""
-    info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode):
-        raise CheckoutVerificationError(f"{rel} is not a regular file")
     try:
-        fd = os.open(path, _READ_FLAGS)
-    except OSError as exc:  # replaced by a link since the lstat
-        raise CheckoutVerificationError(f"{rel} is not a regular file") from exc
-    with os.fdopen(fd, "rb") as handle:
-        opened = os.fstat(handle.fileno())
-        swapped = os.name != "nt" and (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
-        if not stat.S_ISREG(opened.st_mode) or swapped:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
             raise CheckoutVerificationError(f"{rel} is not a regular file")
-        return handle.read(), opened
+        with os.fdopen(os.open(path, _READ_FLAGS), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            swapped = os.name != "nt" and (opened.st_dev, opened.st_ino) != (
+                info.st_dev,
+                info.st_ino,
+            )
+            if not stat.S_ISREG(opened.st_mode) or swapped:
+                raise CheckoutVerificationError(f"{rel} is not a regular file")
+            return handle.read(), opened
+    except OSError as exc:
+        raise _access_error(rel, "read", exc) from exc
 
 
 def require_verified_copy(
@@ -677,7 +725,7 @@ def require_verified_copy(
     prefix = subdir.strip("/")
     manifest = _manifest(repo, sha, [prefix] if prefix else None, env)
     # A commit never holds a .git entry; one in a copy would make it a repository.
-    for _directory, subdirs, names in os.walk(dest):
+    for _directory, subdirs, names in _walk(_io_path(Path(dest))):
         if any(_names_git_dir(entry) for entry in (*subdirs, *names)):
             raise CheckoutVerificationError("the copy holds a .git entry")
     copied: set[str] = set()
@@ -696,7 +744,7 @@ def read_verified_file(
 ) -> bytes:
     """Return the bytes of *rel* in checkout *repo*, checked against its verified record."""
     manifest = _manifest(repo, sha or Path(repo).parent.name, None, env)
-    data, info = _read_regular(rel, Path(repo) / rel)
+    data, info = _read_regular(rel, _io_path(Path(repo)) / rel)
     _check_bytes(manifest, rel.strip("/"), data, info)
     return data
 

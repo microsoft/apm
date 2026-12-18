@@ -76,6 +76,25 @@ class InstallContext:
     # populated from the configured default (``apm config target``), this is
     # set to "apm config target" so provenance output is not misattributed.
     target_override_source: str | None = None
+    # This developer's harnesses this run (install/harness_overlay.py, #5955).
+    personal_targets: tuple[str, ...] = ()
+    # This clone's personal files the deployment session claimed from its overlay receipt.
+    personal_claimed: frozenset[str] = frozenset()
+    # Personal harnesses already named as withheld on a team-read folder (once a run).
+    shared_root_named: set[str] = field(default_factory=set)
+    # Overlay claims of harnesses promoted to the team this run, read before promotion.
+    promoted_claims: dict[str, tuple] = field(default_factory=dict)
+    # Kept edits of a promoted harness -> the digest of this run's render (#6608 8eW4).
+    promoted_render: dict[str, str] = field(default_factory=dict)
+    # Personal files this run wrote, receipted when it commits (unmanaged_files counts them).
+    personal_outputs: frozenset[str] = frozenset()
+    personal_source: str = ""
+    personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The run's one team split and the team it inferred (install/team_split.py).
+    target_split: Any = None  # TargetSplit
+    inferred_team: Any = None  # InferredTeam
+    # Detected personal harnesses a blocking org target rule withheld (install/overlay_policy.py).
+    policy_withheld: tuple[str, ...] = ()
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None
@@ -135,10 +154,14 @@ class InstallContext:
     # packages that will be installed.
     all_apm_deps: list[Any] = field(default_factory=list)  # resolve
     root_has_local_primitives: bool = False  # resolve
+    # Skills the project ships that shadow a dependency skill (#5962); one scan per run.
+    shadowing_local_skills: frozenset[str] | None = None
     deps_to_install: list[Any] = field(default_factory=list)  # resolve
     # Partial installs: declared local deps added only so the lock claims them
     # (#4198). The invocation's CLI --skill overlay never applies to them.
     implicit_local_keys: frozenset[str] = frozenset()  # resolve
+    cli_skill_overlay_keys: frozenset[str] | None = None  # named packages (#5961)
+    skill_selector_folders: dict[str, dict[str, str]] = field(default_factory=dict)  # #5990
     update_plan_complete_dep_keys: set[str] = field(default_factory=set)  # resolve
     # Partial installs: the selected packages' previously locked descendants
     # that the complete graph no longer needs (dropped) or reaches elsewhere
@@ -158,6 +181,8 @@ class InstallContext:
     ref_freshness_policy: RefFreshnessPolicy | None = None  # resolve
     callback_downloaded: dict[str, Any] = field(default_factory=dict)  # resolve
     callback_failures: set[str] = field(default_factory=set)  # resolve
+    # Local paths refused for their declarer (req-mf-016 (e), #2818): they fail the install.
+    refused_remote_local_keys: set[str] = field(default_factory=set)  # resolve
     # Digests of each local copy an update resolved, taken before validation
     # normalizes it: the content install would lock (#5463).
     local_copy_digests: dict[str, Any] = field(default_factory=dict)  # resolve
@@ -214,6 +239,9 @@ class InstallContext:
     resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
     # Unchanged local plugins whose cached image proved itself this run (#5838).
     sealed_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # Plain local packages whose image resolve proved equal to its source this run,
+    # with the image's digests: integrate keeps and records them, no recopy (#6704).
+    kept_local_images: dict[str, Any] = field(default_factory=dict)
     # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
     # the lock records these instead of re-reading the deployed files (#5838).
     package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
@@ -234,11 +262,15 @@ class InstallContext:
     legacy_adopted: int = 0
     kept_overwrite_written: list[str] = field(default_factory=list)
     orphan_cleanup_retained: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    # Script folders of retired hook entries, named once #3188's sweep has run (#6260).
+    kept_hook_folders: list[tuple[str, str]] = field(default_factory=list)
     # Declared members integration left on disk unwritten; cleanup retains them.
     kept_deployed_values: frozenset[str] = frozenset()
     # Loose values a parked native replacement leaves installed (#5036).
     parked_native_kept_values: frozenset[str] = frozenset()
     package_types: dict[str, str] = field(default_factory=dict)
+    # dep_key -> ``skill_paths`` to record (#5990); absent or empty records none.
+    package_skill_paths: dict[str, dict[str, str]] = field(default_factory=dict)
     # A package's own ``targets:`` restriction, recorded for pack (#4850).
     package_targets: dict[str, list[str]] = field(default_factory=dict)
     # Package content hashes in the stream the existing lockfile records
@@ -293,6 +325,8 @@ class InstallContext:
     skill_baseline_refused: bool = False  # integrate -- preflight refused before any write
     overwrite_preflight_refused: bool = False  # commit gate -- unproven overwrite (#4381)
     blocked_executables: list[Any] = field(default_factory=list)  # integrate
+    # Packages the trust question was already asked for this run (#6802).
+    trust_asked: set[str] = field(default_factory=set)
     # #1873 executable-trust: the resolved trust context (built once per
     # install) and the per-dependency lockfile exec_status computed at the gate.
     exec_trust_ctx: ExecTrustContext | None = None  # lazily built in template
@@ -341,7 +375,9 @@ class InstallContext:
     # Cowork integration state
     # ------------------------------------------------------------------
     cowork_nonsupported_warned: bool = False  # integrate (once-per-run guard)
-    unsupported_warned_targets: set[str] = field(default_factory=set)  # integrate (per target)
+    unsupported_warned_targets: set[tuple[str, str]] = field(  # integrate (target, package)
+        default_factory=set
+    )
 
     # ------------------------------------------------------------------
     # Failed-install residue report (#3525)

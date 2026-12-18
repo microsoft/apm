@@ -35,6 +35,7 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import serialized_lifecycle
+from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..install.errors import PolicyViolationError
@@ -602,6 +603,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
         f"({allowed_count} allowed type(s), {blocked_count} blocked type(s)).",
         symbol="info",
     )
+    abbreviated: list[str] = []
     for decl, row in rows:
         states = []
         for exec_type, (allowed, label) in row:
@@ -609,7 +611,8 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
             states.append(f"{exec_type}[{mark}:{label}]")
         _rich_echo(f"  {decl.package_key}: {' '.join(states)}")
         if decl.native_plugin:
-            _echo_pins(decl, _pins_for(decl))
+            abbreviated += _echo_pins(decl, _pins_for(decl))
+    _echo_abbreviation_footer(abbreviated)
     if blocked_count:
         _rich_info(
             "[x] = parked. Trust with 'apm approve <package>' or 'apm approve --recommended'.",
@@ -721,6 +724,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 
     if pending:
         _rich_warning(f"{len(pending)} package(s) with unapproved or changed executables:")
+        abbreviated: list[str] = []
         for decl in pending:
             pins = _pins_for(decl)
             _rich_echo(f"  {_identity(decl)}: {decl.summary_line()}")
@@ -731,8 +735,9 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
                     key: UNGATED_STATE if state == "not approved" else state
                     for key, state in states.items()
                 }
-            _echo_pins(decl, pins, states)
+            abbreviated += _echo_pins(decl, pins, states)
         _rich_echo("")
+        _echo_abbreviation_footer(abbreviated)
         _rich_info(EXECUTABLES_UNAPPROVED.sentence(), symbol="info")
     if bundles:
         _show_pending_bundles(manifest, bundles)
@@ -1200,8 +1205,40 @@ def _type_counts(decl: ExecutableDeclaration, pins: list) -> str:
     return ", ".join(parts) or decl.summary_line()
 
 
-def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = None) -> None:
-    """List what a package runs, one line per pinned item (ASCII only)."""
+HOOK_COMMANDS_ABBREVIATED = (
+    "Hook commands are abbreviated; read the full text in the listed file before approving."
+)
+
+
+def _abbreviated(pins: list) -> list[str]:
+    """Where to read each listed item shown with values masked (#5990): its file, or ``""``."""
+    from ..utils.credential_rendering import COMMAND_PLACEHOLDER
+
+    return [
+        pin.source or ""
+        for pin in pins
+        if any(COMMAND_PLACEHOLDER in str(line) for line in (pin.summary, *pin.details))
+    ]
+
+
+def _echo_abbreviation_footer(abbreviated: list[str]) -> None:
+    """One line after a listing whose commands were abbreviated, naming the files on disk (G2)."""
+    files = sorted({path for path in abbreviated if path})
+    if files:
+        _rich_info(
+            "Hook commands are abbreviated; read the full text in "
+            f"{', '.join(files)} before approving.",
+            symbol="info",
+        )
+    elif abbreviated:
+        _rich_info(HOOK_COMMANDS_ABBREVIATED, symbol="info")
+
+
+def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = None) -> list[str]:
+    """List what a package runs: each pinned item, then every further command (ASCII only).
+
+    Returns where to read each abbreviated item (see :func:`_abbreviated`).
+    """
     from ..security.trust_fingerprint import short_fingerprint
 
     plugin = [pin for pin in pins if pin.exec_type == "plugin"]
@@ -1214,6 +1251,9 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
         digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
         state = f"  [{states[(pin.exec_type, pin.item)]}]" if states else ""
         _rich_echo(f"      {pin.exec_type:<6} {pin.item:<{width}}  {pin.summary}  {digest}{state}")
+        for line in pin.details:
+            _rich_echo(f"      {'':<6} {'':<{width}}  {line}")
+    abbreviated = _abbreviated(pins)
     if plugin:
         hooks = sum(1 for pin in pins_all if pin.exec_type == "hooks")
         servers = sum(1 for pin in pins_all if pin.exec_type == "mcp")
@@ -1222,7 +1262,7 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
                 f"      (also pins {hooks} hook file(s) and {servers} MCP server(s) "
                 "for a split install of this package)"
             )
-        return
+        return abbreviated
     for exec_type, count, noun in (
         ("bin", decl.bin_count, "executable(s)"),
         ("lsp", decl.lsp_count, "LSP server(s)"),
@@ -1230,13 +1270,17 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
     ):
         if count:
             _rich_echo(f"      {exec_type:<6} {count} {noun} (approved by type)")
+    return abbreviated
 
 
-def _record_declaration(allow: dict, decl: ExecutableDeclaration) -> str | None:
+def _record_declaration(
+    allow: dict, decl: ExecutableDeclaration, abbreviated: list[str] | None = None
+) -> str | None:
     """List one package's definitions and record pinned approval in *allow*.
 
     Returns the success line to print once the store is written, or ``None``
-    when the package was refused.
+    when the package was refused. Appends to *abbreviated* when a listed line
+    was abbreviated.
     """
     from ..security.trust import record_pins
 
@@ -1260,7 +1304,9 @@ def _record_declaration(allow: dict, decl: ExecutableDeclaration) -> str | None:
             return None
     via = f" (via {decl.parent_name})" if decl.parent_name else ""
     _rich_info(f"{identity}{via} declares:", symbol="info")
-    _echo_pins(decl, pins)
+    shown = _echo_pins(decl, pins)
+    if abbreviated is not None:
+        abbreviated.extend(shown)
     unpinnable = [pin for pin in pins if pin.fingerprint is None]
     if unpinnable:
         for pin in unpinnable:
@@ -1343,7 +1389,7 @@ def _confirm_first_approval(parked: list[tuple[str, list[str]]]) -> bool:
     _rich_echo(f"    Review: apm approve --pending  |  Approve them: apm approve {names}")
     if not _is_interactive():
         return True
-    return click.confirm("    Continue?", default=False)
+    return interactive.confirm("    Continue?", default=False)
 
 
 def _record_and_save(
@@ -1381,6 +1427,7 @@ def _record_and_save(
         if bulk
         else {}
     )
+    abbreviated: list[str] = []
     for decl in declarations:
         denied = _same_store_denies(deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
@@ -1398,7 +1445,7 @@ def _record_and_save(
                 symbol="info",
             )
             continue
-        line = _record_declaration(allow, decl)
+        line = _record_declaration(allow, decl, abbreviated)
         if line is None:
             refused += 1
         else:
@@ -1407,6 +1454,7 @@ def _record_and_save(
             cleared.extend(denied)
             successes.append(line)
             recorded.append(decl)
+    _echo_abbreviation_footer(abbreviated)
     if successes and not user_scope:
         parked = _first_approval_parks(manifest, recorded, allow, deny, logger=logger)
         if parked and not _confirm_first_approval(parked):

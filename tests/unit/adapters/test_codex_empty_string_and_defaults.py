@@ -261,7 +261,9 @@ class TestCodexSelfDefinedStdioEnvResolution:
         srv = adapter.get_current_config()["mcp_servers"]["demo"]
         assert srv["env_vars"] == ["API_TOKEN"]
         assert srv["env"] == {"LITERAL_EMAIL": "user@example.com"}
-        assert srv["args"] == ["--token", "<API_TOKEN>"]
+        # The user file's args get the declared name's value: Codex expands no
+        # reference in args, so the placeholder is never written as text (#5881).
+        assert srv["args"] == ["--token", "tok-abc"]
 
     def test_renamed_references_are_refused_and_nothing_is_written(self, adapter):
         server_info = {

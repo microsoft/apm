@@ -1,0 +1,43 @@
+{
+  "issue": 6431,
+  "pr": [
+    6450,
+    6744,
+    6755,
+    6779
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "When Claude Code's per-home marketplace entry names another checkout of the project, apm install and apm audit say which checkout name-resolved sessions load: [i] for identical plugins, [!] with a runnable remedy when they differ; APM never edits that entry; the [!] line also says where plugin hooks run: sessions started in this checkout load its plugin files and skills but run hooks from the checkout that last started a session (#6431 amendment 2).",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned",
+    "outcome.unloaded_plugin_is_named"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_clone_with_different_plugins_warns_and_audit_reports_it",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_an_entry_of_the_same_name_naming_another_directory_is_kept",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_two_clones_of_one_project_never_overwrite_each_other",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_blocked_strict_session_never_exempts_the_apm_report",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_failed_remedy_makes_the_shared_remedy_row_a_problem",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_name_resolved_session_must_load_the_named_checkouts_copy",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit",
+    "tests/unit/scripts/test_real_harness_check.py::test_committed_shared_home_rows_pin_the_other_checkout_reports",
+    "tests/unit/scripts/test_real_harness_check.py::test_committed_strict_apm_cells_pin_the_policy_report",
+    "tests/unit/test_claude_marketplaces_registry.py::test_a_checkout_with_different_plugins_names_where_its_hooks_run",
+    "tests/unit/test_claude_marketplaces_registry.py::test_a_registry_apm_cannot_read_gives_no_report_and_names_no_file",
+    "tests/unit/test_claude_marketplaces_registry.py::test_an_entry_this_checkout_owns_says_nothing",
+    "tests/unit/test_claude_marketplaces_registry.py::test_an_install_opens_the_registry_file_once",
+    "tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy",
+    "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins",
+    "tests/unit/test_claude_marketplaces_registry.py::test_the_report_fingerprints_the_other_copy_only_when_the_paths_differ",
+    "tests/unit/test_claude_marketplaces_registry.py::test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_an_install_reads_the_claude_registry_once",
+    "tests/unit/test_claude_marketplaces_registry.py::test_a_conflicting_entry_added_mid_merge_is_named_within_one_invocation"
+  ],
+  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load; amendment 2 (#6755): the record assumed checkout-local loading for every primitive and no real-harness cell exercised hooks across two checkouts. Folded #6411: the real-harness strict cells judged only whether the harness loaded the plugin, never what apm install and apm audit said about the blocking managed policy (#6744); and every J29 clone ran under its own HOME, so no cell shared one per-home known_marketplaces.json between two checkouts.; the read-count cell counted the helper, not the file",
+  "negative_control": "mutation: src/apm_cli/native_plugins/claude_marketplaces.py:408 insert 'return None' in shared_marketplace_report -> tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy 'assert len(logger.warnings) == 1' fails (no warning) Pre-fix replay of the lifecycle cell: with src at df69d728 (the parent of the fix commit 70686989) and the tests at main 6bc5a94b, tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_clone_with_different_plugins_warns_and_audit_reports_it fails at line 638: the install exits 0 without the '[!] <registry> lists marketplace <name> at <other checkout>' line. The same 'return None' mutation fails that cell at the same assertion."
+}

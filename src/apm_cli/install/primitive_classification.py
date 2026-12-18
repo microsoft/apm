@@ -12,7 +12,11 @@ import yaml
 
 from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.agent_plugins.errors import AgentPluginManifestError
-from apm_cli.core.remediation import AGENT_SOURCE_ASSET_SKIPPED, AGENT_SOURCE_UNREADABLE
+from apm_cli.core.remediation import (
+    AGENT_SOURCE_ASSET_SKIPPED,
+    AGENT_SOURCE_NOT_UTF8,
+    AGENT_SOURCE_UNREADABLE,
+)
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.yaml_io import loads_frontmatter
@@ -117,14 +121,22 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
     """Surface non-fatal plugin schema identification misses."""
     if diagnostics is None:
         return
-    from apm_cli.agent_plugins.io import read_json_document
-    from apm_cli.utils.helpers import find_plugin_json
 
-    plugin_json_path = find_plugin_json(install_path)
-    if plugin_json_path is None or not plugin_json_path.is_file():
+    from apm_cli.agent_plugins.io import decode_json_document, read_json_document
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()  # loaded only by install
+    plugin_json_path = _plugin_json(install_path, registry)
+    # A sealed image's manifest is judged in its verified bytes, even once deleted (#5838).
+    verified = None if plugin_json_path is None else _sealed_bytes(registry, plugin_json_path)
+    if verified is None and (plugin_json_path is None or not plugin_json_path.is_file()):
         return
     try:
-        document = read_json_document(plugin_json_path)
+        document = (
+            read_json_document(plugin_json_path)
+            if verified is None
+            else decode_json_document(verified, path=plugin_json_path)
+        )
     except (OSError, ValueError):
         return
     if not isinstance(document, dict):
@@ -134,7 +146,31 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
         diagnostics.warn(warning, package=package_key)
 
 
-def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceClassification:
+def _plugin_json(install_path: Path, registry) -> Path | None:
+    """The manifest :func:`find_plugin_json` finds, or a sealed one that was deleted (#5838)."""
+    from apm_cli.utils.helpers import find_plugin_json, plugin_json_candidates
+
+    if registry is None:
+        return find_plugin_json(install_path)
+    return next(
+        (
+            path
+            for path in plugin_json_candidates(install_path)
+            if registry.member_digest(path) or path.exists()
+        ),
+        None,
+    )
+
+
+def _sealed_bytes(registry, path: Path) -> bytes | None:
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    return None if registry is None else verified_bytes(path)
+
+
+def classify_agent_source_file(
+    source: Path, source_root: Path, *, display_root: Path | None = None
+) -> AgentSourceClassification:
     """Classify one source-tree file as an agent or a non-deployable miss.
 
     Precedence is declaration first, then Markdown structure, then the caller's
@@ -150,8 +186,23 @@ def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceCl
             warning=_skipped_asset_warning(source, source_root),
         )
 
+    from apm_cli.utils.sealed_probe import read_package_text
+
     try:
-        content = source.read_text(encoding="utf-8")
+        # A sealed member's verified bytes (#6704): one changed after its seal raises
+        # the refusal here instead of being skipped below.
+        content = read_package_text(source)
+    except UnicodeDecodeError:
+        # Skipped with its own reason and remedy; it never aborts discovery of the
+        # package's other primitives, and this is the one line that names it (I9).
+        return AgentSourceClassification(
+            PrimitiveKind.UNKNOWN,
+            warning=(
+                f"Skipped agent source {_display_path(source, display_root or source_root)}: "
+                "it is not "
+                f"valid UTF-8. Action: {AGENT_SOURCE_NOT_UTF8.clause()}."
+            ),
+        )
     except OSError:
         return AgentSourceClassification(
             PrimitiveKind.UNKNOWN,

@@ -11,6 +11,7 @@ unmodified cache entry is still used as is.
 from __future__ import annotations
 
 import http.server
+import json
 import logging
 import os
 import re
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1107,6 +1108,15 @@ def test_an_entry_git_removes_while_it_is_listed_is_skipped(
     assert not lock.exists()
 
 
+def _without_background_maintenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn off Git's automatic maintenance for every git this process starts."""
+    count = int(os.environ.get("GIT_CONFIG_COUNT", "0") or "0")
+    for offset, (key, value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0"))):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{count + offset}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{count + offset}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(count + 2))
+
+
 def _warm_partial_bare(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[GitCache, Path, str, str, str]:
@@ -1118,8 +1128,16 @@ def _warm_partial_bare(
     and ``_fetch_sha_into`` fetches the commit by URL; Git then records that URL
     as a promisor remote. A local origin would serve the lazy fetch, so it is
     refused here as it is in the field.
+
+    Git's detached auto maintenance is off for this process, so no background
+    run holds ``objects/maintenance.lock`` while a cell snapshots the bare.
+    APM's own reads tolerate that run (an entry it removes while listed is
+    skipped); the cells' exact tree snapshots do not. The bare's config is
+    APM's allowlisted file, so the setting goes through the environment.
     """
     from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
+
+    _without_background_maintenance(monkeypatch)
 
     origin = tmp_path / "origin"
     _git("init", "-q", "-b", "main", "--template=", str(origin))
@@ -1160,6 +1178,39 @@ def _tree_state(root: Path) -> dict[str, tuple[bytes, int]]:
             path = Path(directory, name)
             state[path.relative_to(root).as_posix()] = (path.read_bytes(), path.stat().st_mtime_ns)
     return state
+
+
+def _auto_maintenance_children(lines: Iterable[str]) -> list[list[str]]:
+    """The ``git maintenance`` and ``git gc`` children a trace2 event log recorded."""
+    children = []
+    for line in lines:
+        event = json.loads(line)
+        argv = event.get("argv") or []
+        if event.get("event") == "child_start" and any(
+            word in {"maintenance", "gc"} for word in argv
+        ):
+            children.append(argv)
+    return children
+
+
+def test_a_warm_partial_bare_fixture_starts_no_background_git_maintenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warm-bare cells compare the bare's whole tree before and after a call.
+
+    Git's auto maintenance, which a fetch starts detached, takes
+    ``objects/maintenance.lock`` in the bare and removes it on its own time, so
+    a snapshot can catch the lock and the next one miss it (#5978 flake). The
+    fixture's bares start no background maintenance, so their trees hold still.
+    """
+    trace = tmp_path / "trace2.json"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+    cache, _bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
+    assert cache._ensure_bare_repo(url, shard, second, partial=True) == _bare
+
+    assert trace.exists(), "git wrote no trace2 events, so the cell observed nothing"
+    with open(trace, encoding="utf-8") as events:
+        assert _auto_maintenance_children(events) == []
 
 
 def _raw_cache_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:

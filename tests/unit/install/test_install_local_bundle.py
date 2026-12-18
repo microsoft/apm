@@ -19,6 +19,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.integration.targets import KNOWN_TARGETS, TargetProfile
+from tests.utils.config_cache import config_cache_for
 
 _MINIMAL_APM_YML = "name: test\ndescription: test\nversion: 0.0.1\n"
 
@@ -667,7 +668,9 @@ class TestGrokCloudLocalBundleDeployment:
     ) -> None:
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target="grok-cloud",
@@ -696,7 +699,9 @@ class TestGrokCloudLocalBundleDeployment:
         home = _make_home(tmp_path, monkeypatch)
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target="grok-cloud",
@@ -725,7 +730,9 @@ class TestGrokCloudLocalBundleDeployment:
     ) -> None:
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target=["claude", "grok-cloud"],
@@ -1048,7 +1055,13 @@ class TestLocalBundlePathRouting:
 
     @pytest.mark.parametrize(
         "target_name",
-        sorted(name for name, target in KNOWN_TARGETS.items() if "agents" in target.primitives),
+        sorted(
+            name
+            for name, target in KNOWN_TARGETS.items()
+            if "agents" in target.primitives
+            # Gemini agents are skipped instead; see the test below.
+            and target.primitives["agents"].format_id != "gemini_agent"
+        ),
     )
     def test_only_codex_agents_are_rendered_across_agent_targets(
         self, tmp_path: Path, target_name: str
@@ -1287,6 +1300,26 @@ class TestLocalBundlePathRouting:
         )
         assert result["deployed_files"] == [".claude/rules/py.md"]
         assert result["skipped"] == 1
+
+    def test_packed_markdown_agents_are_skipped_for_gemini_with_one_warning_each(
+        self, tmp_path: Path
+    ) -> None:
+        """Bundle install cannot run the Gemini agent validation, so it skips (#2990)."""
+        from apm_cli.utils.diagnostics import CATEGORY_WARNING
+
+        bundle = _make_bundle(tmp_path / "src", pack_target="claude", files=_AGENT_FILES)
+        project = _make_project(tmp_path / "dst")
+
+        result, diagnostics = _integrate_agents(bundle, project, KNOWN_TARGETS["gemini"])
+
+        assert result["deployed_files"] == []
+        assert result["skipped"] == 2
+        assert not (project / ".gemini" / "agents").exists()
+        warnings = sorted(w.message for w in diagnostics.by_category()[CATEGORY_WARNING])
+        assert len(warnings) == 2
+        assert "'agents/lint.md' for target gemini" in warnings[0]
+        assert "'agents/rev.agent.md' for target gemini" in warnings[1]
+        assert all("gemini_agent (.md)" in message for message in warnings)
 
     @pytest.mark.parametrize(
         "target_name",
@@ -1758,7 +1791,9 @@ class TestLocalBundleCanvasTrust:
         """Canvas deploys when the experimental flag is on and no allowExecutables enforcement."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+        )
         bundle = _make_bundle(
             tmp_path,
             files={
@@ -1782,7 +1817,9 @@ class TestLocalBundleCanvasTrust:
         from apm_cli.bundle.local_bundle import detect_local_bundle
         from apm_cli.security.executables import local_bundle_approval_key
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "source",
             files={"extensions/widget/extension.mjs": "export default {};\n"},
@@ -1838,7 +1875,7 @@ class TestLocalBundleCanvasTrust:
         """When the experimental flag is off, canvas is always silently dropped."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {}})
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for({"experimental": {}}))
         bundle = _make_bundle(
             tmp_path,
             files={
@@ -1866,7 +1903,7 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
     from unittest.mock import MagicMock
 
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.local_bundle_hooks import integrate_local_bundle_hooks
+    from apm_cli.install.local_bundle_hooks import HookRun, integrate_local_bundle_hooks
     from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 
     bundle = tmp_path / "bundle"
@@ -1887,8 +1924,7 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
         slug="b",
         allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
         approval_key=None,
-        force=False,
-        dry_run=False,
+        run=HookRun(),
         scope=InstallScope.PROJECT,
         logger=logger,
     )

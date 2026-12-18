@@ -109,8 +109,11 @@ def test_run_unknown_script_lists_scripts_and_prints_runnable_next_step(
     listed = world.apm(project.root, *next_step)
     assert listed.returncode == 0, _evidence(listed)
     assert re.search(r"^ *Available Scripts *$", listed.stdout, re.MULTILINE), _evidence(listed)
-    for name, command in (("start", "echo started"), ("review", "echo reviewed")):
-        assert re.search(rf"\b{name}\b.*{command}", listed.stdout), _evidence(listed)
+    # An all-literal command lists as written (#6280); J13 step 1 keeps the masked
+    # negative control (a secret-shaped operand lists as [REDACTED]).
+    for name in ("start", "review"):
+        assert re.search(rf"\b{name}\b.*echo {name}ed\b", listed.stdout), _evidence(listed)
+    assert "[REDACTED]" not in listed.stdout, _evidence(listed)
     assert _snap(project.root) == before, "I5: 'apm run --list' changed durable state"
 
 

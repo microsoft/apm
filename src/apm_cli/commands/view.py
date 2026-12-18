@@ -23,6 +23,7 @@ from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_regular import LockfileNotRegularError
 from ..models.dependency.reference import DependencyReference
 from ..models.dependency.types import RemoteRef
+from ..utils.credential_rendering import display_ref
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
 from .deps._utils import _get_detailed_package_info
 
@@ -95,6 +96,57 @@ def resolve_package_path(
     sys.exit(1)
 
 
+class AmbiguousPackageName(Exception):
+    """A short package name matches more than one locked dependency.
+
+    ``keys`` are the lockfile keys, which may name a host. ``names`` are the
+    host-blind names the packages are installed under in ``apm_modules/``.
+    Both come from a file, so they are kept as safe ASCII for diagnostics.
+    """
+
+    def __init__(self, package: str, keys: list[str], names: list[str]):
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        self.package = printable_ascii_text(package)
+        self.keys = sorted(printable_ascii_text(key) for key in keys)
+        self.names = sorted({printable_ascii_text(name) for name in names})
+        super().__init__(self.message(versions=False))
+
+    def message(self, *, versions: bool) -> str:
+        """Name the candidates and suggest a command that resolves one of them.
+
+        ``apm view NAME`` reads the installed package, whose path has no host,
+        so it suggests a host-blind name. ``apm view NAME versions`` accepts
+        the lockfile key, host included.
+        """
+        example = f"apm view {self.keys[0]} versions" if versions else f"apm view {self.names[0]}"
+        return (
+            f"'{self.package}' matches more than one dependency: {', '.join(self.keys)}. "
+            f"Use the full name, for example '{example}'."
+        )
+
+
+def _find_locked_dependency(dependencies, package: str):
+    """Return the locked entry for *package*: its exact key, else the key ending in ``/<package>``.
+
+    The suffix must start at a path segment, so ``org/repo`` finds
+    ``github.com/org/repo`` but ``foo`` never finds ``alpha/foo-utils``.
+    Raises :class:`AmbiguousPackageName` when more than one key ends in
+    ``/<package>``, instead of picking one.
+    """
+    dep = dependencies.get(package)
+    if dep is not None:
+        return dep
+    matches = [key for key in dependencies if key.endswith(f"/{package}")]
+    if len(matches) > 1:
+        raise AmbiguousPackageName(
+            package,
+            matches,
+            [dependencies[key].get_canonical_dependency_string() for key in matches],
+        )
+    return dependencies[matches[0]] if matches else None
+
+
 def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, str]:
     """Return (ref, commit, source) from the lockfile for *package*, or ("", "", "")."""
     try:
@@ -106,17 +158,10 @@ def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, st
         if lockfile is None:
             return "", "", ""
 
-        # Try exact key first, then substring match
-        dep = lockfile.dependencies.get(package)
-        if dep is None:
-            for key, d in lockfile.dependencies.items():
-                if package in key or key.endswith(f"/{package}"):
-                    dep = d
-                    break
-
+        dep = _find_locked_dependency(lockfile.dependencies, package)
         if dep is not None:
             return dep.resolved_ref or "", dep.resolved_commit or "", dep.source or ""
-    except LockfileNotRegularError:
+    except (LockfileNotRegularError, AmbiguousPackageName):
         raise  # a FIFO lockfile is refused by name, not read as absent (#5666)
     except Exception:
         pass
@@ -159,7 +204,7 @@ def display_package_info(
             content_lines.append(f"[bold]Author:[/bold] {package_info['author']}")
             content_lines.append(f"[bold]Source:[/bold] {locked_source or package_info['source']}")
             if locked_ref:
-                content_lines.append(f"[bold]Ref:[/bold] {locked_ref}")
+                content_lines.append(f"[bold]Ref:[/bold] {display_ref(locked_ref)}")
             if locked_commit:
                 content_lines.append(f"[bold]Commit:[/bold] {locked_commit[:12]}")
             content_lines.append(f"[bold]Install Path:[/bold] {package_info['install_path']}")
@@ -203,7 +248,7 @@ def display_package_info(
             click.echo(f"Author: {package_info['author']}")
             click.echo(f"Source: {locked_source or package_info['source']}")
             if locked_ref:
-                click.echo(f"Ref: {locked_ref}")
+                click.echo(f"Ref: {display_ref(locked_ref)}")
             if locked_commit:
                 click.echo(f"Commit: {locked_commit[:12]}")
             click.echo(f"Install Path: {package_info['install_path']}")
@@ -229,6 +274,9 @@ def display_package_info(
                 click.echo("Hooks:")
                 click.echo(f"  * {package_info['hooks']} hook file(s)")
 
+    except AmbiguousPackageName as exc:
+        logger.error(str(exc))
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Error reading package information: {e}")
         sys.exit(1)
@@ -358,6 +406,37 @@ def _display_marketplace_plugin(
         click.echo(f"  {install_hint}")
 
 
+def _manifest_failure(exc: Exception) -> str:
+    """Why the project apm.yml could not be used, without repeating its contents.
+
+    A disabled registries feature is named as such (the file is valid). A YAML
+    error gives its line and column only: the parser's reason and excerpt can
+    quote any value in the file. A YAML error without a location gives no
+    detail at all. Other refusals render through the shared formatter.
+    """
+    import yaml
+
+    from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
+    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
+
+    def shown(text: str) -> str:
+        return redact_secrets(redact_embedded_urls(text))
+
+    if isinstance(exc, PackageRegistryFeatureDisabledError):
+        return shown(str(exc))
+    yaml_failure = False
+    seen: BaseException | None = exc
+    while seen is not None:
+        yaml_failure = yaml_failure or isinstance(seen, yaml.YAMLError)
+        mark = getattr(seen, "context_mark", None) or getattr(seen, "problem_mark", None)
+        if mark is not None:
+            return f"Failed to parse apm.yml: invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+        seen = seen.__cause__ or seen.__context__
+    if yaml_failure:
+        return "Failed to parse apm.yml: invalid YAML"
+    return f"Failed to parse apm.yml: {shown(str(exc))}"
+
+
 def _display_registry_versions(
     package: str,
     dep_ref: DependencyReference,
@@ -386,6 +465,7 @@ def _display_registry_versions(
     # Build the merged registries map (config.json + $APM_HOME/apm.yml + project).
     project_registries = None
     project_default = None
+    manifest_error: Exception | None = None
     try:
         from ..models.apm_package import APMPackage
 
@@ -394,8 +474,8 @@ def _display_registry_versions(
             pkg = APMPackage.from_apm_yml(apm_yml)
             project_registries = pkg.registries
             project_default = pkg.default_registry
-    except Exception:
-        pass
+    except Exception as exc:
+        manifest_error = exc
 
     registries, default_registry = resolve_effective_registries(project_registries, project_default)
     if registries is None:
@@ -407,6 +487,12 @@ def _display_registry_versions(
     registry_url = None
     if explicit:
         registry_url = registries.get(explicit)
+        if manifest_error is not None:
+            # The project's apm.yml could not be used: name why (a refusal, a malformed
+            # block or the disabled registries feature) and never fall back to a
+            # lower-precedence registry of the same name.
+            logger.error(_manifest_failure(manifest_error))
+            sys.exit(1)
         if not registry_url:
             known = ", ".join(sorted(registries)) or "none configured"
             logger.error(f"Registry '{explicit}' is not configured (known: {known})")
@@ -421,18 +507,13 @@ def _display_registry_versions(
             lf_path = get_lockfile_path(Path("."))
             lf = LockFile.read(lf_path)
             if lf:
-                locked = lf.dependencies.get(package)
-                if locked is None:
-                    for key, d in lf.dependencies.items():
-                        if package in key or key.endswith(f"/{package}"):
-                            locked = d
-                            break
+                locked = _find_locked_dependency(lf.dependencies, package)
                 if locked and locked.resolved_url:
                     sep = "/v1/packages/"
                     idx = locked.resolved_url.find(sep)
                     if idx != -1:
                         registry_url = locked.resolved_url[:idx]
-        except LockfileNotRegularError:
+        except (LockfileNotRegularError, AmbiguousPackageName):
             raise
         except Exception:
             pass
@@ -771,12 +852,16 @@ def view(
             sys.exit(1)
 
         if field == "versions":
-            display_versions(
-                package,
-                logger,
-                project_root=None if global_ else Path("."),
-                registry=registry,
-            )
+            try:
+                display_versions(
+                    package,
+                    logger,
+                    project_root=None if global_ else Path("."),
+                    registry=registry,
+                )
+            except AmbiguousPackageName as exc:
+                logger.error(exc.message(versions=True))
+                sys.exit(1)
             return
 
     # --- marketplace ref without explicit field -> show versions ---

@@ -1,0 +1,31 @@
+{
+  "issue": 6544,
+  "pr": 6564,
+  "fixed_in": "Unreleased",
+  "summary": "Two local dependencies whose directories share a name (./a/review, ./b/review) both mapped to apm_modules/_local/review, so install kept one package and silently dropped the other with exit 0. Two different local sources on one slot are now refused before any script, fetch or write, naming both and the alias: remedy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "reference.distinct_declarations_distinct_slots",
+    "outcome.status_matches_state",
+    "outcome.local_refusal_before_network",
+    "transaction.refusal_runs_no_user_script"
+  ],
+  "why_missed": "lifecycle worlds declared at most one local dependency per basename, so slot identity was never exercised; three existing tests asserted the shared _local/<basename> slot as correct",
+  "negative_control": "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_one_local_dependency_per_basename_keeps_its_slot_and_lock",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_two_local_dependencies_sharing_a_basename_fail_naming_both",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_case_only_basename_collision_is_refused_identically",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_lock_an_older_apm_wrote_for_the_shared_slot_is_refused_too",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_shared_skill_name_under_an_alias_goes_to_the_first_declared",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_the_refusal_runs_no_pre_install_script_and_reaches_no_network",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_duplicate_declaration_the_resolver_discards_claims_no_slot",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_positional_package_is_not_fetched_or_added_for_a_refused_manifest",
+    "tests/unit/models/test_materialization_local_slots.py::test_two_root_local_directories_cannot_claim_one_slot",
+    "tests/unit/models/test_materialization_local_slots.py::test_a_case_only_root_local_collision_is_refused",
+    "tests/unit/models/test_materialization_local_slots.py::test_a_different_transitive_local_source_cannot_share_a_root_slot",
+    "tests/unit/deps/test_apm_resolver_parallel.py::test_same_basename_root_local_dependencies_are_refused_before_any_copy",
+    "tests/integration/test_install_resolves_current_manifests_e2e.py::test_local_sources_sharing_one_slot_are_refused_naming_both"
+  ]
+}

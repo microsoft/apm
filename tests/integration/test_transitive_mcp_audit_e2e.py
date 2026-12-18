@@ -110,10 +110,13 @@ def test_ci_audit_tracks_current_transitive_mcp_source(
         f"audit stdout:\n{changed_audit.stdout}\naudit stderr:\n{changed_audit.stderr}"
     )
     changed_payload = json.loads(changed_audit.stdout)
+    # The lock still claims the dropped server and its entry is present: one finding,
+    # under kept-mcp-entries (#4864 I3.1), not config-consistency.
     changed_check = next(
-        check for check in changed_payload["checks"] if check["name"] == "config-consistency"
+        check for check in changed_payload["checks"] if check["name"] == "kept-mcp-entries"
     )
     assert changed_check["passed"] is False
-    assert changed_check["details"] == [
-        "shadcn: in lockfile but not in manifest (declared by agent-config)"
-    ]
+    assert [detail for detail in changed_check["details"] if "'shadcn'" in detail], changed_check
+    assert next(
+        check for check in changed_payload["checks"] if check["name"] == "config-consistency"
+    )["passed"], changed_payload

@@ -142,7 +142,12 @@ authors to expose confidential evidence.
    one-line fragment, `changelog.d/<pr>.<section>.md` (see
    [changelog.d/README.md](changelog.d/README.md)), following the
    [changelog rules](.github/instructions/changelog.instructions.md); do not
-   edit `## [Unreleased]` in `CHANGELOG.md`.
+   edit `## [Unreleased]` in `CHANGELOG.md`. A bug fix (a `fixed` fragment)
+   also adds a bug-ledger row naming the promise that missed the case; see
+   [the lifecycle-tests skill](.apm/skills/apm-lifecycle-tests/SKILL.md). A patch release carries fixes
+   only, and a breaking change needs two minor releases of deprecation
+   warning first; see
+   [Versions and deprecations](docs/src/content/docs/reference/compatibility.md#versions-and-deprecations).
 3. Follow the [development guide](docs/src/content/docs/contributing/development-guide.md)
    for setup, local checks, and any surface-specific requirements.
 4. In the PR template, link the canonical issue and human approval comment,

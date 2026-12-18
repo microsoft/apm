@@ -18,12 +18,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils.credential_rendering import display_ref
 
 from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from .kept_mcp_audit import audit_claims
+from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
+from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
+from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -41,6 +47,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
     _without_pre037_renders,
@@ -194,7 +201,7 @@ def _check_ref_consistency(
             continue
         if detect_ref_change(dep_ref, locked_dep):
             manifest_ref = dep_ref.reference or "(default branch)"
-            locked_ref = locked_dep.resolved_ref or "(default branch)"
+            locked_ref = display_ref(locked_dep.resolved_ref) or "(default branch)"
             mismatches.append(
                 f"{key}: manifest ref '{manifest_ref}' != lockfile ref '{locked_ref}'"
             )
@@ -219,53 +226,6 @@ def _check_ref_consistency(
         message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
         details=mismatches,
     )
-
-
-def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
-    """Return only paths from rel_paths that are NOT gitignored.
-
-    A gitignored path is absent by design on a fresh clone and must not be
-    reported as a missing deployment.  Uses ``git check-ignore --stdin -z``
-    for reliable, gitignore-spec-compliant evaluation.
-
-    Falls back to returning the original list unchanged when git is not
-    available or when ``project_root`` is not inside a git repository, so
-    the behaviour reverts to the pre-fix state rather than silently passing.
-
-    Args:
-        project_root: Absolute path to the root of the git repository.
-        rel_paths: Paths relative to ``project_root`` to evaluate.
-
-    Returns:
-        The subset of ``rel_paths`` whose entries are NOT gitignored.
-    """
-    if not rel_paths:
-        return rel_paths
-    try:
-        import subprocess
-
-        from ..utils.git_env import get_git_executable, git_subprocess_env
-
-        git_exe = get_git_executable()
-        result = subprocess.run(
-            [git_exe, "check-ignore", "--stdin", "-z"],
-            input="\x00".join(rel_paths),
-            cwd=str(project_root),
-            env=git_subprocess_env(),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        # git check-ignore exits 0 if at least one path is ignored, 1 if none
-        # are ignored, and 128 on fatal errors.  We only care about stdout.
-        ignored = {p for p in result.stdout.split("\x00") if p}
-        return [p for p in rel_paths if p not in ignored]
-    except (OSError, subprocess.SubprocessError, ImportError):
-        _logger.warning(
-            "Could not query gitignore status for %d path(s); reporting all absent paths as missing",
-            len(rel_paths),
-        )
-        return rel_paths
 
 
 def _resolve_deployed_file_path(
@@ -598,6 +558,10 @@ def _check_skill_subset_consistency(
         key = locked_dep.get_unique_key()
         lock_skills = sorted(locked_dep.skill_subset or ())
         lock_targets = sorted(locked_dep.target_subset or ())
+        recorded_mismatch = _skill_paths_mismatch(locked_dep)
+        if recorded_mismatch:
+            mismatches.append(f"{key}: {recorded_mismatch}")
+            continue
         missing = _missing_recorded_skill_subset_paths(
             modules_root,
             locked_dep.to_dependency_ref(),
@@ -665,6 +629,33 @@ def _check_skill_subset_consistency(
     )
 
 
+def _skill_paths_mismatch(locked_dep: Any) -> str | None:
+    """Whether a row deployed a skill its ``skill_paths`` does not record (#5990).
+
+    A deployed skill is the folder directly under a target's skills root (the
+    layout owner, ``skills_root_prefixes``), so a ``skills`` folder inside a
+    skill's own content is not another skill. A recorded skill may be absent
+    from the deployed set (a ``skills:``/``targets:`` projection or a project
+    skill that shadows it), so only unrecorded deployments are reported.
+    """
+    from ..integration.targets import skills_root_prefixes
+
+    recorded = locked_dep.skill_paths
+    if not recorded:
+        return None
+    roots = tuple(f"{root.rstrip('/')}/" for root in skills_root_prefixes())
+    deployed = {
+        path[len(root) :].split("/", 1)[0]
+        for path in locked_dep.deployed_files
+        for root in roots
+        if path.startswith(root) and path[len(root) :].strip("/")
+    }
+    unrecorded = sorted(deployed - set(recorded))
+    if unrecorded:
+        return f"deployed skill(s) {', '.join(unrecorded)} not in lockfile skill_paths"
+    return None
+
+
 def _pairing_summary(pairing) -> str:
     """Render a selection as ``targets: skills`` groups ('all' for an omitted axis)."""
     return "; ".join(
@@ -722,8 +713,9 @@ def _check_config_consistency(
     prepared_replay_error: str | None = None,
     replay_error_owner: str | None = None,
     no_policy: bool = False,
+    claims: Any = None,
 ) -> CheckResult:
-    """Verify MCP server configs match lockfile baseline."""
+    """Verify MCP server configs match lockfile baseline; kept claims are not judged here."""
     if prepared_replay_error is not None:
         return replay_failure_check(
             "config-consistency",
@@ -781,17 +773,20 @@ def _check_config_consistency(
 
     # Preserve the established diagnostics while sourcing every partition from
     # the canonical symmetric diff.
-    for name in sorted(diff.changed):
+    kept = claims.kept_names if claims is not None else set()
+    masked = claims.deselection_only(stored_configs, view.configs) if claims is not None else set()
+    for name in sorted(set(diff.changed) - masked):
         details.append(f"{name}: config differs from lockfile baseline")
 
     provenance = lock.mcp_config_provenance or {}
-    for name in sorted(diff.lock_only):
+    for name in sorted(set(diff.lock_only) - kept):
         owner = provenance.get(name)
         suffix = f" (declared by {owner})" if owner else ""
         details.append(f"{name}: in lockfile but not in manifest{suffix}")
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
+    details.extend(claims.notes() if claims is not None else ())
 
     if not details:
         if changed_notice is not None:
@@ -865,14 +860,17 @@ def _native_mcp_plugin_roots(
     rebound to the live ``apm_modules/`` copy install rendered the entry at.
     """
     from ..constants import APM_MODULES_DIR
+    from ..utils.paths import resolved_or_none
 
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
     roots = dict(view.plugin_roots)
     if modules_root is None:
         return roots
-    scratch = modules_root.resolve()
-    live = (project_root / APM_MODULES_DIR).resolve()
+    scratch = resolved_or_none(modules_root)
+    live = resolved_or_none(project_root / APM_MODULES_DIR)
+    if scratch is None or live is None:
+        return roots
     for name, root in roots.items():
         bound = Path(root)
         if bound.is_relative_to(scratch):
@@ -887,8 +885,9 @@ def _edited_native_mcp_entries(
     *,
     user_scope: bool,
     plugin_roots: Callable[[], Mapping[str, str]] | None = None,
+    claims: Any = None,
 ) -> tuple[CheckResult, ...]:
-    """Report recorded native MCP entries edited since APM wrote them (#4757).
+    """Report recorded native MCP entries edited since APM wrote them (#4757); not kept ones.
 
     Empty when none was edited, so audit output is unchanged for every other project.
     *plugin_roots* is read only when a recorded declaration uses ``${CLAUDE_PLUGIN_ROOT}``.
@@ -908,6 +907,7 @@ def _edited_native_mcp_entries(
         user_scope=user_scope,
         plugin_roots=roots,
     )
+    edited = [e for e in edited if claims is None or not claims.kept_pair(e[0], e[1])]
     if not edited:
         return ()
     fix = remediation.NATIVE_MCP_ENTRY_EDITED
@@ -926,41 +926,6 @@ def _edited_native_mcp_entries(
             "APM recorded writing"
             for name, runtime, config in edited
         ],
-    )
-    return (check,)
-
-
-def _kept_mcp_entries(
-    project_root: Path, lock: LockFile, *, user_scope: bool, lockless: bool = False
-) -> tuple[CheckResult, ...]:
-    """Report MCP entries install kept without a lockfile because it could not prove them (#4737).
-
-    Empty when nothing was kept, so audit output is unchanged for every other project.
-    """
-    from ..install.mcp.write_receipts import kept_mcp_writes, unusable_mcp_evidence
-
-    kept = kept_mcp_writes(
-        project_root, user_scope=user_scope, managed=lock.mcp_servers, configs=lock.mcp_configs
-    )
-    details = [f"MCP server {write.name!a} in {config} ({write.runtime})" for write, config in kept]
-    # Without a lockfile, unusable evidence keeps every entry it lists, so it is
-    # reported; with one, only evidence an earlier lockless install met (and
-    # kept every entry for) is still reported.
-    unusable = unusable_mcp_evidence(project_root, user_scope=user_scope, noted_only=not lockless)
-    if unusable is not None:
-        details.append(unusable)
-    if not details:
-        return ()
-    check = CheckResult(
-        name="kept-mcp-entries",
-        passed=False,
-        message=(
-            f"{len(details)} MCP finding(s): APM kept entries it wrote and no longer "
-            "deploys -- "
-            f"{remediation.KEPT_MCP_ENTRIES.clause()}"
-        ),
-        remediations=(remediation.KEPT_MCP_ENTRIES,),
-        details=details,
     )
     return (check,)
 
@@ -1424,6 +1389,69 @@ def _append_patch_deployed_drift(
     )
 
 
+def _group_vcs_findings(findings: list) -> list:
+    """One finding per ``.git/`` folder and kind, so audit names each folder once (#6016)."""
+    from ..security.gate import vcs_metadata_root
+
+    grouped: dict = {}
+    for finding in findings:
+        # Rebased external findings carry native separators (backslashes on Windows).
+        root = vcs_metadata_root(finding.path.replace("\\", "/")) or finding.path
+        key = (root, finding.kind)
+        if key not in grouped:
+            grouped[key] = replace(finding, path=root) if root != finding.path else finding
+    return list(grouped.values())
+
+
+def _receipt_orphan_findings(
+    deployment_root: Path,
+    lockfile: LockFile,
+    reported: Sequence[DriftFinding],
+    user_scope: bool,
+    targets: Sequence[Any],
+) -> list[DriftFinding]:
+    """Read-only: receipted files no lock entry claims that install or prune would remove (#3188)."""
+    from ..core.receipt_orphans import held_orphan_paths
+    from ..install.drift import DriftFinding
+
+    seen = {finding.path for finding in reported}
+    return [
+        DriftFinding(path=path, kind="orphaned", package="")
+        for path in held_orphan_paths(deployment_root, user_scope, lockfile, targets)
+        if path not in seen
+    ]
+
+
+def _lockless_receipt_drift(
+    apm_yml_path: Path, deployment_root: Path, *, user_scope: bool, targets: Sequence[Any]
+) -> list[CheckResult]:
+    """Named, never failed: leftovers no lockfile proves APM owns (#3188), as --frozen keeps them."""
+    from ..core.receipt_orphans import lockless_leftovers
+    from ..core.scope import InstallScope
+    from ..models.apm_package import APMPackage
+    from ..utils.diagnostics import printable_ascii_text
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    try:
+        package = APMPackage.from_apm_yml(apm_yml_path)
+        leftovers = lockless_leftovers(deployment_root, scope, package, targets)
+    except Exception:
+        return []
+    if not leftovers:
+        return []
+    return [
+        CheckResult(
+            name="unowned-leftovers",
+            passed=True,
+            message=(
+                f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
+                "apm.lock.yaml proves APM still owns them: delete them if you no longer need them"
+            ),
+            details=[printable_ascii_text(leftover.path) for leftover in leftovers],
+        )
+    ]
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1461,9 +1489,11 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
+    from ..utils.path_security import PathTraversalError
 
     logger = CheckLogger(verbose=verbose)
     deployment_root = get_workspace_deploy_root(project_root)
@@ -1492,8 +1522,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",
@@ -1516,7 +1546,7 @@ def _check_drift(
                 ),
                 [],
             )
-        except (LocalPackageError, PatchReplayError) as exc:
+        except (LocalPackageError, PatchReplayError, PathTraversalError) as exc:
             # A failed check, not an uncaught error: JSON and SARIF output
             # still carry one document with the failure (#4287).
             retained_patch = isinstance(exc, PatchReplayError)
@@ -1584,28 +1614,42 @@ def _check_drift(
             replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
-    findings = _without_pre037_renders(findings, lockfile, deployment_root)
+    findings.extend(
+        _receipt_orphan_findings(deployment_root, lockfile, findings, user_scope, project_targets)
+    )
+    from ..install.unlocked_hook_entries import audit_findings
+
+    findings.extend(audit_findings(deployment_root, findings, user_scope))
+    from ..install.retired_renders import mark_stale, split_stale
+
+    findings = _group_vcs_findings(
+        mark_stale(
+            _without_pre037_renders(findings, lockfile, deployment_root),
+            scratch,
+            deployment_root,
+            lockfile,
+            resolved_targets,
+        )
+    )
     _append_patch_deployed_drift(findings, deployment_root, lockfile, resolved_targets)
-    if not findings:
+    # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
+    drift, _stale = split_stale(findings)
+    if not drift:
         logger.clean()
         return (
-            CheckResult(
-                name="drift",
-                passed=True,
-                message="no drift detected against lockfile",
-            ),
-            [],
+            CheckResult(name="drift", passed=True, message="no drift detected against lockfile"),
+            findings,
         )
 
-    logger.findings(len(findings))
-    preview = ", ".join(f.path for f in findings[:3])
-    suffix = "" if len(findings) <= 3 else f" (+{len(findings) - 3} more)"
+    logger.findings(len(drift))
+    preview = ", ".join(f.path for f in drift[:3])
+    suffix = "" if len(drift) <= 3 else f" (+{len(drift) - 3} more)"
     return (
         CheckResult(
             name="drift",
             passed=False,
-            message=f"drift detected: {len(findings)} file(s): {preview}{suffix}",
-            details=[f"{f.kind}: {f.path}" for f in findings],
+            message=f"drift detected: {len(drift)} file(s): {preview}{suffix}",
+            details=[f"{f.kind}: {f.path}" for f in drift],
         ),
         findings,
     )
@@ -1915,6 +1959,12 @@ def run_baseline_checks(
         result.checks.extend(
             _kept_mcp_entries(deployment_root, LockFile(), user_scope=user_scope, lockless=True)
         )
+        if apm_yml_path.exists():
+            result.checks.extend(
+                _lockless_receipt_drift(
+                    apm_yml_path, deployment_root, user_scope=user_scope, targets=resolved_targets
+                )
+            )
         return result
 
     if lock is None or manifest is None:
@@ -1944,6 +1994,10 @@ def run_baseline_checks(
     # Check 3: Canonical deployment owner references
     if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
@@ -1974,7 +2028,19 @@ def run_baseline_checks(
         return result
 
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
-    # entry --frozen refuses (#4477)
+    # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
+    claims = (
+        None  # without config consistency the install's MCP phase reconciles the claims
+        if prepared_replay_error is not None or not mcp_config_consistency
+        else audit_claims(
+            manifest,
+            lock,
+            deployment_root,
+            user_scope=user_scope,
+            prepared_replay=prepared_replay,
+            no_policy=no_policy,
+        )
+    )
     if (
         (
             mcp_config_consistency
@@ -1986,6 +2052,7 @@ def run_baseline_checks(
                     prepared_replay_error=prepared_replay_error,
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
+                    claims=claims,
                 )
             )
         )
@@ -2010,11 +2077,32 @@ def run_baseline_checks(
                     prepared_replay=prepared_replay,
                     no_policy=no_policy,
                 ),
+                claims=claims,
             )
         )
         # 7d: MCP entries kept without a lockfile because they could not be proven (#4737)
         or any(
-            _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
+            _run(check)
+            for check in _kept_mcp_entries(
+                deployment_root, lock, user_scope=user_scope, claims=claims
+            )
+        )
+        or any(_run(check) for check in obsolete_mcp_copy_checks(project_root, lock))  # #4792
+        # Shared user-wide entries are config consistency: a caller that runs install's own
+        # MCP phase (mcp_config_consistency=False) reconciles them, so the fast path skips
+        # building the audit MCP view here (#4864: one lockfile read on install-noop).
+        # A failed scratch replay is config-consistency's to report.
+        or (
+            mcp_config_consistency
+            and prepared_replay_error is None
+            and any(
+                map(
+                    _run,
+                    _shared_mcp(
+                        manifest, lock, resolved_targets, user_scope, no_policy, prepared_replay
+                    ),
+                )
+            )
         )
     ):
         return result
@@ -2073,5 +2161,10 @@ def run_baseline_checks(
 
     # Check 9: Includes consent (advisory; never hard-fails)
     _run(_check_includes_consent(manifest, lock))
+    if not user_scope:  # Check 10: another checkout's Claude registry entry (#6431)
+        from ..native_plugins.claude_marketplaces import shared_marketplace_check
+
+        if (shared := shared_marketplace_check(deployment_root, lock)) is not None:
+            _run(shared)
 
     return result

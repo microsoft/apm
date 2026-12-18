@@ -350,8 +350,14 @@ class TestUpdateCommandLogic(unittest.TestCase):
             result = self.runner.invoke(cli, ["self-update"])
 
         self.assertEqual(result.exit_code, 0)
-        self.assertEqual(len(deleted_paths), 1)
-        self.assertTrue(deleted_paths[0].endswith(".sh"))
+        # Other unlinks (e.g. filelock's lock files) may run too; only the
+        # installer script handed to subprocess.run is under test.
+        run_command = mock_run.call_args.args[0]
+        temp_scripts = [arg for arg in run_command if str(arg).endswith(".sh")]
+        self.assertEqual(len(temp_scripts), 1)
+        temp_script = temp_scripts[0]
+        self.assertIn(temp_script, deleted_paths)
+        self.assertFalse(os.path.exists(temp_script))
 
 
 if __name__ == "__main__":

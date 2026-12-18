@@ -74,6 +74,13 @@
       "expected": "1.1.5"
     },
     {
+      "id": "prerelease-exact-pin",
+      "range": "4.0.1-b9ba1bf9fe7d0.1",
+      "prerelease_optin": false,
+      "tags": ["4.0.0", "4.0.1-b9ba1bf9fe7d0.1", "4.0.1"],
+      "expected": "4.0.1-b9ba1bf9fe7d0.1"
+    },
+    {
       "id": "prerelease-optin-field",
       "range": "^1.0.0",
       "prerelease_optin": true,

@@ -1,0 +1,18 @@
+{
+  "issue": 6613,
+  "pr": [6886],
+  "fixed_in": "Unreleased",
+  "summary": "When apm targets remove emptied the team set and then failed (its lockfile commit, say ENOSPC, or a refused migration such as a malformed later hook config), restore_team_manifest put the pre-command apm.yml back unconditionally, overwriting a save the user made to apm.yml while the command ran. The restore now replaces apm.yml only when it is still the regular, non-link file this process wrote (the manifest_journal write-token shape plus bytes); otherwise it keeps the user's save, names it once ('Kept apm.yml: it changed while this command ran ...'), and the error no longer claims apm.yml keeps its team targets. Fixed in t5a step D.",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_keeps_concurrent_user_edit"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile"
+  ],
+  "why_missed": "the targets-remove restore was proven only with no concurrent edit; the kept-save identity check lived in manifest_journal, not in the targets-remove restore (team_targets.restore_team_manifest)",
+  "negative_control": "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_lockfile_write_leaves_every_file_byte_identical (no concurrent save: the failed removal still puts apm.yml and every file back byte for byte)"
+}

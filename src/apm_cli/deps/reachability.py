@@ -52,7 +52,12 @@ from apm_cli.deps.path_anchoring import (
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.models.dependency.materialization import installed_package_path
 from apm_cli.models.dependency.replacement import build_replacement_index, parse_replace_block
-from apm_cli.models.dependency.subsets import EdgeSelection, NodeSelection, merge_edge_selections
+from apm_cli.models.dependency.subsets import (
+    EdgeSelection,
+    NodeSelection,
+    SelectionMergeError,
+    merge_edge_selections,
+)
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -115,6 +120,8 @@ class ReachabilityResult:
             breadth-first order across production and dev roots (#4999), with
             that edge's ``(parent identity, local_path)`` (#4889).
         visit_order: Each walked key's rank in that breadth-first order.
+        root_keys: The key apm.yml's own declaration gives each walked local
+            node it declares directly, the key install ranks it by (#6435).
         local_edge_repos: The ``(repo_url, alias)`` each local edge resolves
             to, by ``(child key, parent key)``; another spelling or alias
             installs elsewhere.
@@ -137,6 +144,7 @@ class ReachabilityResult:
         default_factory=dict
     )
     visit_order: dict[str, int] = field(default_factory=dict)
+    root_keys: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -748,7 +756,21 @@ def compute_forward_reachable_keys(
         declaring_edges=parent_graph.edges(),
         local_edge_repos=local_edge_repos,
         visit_order=parent_graph.visit_order(),
+        root_keys=_root_keys(local_dirs, [*direct_refs, *dev_refs], project_root),
     )
+
+
+def _root_keys(local_dirs, root_refs, project_root: Path) -> dict[str, str]:
+    """The key apm.yml's own declaration gives each walked local node (#6435)."""
+    from apm_cli.deps.local_identity import root_local_dirs, stored_directory
+
+    roots = root_local_dirs(root_refs, project_root)
+    keys = {}
+    for key, directory in local_dirs.items():
+        ref = roots.get(stored_directory(Path(directory), project_root))
+        if ref is not None:
+            keys[key] = ref.get_unique_key()
+    return keys
 
 
 def declared_node_selections(
@@ -794,6 +816,7 @@ def retained_lock_keys(
     unverified: dict[str, str] | None = None,
     anchored: dict[str, str] | None = None,
     walks: list[ReachabilityResult] | None = None,
+    rekeys: dict[str, str] | None = None,
 ) -> frozenset[str]:
     """Return the lock keys a project still needs beyond its declarations.
 
@@ -811,7 +834,9 @@ def retained_lock_keys(
     The walk, when one ran, is appended to *walks* for parent repairs. A row
     kept because a survivor reached through a symlink alias still resolves
     through it is named in *anchored*; what it declares is retained too.
-    *dev_refs* names the dev-only declarations among *declared_refs*; the
+    With *rekeys*, a survivor install would only re-key (promoted, or spelled
+    through an alias) is named there with its kind instead, and its removed
+    parent chain is not kept (#5435). *dev_refs* names the dev-only declarations among *declared_refs*; the
     walk visits them after production roots, as install does.
     """
     declared = {ref.get_unique_key() for ref in declared_refs}
@@ -877,6 +902,7 @@ def retained_lock_keys(
                 retained,
                 reasons,
                 anchored if anchored is not None else {},
+                rekeys,
             )
         else:
             retained |= candidates
@@ -1005,6 +1031,7 @@ def _retain_alias_anchors(
     retained: set[str],
     reasons: dict[str, str],
     anchored: dict[str, str],
+    rekeys: dict[str, str] | None = None,
 ) -> None:
     """Keep the parent chain of a survivor prune cannot re-parent, and its children.
 
@@ -1012,7 +1039,7 @@ def _retain_alias_anchors(
     declares stays; when any chain's top is not root-declared, every pending
     row is kept (fail closed).
     """
-    anchors = _alias_anchors(lockfile, candidates - retained, walk)
+    anchors = _alias_anchors(lockfile, candidates - retained, walk, rekeys)
     if not anchors:
         return
     anchored.update(anchors)
@@ -1098,7 +1125,9 @@ def reparent_blocker(
     )
 
 
-def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> str | None:
+def _anchor_reason(
+    lockfile, walk, key, repo_url, nearest, identity_counts, *, spelling: bool = True
+) -> str | None:
     """Why a survivor cannot be re-parented by prune, or None when it can.
 
     Re-parenting records the nearest surviving parent, ties to the lowest key;
@@ -1106,8 +1135,8 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
     path exactly as the first one does while that first edge's alias is the
     locked one (path, identity and install directory are then one edge
     whichever is recorded, #5386), keep a lock row (an unlocked parent
-    leaves the survivor unresolvable) and spell the survivor by its own
-    identity (an alias would re-key it).
+    leaves the survivor unresolvable) and, unless *spelling* is False, spell
+    the survivor by its own identity (an alias would re-key it).
     """
     if not nearest:
         return f"{repo_url} still resolves through it, and apm.yml now declares {repo_url}"
@@ -1140,7 +1169,7 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
             f"{repo_url} shares its identity {identity} with another package"
         )
     declared = walk.local_edge_repos.get((key, parent), (None, None))[0]
-    if declared in (None, repo_url):
+    if not spelling or declared in (None, repo_url):
         return None
     return (
         f"{repo_url} still resolves through it, and the package that still "
@@ -1148,13 +1177,61 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
     )
 
 
-def _alias_anchors(lockfile, removed_keys, walk) -> dict[str, str]:
+def _rekey_kind(lockfile, walk, key, nearest, identity_counts) -> str | None:
+    """``"promoted"`` or ``"alias"`` when install would only re-key *key* (#5435).
+
+    Promoted: apm.yml now declares the survivor itself. Alias: its nearest
+    parent passes every other re-parent check but spells it through another
+    directory name. Any other blocker is not a re-key, and neither is a
+    survivor whose surviving declarations carry an alias or selection its row
+    does not.
+    """
+    if not _records_as_locked(walk, key, lockfile.dependencies[key]):
+        return None
+    if not nearest:
+        return "promoted" if walk.depths.get(key) == 1 else None
+    row = lockfile.dependencies[key]
+    if _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts, spelling=False):
+        return None
+    edge = walk.local_edge_repos.get((key, min(nearest)), (None, None))
+    return "alias" if edge[1] == row.alias else None
+
+
+def _records_as_locked(walk, key, row) -> bool:
+    """Whether install would record *row*'s alias and selection for *key* (#5435).
+
+    A re-key moves the row only to the identity install records; it never
+    rewrites an alias (req-mf-025) or a skill x target selection (req-rs-018).
+    When the surviving edges merge to a different selection, or the project's
+    own declaration names another alias, the survivor is not a re-key.
+    """
+    edges = walk.edge_selections.get(key, ())
+    if not edges:
+        return False
+    try:
+        merged = merge_edge_selections(edges)
+    except SelectionMergeError:
+        return False
+
+    def flat(values) -> tuple[str, ...] | None:
+        return tuple(sorted(values)) if values else None
+
+    if (flat(merged.skill_subset), flat(merged.target_subset)) != (
+        flat(row.skill_subset),
+        flat(row.target_subset),
+    ):
+        return False
+    return all(edge.alias == row.alias for edge in edges if not edge.parent_chain)
+
+
+def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
     """Removed rows prune keeps because a survivor cannot be re-parented (#4989).
 
     When the surviving edge spells a local survivor under another identity (a
     symlink alias), comes from a package with no lock row, or apm.yml now
-    declares the survivor itself, install would re-record it; prune does not
-    re-key packages, so it keeps the survivor's recorded parent chain instead.
+    declares the survivor itself, install would re-record it. With *rekeys*,
+    a survivor install would only re-key is named there instead (#5435);
+    any other keeps the survivor's recorded parent chain.
     """
     from apm_cli.deps.lockfile import lockfile_parent_identity
 
@@ -1165,26 +1242,246 @@ def _alias_anchors(lockfile, removed_keys, walk) -> dict[str, str]:
         for key in removed_keys
         if key in lockfile.dependencies
     }
+    # A re-key a child cannot follow exactly is blocked and the whole result is
+    # computed again, never partly withdrawn: that chain stays fail-closed and
+    # unrelated re-keys stand. Each pass blocks one more survivor, so it ends.
+    blocked: set[str] = set()
+    while True:
+        anchors, block = _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked)
+        if block is None:
+            return anchors
+        rekeys.clear()
+        blocked.add(block)
+
+
+def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
+    """One pass of :func:`_alias_anchors`: ``(anchors, None)``, or ``(_, key)`` to block."""
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
     anchors: dict[str, str] = {}
     identity_counts = parent_identity_counts(lockfile)
-    for key in sorted(lockfile.dependencies):
-        # Every survivor, retained or declared, whose recorded parent goes.
-        row = lockfile.dependencies.get(key)
-        if key in removed_keys or row.source != "local" or row.replacement is not None:
-            continue
-        if row.resolved_by not in gone or key not in walk.depths:
-            continue
-        depth = walk.depths[key]
-        nearest = [
-            parent
-            for parent in walk.declaring_edges.get(key, {})
-            if walk.depths.get(parent) == depth - 1
-        ]
-        reason = _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts)
-        if reason is None:
-            continue
-        parent = gone.get(row.resolved_by)
-        while parent is not None and parent not in anchors:
-            anchors[parent] = reason
-            parent = gone.get(lockfile.dependencies[parent].resolved_by)
-    return anchors
+    index: _IdentityIndex | None = None  # built on the first promotion only (#6435)
+    # A re-keyed survivor's old identity goes too: its children are ranked again,
+    # as install ranks them, until no new re-key appears (#5435, a fixpoint).
+    rekeyed_gone: dict[str, str] = {}
+    seen: set[str] = set()
+    while True:
+        fresh = False
+        for key in sorted(lockfile.dependencies):
+            # Every survivor, retained or declared, whose recorded parent goes.
+            row = lockfile.dependencies.get(key)
+            if (
+                key in seen
+                or key in removed_keys
+                or row.source != "local"
+                or row.replacement is not None
+            ):
+                continue
+            holder = rekeyed_gone.get(row.resolved_by)
+            # apm.yml declares a transitive survivor: install promotes it whatever
+            # happens to its recorded parent, so prune does too (#6435).
+            declared = rekeys is not None and row.resolved_by is not None
+            declared = declared and walk.depths.get(key) == 1
+            if (row.resolved_by not in gone and holder is None and not declared) or (
+                key not in walk.depths
+            ):
+                continue
+            seen.add(key)
+            kind, reason = _survivor_rekey(
+                lockfile, walk, key, identity_counts, None if key in blocked else rekeys
+            )
+            if holder is not None and not _follows_rekey(walk, key, kind, reason, holder):
+                return anchors, holder
+            if reason is None:
+                continue
+            if kind is not None:
+                identity = lockfile_parent_identity(row, lockfile.replacements)
+                if identity in gone or identity in rekeyed_gone:
+                    # Another row shares this parent identity: which one a child names is unknown.
+                    return anchors, key
+                if declared and holder is None:
+                    index = index or _IdentityIndex.build(lockfile, removed_keys)
+                    # A row it draws under it that prune cannot re-parent blocks it (#6435).
+                    if row.resolved_by not in index.gone and (
+                        _drawn_rows(lockfile, walk, key, removed_keys, index) is None
+                    ):
+                        return anchors, key
+                rekeys[key] = kind
+                rekeyed_gone[identity] = key
+                fresh = True
+                continue
+            parent = gone.get(row.resolved_by)
+            while parent is not None and parent not in anchors:
+                anchors[parent] = reason
+                parent = gone.get(lockfile.dependencies[parent].resolved_by)
+        if not fresh:
+            return anchors, None
+
+
+@dataclass(frozen=True)
+class _IdentityIndex:
+    """One removal decision's parent identities, built once (#6435).
+
+    ``gone`` holds an identity only when every row recording it is removed: a
+    row whose recorded parent goes is re-parented by the removal (#4989).
+    """
+
+    keys: dict[str, list[str]]
+    gone: frozenset[str]
+    counts: Counter
+
+    @classmethod
+    def build(cls, lockfile, removed_keys) -> _IdentityIndex:
+        from apm_cli.deps.lockfile import lockfile_parent_identity
+
+        keys: dict[str, list[str]] = {}
+        for key, row in lockfile.dependencies.items():
+            identity = lockfile_parent_identity(row, lockfile.replacements)
+            keys.setdefault(identity, []).append(key)
+        removed = set(removed_keys)
+        gone = frozenset(identity for identity, rows in keys.items() if removed.issuperset(rows))
+        return cls(keys, gone, Counter({identity: len(rows) for identity, rows in keys.items()}))
+
+
+def _drawn_rows(lockfile, walk, promoted, removed_keys, index: _IdentityIndex) -> set[str] | None:
+    """Rows install re-parents beneath *promoted* once apm.yml declares it (#6435).
+
+    Promoting a survivor to depth 1 shortens the walk below it; install records
+    each row there under its nearest parent, ties to the lowest key. A row whose
+    recorded parent is not that one is drawn. ``None`` when prune cannot re-parent
+    one exactly as install would: the promotion is then blocked (fail closed).
+    """
+    keys_by_identity, gone = index.keys, index.gone
+    renamed = walk.root_keys.get(promoted)
+    if renamed is None:
+        return None
+    drawn: set[str] = set()
+    seen, pending = {promoted}, [promoted]
+    while pending:
+        for child in sorted(walk.graph_children.get(pending.pop(), ())):
+            if child in seen or child in removed_keys or child not in lockfile.dependencies:
+                continue
+            seen.add(child)
+            pending.append(child)
+            row = lockfile.dependencies[child]
+            nearest = _nearest_parent_keys(walk, child)
+            # Ranked as reparent_rows ranks it: the promoted survivor by its new key.
+            winner = min(nearest, key=lambda key: renamed if key == promoted else key, default=None)
+            if (
+                winner is None
+                or row.resolved_by in gone
+                or keys_by_identity.get(row.resolved_by) == [winner]
+            ):
+                continue
+            if (
+                row.source != "local"
+                or row.replacement is not None
+                or child not in walk.reachable_via
+                or _drawn_tie_differs(walk, child, nearest, winner, row.alias)
+                or _anchor_reason(lockfile, walk, child, row.repo_url, [winner], index.counts)
+            ):
+                return None
+            drawn.add(child)
+    return drawn
+
+
+def _drawn_tie_differs(walk, key, nearest, winner, alias) -> bool:
+    """Whether install would not record *key* under the tied *winner* (#5386).
+
+    The one diamond rule decides (``recorded_declaring_edge``): the winner's
+    edge stands when it names the same package directory as the first edge
+    walked; and install keeps the first edge's alias, which the row must carry.
+    """
+    from apm_cli.deps.local_identity import recorded_declaring_edge
+
+    if winner == nearest[0]:
+        return False
+    edges = walk.declaring_edges.get(key, {})
+    first_alias = walk.local_edge_repos.get((key, nearest[0]), (None, None))[1]
+    spelled = recorded_declaring_edge(
+        nearest[0], winner, lambda parent: (edges.get(parent) or (None, None))[1]
+    )
+    return spelled != winner or first_alias != alias
+
+
+def drawn_under_promoted(lockfile, walk, standing, removed_keys) -> set[str]:
+    """Rows prune re-parents under the promoted survivors whose parent it keeps (#6435)."""
+    if walk is None or lockfile is None or "promoted" not in standing.values():
+        return set()
+    index = _IdentityIndex.build(lockfile, removed_keys)
+    drawn: set[str] = set()
+    for key, kind in standing.items():
+        if kind == "promoted" and lockfile.dependencies[key].resolved_by not in index.gone:
+            drawn |= _drawn_rows(lockfile, walk, key, removed_keys, index) or set()
+    return drawn
+
+
+def standing_rekeys(lockfile, rekeys, removed_keys) -> dict[str, str]:
+    """The re-keys prune applies: each survivor's recorded parent goes or is re-keyed (#5435).
+
+    Prune re-keys a survivor only when it removes the parent the row records
+    (record v4). A re-key whose parent another chain keeps is dropped, with
+    every re-key beneath it, and the survivor keeps its recorded row (fail
+    closed). A parent identity several rows share stands only when all go. A
+    promoted survivor (apm.yml declares it) stands whatever its parent's fate:
+    install promotes it either way (#6435).
+    """
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
+    if lockfile is None or not removed_keys:
+        return {}
+    keys_by_identity: dict[str, set[str]] = {}
+    for key, row in lockfile.dependencies.items():
+        keys_by_identity.setdefault(
+            lockfile_parent_identity(row, lockfile.replacements), set()
+        ).add(key)
+    standing = dict(rekeys)
+    while stale := [
+        key
+        for key in standing
+        if not (parents := keys_by_identity.get(lockfile.dependencies[key].resolved_by))
+        or (
+            standing[key] != "promoted"
+            and any(parent not in removed_keys and parent not in standing for parent in parents)
+        )
+    ]:
+        for key in stale:
+            del standing[key]
+    return dict(sorted(standing.items()))
+
+
+def _follows_rekey(walk, key, kind, reason, holder) -> bool:
+    """Whether a child of the re-keyed *holder* converges with it (#5435).
+
+    It does when it is re-keyed itself, or when it needs nothing and *holder* is
+    its only nearest parent; a tie install would rank by new keys is unproven.
+    """
+    if kind is not None:
+        return True
+    if reason is not None:
+        return False
+    return _nearest_parent_keys(walk, key) == [holder]
+
+
+def _nearest_parent_keys(walk, key) -> list[str]:
+    depth = walk.depths.get(key)
+    return [
+        parent
+        for parent in walk.declaring_edges.get(key, {})
+        if depth is not None and walk.depths.get(parent) == depth - 1
+    ]
+
+
+def _survivor_rekey(lockfile, walk, key, identity_counts, rekeys):
+    """``(re-key kind or None, anchor reason or None)`` for a survivor losing its parent."""
+    row = lockfile.dependencies[key]
+    depth = walk.depths[key]
+    nearest = [
+        parent
+        for parent in walk.declaring_edges.get(key, {})
+        if walk.depths.get(parent) == depth - 1
+    ]
+    reason = _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts)
+    if reason is None or rekeys is None:
+        return None, reason
+    return _rekey_kind(lockfile, walk, key, nearest, identity_counts), reason

@@ -14,6 +14,7 @@ per the repo test-convention rule (CodeQL
 
 from __future__ import annotations
 
+import socket
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +23,34 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apm_cli.core.lifecycle_scripts import LifecycleEvent, PackageInfo, ScriptEntry
+
+# The public address a name resolves to here (example.com's, as the suite uses).
+PUBLIC_ADDRESS = "93.184.215.14"
+_LOOPBACK_NAMES = frozenset({"localhost", "localhost."})
+
+
+def hermetic_getaddrinfo(host, port, *args, **kwargs):
+    """Resolve without the runner's DNS: loopback names to loopback, others public.
+
+    The SSRF guard resolves every destination name and refuses any non-global
+    answer, so with the real resolver the runner's DNS decides whether a public
+    cell dispatches: a sinkhole, split-horizon or VPN answer for a public name
+    makes the guard refuse it. Address literals never reach the resolver (the
+    guard classifies them first), and cloud-metadata names are refused by name.
+    """
+    name = host.decode("ascii") if isinstance(host, bytes) else str(host)
+    if name.lower() in _LOOPBACK_NAMES:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port or 0, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0)),
+        ]
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_ADDRESS, port or 0))]
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_name_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every red-team HTTP cell resolves names at the socket boundary, never by DNS."""
+    monkeypatch.setattr(socket, "getaddrinfo", hermetic_getaddrinfo)
 
 
 def make_event(event_name: str = "post-install") -> LifecycleEvent:

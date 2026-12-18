@@ -1,0 +1,22 @@
+{
+  "issue": 6519,
+  "pr": 6574,
+  "fixed_in": "Unreleased",
+  "summary": "Ctrl+C right after apm install wrote apm.lock.yaml rolled apm.yml back and undid the deploy while the new lockfile stayed. Once the lockfile commit is durable, Ctrl+C now lets the install finish with apm.yml, the lockfile and the deployed files in agreement and exits 1 with Aborted!, as Ctrl+C always did; before the commit it still rolls back, and a second Ctrl+C stops at once.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_cli_sigterm.py::test_ctrl_c_after_the_lockfile_commit_finishes_the_install",
+    "tests/unit/test_cli_sigterm.py::test_a_second_ctrl_c_after_the_lockfile_commit_stops_at_once",
+    "tests/unit/test_cli_sigterm.py::test_ctrl_c_before_the_lockfile_commit_still_rolls_back",
+    "tests/integration/test_spawn_interrupt_deferral.py::test_a_second_ctrl_c_while_spawning_after_the_commit_stops_at_once",
+    "tests/unit/test_cli_sigterm.py::test_ctrl_c_while_the_termination_owner_is_half_initialised_interrupts_at_once"
+  ],
+  "why_missed": "transaction.committed_command_finishes was proven only for SIGTERM (#6457): the post-commit cells injected the interrupt through the termination owner, and no cell pressed Ctrl+C after the lockfile reached disk, so Python's own SIGINT handler kept raising there unseen.",
+  "negative_control": "tests/unit/install/test_sigterm_after_lock_commit.py::test_the_agreement_check_catches_a_manifest_rolled_back_under_a_committed_lockfile"
+}

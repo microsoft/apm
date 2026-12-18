@@ -1,0 +1,17 @@
+# apm journey golden v1: J06 step 1
+$ apm install --mcp io.github.github/github-mcp-server --transport http
+[exit 0]
+--- stdout
+[>] Looking up 1 MCP server in registry https://mcp-registry.lifecycle.test...
++- MCP Servers (1)
+[i] Targets: claude, copilot  (source: apm.yml)
+[i] Using MCP registry: https://mcp-registry.lifecycle.test (from MCP_REGISTRY_URL)
+|  [>]  io.github.github/github-mcp-server
+|     +- Configuring for Claude Code, Copilot CLI...
+|  [+]  io.github.github/github-mcp-server -> Claude Code, Copilot CLI (configured)
+|     +- wrote: .mcp.json (Claude Code, Copilot CLI)
+[*] Configured 1 server
+[+] Added MCP server 'io.github.github/github-mcp-server'
+  transport: http
+  manifest: apm.yml
+--- stderr

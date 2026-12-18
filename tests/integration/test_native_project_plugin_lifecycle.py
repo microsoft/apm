@@ -456,3 +456,212 @@ def test_a_user_gitattributes_that_converts_the_roots_refuses_the_deployment(
     ).read_bytes()
     apm("install", "--frozen", cwd=clone)
     apm("audit", "--ci", cwd=clone)
+
+
+def test_native_plugin_settings_preserve_unicode_across_install_lifecycle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Both native settings writers preserve Unicode and converge byte-for-byte."""
+    status_message = "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"
+    seed = {"hooks": {"Stop": [{"statusMessage": status_message}]}}
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("sp-like")
+    for relative, content in _FILES.items():
+        path = repository.worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="ascii")
+    (repository.worktree / "hooks/session-start").chmod(0o755)
+    revision = factory.commit(repository, message="Unicode settings lifecycle fixture").sha
+    env = factory.url_rewrite_subprocess_env(repository, f"https://github.com/{_DEPENDENCY}.git")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [{"git": _DEPENDENCY, "ref": revision}]},
+                "executables": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for settings in _SETTINGS:
+        path = project / settings
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=project, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    apm("install")
+    apm("approve", _DEPENDENCY)
+    apm("install")
+
+    def settings_bytes() -> dict[str, bytes]:
+        return {settings: (project / settings).read_bytes() for settings in _SETTINGS}
+
+    def assert_unicode_settings() -> None:
+        for settings in _SETTINGS:
+            content = (project / settings).read_text(encoding="utf-8")
+            assert status_message in content, settings
+            assert "\\u578b" not in content, settings
+            assert json.loads(content)["hooks"]["Stop"][0]["statusMessage"] == status_message
+
+    assert_unicode_settings()
+    installed = settings_bytes()
+    apm("install")
+    assert settings_bytes() == installed
+
+    # Escaping the existing value and removing APM's declarations makes the
+    # next install pass through both settings writers again.
+    for settings in _SETTINGS:
+        path = project / settings
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document.pop("extraKnownMarketplaces", None)
+        document.pop("enabledPlugins", None)
+        path.write_text(json.dumps(document, ensure_ascii=True, indent=2), encoding="utf-8")
+        escaped = path.read_text(encoding="utf-8")
+        assert "\\u578b" in escaped, settings
+
+    escaped_settings = settings_bytes()
+    apm("install")
+    rewritten = settings_bytes()
+    assert rewritten != escaped_settings
+    assert_unicode_settings()
+    apm("install")
+    assert settings_bytes() == rewritten
+
+
+def test_secret_shaped_settings_values_round_trip_as_v0_40_2_wrote_them(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """ASCII settings, including secret-shaped and ``${VAR}`` values, keep v0.40.2's bytes.
+
+    The writer serializes as v0.40.2 did for ASCII text (``json.dumps(..., indent=2)``),
+    never inlines the environment value of a ``${VAR}`` reference, and logs no value.
+    """
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    inlined = "INLINEDMARKER0SECRET"
+    seed = {
+        "env": {"API_TOKEN": secret, "FROM_ENV": "${APM_TEST_SETTINGS_VALUE}"},
+        "hooks": {"Stop": [{"statusMessage": "ok"}]},
+    }
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("sp-like")
+    for relative, content in _FILES.items():
+        path = repository.worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="ascii")
+    (repository.worktree / "hooks/session-start").chmod(0o755)
+    revision = factory.commit(repository, message="Secret-shaped settings fixture").sha
+    env = factory.url_rewrite_subprocess_env(repository, f"https://github.com/{_DEPENDENCY}.git")
+    env["APM_TEST_SETTINGS_VALUE"] = inlined
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [{"git": _DEPENDENCY, "ref": revision}]},
+                "executables": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for settings in _SETTINGS:
+        path = project / settings
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    outputs = []
+    for args in (("install",), ("approve", _DEPENDENCY), ("install",), ("install",)):
+        result = runner.run(args, cwd=project, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        outputs.append(result.stdout + result.stderr)
+
+    for settings in _SETTINGS:
+        raw = (project / settings).read_bytes()
+        document = json.loads(raw)
+        assert "enabledPlugins" in document, settings
+        assert raw == (json.dumps(document, indent=2) + "\n").encode("ascii"), settings
+        assert document["env"] == seed["env"], settings
+    assert not [text for text in outputs if secret in text or inlined in text]
+    assert not [
+        str(path)
+        for path in project.rglob("*")
+        if path.is_file() and inlined.encode() in path.read_bytes()
+    ]
+
+
+def test_a_lone_surrogate_in_user_settings_keeps_its_escape_and_installs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A cut emoji (escaped lone surrogate) has no UTF-8 form: the file keeps v0.40.2's escapes.
+
+    Install, approve and every later install exit 0, the plugin is enabled, and a
+    repeat install changes no byte.
+    """
+    seed = '{"hooks": {"Stop": [{"statusMessage": "cut \\ud83d"}]}}\n'
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("sp-like")
+    for relative, content in _FILES.items():
+        path = repository.worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="ascii")
+    (repository.worktree / "hooks/session-start").chmod(0o755)
+    revision = factory.commit(repository, message="Lone surrogate settings fixture").sha
+    env = factory.url_rewrite_subprocess_env(repository, f"https://github.com/{_DEPENDENCY}.git")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [{"git": _DEPENDENCY, "ref": revision}]},
+                "executables": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for settings in _SETTINGS:
+        path = project / settings
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(seed, encoding="ascii")
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    snapshots = []
+    for args in (("install",), ("approve", _DEPENDENCY), ("install",), ("install",)):
+        result = runner.run(args, cwd=project, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        snapshots.append({s: (project / s).read_bytes() for s in _SETTINGS})
+
+    for settings in _SETTINGS:
+        raw = snapshots[-1][settings]
+        document = json.loads(raw)
+        assert "enabledPlugins" in document, settings
+        assert document["hooks"]["Stop"][0]["statusMessage"] == "cut \ud83d", settings
+        assert raw == (json.dumps(document, indent=2) + "\n").encode("ascii"), settings
+    assert snapshots[-1] == snapshots[-2]

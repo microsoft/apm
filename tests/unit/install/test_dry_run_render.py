@@ -659,3 +659,28 @@ class TestDryRunNoticeAndSuccess:
             )
 
         mock_orphans.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("project_root", "command"), [(Path("proj"), "'apm install'"), (None, "'apm install -g'")]
+)
+def test_a_package_not_previewed_names_the_install_of_its_own_scope(
+    project_root, command, capsys
+) -> None:
+    """#5541: at user scope the remedy is the user-scope install, never the project one."""
+    from apm_cli.install.hook_retirement_preview import HookRetirementPreview
+    from apm_cli.install.presentation.dry_run import _render_hook_retirements
+
+    class _Printer:
+        def progress(self, text: str) -> None:
+            print(text)
+
+    preview = HookRetirementPreview(
+        not_previewed=(("o/p", "its new release is not in apm_modules yet"),)
+    )
+
+    _render_hook_retirements(_Printer(), preview, project_root, None)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1, lines
+    assert f"Run {command} to apply it" in lines[0], lines

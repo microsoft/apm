@@ -19,9 +19,13 @@ import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.json_config import UTF8_BOM
+
+if TYPE_CHECKING:
+    from apm_cli.core.command_logger import CommandLogger
 
 
 class UnparseableUserConfigError(ValueError):
@@ -216,6 +220,20 @@ def read_user_json_view(
     return {}
 
 
+def config_view_from_text(client: Any, text: str, path: Path, shown: str | None = None) -> Any:
+    """*client*'s view of config *text* it did not read itself (#5649, #4792).
+
+    The adapter's ``config_from_text`` for a non-JSON format or layout, else the
+    BOM-aware JSON parse; blank text holds no servers.
+    """
+    parse = getattr(client, "config_from_text", None)
+    if parse is not None:
+        return parse(text, path)
+    if not text.lstrip(UTF8_BOM).strip():
+        return {}
+    return parse_user_json(text, path, shown=shown, require_object=True)
+
+
 def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
     """Why MCP cleanup could not rewrite *client*'s config at *path*, or ``None`` (#5593).
 
@@ -234,13 +252,7 @@ def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
         return None
     try:
         text = decode_user_config(raw, path, kind="config", shown=shown)
-        parse = getattr(client, "config_from_text", None)
-        if parse is not None:
-            data = parse(text, path)
-        elif not text.lstrip(UTF8_BOM).strip():
-            data = {}
-        else:
-            data = parse_user_json(text, path, shown=shown, require_object=True)
+        data = config_view_from_text(client, text, path, shown=shown)
     except UnparseableUserConfigError as exc:
         return str(exc)
     except Exception as exc:  # an adapter's own parser: name the type, never the content
@@ -415,3 +427,112 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
     """
     if len(stats.get("refusals", [])) != mark[1]:
         stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])
+
+
+def config_parses_as_object(
+    config: str | None, *, jsonc: bool = False, servers_key: str | None = None
+) -> bool:
+    """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
+    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864).
+    A TOML config also needs its *servers_key* table, when present, to be a table under
+    the one object-server-table rule: Codex ``mcp_servers = 3`` is unusable (#6393)."""
+    from apm_cli.utils.paths import lexists_or_unreadable
+
+    if config is None:
+        return True
+    path = Path(config)
+    try:
+        if not path.is_file():  # a directory at the config path holds no entry APM wrote
+            # Only a missing path is absent: a dangling or looping link, or one that
+            # cannot be read, is unknown, never an empty config (#6265, #6472).
+            return lexists_or_unreadable(path) is False
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
+        if not text.strip():
+            return True
+        if path.suffix == ".toml":
+            import tomllib
+
+            from apm_cli.core.conflict_detector import object_server_table
+
+            document = tomllib.loads(text)
+            return not servers_key or object_server_table(document, servers_key) is not None
+        elif path.suffix in {".yaml", ".yml"}:
+            from apm_cli.utils.yaml_io import load_yaml_str
+
+            return isinstance(load_yaml_str(text), dict | None)
+        elif path.suffix == ".json":
+            if jsonc:
+                from apm_cli.adapters.client.intellij import (
+                    _strip_jsonc_comments,
+                    _strip_jsonc_trailing_commas,
+                )
+
+                text = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+            return isinstance(json.loads(text), dict)
+    except Exception:
+        return False
+    return True
+
+
+def _reject_symlink_config(
+    config_path: Path,
+    label: str,
+    logger: CommandLogger | None,
+    *,
+    fail_on_write_error: bool,
+) -> bool:
+    """Reject MCP cleanup through a symlink without reading its target."""
+    protected_markers = {".claude", ".config", ".cursor", ".vscode"}
+    symlink_candidates = {config_path, config_path.parent}
+    parts = config_path.parts
+    for index, part in enumerate(parts):
+        if part in protected_markers:
+            current = Path(*parts[: index + 1])
+            symlink_candidates.add(current)
+            for child in parts[index + 1 :]:
+                current = current / child
+                symlink_candidates.add(current)
+            break
+    from apm_cli.utils.path_security import followed_user_link
+
+    try:
+        # -g writes through a link the user owns (#5578); the writer keeps it.
+        has_symlink = any(
+            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
+        )
+    except OSError:
+        has_symlink = True
+    if not has_symlink:
+        return False
+    from apm_cli.integration.hook_ownership import named_link
+
+    message = (
+        f"Refusing to clean symlinked MCP config: {label} "
+        f"({named_link(config_path, str(config_path))}). "
+        "Replace the symlink with a regular file or directory, then retry."
+    )
+    if fail_on_write_error:
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        raise RequiredIntegrationError(message)
+    if logger is not None:
+        logger.warning(message)
+    else:
+        _rich_warning(message, symbol="warning")
+    return True
+
+
+def _shown(config_path: Path, label: str) -> str:
+    """A refusal names the file: a descriptive label gives way to the full path (#5596)."""
+    return str(config_path) if " " in label else label
+
+
+def _cleanup_failure_message(label: str, exc: Exception) -> str:
+    """Return an ASCII-safe cleanup failure with the underlying cause."""
+    cause = str(exc) or exc.__class__.__name__
+    ascii_cause = cause.encode("ascii", "backslashreplace").decode("ascii")
+    return (
+        f"MCP cleanup failed for {label}: {ascii_cause}. "
+        "Check the config path and permissions, then retry."
+    )

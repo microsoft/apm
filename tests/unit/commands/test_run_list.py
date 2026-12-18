@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I8")]
 
 _SCRIPTS_MANIFEST = "name: x\nversion: 0.0.1\nscripts:\n  start: touch RAN\n  review: cat r.md\n"
 
-_TABLE_0_39 = (
+_TABLE_0_39 = (  # plain operands list as written since #6280
     "         Available Scripts        \n"
     "+--------------------------------+\n"
     "|     | Script       | Command   |\n"
@@ -208,3 +208,41 @@ def test_read_error_exits_1_with_the_error():
 
     assert result.exit_code == 1
     assert "[x] Error listing scripts: disk error" in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "shown", "hidden"),
+    [
+        pytest.param("cat review.prompt.md", "cat review.prompt.md", None, id="file-name"),
+        pytest.param("cat docs/guide.md", "cat docs/guide.md", None, id="relative-path"),
+        pytest.param("llm --model gpt4o r.md", "llm [REDACTED]", "gpt4o", id="option-value"),
+        pytest.param("llm --model=gpt4o", "llm [REDACTED]", "gpt4o", id="option-equals"),
+        pytest.param("curl https://u:p@h.example/x", "curl [REDACTED]", "u:p", id="url"),
+        pytest.param("cat /etc/hosts", "cat [REDACTED]", "/etc/hosts", id="absolute-path"),
+        pytest.param(
+            "cat ghp_J13Sentinel0000000000000000000000", "cat [REDACTED]", "ghp_", id="gh-token"
+        ),
+        pytest.param(
+            "cat sk-proj-AbC123dEf456GhI789", "cat [REDACTED]", "sk-proj", id="token-shaped"
+        ),
+        pytest.param("cat caf\u00e9.md", "cat [REDACTED]", "caf", id="non-ascii"),
+        pytest.param("cat a=b", "cat [REDACTED]", "a=b", id="equals"),
+        pytest.param("cat user@host", "cat [REDACTED]", "user@", id="at-sign"),
+        pytest.param(
+            "tool --token 2>/dev/null pw4d9x7q",
+            "tool [REDACTED]",
+            "pw4d9x7q",
+            id="redirect-between-option-and-value",
+        ),
+    ],
+)
+def test_run_list_shows_only_plain_operands(command, shown, hidden):
+    """#6280: a plain relative operand lists as written; anything else stays masked."""
+    manifest = f"name: x\nversion: 0.0.1\nscripts:\n  s: {command!r}\n".replace("'", '"')
+    result, ran = _invoke(manifest, ["--list"])
+    assert result.exit_code == 0, result.output
+    assert not ran
+    row = next(line for line in result.output.splitlines() if "| s " in line)
+    assert row.split("|")[3].strip() == shown
+    if hidden is not None:
+        assert hidden not in result.output

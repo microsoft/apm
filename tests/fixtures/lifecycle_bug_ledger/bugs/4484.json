@@ -1,7 +1,7 @@
 {
   "issue": 4484,
   "fixed_in": "Unreleased",
-  "summary": "apm update --dry-run re-verifies locked marketplace provenance read-only: catalogs are read but not persisted to the marketplace cache, so nothing under APM_HOME changes.",
+  "summary": "apm update --dry-run re-verifies locked marketplace provenance read-only: catalogs are read but not persisted to the marketplace cache, so nothing under APM_HOME changes. It also ran lifecycle scripts (pre-update before the plan, pre-install from the install pipeline); a dry run now runs none, while the real update runs them as before.",
   "failure_modes": [
     "outcome"
   ],
@@ -9,6 +9,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/lifecycle/world/test_world.py::test_marketplace_update_dry_run_writes_nothing_under_apm_home"
+    "tests/lifecycle/world/test_world.py::test_marketplace_update_dry_run_writes_nothing_under_apm_home",
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_dry_run_runs_no_lifecycle_script"
   ]
 }

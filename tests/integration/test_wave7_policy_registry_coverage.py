@@ -754,7 +754,9 @@ class TestRunDependencyPolicyChecks:
     def test_mcp_checks_run_when_provided(self):
         policy = ApmPolicy(mcp=McpPolicy(deny=("evil-server",)))
         mcp = _mcp("evil-server")
-        result = run_dependency_policy_checks([], policy=policy, mcp_deps=[mcp])
+        result = run_dependency_policy_checks(
+            [], policy=policy, mcp_deps=[mcp], root_mcp_deps=[mcp]
+        )
         assert not result.passed
         names = [c.name for c in result.checks]
         assert "mcp-denylist" in names
@@ -820,6 +822,7 @@ class TestRunDependencyPolicyChecks:
             effective_target=("claude",),
             manifest_includes=None,
             mcp_deps=[mcp],
+            root_mcp_deps=[mcp],
         )
         names = [c.name for c in result.checks]
         assert "mcp-denylist" in names

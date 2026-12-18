@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
+from apm_cli.utils import interactive
+
 from ...core.command_logger import library_logger
 from ...core.deprecations import deprecation_message
 from ...core.token_manager import GitHubTokenManager
+from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
 from ...models.dependency.mcp import TrustedEnvLiteral
 from ...registry.client import SimpleRegistryClient
@@ -26,7 +29,6 @@ from .base import (
     _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
-    registry_field_is_required,
 )
 from .base import (
     _translate_env_placeholder as _translate_env_placeholder,
@@ -847,22 +849,9 @@ class CopilotClientAdapter(MCPClientAdapter):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
 
-        import sys
-
-        from rich.prompt import Prompt
-
         env_overrides = env_overrides or {}
-        # If env_overrides is provided, it means we're in managed environment collection mode
-        skip_prompting = bool(env_overrides)
-
-        # Check for CI/automated environment via APM_E2E_TESTS flag (more reliable than TTY detection)
-        if os.getenv("APM_E2E_TESTS") == "1":
-            skip_prompting = True
-
-        # Also skip prompting if we're in a non-interactive environment (fallback)
-        is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        if not is_interactive:
-            skip_prompting = True
+        # Managed collection (env_overrides) or a refused prompt (CI, E2E, no TTY).
+        skip_prompting = self._should_skip_env_prompts(env_overrides)
 
         # Three accepted placeholder syntaxes (see _COPILOT_ENV_RE at module
         # top), all resolved against env_overrides -> os.environ -> optional
@@ -875,12 +864,7 @@ class CopilotClientAdapter(MCPClientAdapter):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 prompt_text = f"Enter value for {env_name}"
-                env_value = Prompt.ask(
-                    prompt_text,
-                    password=True  # noqa: SIM210
-                    if "token" in env_name.lower() or "key" in env_name.lower()
-                    else False,
-                )
+                env_value = interactive.rich_prompt(prompt_text, password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)

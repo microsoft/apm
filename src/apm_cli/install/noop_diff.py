@@ -180,25 +180,64 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
     verdict and output: any finding, of any severity, takes the full pipeline.
     A symlinked file or directory in a copy is a finding too: package hashes
     exclude symlinks and the source-plan owner skips them with a warning, so
-    only the full pipeline may judge that state.
+    only the full pipeline may judge that state. So is a recorded skill folder
+    (``skill_paths``, #5990) the copy no longer holds: the pipeline refuses it.
+    A FIFO, socket or device in a copy is never read: the scan raises
+    ``NonRegularPackageFileError`` naming it (#6397).
     """
     import os
 
     from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.install.errors import NonRegularPackageFileError
     from apm_cli.security.content_scanner import ContentScanner
+    from apm_cli.utils.path_security import NotRegularFileError
 
     modules = project_root / APM_MODULES_DIR
     for key, dep in lock.dependencies.items():
         if key == ".":
             continue
         root = dep.to_dependency_ref().get_install_path(modules)
-        if os.path.islink(root):
+        if os.path.islink(root) or not _recorded_skills_intact(root, dep):
             return False
         for directory, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d != ".git"]
             if any(os.path.islink(os.path.join(directory, n)) for n in (*dirnames, *filenames)):
                 return False
             for name in filenames:
-                if ContentScanner.scan_file(Path(directory) / name):
+                path = Path(directory) / name
+                try:
+                    findings = ContentScanner.scan_file(path)
+                except NotRegularFileError:
+                    from apm_cli.utils.paths import portable_relpath
+
+                    raise NonRegularPackageFileError(portable_relpath(path, project_root)) from None
+                if findings:
                     return False
     return True
+
+
+def _recorded_skills_intact(root: Path, dep: Any) -> bool:
+    """Whether the recorded skill folders replay from *root* and match what was deployed.
+
+    Lstat only, no walk. Any mismatch, even a legitimate one (a ``skills:``
+    projection or a shadowing project skill), only sends the install through
+    the full pipeline, which decides it.
+    """
+    recorded = getattr(dep, "skill_paths", None)
+    if not recorded:
+        return True
+    from apm_cli.integration.skill_discovery import SkillReplayError, replay_skills
+    from apm_cli.integration.targets import skills_root_prefixes
+
+    try:
+        replay_skills(root, recorded)
+    except SkillReplayError:
+        return False
+    roots = tuple(f"{prefix.rstrip('/')}/" for prefix in skills_root_prefixes())
+    deployed = {
+        path[len(prefix) :].split("/", 1)[0]
+        for path in getattr(dep, "deployed_files", ())
+        for prefix in roots
+        if path.startswith(prefix)
+    }
+    return set(recorded) == deployed

@@ -104,6 +104,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
             },
             "self_defined": draw(st.sampled_from(("allow", "deny"))),
             "trust_transitive": True,
+            "require_pinned_version": True,
         },
         "compilation": {
             "target": {
@@ -124,6 +125,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
                 "allow": draw(_non_empty_unique(CONTENT_TYPE_VALUES)),
             },
             "require_explicit_includes": True,
+            "require_explicit_targets": True,
         },
         "unmanaged_files": {
             "action": draw(st.sampled_from(("deny", "warn"))),
@@ -187,6 +189,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "mcp.transport.allow": policy.mcp.transport.allow,
         "mcp.self_defined": policy.mcp.self_defined,
         "mcp.trust_transitive": policy.mcp.trust_transitive,
+        "mcp.require_pinned_version": policy.mcp.require_pinned_version,
         "compilation.target.allow": policy.compilation.target.allow,
         "compilation.target.enforce": policy.compilation.target.enforce,
         "compilation.strategy.enforce": policy.compilation.strategy.enforce,
@@ -195,6 +198,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "manifest.scripts": policy.manifest.scripts,
         "manifest.content_types": policy.manifest.content_types,
         "manifest.require_explicit_includes": policy.manifest.require_explicit_includes,
+        "manifest.require_explicit_targets": policy.manifest.require_explicit_targets,
         "unmanaged_files.action": policy.unmanaged_files.action,
         "unmanaged_files.directories": policy.unmanaged_files.directories,
         "unmanaged_files.exclude": policy.unmanaged_files.exclude,
@@ -307,7 +311,7 @@ def test_effective_policy_cache_serialization_is_lossless_and_canonical(
     effective = resolve_policy_chain([parsed])
 
     assert set(_enforceable_fields(effective)) == _schema_enforceable_field_paths(effective)
-    assert len(_enforceable_fields(effective)) == 41
+    assert len(_enforceable_fields(effective)) == 43
     _assert_cache_round_trip(effective)
 
 
@@ -317,7 +321,12 @@ def test_effective_policy_cache_serialization_is_lossless_and_canonical(
 def test_cold_and_warm_policy_results_are_observationally_equivalent(
     data: dict[str, Any],
 ) -> None:
-    """A canonical warm-cache read preserves cold outcome and authored warnings."""
+    """A canonical warm-cache read preserves cold outcome and authored warnings.
+
+    Both reads happen at one pinned instant: with ``cache.ttl: 1`` a wall-clock
+    stall of 2s between them makes the warm read correctly stale (a slow Windows
+    runner did), which is the TTL property's case, not this one.
+    """
     content = _policy_yaml(data)
     response = SimpleNamespace(status_code=200, text=content, headers={})
 
@@ -325,7 +334,7 @@ def test_cold_and_warm_policy_results_are_observationally_equivalent(
         project_root = Path(temp_dir)
         with (
             patch("apm_cli.policy.discovery.policy_get", return_value=response) as request,
-            patch("apm_cli.policy.discovery.time.time", return_value=1000.0),
+            patch("time.time", return_value=10_000.0),
         ):
             cold = discovery._fetch_from_url(POLICY_URL, project_root)
             warm = discovery._fetch_from_url(POLICY_URL, project_root)

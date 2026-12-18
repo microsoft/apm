@@ -34,9 +34,8 @@ Copilot or Claude Code.
    [i] Targets: claude, copilot  (source: apm.yml)
      [+] vercel-labs/agent-skills #main @1a2c79d4
      |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
-     [!] 1 dependency unpinned: vercel-labs/agent-skills -- apm.lock.yaml pins the
-   resolved commit; to track releases on update, add a semver range in apm.yml
-   such as #^1.0.0 (a tag like #v1.0.0 stays put)
+   [i] Added apm_modules/ to .gitignore
+     [!] 1 dependency unpinned: vercel-labs/agent-skills#1a2c79d4b3e5f60718293a4b5c6d7e8f90123456 -- apm.lock.yaml pins the resolved commit; to pin it in apm.yml, declare the dependency at that commit as shown, or, when it publishes release tags, use a semver range such as #^1.0.0 to track releases on update (a tag like #v1.0.0 stays put)
    [*] Installed 1 APM dependency in 6.5s.
    ```
 
@@ -55,10 +54,10 @@ Copilot or Claude Code.
    ```text frame="none"
    [+] anthropics/claude-plugins-official/plugins/commit-commands#main
    ...
-   1 native plugin(s) deployed to .agents/plugins/ and declared in
-   .claude/settings.json (Claude Code) and .github/copilot/settings.json
-   (GitHub Copilot). Start a new session, or run /reload-plugins in Claude,
-   to load them.
+   [!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code.
+   1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them.
+   ...
+     [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.
    [*] Installed 1 APM dependency in 2.3s.
    ```
 
@@ -66,6 +65,8 @@ Copilot or Claude Code.
    `.claude/settings.json` and `.github/copilot/settings.json`, so both harnesses load the
    publisher's plugin as is ([Install plugins](../consumer/install-plugins/#native-plugins)).
    `apm.yml` records where the plugin's files actually live, so the lockfile can pin them.
+   Claude Code reads the project's marketplace only in a folder it trusts: open the folder
+   in Claude once, accept the trust prompt, and run `apm install` again.
 
 4. **Add an MCP server.**
 
@@ -82,7 +83,7 @@ Copilot or Claude Code.
    One line in `apm.yml`, and APM writes the configuration each harness reads. No hand-edited
    JSON, and the same server on every machine.
 
-5. **Commit the manifest, the lockfile and the plugin.**
+5. **Commit what APM wrote.**
 
    ```yaml title="apm.yml"
    dependencies:
@@ -99,8 +100,8 @@ Copilot or Claude Code.
    ```
 
    ```bash frame="terminal"
-   git add apm.yml apm.lock.yaml .gitignore
-   git add .agents/plugins .claude/settings.json .github/copilot/settings.json
+   git add apm.yml apm.lock.yaml .gitignore .gitattributes
+   git add .agents .claude .github .mcp.json
    git commit -m "Add agent dependencies"
    ```
 
@@ -116,11 +117,10 @@ Copilot or Claude Code.
        .claude/skills/deploy-to-vercel/SKILL.md: sha256:418ca2a60d35...
    ```
 
-   APM added its download cache,
-   `apm_modules/`, to `.gitignore`. The plugin and the two settings files let a clone load the
-   plugin without APM. Committing the other files APM wrote is optional: any clone rebuilds
-   them from the lockfile
-   ([should I commit them?](../concepts/how-apm-works/#common-questions)).
+   APM added its download cache, `apm_modules/`, to `.gitignore`; that folder is never
+   committed. Everything else APM wrote is: Copilot, Claude Code and cloud agents read it from
+   the repository without running APM
+   ([what to commit](../concepts/how-apm-works/#what-to-commit)).
 
 6. **Be your teammate.** Clone the repository into a second folder and install from the
    lockfile.
@@ -137,18 +137,19 @@ Copilot or Claude Code.
    [i] Deployed files verified against apm.lock.yaml.
    ```
 
-   `--frozen` installs exactly what the lockfile records and fails if `apm.yml` disagrees. Use
-   it in CI. Your teammate now has:
+   `--frozen` installs exactly what the lockfile records and fails if `apm.yml` or a committed
+   file disagrees. Use it in CI. Your teammate now has:
 
    <FileTree>
    - .agents/
-     - plugins/commit-commands/ committed
+     - plugins/commit-commands/
      - skills/deploy-to-vercel/SKILL.md
    - .claude/
-     - settings.json committed
+     - settings.json
      - skills/deploy-to-vercel/SKILL.md
-   - .github/copilot/settings.json committed
+   - .github/copilot/settings.json
    - .mcp.json
+   - apm_modules/ not committed
    </FileTree>
 
 7. **Check the files against the lockfile.**

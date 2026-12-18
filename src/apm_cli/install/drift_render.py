@@ -13,6 +13,7 @@ from apm_cli.core.remediation import (
     RESYNC_AFTER_UNMANAGED_CONFLICT,
     RESYNC_DEPLOYED,
     RESYNC_UNRECORDED,
+    Remediation,
     either_sentence,
 )
 from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
@@ -23,7 +24,6 @@ from apm_cli.install.local_edits import (
     is_merged_hook_config,
     local_edit_hint,
     merged_entry_remediation,
-    rendering_change_hint,
     unedited_modified_paths,
 )
 from apm_cli.utils.console import STATUS_SYMBOLS
@@ -77,11 +77,14 @@ class CheckLogger(CommandLogger):
         self._emit("check", "No drift detected")
 
     def findings(self, n: int) -> None:
-        self._emit("warning", f"Drift detected: {n} file(s)")
+        # A progress marker only: the drift report's header is the one summary (#6552).
+        self._emit("info", f"Diff complete: {n} file(s) differ")
 
 
 # Why a shared hook config drifts after a deny or a revoked approval (RA-028).
 RETIRED_HOOK_ENTRIES_CAUSE = "APM-owned hook entries retired by an executables decision"
+# A kept hook entry no locked or declared dependency accounts for (#6260).
+KEPT_UNACCOUNTED_CAUSE = "a hook entry no locked or declared dependency accounts for"
 
 
 def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
@@ -141,7 +144,9 @@ def render_drift_text(
         lines.append(f"  {kind} ({len(items)}):")
         for item in items:
             suffix = f"  [{item.package}]" if item.package else ""
-            if item.owned_entries_only:
+            if item.kept_unaccounted:
+                suffix += f" ({KEPT_UNACCOUNTED_CAUSE})"
+            elif item.owned_entries_only:
                 suffix += f" ({RETIRED_HOOK_ENTRIES_CAUSE})"
             # A file name may hold a newline or non-ASCII: one escaped line each (#5279).
             lines.append(printable_ascii_text(f"    - {item.path}{suffix}"))
@@ -156,8 +161,6 @@ def render_drift_text(
         overwritten = sum(1 for path in exportable if not install_keeps_edit(path))
         hint = local_edit_hint(len(exportable), overwritten=overwritten)
         lines.append(f"  {STATUS_SYMBOLS['info']} {hint}")
-    if unedited:
-        lines.append(f"  {STATUS_SYMBOLS['info']} {rendering_change_hint(len(unedited))}")
 
     if by_kind.get("unmanaged-conflict"):
         lines.append(
@@ -171,10 +174,11 @@ def render_drift_text(
     elif by_kind.get("unrecorded"):
         lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_UNRECORDED.sentence()}")
     else:
+        # A file whose bytes still match the lock is an edit too unless a retired
+        # renderer proves it (mark_stale re-kinds those): its hash may have been edited
+        # with it, so it gets the restore remedy, never a rendering change (RA-020).
         edited = [
-            finding
-            for finding in by_kind.get("modified", [])
-            if finding.path not in unedited and not finding.owned_entries_only
+            finding for finding in by_kind.get("modified", []) if not finding.owned_entries_only
         ]
         # A merged hook config gets the entry-level remedy, never a file move (R191).
         from apm_cli.core.scope import get_workspace_deploy_root
@@ -191,9 +195,41 @@ def render_drift_text(
                 bundle=bundle, exportable=bool(exportable), user_scope=user_scope
             )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
-        if len(edited) < len(findings):
-            lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_DEPLOYED.sentence()}")
+        manual = _kept_hook_remedies(findings, deploy_root, user_scope)
+        for remedy in dict.fromkeys(line for remedies in manual.values() for line in remedies):
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy}")
+        if len(edited) + len(manual) < len(findings):
+            remedy = _resync_remedy(findings, user_scope)
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _kept_hook_remedies(
+    findings: list[DriftFinding], deploy_root: Path, user_scope: bool
+) -> dict[str, list[str]]:
+    """Manual remedies for hook entries install keeps, by finding path (#6260)."""
+    if user_scope:
+        return {}
+    from apm_cli.install.unlocked_hook_entries import manual_remedies
+
+    found = {}
+    for finding in findings:
+        if finding.kind == "modified" and finding.owned_entries_only:
+            remedies = manual_remedies(deploy_root, finding.path)
+            if remedies:
+                found[finding.path] = remedies
+    return found
+
+
+def _resync_remedy(findings: list[DriftFinding], user_scope: bool) -> Remediation:
+    """Deployed ``.git`` metadata gets the ``--frozen`` refusal's remedy (#6016)."""
+    from apm_cli.security.gate import vcs_metadata_root
+
+    if any(vcs_metadata_root(finding.path.replace("\\", "/")) for finding in findings):
+        from apm_cli.install.frozen_retirement import vcs_metadata_remedy
+
+        return vcs_metadata_remedy(user_scope=user_scope)
+    return RESYNC_DEPLOYED
 
 
 def render_drift_json(findings: list[DriftFinding]) -> dict:

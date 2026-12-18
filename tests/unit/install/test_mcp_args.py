@@ -85,7 +85,7 @@ class TestParseKvPairs:
     # ------------------------------------------------------------------
 
     def test_missing_equals_raises_usage_error(self) -> None:
-        with pytest.raises(click.UsageError, match=r"Invalid --env 'NOEQ'"):
+        with pytest.raises(click.UsageError, match=r"Invalid --env value: expected KEY=VALUE"):
             parse_kv_pairs(["NOEQ"], flag_name="--env")
 
     def test_missing_equals_error_contains_raw_value(self) -> None:
@@ -96,12 +96,15 @@ class TestParseKvPairs:
         with pytest.raises(click.UsageError, match=r"key cannot be empty"):
             parse_kv_pairs(["=value"], flag_name="--flag")
 
-    def test_empty_key_error_contains_raw_value(self) -> None:
-        with pytest.raises(click.UsageError, match=r"Invalid --header '=v'"):
-            parse_kv_pairs(["=v"], flag_name="--header")
+    def test_empty_key_error_names_the_flag_without_the_operand(self) -> None:
+        with pytest.raises(click.UsageError) as exc:
+            parse_kv_pairs(["=OperandValue1"], flag_name="--header")
+        message = exc.value.format_message()
+        assert message == "Invalid --header value: key cannot be empty in KEY=VALUE"
+        assert "OperandValue1" not in message
 
     def test_flag_name_included_in_missing_equals_error(self) -> None:
-        with pytest.raises(click.UsageError, match=r"Invalid --my-flag 'bad'"):
+        with pytest.raises(click.UsageError, match=r"Invalid --my-flag value"):
             parse_kv_pairs(["bad"], flag_name="--my-flag")
 
     def test_error_on_first_invalid_pair_stops_processing(self) -> None:

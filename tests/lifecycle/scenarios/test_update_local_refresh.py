@@ -17,6 +17,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world.contract import World
+from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackageFactory
 
@@ -343,3 +344,166 @@ def test_update_with_deleted_transitive_local_names_the_fix(
     assert "Local package path does not exist: ../u" in _text(result), _text(result)
     assert "'apm install'" in _text(result), _text(result)
     assert _snapshot(world) == before
+
+
+@pytest.mark.parametrize("source", ["project", "user"])
+def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source: str) -> None:
+    """A preview executes nothing: no lifecycle event fires on ``update --dry-run`` (#4484).
+
+    The dependency declares scripts too. The real update still fires the project
+    or user scripts and, as before, never the dependency's own.
+    """
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    scripts = {
+        event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install", "pre-update", "post-update")
+    }
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    dependency = world.project / "vendor" / "a" / "apm.yml"
+    declared = yaml.safe_load(dependency.read_text(encoding="utf-8"))
+    declared["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo dep-{event} >> '{marker}'"}] for event in scripts
+    }
+    dependency.write_text(yaml.safe_dump(declared), encoding="utf-8")
+    holder = world.apm_home / "apm.yml" if source == "user" else manifest
+    if source == "project":
+        data["lifecycle"] = scripts
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if source == "user":
+        user = yaml.safe_load(holder.read_text(encoding="utf-8")) if holder.exists() else {}
+        user = user or {"name": "user", "version": "1.0.0"}
+        user["lifecycle"] = scripts
+        holder.parent.mkdir(parents=True, exist_ok=True)
+        holder.write_text(yaml.safe_dump(user), encoding="utf-8")
+    else:
+        _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    marker.unlink(missing_ok=True)
+    _bump(world, "a")
+    before = _snapshot(world)
+    project_tree = ArtifactSnapshot.capture(world.project)
+    home_tree = ArtifactSnapshot.capture(world.apm_home)
+
+    preview = driver.run(world, ["update", "--dry-run"])
+
+    _assert_ok(preview, "update --dry-run")
+    assert "Dry run: no changes applied." in _text(preview), _text(preview)
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    assert _snapshot(world) == before
+    # Every byte under the project and APM home, logs and trust records included.
+    assert_unchanged(project_tree, ArtifactSnapshot.capture(world.project))
+    assert_unchanged(home_tree, ArtifactSnapshot.capture(world.apm_home))
+
+    applied = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(applied, "update --yes")
+    # The real update runs every script exactly as before: all four events, in
+    # order, once each, and never the dependency's own.
+    fired = marker.read_text(encoding="utf-8").split()
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
+
+
+def test_update_runs_pre_scripts_only_after_consent(lifecycle_world: World) -> None:
+    """A run refused at the consent gate runs no pre-update or pre-install script (#6410, #6425).
+
+    Without a terminal and without ``--yes`` the update stops at consent with
+    today's exit code and message, and changes nothing. ``--yes`` runs
+    ``pre-update`` then ``pre-install``, each exactly once, before applying.
+    """
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    data["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
+        for event in ("pre-update", "pre-install", "post-install", "post-update")
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    marker.unlink(missing_ok=True)
+    _bump(world, "a")
+    before = _snapshot(world)
+    project_tree = ArtifactSnapshot.capture(world.project)
+
+    refused = driver.run(world, ["update"])
+
+    assert refused.returncode == 1, _text(refused)
+    assert "Cannot prompt for confirmation in non-interactive shell." in _text(refused)
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    assert _snapshot(world) == before
+    assert_unchanged(project_tree, ArtifactSnapshot.capture(world.project))
+
+    applied = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(applied, "update --yes")
+    fired = marker.read_text(encoding="utf-8").split()
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
+    assert "Use a v1.1.0." in _deployed(world, "a")
+
+
+@pytest.mark.parametrize("revoked_by", ["pre-update", "before-update"])
+def test_update_runs_no_project_script_after_trust_is_revoked(
+    lifecycle_world: World, revoked_by: str
+) -> None:
+    """Project-script trust is read when each script runs, never reused (#6425).
+
+    Revoking trust (inside ``pre-update``, or before the update starts) stops
+    the project ``pre-install`` and ``post-install`` scripts; user-tier
+    scripts still run.
+    """
+    import shlex
+    import sys
+
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    project_scripts = {
+        event: [{"type": "command", "bash": f"echo project-{event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install")
+    }
+    if revoked_by == "pre-update":
+        # ``apm lifecycle untrust`` waits on the lifecycle lock the running
+        # update holds, so the script revokes through the same trust owner.
+        revoke = (
+            "from pathlib import Path; "
+            "from apm_cli.core.script_trust import untrust_project_scripts; "
+            f"untrust_project_scripts(Path({str(manifest)!r}))"
+        )
+        untrust = shlex.join([sys.executable, "-c", revoke])
+        project_scripts["pre-update"] = [{"type": "command", "bash": untrust}]
+    data["lifecycle"] = project_scripts
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    user_manifest = world.apm_home / "apm.yml"
+    user = (
+        yaml.safe_load(user_manifest.read_text(encoding="utf-8")) if user_manifest.exists() else {}
+    )
+    user = user or {"name": "user", "version": "1.0.0"}
+    user["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo user-{event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install")
+    }
+    user_manifest.parent.mkdir(parents=True, exist_ok=True)
+    user_manifest.write_text(yaml.safe_dump(user), encoding="utf-8")
+    _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    if revoked_by == "before-update":
+        _assert_ok(driver.run(world, ["lifecycle", "untrust"]), "untrust scripts")
+    marker.unlink(missing_ok=True)
+    _bump(world, "a")
+
+    applied = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(applied, "update --yes")
+    fired = marker.read_text(encoding="utf-8").split() if marker.exists() else []
+    assert fired == ["user-pre-install", "user-post-install"], _text(applied)
+    assert "Use a v1.1.0." in _deployed(world, "a")

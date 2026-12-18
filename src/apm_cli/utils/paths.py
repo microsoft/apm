@@ -101,6 +101,35 @@ def is_within(path: PurePath, base: PurePath) -> bool:
     return rest is not None
 
 
+def resolved_or_none(path: Path) -> Path | None:
+    """*path* resolved, or None when it cannot be (a symlink loop, an access error).
+
+    The one loop-safe resolve for audit's read-only checks (#6472): a caller reports
+    a None as unreadable, never as a crash or as a missing path.
+    """
+    try:
+        return resolve_path(Path(path))
+    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
+        return None
+
+
+def lexists_or_unreadable(path: Path) -> bool | None:
+    """Whether *path* exists without following its last link; None when unreadable.
+
+    Only a missing path is absent. A permission error or a looping folder on the way
+    is unreadable (None), never absent, unlike ``os.path.lexists`` (#6472). Windows
+    reports a path through a looping folder as missing, so there a missing path is
+    absent only when it resolves.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None if os.name == "nt" and resolved_or_none(Path(path)) is None else False
+    except (OSError, ValueError):
+        return None
+    return True
+
+
 def portable_relpath(path: Path, base: Path) -> str:
     """Return a forward-slash relative path, resolving both sides first.
 
@@ -143,17 +172,51 @@ def repository_root(base: Path) -> Path | None:
         resolved = resolve_path(base)
     except (OSError, RuntimeError):
         return None
-    return _repository_root(resolved, _resolved_home())
+    return _repository_root(resolved, _resolved_home(), _forget_epoch())
+
+
+def _forget_epoch() -> int:
+    """Bumped when user code (a lifecycle script) ran: it may have created a ``.git``."""
+    from apm_cli.core.invocation_memo import forget_epoch
+
+    return forget_epoch()
 
 
 @functools.lru_cache(maxsize=256)
-def _repository_root(resolved: Path, home: Path | None) -> Path | None:
+def _repository_root(resolved: Path, home: Path | None, _epoch: int) -> Path | None:
+    candidate = nearest_git_entry(resolved)
+    if candidate is not None and home is not None and is_home_or_above(candidate, home):
+        return None
+    return candidate
+
+
+def nearest_git_entry(resolved: Path) -> Path | None:
+    """The nearest folder of resolved *resolved* (itself included) holding a ``.git``
+    entry of any kind, or ``None``: one lstat per folder, walked once per process
+    until user code runs (``forget_invocation_memos``, #6852): a lifecycle script
+    may create a nested ``.git``, so the walk is redone after it.
+
+    Callers that act on the entry lstat it again (it may be a link to refuse, or gone).
+    Only a missing entry is absent: a ``.git`` that cannot be examined stops the walk
+    here, so the caller's own lstat names why instead of reaching a parent checkout.
+    """
+    return _nearest_git_entry(resolved, _forget_epoch())
+
+
+@functools.lru_cache(maxsize=256)
+def _nearest_git_entry(resolved: Path, _epoch: int) -> Path | None:
     for candidate in (resolved, *resolved.parents):
-        if os.path.lexists(candidate / ".git"):
-            if home is not None and is_home_or_above(candidate, home):
-                return None
-            return candidate
+        try:
+            os.lstat(candidate / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            pass
+        return candidate
     return None
+
+
+nearest_git_entry.cache_clear = _nearest_git_entry.cache_clear  # type: ignore[attr-defined]
 
 
 def bounded_common_ancestor(path: Path, base: Path) -> bool:
@@ -257,6 +320,14 @@ def spelling_key(path: str) -> str:
     one key; whether they are one entry is a property of the volume.
     """
     return caseless(path.replace("\\", "/"))
+
+
+def claim_key(path: str) -> str:
+    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
+    import posixpath
+
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    return "" if normalized in (".", "") else spelling_key(normalized)
 
 
 _spelling_key = spelling_key

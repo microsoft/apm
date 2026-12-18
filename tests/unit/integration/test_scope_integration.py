@@ -182,7 +182,7 @@ class TestOpenCodeScopeResolution:
         assert expected.exists()
         assert not (self.project_root / ".opencode" / "agents").exists()
 
-    def test_user_scope_skills_deploy_to_native_opencode_skills(self):
+    def test_user_scope_skills_deploy_to_the_shared_agents_skills(self):
         opencode = KNOWN_TARGETS["opencode"]
         resolved = opencode.for_scope(user_scope=True)
         (self.project_root / ".config" / "opencode").mkdir(parents=True)
@@ -200,9 +200,11 @@ class TestOpenCodeScopeResolution:
         )
 
         assert result.sub_skills_promoted == 1
-        expected = self.project_root / ".config" / "opencode" / "skills" / "reviewer" / "SKILL.md"
+        # OpenCode reads ~/.agents/skills, so no separate copy is written (#5831).
+        expected = self.project_root / ".agents" / "skills" / "reviewer" / "SKILL.md"
         assert expected.exists()
-        assert not (self.project_root / ".agents" / "skills" / "reviewer" / "SKILL.md").exists()
+        native = self.project_root / ".config" / "opencode" / "skills" / "reviewer" / "SKILL.md"
+        assert not native.exists()
 
     def test_project_scope_agents_deploy_to_opencode(self):
         opencode = KNOWN_TARGETS["opencode"]
@@ -403,7 +405,8 @@ class TestWindsurfScopeResolution:
         resolved = windsurf.for_scope(user_scope=True)
         assert "skills" in resolved.primitives
         assert "commands" in resolved.primitives
-        assert "hooks" in resolved.primitives
+        # Windsurf never read the hooks file APM wrote, so no scope carries hooks (#6694).
+        assert "hooks" not in resolved.primitives
         # windsurf intentionally does not expose an 'agents' primitive at
         # any scope: Cascade discovers SKILL.md uniformly under skills/.
         assert "agents" not in resolved.primitives

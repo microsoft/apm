@@ -133,6 +133,9 @@ def _locked(world: ReplayWorld, repo_url: str) -> bool:
 
 def _assert_kept_once(text: str, command: str) -> None:
     """Exactly one [!] line naming the kept entry and its current command, with the remedy."""
+    from apm_cli.hook_contract import display_hook_command
+
+    command = display_hook_command(command)  # printed in outline, values masked (#5990)
     subject = "Kept a hook entry in .claude/settings.json that matches "
     assert text.count(subject) == 1, text
     start = text.index(subject)
@@ -168,7 +171,7 @@ def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h --strict"
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h strict"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     before = settings.read_bytes()
 
@@ -178,7 +181,7 @@ def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     assert _entries(world) == {"PreToolUse": ["Bash"]}
     assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    _assert_kept_once(text, "echo h --strict")
+    _assert_kept_once(text, "echo h strict")
     # R134: the edited entry stays claimed, so the next install names it again.
     assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     # ... and the orphan keeps its lock row while the claim stands.
@@ -352,7 +355,7 @@ def test_a_failed_target_does_not_drop_another_targets_claim(
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h --strict"
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h strict"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     gemini = world.project / ".gemini" / "settings.json"
     assert "echo h" in gemini.read_text(encoding="utf-8"), "the hook did not deploy to gemini"
@@ -366,7 +369,7 @@ def test_a_failed_target_does_not_drop_another_targets_claim(
     assert gemini.read_text(encoding="utf-8") == "{not json"
     _assert_refused_once(text, ".gemini/settings.json")  # the failed target is named
     assert settings.read_bytes() == claude_before
-    _assert_kept_once(text, "echo h --strict")
+    _assert_kept_once(text, "echo h strict")
     # The Claude claim survives the Gemini failure, and the lock row stays.
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "echo h" in sidecar, sidecar
@@ -417,7 +420,7 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
     handler = data["hooks"]["PreToolUse"][0]["hooks"][0]
-    handler["command"] = handler["command"] + " --strict"
+    handler["command"] = handler["command"] + " strict"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     codex = world.project / ".codex" / "hooks.json"
     codex.write_text("{not json\n", encoding="utf-8")
@@ -430,7 +433,7 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     assert result.returncode == 0, output
     text = " ".join(output.split())
     _assert_refused_once(text, ".codex/hooks.json")
-    assert "--strict" in settings.read_text(encoding="utf-8"), output
+    assert " strict" in settings.read_text(encoding="utf-8"), output
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "h.sh" in sidecar, "the edited entry lost its claim"
     assert codex.read_text(encoding="utf-8") == "{not json\n"

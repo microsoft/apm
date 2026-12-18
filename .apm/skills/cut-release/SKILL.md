@@ -150,17 +150,43 @@ migration. `scripts/changelog_fragments.py` assembles both:
    empty `## [Unreleased]` and deletes the fragments (it keeps
    `changelog.d/README.md`).
 
+`render --version` and `assemble` enforce the
+[release policy](../../../docs/src/content/docs/reference/compatibility.md#versions-and-deprecations)
+and write nothing when it fails: a patch release
+refuses `Breaking changes` and, from 0.41.0, `Added`, `Removed` and
+`Upgrade notes` entries. A `src/apm_cli/core/deprecations.py` entry
+must warn in two distinct tagged minors before removal. A patch is
+not another minor, and `since` alone is not evidence. Only a matching
+removal announced in a tag before 0.41.0 is exempt. Fetch tags and history
+(`--base-ref` names the previous release; default:
+the latest `v*` tag). A `--base-ref` that does not resolve fails the
+release. Do not work around a refusal: cut a minor release, or move
+the change out of the release.
+
 Then load `assets/entry-sanitizer.md` and the format contract it
 points at (`.github/instructions/changelog.instructions.md`).
 Re-sanitize the WHOLE new version block, not just new PRs --
 entries added PR by PR drift into duplicates and paragraphs:
 
-1. ONE CHANGE, ONE LINE, ONE SECTION. Breaking and must-act
-   changes (including deprecations that need action) go ONLY under
-   `### Breaking changes and upgrade notes`, with the migration in
-   the line and `**BREAKING:**` for true breakings. Everything else
-   goes in exactly one of Added, Changed, Deprecated, Removed,
-   Fixed, Security.
+1. ONE CHANGE, ONE LINE, ONE SECTION. True breakings go ONLY
+   under `### Breaking changes`, starting with `**BREAKING:**`,
+   migration in the line; a patch release never has this section
+   (`render` refuses it). A fix to promised behaviour is `Fixed`
+   (a security fix `Security`), even if wrong input now fails or
+   users have a one-time step: put the step in the line.
+   For a `Security` line, an exposure remedy is a user step and
+   stays in the line, stated neutrally: for example, rotate a
+   credential that an earlier version could have printed or
+   deployed, and name the command that removes what it left behind.
+   Only the history of how the bug happened moves to the PR.
+   A patch release has no Upgrade notes section; a fix with a user
+   step goes under Fixed or Changed with the step inline. Move every
+   upgrade-notes fragment there and drop no step. In a minor or
+   major release, `### Upgrade notes` is rare: only a must-act change
+   that is not a fix (a deprecation needing action, a new required
+   setting). Everything else goes in
+   exactly one of Added, Changed, Deprecated, Removed, Fixed,
+   Security.
 2. Each line: user-visible effect first, 25 words or fewer, ending
    with `(#PR)`. Keep `-- by @author` credits and caveats that
    matter.
@@ -186,7 +212,9 @@ Rewrite the new version block in place; the result is:
 
 ### Highlights
 ...
-### Breaking changes and upgrade notes
+### Breaking changes
+...
+### Upgrade notes
 ...
 ### Added
 ...
@@ -280,6 +308,10 @@ the operator's decision and lives outside this skill.
 - SKIPPED LINT. Do not skip Phase 5 even if the diff looks
   trivial. The lint mirror catches code-duplication drift on the
   merge commit, which is invisible to a local diff inspection.
+- RE-TAG FOR PERF. perf-budget red = budget gap, not a failed
+  release; never re-tag for it. The `perf-budget` job (#6279) is
+  non-gating and runs after `create-release`; a red check after
+  publish is reported on #6272, never fixed by re-tagging.
 
 ## Boundary
 

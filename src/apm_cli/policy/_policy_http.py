@@ -10,15 +10,12 @@ chain can classify a sign-in redirect.
 from __future__ import annotations
 
 from collections.abc import Mapping
-
-import requests
+from typing import TYPE_CHECKING
 
 from ..deps.egress_route import EgressRoute, EgressSurface, is_direct_exception, route_for
-from ..utils.http_credentials import (
-    origin_label,
-    split_url_credentials,
-    unfollowed_redirect_request,
-)
+
+if TYPE_CHECKING:
+    import requests
 
 POLICY_FETCH_TIMEOUT = 10
 
@@ -27,6 +24,8 @@ _announced_direct_origins: set[str] = set()
 
 def _announce_direct_policy_route(url: str) -> None:
     """Say once per origin that registry-only mode fetches org policy directly."""
+    from ..utils.http_credentials import origin_label
+
     if not is_direct_exception(EgressSurface.POLICY_FETCH):
         return
     origin = origin_label(url)
@@ -55,7 +54,10 @@ def policy_get(
     egress-route owner, which keeps this governance channel direct in
     registry-only mode.
     """
+    import requests
+
     from ..core.policy_fetch_ledger import note_fetch_attempt
+    from ..utils.http_credentials import split_url_credentials, unfollowed_redirect_request
 
     note_fetch_attempt("http")
     route = route_for(EgressSurface.POLICY_FETCH)

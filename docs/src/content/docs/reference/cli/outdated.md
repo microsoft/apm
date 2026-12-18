@@ -19,7 +19,7 @@ apm outdated [OPTIONS]
 detect staleness. It does not report locally cached refs as current upstream
 state:
 
-- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag.
+- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag. A stable pin compares against the latest stable tag, so pre-release tags such as `v2.0.0-beta.1` are skipped. A pre-release pin (e.g. `v1.0.0-rc.1`) compares against all tags in SemVer order, so `v1.0.0-rc.2` and `v1.0.0` are both newer. Patterned tags follow the same rule, and `--format json` reports the same comparison.
 - **Patterned tag-pinned deps** (e.g. `my-pkg_v1.2.3`, `my-pkg--v1.2.3`, or `my-pkg-v1.2.3`): semver compare against the latest tag matching the package-specific pattern inferred from the locked ref. For virtual subdirectory packages (installed via `path:` in `apm.yml`), `{name}` is derived from the final path segment, so a dep with `path: packages/my-pkg` resolves tags like `my-pkg_v1.2.3`.
 - **Full-SHA revision-pinned deps**: compare the pinned SHA against the commit behind the latest annotated semver tag. Branches and lightweight tags are ignored.
 - **Branch-pinned deps** (e.g. `main`): compare the locked commit SHA against the remote branch tip.
@@ -40,6 +40,7 @@ Local dependencies and Artifactory-hosted deps are skipped.
 | `-g, --global` | Check user-scope dependencies under `$APM_HOME` (default `~/.apm`) instead of the current project. |
 | `-v, --verbose` | List up to 10 newer Git tags or matching registry versions within the constraint; lockfile-only registry rows list newer versions. |
 | `-j, --parallel-checks N` | Max concurrent remote checks. Default `4`. `0` forces sequential. |
+| `-f, --format [text\|json]` | Output format. Default `text`. `json` writes one versioned document to stdout; see [JSON output](#json-output). |
 
 ## Examples
 
@@ -52,8 +53,8 @@ apm outdated
 ### Registry reporting
 
 `Wanted` appears only when registry comparison rows exist. Mixed Git rows show
-`-` in that column; Git-only columns remain unchanged. There is no `--json`
-output or package filter.
+`-` in that column; Git-only columns remain unchanged. There is no package
+filter.
 
 Example rows with registry `corp` configured as the default:
 
@@ -133,12 +134,84 @@ Registry `Source` values:
 | `registry (no version selector)` | Manifest dep has no `#<version>` selector; `apm install` rejects it. |
 | `registry (invalid manifest range)` | Manifest carries a malformed semver range (e.g. `^1.0` missing patch); `apm install` rejects it. |
 
+## JSON output
+
+`apm outdated --format json` writes exactly one JSON document to stdout for
+every handled outcome, including an empty lockfile and handled failures.
+Progress, notices and warnings go to stderr; the document contains no ANSI
+escapes and only ASCII. It uses the same envelope as `apm list -f json`:
+
+```json
+{
+  "schema_version": 1,
+  "command": "outdated",
+  "apm_version": "0.41.0",
+  "ok": true,
+  "data": {
+    "scope": "project",
+    "coverage": {"locked": 2, "compared": 1, "not_compared": 1, "complete": false},
+    "summary": {"outdated": 1, "up-to-date": 0, "unknown": 0, "not-comparable": 0,
+                "skipped": 1, "origin-conflict": 0, "access-denied": 0},
+    "packages": [
+      {
+        "package": "acme/agent-skills",
+        "lock_key": "acme/agent-skills",
+        "status": "outdated",
+        "basis": "tag",
+        "current": "v1.2.0",
+        "wanted": null,
+        "latest": "v1.4.1",
+        "locked": {"version": "1.2.0", "ref": "v1.2.0", "commit": "<40-hex sha>"},
+        "source": "git tags",
+        "outside_constraint": false,
+        "replacement": false,
+        "available_tags": [],
+        "reason": null
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `data.scope` | `project`, or `user` with `--global`. One scope per document. |
+| `package` / `lock_key` | The identity shown in the table, and the canonical `apm.lock.yaml` key. They differ for marketplace rows (`plugin@marketplace`). |
+| `status` | A [status value](#status-values), or `skipped` for local and Artifactory dependencies, which are never compared. |
+| `basis` | What `current`/`latest` compare: `tag`, `branch` (branch name vs tip SHA), `commit` (full-SHA pin vs annotated tag), `version` (registry semver), `marketplace` or `local`; `null` when unknown. |
+| `current` / `wanted` / `latest` | The table cells; `null` where the table shows `-` or `(none)`. `wanted` is set only for registry rows. |
+| `locked` | The exact lockfile pin: package `version`, `ref` and `commit` kept apart. |
+| `coverage` | `compared` counts `up-to-date` and `outdated` rows; `complete` is `false` whenever any dependency is unknown, skipped, not comparable or failed. |
+| `reason` | Why a row was skipped or failed (`local-source`, `artifactory-proxy`, or a sanitized error). |
+| `errors` | Present when `ok` is `false`: a list of `code` and `message`. |
+
+Every text value is reduced to printable ASCII; URL credentials, query strings
+and absolute local paths are removed. A failure before any dependency is read
+(no lockfile, unreadable `apm.yml`) is a document with `ok: false`, no `data`
+and one `errors` entry such as `lockfile-not-found` or `manifest-invalid`.
+Click usage errors (an unknown option) still print plain text to stderr with
+exit code `2`, before a report can be built.
+
+Report outdated dependencies and incomplete checks in CI without failing the job.
+Tags can be moved or deleted by their publisher, so the result can change for the same
+commit; report it rather than gate on it (see
+[Gate pull requests](../../../enterprise/enforce-in-ci/#report-outdated-dependencies)):
+
+```bash
+apm outdated -f json > outdated.json || echo "apm outdated exited $?"
+jq -r '(.data.packages // [])[] | select(.status == "outdated") | "outdated: \(.package) \(.current) -> \(.latest)"' outdated.json || true
+jq -r 'select((.data.coverage.complete // false) | not) | "incomplete check"' outdated.json || true
+```
+
 ## Exit codes
+
+Exit codes are the same in text and JSON mode.
 
 | Code | Condition |
 |---|---|
-| `0` | Check completed, including outdated or unknown dependencies. |
-| `1` | No lockfile found in the selected scope, or a marketplace alias was rebound to a different catalog (`origin-conflict`). |
+| `0` | Check completed, including outdated, unknown or skipped dependencies. Use `coverage.complete` in JSON to detect partial checks. |
+| `1` | No lockfile found in the selected scope, `apm.yml` could not be parsed, or a marketplace row failed closed (`origin-conflict` or `access-denied`). |
+| `2` | Invalid command-line usage. |
 
 ## Related
 

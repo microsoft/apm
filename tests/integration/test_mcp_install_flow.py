@@ -29,6 +29,7 @@ from apm_cli.integration.mcp_integrator import MCPIntegrator
 from apm_cli.integration.mcp_integrator_install import run_mcp_install
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -58,6 +59,11 @@ def test_uninstall_cleanup_preserves_same_named_server_in_other_runtime(
     lockfile = LockFile(
         mcp_servers=["shared-name"],
         mcp_target_servers={"hermes": ["shared-name"]},
+    )
+    baseline = owned_baseline("hermes", {"shared-name"}, user_scope=True, scope=InstallScope.USER)
+    lockfile.mcp_configs = baseline["stored_configs"]
+    DeploymentLedgerCodec.replace_mcp_target_servers(
+        lockfile, {"hermes": ["shared-name"]}, native_hashes=baseline["native_hashes"]
     )
     # The real view owner derives an empty current set (no package declares MCP).
     _cleanup_stale_mcp(

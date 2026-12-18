@@ -1,0 +1,23 @@
+{
+  "issue": 6096,
+  "pr": 6322,
+  "summary": "A staged checkout beyond Windows MAX_PATH must verify its committed bytes. A read or walk error names the path and cause instead of reporting a mismatch or silently skipping files.",
+  "why_missed": "Every staging cell used short paths, so no oracle ran byte verification past the Windows MAX_PATH limit",
+  "failure_modes": [
+    "outcome",
+    "portability",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "portability.byte_deterministic",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_resolution_failure_lifecycle.py::test_a_package_staged_past_260_characters_installs_and_verifies",
+    "tests/unit/cache/test_checkout_verify.py::test_a_directory_the_verifier_cannot_list_is_reported_not_skipped",
+    "tests/unit/cache/test_checkout_verify.py::test_a_file_the_verifier_cannot_reach_is_reported_as_unreadable_not_as_a_mismatch",
+    "tests/unit/cache/test_checkout_verify.py::test_a_verified_copy_reports_a_file_it_cannot_open"
+  ],
+  "negative_control": "tests/integration/test_resolution_failure_lifecycle.py::test_a_package_staged_past_260_characters_installs_and_verifies"
+}

@@ -4,7 +4,10 @@
 # everywhere: the script prints its compiled prompt and never calls a model.
 # Step 1 is the scripts transition (#5756): `apm run --list` prints the 0.39
 # `apm list` table byte-for-byte (O1 golden goldens/J13/01.txt, captured from
-# `apm list` before the switch) and runs nothing.
+# `apm list` before the switch) and runs nothing. Since #6280 the Command
+# column shows a plain relative operand such as a file name as written and
+# every other argument as [REDACTED]; the `publish` script carries a
+# token-shaped argument that must never print.
 schema: 1
 id: J13
 persona: consumer
@@ -12,15 +15,15 @@ title: Run scripts (experimental)
 docs: [reference/cli/run.md, reference/cli/preview.md]
 world:
   setup:
-    - "python -c \"from pathlib import Path as P; m = P('apm.yml'); m.write_text(m.read_text() + 'scripts:\\n  start: cat review.prompt.md\\n  review: cat review.prompt.md\\n'); P('review.prompt.md').write_text('---\\ndescription: Review a file\\n---\\n\\nReview ${input:target} for bugs.\\n')\""
+    - "python -c \"from pathlib import Path as P; m = P('apm.yml'); m.write_text(m.read_text() + 'scripts:\\n  start: cat review.prompt.md\\n  review: cat review.prompt.md\\n  publish: cat ghp_J13RunListSentinel000000000000000000\\n'); P('review.prompt.md').write_text('---\\ndescription: Review a file\\n---\\n\\nReview ${input:target} for bugs.\\n')\""
 steps:
   - n: 1
     run: [apm run --list]
     exit: 0
     # Runs nothing: no compiled prompt (O9), no runner banner, no prompt body.
     files: []
-    key_lines: [Available Scripts, "| review       | cat review.prompt.md |"]
-    forbidden_lines: ["[>] Running script", "Review ${input:target} for bugs.", "[x]"]
+    key_lines: [Available Scripts, "| review       | cat review.prompt.md |", "| publish      | cat [REDACTED]       |"]
+    forbidden_lines: ["[>] Running script", "Review ${input:target} for bugs.", "[x]", ghp_, ghp_J13RunListSentinel000000000000000000]
   - n: 2
     run: [apm preview review --param target=src/auth.py]
     exit: 0
@@ -28,12 +31,22 @@ steps:
     key_lines:
       - "[>] Previewing script: review"
       - "| cat .apm/compiled/review.txt"
-      - "[*] Preview complete! Execute with: apm run review --param target=src/auth.py"
-    forbidden_lines: ["[!]", "[x]"]
+      # The hint names each --param and never prints its value (#6280).
+      - "[*] Preview complete! Execute with: apm run review --param 'target=<value>'"
+    forbidden_lines: ["[!]", "[x]", "target=[REDACTED]", "target=src/auth.py"]
+  # Step 3 runs step 2's printed hint as printed, with <value> = src/auth.py
+  # (#6277 lane 3, remedy src/apm_cli/commands/run.py::preview). A hint that
+  # prints the value masked (#6287) runs with target=[REDACTED] and the
+  # compiled prompt below does not name the file.
   - n: 3
-    run: [apm run review --param target=src/auth.py]
+    hint:
+      from: 2
+      advice: "apm run review --param 'target=<value>'"
+      values: {<value>: src/auth.py}
+    run: ["apm run review --param 'target=src/auth.py'"]
     exit: 0
     files: [.apm/compiled/review.txt]
+    file_lines: {.apm/compiled/review.txt: [Review src/auth.py for bugs.]}
     key_lines:
       - "[>] Running script: review"
       - Review src/auth.py for bugs.
@@ -45,9 +58,8 @@ steps:
     files: []
     key_lines:
       - "[x] Script execution error: Script or prompt 'missing' not found."
-      - "Available scripts in apm.yml: start, review"
+      - "Available scripts in apm.yml: start, review, publish"
     diagnose:
       advice: apm run --list
       # "to see each script and its command": the step names only the scripts.
-      promises: [cat review.prompt.md]
-known_cells:
+      promises: ["cat review.prompt.md"]

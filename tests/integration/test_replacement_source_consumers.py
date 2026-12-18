@@ -118,6 +118,7 @@ def test_plan_inputs_hash_staged_local_replacement_before_canonical_plan(
             remote.get_unique_key(): "sha256:retained",
             selected.get_unique_key(): expected_hash,
         },
+        verified_sources={},
     )
     entry = next(entry for entry in plan.entries if entry.dep_key == selected.get_unique_key())
     assert entry.action == "update"

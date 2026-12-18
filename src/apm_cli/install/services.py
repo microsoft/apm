@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
-from .deployed_paths import bundle_entry_within
+from . import deployed_paths as _paths
+from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -32,7 +33,6 @@ from .deployment_plan import (
 from .exec_gate import plugin_bin_deployable, resolve_bin_skip
 from .local_bundle_agents import deploy_bundle_codex_agent as _deploy_bundle_codex_agent
 from .local_bundle_markdown_hooks import record_bundle_markdown_hooks as _record_md_hooks
-from .local_bundle_markdown_hooks import retire_before_bundle_install as _retire_md_hooks
 from .local_bundle_paths import bundle_deploy_relative_path as _bundle_rel
 from .local_bundle_paths import bundle_deploy_skip_warning as _bundle_skip_warning
 from .local_bundle_paths import bundle_render_format_id as _bundle_render_format
@@ -47,7 +47,8 @@ from .local_bundle_renderings import normalized_bundle_text as _normalized_bundl
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
 from .project_package import build_project_local_package_info
-from .target_filter import announced_reconcile
+from .skill_winners import memoized_skill_sources
+from .target_filter import announced_reconcile, retired_hook_lines
 from .target_filter import warn_target_reconcile_failure as _warn_target_reconcile_failure
 from .target_warnings import log_canvas_skip as _log_canvas_skip
 from .target_warnings import warn_unsupported_primitives
@@ -102,7 +103,7 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
         return "instruction(s)", deploy_dir
     if prim_name == "hooks":
         if target.hooks_config_display:
-            deploy_dir = target.hooks_config_display
+            deploy_dir = _paths.hooks_config_path(target)
         return "hook(s)", deploy_dir
     if prim_name == "canvas":
         return "canvas extension(s)", deploy_dir
@@ -277,10 +278,11 @@ def integrate_package_primitives(  # noqa: PLR0913
     allowed_dep_targets = set(target_selection.consumer_allowed_targets)
     dep_targets_active = target_selection.consumer_restriction_active
 
+    held = getattr(deployment_plan.claude_native, "held", False)  # keeps every file (#6825)
     reconcile_package_targets = announced_reconcile(integrators.hook, logger, package_name, scope)
 
     def _reconcile_excluded_targets() -> None:
-        if target_selection.excluded_targets and callable(reconcile_package_targets):
+        if target_selection.excluded_targets and callable(reconcile_package_targets) and not held:
             reconcile_stats = reconcile_package_targets(
                 package_info,
                 project_root,
@@ -311,8 +313,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # Compatibility-only Codex data is opaque to every loose target adapter.
     projection_targets = deployment_plan.projection_targets
     source_plan = deployment_plan.source_plan
-    if source_plan is None:
-        raise RuntimeError("Selected targets require an authorized source plan")
+    source_plan = deployment_plan.recheck_hook_pins(source_plan)
     if not _pre_deploy_security_scan(
         source_plan,
         diagnostics,
@@ -380,6 +381,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
             diagnostics=diagnostics,
             logger=logger,
+            source_selection=memoized_skill_sources(integrators.skill, package_info),
         )
     ):
         return result
@@ -428,10 +430,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        if not projection_targets:
-            from apm_cli.claude_plugins.admission import queue_native_claude
+        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics)
+        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
     if codex_native is not None:
@@ -446,7 +448,9 @@ def integrate_package_primitives(  # noqa: PLR0913
     # (per the 1/2/3+ collapse rule), not one per target.
     # Structure: { prim_name: {"files": int, "adopted": int, "label": str, "paths": [str]} }
     _per_kind: dict[str, dict[str, Any]] = {}
+    _hook_state: list[str] = []  # sidecar-only hook writes (#6756)
     _hooks_registered = 0
+    _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
     for _prim_name, _entry in _dispatch.items():
         if _entry.multi_target:
@@ -552,9 +556,10 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _call_kwargs["package_name"] = package_name
             _call_kwargs.update(workflow_deploy_options(_target.name, ctx, package_name))
             with recorded_writes(integrators.skill, _integrator, [_target], package_info):
-                _int_result = getattr(_integrator, _entry.integrate_method)(
-                    _target, package_info, project_root, **_call_kwargs
-                )
+                with _paths.writing_as(_target):  # the tracked-file keep is the writer's (F-E)
+                    _int_result = getattr(_integrator, _entry.integrate_method)(
+                        _target, package_info, project_root, **_call_kwargs
+                    )
             record_workflow_receipts(ctx, _target.name, package_name, _int_result)
             result["links_resolved"] += _int_result.links_resolved
             for tp in _int_result.target_paths:
@@ -575,7 +580,14 @@ def integrate_package_primitives(  # noqa: PLR0913
             # the install summary look like a no-op even though the
             # lockfile WAS being repopulated. Surfacing adopt counts
             # restores operator trust in CI.
-            if _int_result.files_integrated <= 0 and _adopted <= 0:
+            _retired = getattr(_int_result, "retired_hook_entries", ())
+            if _retired and isinstance(_retired, tuple) and logger is not None:  # #5541
+                _hooks_retired += len(_retired)
+                logger.hook_entries_retired(
+                    package_name, retired_hook_lines(_retired, project_root, scope)
+                )
+            _hook_state += _paths.hook_state_paths(_prim_name, _target, _int_result)
+            if _paths.no_team_line(ctx, _target, _int_result, _adopted):
                 continue
             _agg_files += _int_result.files_integrated
             _agg_adopted += _adopted
@@ -595,7 +607,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _agg_hook_payloads.extend(
                     p for p in getattr(_int_result, "display_payloads", []) or []
                 )
-            _agg_paths.append(_deploy_dir)
+            _agg_paths.extend(_paths.written_paths(_prim_name, _deploy_dir, _int_result))
 
         if _agg_files > 0 or _agg_adopted > 0:
             _per_kind[_prim_name] = {
@@ -640,6 +652,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger,
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
+    _paths.log_hook_state(_log_integration, _hook_state, _verbose)
 
     getattr(integrators.skill, "serve_natively", lambda _harnesses: None)(
         frozenset(native_target_names)
@@ -662,7 +675,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
         )
     _skill_target_paths = _skill_summary_paths(
-        skill_result.target_paths, project_root, targets
+        team_paths(ctx, skill_result.target_paths, project_root), project_root, targets
     ) or ["skills/"]
     _skill_suffix, _skill_expansion = _format_target_collapse(_skill_target_paths, _verbose)
     if skill_result.skill_created:
@@ -715,8 +728,9 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["files_changed"] = _total_integrated
     # Hook files this package registers, written or unchanged (#4033).
     result["hooks_contributed"] = _hooks_registered
-    if _total_integrated == 0:
-        _log_integration("  |-- (files unchanged)")
+    _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
+    _hooks_retired += _direct if isinstance(_direct, int) else 0
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration, targets)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 
@@ -886,9 +900,6 @@ def integrate_local_bundle(
 
     bundle_dir: Path = bundle_info.source_dir
     pack_files = _deployable_pack_files(bundle_info)
-    _retire_md_hooks(
-        scope, project_root, targets, allow_executables, logger=logger, dry_run=dry_run
-    )
 
     deployed_files: list[str] = []
     deployed_hashes: dict[str, str] = {}
@@ -1166,7 +1177,7 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import integrate_local_bundle_hooks
+    from .local_bundle_hooks import HookRun, integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
         bundle_info,
@@ -1176,8 +1187,7 @@ def integrate_local_bundle(
         slug=str(slug),
         allow_executables=allow_executables,
         approval_key=approval_key,
-        force=force,
-        dry_run=dry_run,
+        run=HookRun(force, dry_run, deployed_files),
         scope=scope,
         diagnostics=diagnostics,
         logger=logger,

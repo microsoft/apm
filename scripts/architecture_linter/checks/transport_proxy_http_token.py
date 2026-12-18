@@ -15,6 +15,7 @@ from scripts.architecture_linter.checks.transport_platform_shared import (
     GROUP,
     _count_checks,
     _forbid_scan,
+    _require_subs,
     _src_python,
 )
 from scripts.architecture_linter.facts import FactsProvider
@@ -24,6 +25,62 @@ _RULE_ID = "transport-platform-proxy-http-token"
 _OWNER = "src/apm_cli/deps/registry_proxy.py"
 _NET = "src/apm_cli/utils/net.py"
 _OPT_IN = re.compile(r"PROXY_REGISTRY_ALLOW_HTTP")
+
+
+_PROBE = "src/apm_cli/install/artifactory_resolver.py"
+_DOWNLOADS = "src/apm_cli/deps/download_strategies.py"
+
+
+def proxy_origin_findings(provider: FactsProvider, inventory, rule_id: str) -> list[Violation]:
+    """Proxy-origin needles of the credential-origin-scope guard (#3110).
+
+    The proxy origin comes from ``utils/http_credentials.origin_key``, the one
+    origin rule, with no second default-port table or URL split in the
+    registry owner; downloads and the boundary probe send proxy headers only
+    to the proxy origin and never unscoped ``get_headers()``.
+    """
+    return [
+        *_count_checks(
+            provider,
+            inventory,
+            rule_id,
+            _DOWNLOADS,
+            (("sub", ".get_headers()", 0, "eq"),),
+            "Artifactory downloads must not attach registry headers without an origin check",
+        ),
+        *_require_subs(
+            provider,
+            inventory,
+            rule_id,
+            _OWNER,
+            ('return origin_key(f"{scheme}://{authority}")',),
+            "The proxy origin must come from http_credentials.origin_key, the one origin rule",
+        ),
+        *_count_checks(
+            provider,
+            inventory,
+            rule_id,
+            _OWNER,
+            (("sub", "urlsplit(", 0, "eq"), ("sub", "_DEFAULT_PORTS", 0, "eq")),
+            "registry_proxy.py must not keep a second origin or default-port rule",
+        ),
+        *_require_subs(
+            provider,
+            inventory,
+            rule_id,
+            _PROBE,
+            ("if cfg is not None and cfg.serves(scheme, host):",),
+            "The proxy boundary probe must send proxy headers to the proxy origin only",
+        ),
+        *_count_checks(
+            provider,
+            inventory,
+            rule_id,
+            _PROBE,
+            (("sub", ".get_headers()", 0, "eq"),),
+            "The proxy boundary probe must not attach registry headers without an origin check",
+        ),
+    ]
 
 
 def _check_proxy_http_token(provider: FactsProvider) -> tuple[Violation, ...]:

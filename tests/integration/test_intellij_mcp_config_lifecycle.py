@@ -206,6 +206,238 @@ def test_direct_install_uses_config_state_for_full_lifecycle(
     _assert_changes_stay_in_scenario(outside_before, outside_after, isolated.root.name)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no obsolete JetBrains path")
+@pytest.mark.parametrize("copy", ["edited", "unedited"])
+@pytest.mark.parametrize("canonical_entry", ["present", "absent"])
+def test_an_obsolete_copy_moves_only_when_it_proves_apms_write(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    canonical_entry: str,
+    copy: str,
+) -> None:
+    """#4792: migration moves or deletes an obsolete copy only when it is APM's unchanged write.
+
+    An edited copy stays byte-identical in both files. With the canonical
+    entry present it is named once (rc0); without it every command refuses
+    before any write (rc1). install, ``--frozen`` and ``audit --ci`` agree.
+    """
+    isolated = _create_environment(tmp_path, f"obsolete-{canonical_entry}-{copy}")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "intellij-obsolete-copy", "version": "1.0.0"}, project / "apm.yml")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1", "COLUMNS": "400"})
+    canonical, legacy, _data_path = _intellij_paths(isolated)
+    assert legacy is not None
+    seed = (
+        "install",
+        "--mcp",
+        "direct-server",
+        "--transport",
+        "http",
+        "--url",
+        _SERVER_URL,
+        "--target",
+        "intellij",
+        "--no-policy",
+    )
+    runner = _runner(apm_binary_path)
+    runner.run_sequence(
+        (seed,),
+        expected_returncodes=(0,),
+        scenario_id="intellij-obsolete-seed",
+        cwd=project,
+        env=environment,
+    )
+    if canonical_entry == "absent":
+        canonical.write_bytes(_json_bytes({"servers": {}}))
+    canonical_bytes = canonical.read_bytes()
+    url = "https://edited.example.invalid/mcp" if copy == "edited" else _SERVER_URL
+    obsolete = _json_bytes({"servers": {"direct-server": _server(url)}})
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(obsolete)
+    refused = copy == "edited" and canonical_entry == "absent"
+    rc = 1 if refused else 0
+
+    results = runner.run_sequence(
+        (
+            ("install", "--target", "intellij", "--no-policy"),
+            ("install", "--frozen", "--target", "intellij", "--no-policy"),
+            ("audit", "--ci", "--no-policy"),
+        ),
+        expected_returncodes=(rc, rc, rc),
+        scenario_id=f"intellij-obsolete-{canonical_entry}-{copy}",
+        cwd=project,
+        env=environment,
+    )
+
+    outputs = [result.stdout + result.stderr for result in results]
+    assert all(output.isascii() for output in outputs), outputs
+    if copy == "edited":
+        assert legacy.read_bytes() == obsolete
+        assert canonical.read_bytes() == canonical_bytes
+        for output in outputs:
+            text = " ".join(output.split())
+            assert "Migrated" not in output, output
+            assert str(legacy) in text and str(canonical) in text, output
+            if refused:
+                assert "Preserved" in output and "direct-server" in output, output
+            else:
+                named = [
+                    line for line in output.splitlines() if "MCP server 'direct-server'" in line
+                ]
+                assert len(named) == 1 and "Kept" in named[0], output
+                assert "no longer reads this file" in text, output
+    else:
+        assert "Migrated 1 IntelliJ MCP server" in outputs[0], outputs[0]
+        assert json.loads(legacy.read_text(encoding="utf-8")) == {"servers": {}}
+        servers = json.loads(canonical.read_text(encoding="utf-8"))["servers"]
+        assert servers == {"direct-server": _server(_SERVER_URL)}
+        for output in outputs:
+            assert "Preserved" not in output and "no longer reads this file" not in output, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no obsolete JetBrains path")
+@pytest.mark.parametrize("branch", ["delete", "copy-under-another-name"])
+@pytest.mark.parametrize("canonical_entry", ["present", "absent"])
+def test_every_printed_obsolete_copy_remedy_converges(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    canonical_entry: str,
+    branch: str,
+) -> None:
+    """#4792: each branch of the printed remedy, followed literally, ends rc0 and stays there."""
+    isolated = _create_environment(tmp_path, f"remedy-{canonical_entry}-{branch}")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "intellij-obsolete-remedy", "version": "1.0.0"}, project / "apm.yml")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1", "COLUMNS": "400"})
+    canonical, legacy, _data_path = _intellij_paths(isolated)
+    assert legacy is not None
+    runner = _runner(apm_binary_path)
+    runner.run_sequence(
+        (
+            (
+                "install",
+                "--mcp",
+                "direct-server",
+                "--transport",
+                "http",
+                "--url",
+                _SERVER_URL,
+                "--target",
+                "intellij",
+                "--no-policy",
+            ),
+        ),
+        expected_returncodes=(0,),
+        scenario_id="intellij-remedy-seed",
+        cwd=project,
+        env=environment,
+    )
+    if canonical_entry == "absent":
+        canonical.write_bytes(_json_bytes({"servers": {}}))
+    edited = _server("https://edited.example.invalid/mcp")
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(_json_bytes({"servers": {"direct-server": edited}}))
+    install = ("install", "--target", "intellij", "--no-policy")
+    (named,) = runner.run_sequence(
+        (install,),
+        expected_returncodes=(1 if canonical_entry == "absent" else 0,),
+        scenario_id=f"intellij-remedy-{canonical_entry}-named",
+        cwd=project,
+        env=environment,
+    )
+    printed = " ".join((named.stdout + named.stderr).split())
+    assert f"Delete it from {legacy}" in printed, printed
+    assert "under a server name apm.yml does not declare" in printed, printed
+
+    # Follow the printed branch literally.
+    if branch == "copy-under-another-name":
+        servers = json.loads(canonical.read_text(encoding="utf-8"))["servers"]
+        servers["direct-server-mine"] = edited
+        canonical.write_bytes(_json_bytes({"servers": servers}))
+    legacy.write_bytes(_json_bytes({"servers": {}}))
+
+    results = runner.run_sequence(
+        (install, install),
+        expected_returncodes=(0, 0),
+        scenario_id=f"intellij-remedy-{canonical_entry}-{branch}",
+        cwd=project,
+        env=environment,
+    )
+    servers = json.loads(canonical.read_text(encoding="utf-8"))["servers"]
+    assert servers["direct-server"] == _server(_SERVER_URL), servers
+    if branch == "copy-under-another-name":
+        assert servers["direct-server-mine"] == edited, servers
+    assert json.loads(legacy.read_text(encoding="utf-8")) == {"servers": {}}
+    for result in results:
+        output = result.stdout + result.stderr
+        assert "Kept MCP server" not in output and "Preserved" not in output, output
+        assert output.isascii(), output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no obsolete JetBrains path")
+def test_a_stale_recorded_claim_edited_only_in_the_obsolete_file_is_kept(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """#4792: retiring a recorded claim never touches an edited copy only the obsolete file holds.
+
+    The canonical file is gone, so nothing is removed and nothing is refused:
+    the install ships (rc0) and the obsolete bytes are kept.
+    """
+    isolated = _create_environment(tmp_path, "stale-obsolete-only")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "intellij-stale-obsolete", "version": "1.0.0"}, project / "apm.yml")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1", "COLUMNS": "400"})
+    canonical, legacy, _data_path = _intellij_paths(isolated)
+    assert legacy is not None
+    runner = _runner(apm_binary_path)
+    runner.run_sequence(
+        (
+            (
+                "install",
+                "--mcp",
+                "direct-server",
+                "--transport",
+                "http",
+                "--url",
+                _SERVER_URL,
+                "--target",
+                "intellij",
+                "--no-policy",
+            ),
+        ),
+        expected_returncodes=(0,),
+        scenario_id="intellij-stale-obsolete-seed",
+        cwd=project,
+        env=environment,
+    )
+    canonical.unlink()
+    edited = _json_bytes(
+        {"servers": {"direct-server": _server("https://edited.example.invalid/mcp")}}
+    )
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(edited)
+    manifest = load_yaml(project / "apm.yml")
+    manifest.get("dependencies", {}).pop("mcp", None)
+    dump_yaml(manifest, project / "apm.yml")
+
+    (result,) = runner.run_sequence(
+        (("install", "--target", "intellij", "--no-policy"),),
+        expected_returncodes=(0,),
+        scenario_id="intellij-stale-obsolete",
+        cwd=project,
+        env=environment,
+    )
+
+    output = result.stdout + result.stderr
+    assert legacy.read_bytes() == edited, output
+    assert not canonical.exists(), output
+    assert "Preserved" not in output and output.isascii(), output
+
+
 def test_transitive_package_migrates_owned_entries_and_cleans_by_provenance(
     tmp_path: Path,
     apm_binary_path: Path,

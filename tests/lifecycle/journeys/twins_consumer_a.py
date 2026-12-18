@@ -14,6 +14,7 @@ bodies:
 - ``acme/bot-kit``: tags ``v1.0.0`` and ``v1.1.0`` whose bump only changes
   content, so a receipt-less bot run removes nothing (J26, J27);
 - ``io.github.github/github-mcp-server`` in the world MCP registry (J06).
+- ``io.github.apm-fixture/argsrv`` (a secret argument variable) in it too (J31).
 
 ``publish_consumer_a_twins`` mirrors ``twins.publish_twins``.
 """
@@ -56,10 +57,12 @@ AGENT_SKILLS = Twin(
 
 # -- J05: anthropics/claude-code marketplace -> claude-plugins-official ------
 
-MARKETPLACE_TAG = "v2.1.0"
+MARKETPLACE_TAG = "v2.1.328"  # the tag the quickstart and coming-from pages pin
 PLUGINS_REPO = "anthropics/claude-plugins-official"
 BAD_PATH_PLUGIN = "broken-paths"
-_PLUGINS = (
+# The real catalog at MARKETPLACE_TAG, the 12 plugins a reader sees (the nightly
+# test_marketplace_twin_catalog_is_the_real_one keeps it equal to the upstream).
+UPSTREAM_PLUGINS = (
     "agent-sdk-dev",
     "code-review",
     "commit-commands",
@@ -73,6 +76,9 @@ _PLUGINS = (
     "ralph-loop",
     "security-guidance",
 )
+_PLUGINS = UPSTREAM_PLUGINS
+# Entries only the twin serves: J05 installs broken-paths to see a missing path refused.
+TWIN_ONLY_PLUGINS = (BAD_PATH_PLUGIN,)
 _COMMIT_COMMANDS = ("commit", "commit-push-pr", "clean_gone")
 
 
@@ -101,8 +107,9 @@ _MARKETPLACE = {
     "version": "1.0.0",
     "description": "Lifecycle twin of the Claude Code plugins marketplace",
     "owner": {"name": "Anthropic"},
-    "plugins": [_plugin_entry(name) for name in (*_PLUGINS, BAD_PATH_PLUGIN)],
+    "plugins": [_plugin_entry(name) for name in (*_PLUGINS, *TWIN_ONLY_PLUGINS)],
 }
+MARKETPLACE_CATALOG = _MARKETPLACE
 CLAUDE_CODE = Twin(
     "anthropics/claude-code",
     MARKETPLACE_TAG,
@@ -217,7 +224,32 @@ GITHUB_MCP_DOCUMENT = {
 }
 
 
-def _registry_with(server: Mapping[str, object], fallback):
+# J31: a stdio server whose package argument reads a secret variable (#6617).
+ARGSRV_SERVER = "io.github.apm-fixture/argsrv"
+ARGSRV_DOCUMENT = {
+    "name": ARGSRV_SERVER,
+    "description": "Lifecycle twin of a server with a secret argument variable",
+    "version": "1.0.0",
+    "packages": [
+        {
+            "registryType": "npm",
+            "identifier": "@acme/argsrv",
+            "version": "1.0.0",
+            "transport": {"type": "stdio"},
+            "packageArguments": [
+                {
+                    "type": "named",
+                    "name": "--key",
+                    "value": "{FOO}",
+                    "variables": {"FOO": {"isSecret": True, "isRequired": True}},
+                }
+            ],
+        }
+    ],
+}
+
+
+def _registry_with(server: Mapping[str, object], fallback, *, listed: bool = True):
     name = str(server["name"])
     detail = {
         f"/v0.1/servers/{quote(name, safe='')}/versions/latest",
@@ -230,7 +262,8 @@ def _registry_with(server: Mapping[str, object], fallback):
             body = json.dumps({"server": server}, sort_keys=True).encode("utf-8")
             return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
         response = fallback(request)
-        if path == "/v0.1/servers" and response.status == 200:
+        searched = "search=" in urlsplit(request.target).query
+        if (listed or searched) and path == "/v0.1/servers" and response.status == 200:
             listing = json.loads(response.body)
             summary = {"name": name, "description": server["description"]}
             if all(s["server"]["name"] != name for s in listing["servers"]):
@@ -248,7 +281,12 @@ def _publish_registry(services) -> None:
     handlers = services.proxy._server.handlers
     current = handlers[REGISTRY_HOST]
     if not getattr(current, "consumer_a", False):
-        handlers[REGISTRY_HOST] = _registry_with(GITHUB_MCP_DOCUMENT, current)
+        handlers[REGISTRY_HOST] = _registry_with(
+            # Search and detail only: J06 pins the plain catalog listing.
+            ARGSRV_DOCUMENT,
+            _registry_with(GITHUB_MCP_DOCUMENT, current),
+            listed=False,
+        )
 
 
 def publish_consumer_a_twins(services, root: Path, env: Mapping[str, str]) -> dict[str, Path]:

@@ -1,7 +1,7 @@
 {
   "issue": 4792,
   "fixed_in": "Unreleased",
-  "summary": "An apm install that wrote a new MCP entry and then refused to retire a user-edited managed entry left the new entry on disk but unrecorded, so APM never owned it; the refused retirement now records the claims the run wrote and keeps every earlier claim it did not remove.",
+  "summary": "An apm install that wrote a new MCP entry and then refused to retire a user-edited managed entry left the new entry on disk but unrecorded, so APM never owned it; the refused retirement now records the claims the run wrote and keeps every earlier claim it did not remove. Removing or deselecting an MCP server deleted a runtime entry the user had edited after APM wrote it for every runtime outside Claude, Codex and project-scope Copilot, since their stale-removal branches bypassed the ownership check; every removal now proves the entry against the lock's recorded baseline (masked adapters in masked space) on the bytes it rewrites, keeps an edited entry and refuses with 'Preserved MCP connection(s)'. A registry claim written by APM 0.25.0 to 0.34.x carries no baseline (content_hash null), so it cannot be proven either way: on runtimes that removed it silently in v0.40.2 the entry is kept byte for byte with one '[!] Kept MCP server' line, the claim is retired and the run exits 0 (record ruling A); Claude, Codex and project Copilot still refuse. On the write side, JetBrains Copilot opted out of comparing an existing entry with APM's last write, so re-declaring a server overwrote an entry the user edited with rc 0; every MCP writer is now compared, an edited entry is kept and the install exits 1 (record v3).",
   "failure_modes": [
     "ownership",
     "transaction"
@@ -14,6 +14,20 @@
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_retirement_records_the_entry_it_wrote",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_partial_install_retains_deferred_names_in_active_target",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_legacy_cleanup_keeps_the_runtime_it_did_not_clean",
-    "tests/unit/install/test_mcp_refused_retirement.py::test_refused_wildcard_legacy_cleanup_records_concrete_runtime_claims"
+    "tests/unit/install/test_mcp_refused_retirement.py::test_refused_wildcard_legacy_cleanup_records_concrete_runtime_claims",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_edited_entry_is_preserved_and_an_unedited_one_removed",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_env_resolved_windsurf_entry_is_removed_without_a_false_conflict",
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_legacy_claim_keeps_the_entry_warns_once_and_retires",
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_runtimes_that_refused_in_v0_40_2_still_refuse",
+    "tests/unit/test_mcp_integrator_remove_stale.py::TestRemoveStaleUnrecordedClaim::test_the_entry_is_kept_and_reported_once",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_a_redeclare_keeps_an_edited_entry_and_updates_an_unedited_one",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_the_printed_redeclare_remedy_converges",
+    "tests/unit/integration/test_mcp_removal_matrix_coverage.py::test_native_comparison_covers_every_mcp_writer",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_unusable_jetbrains_config_blocks_every_removal_path",
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_legacy_jetbrains_claim_only_in_the_obsolete_file_is_announced",
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_jetbrains_entry_apm_did_not_write_is_refused_and_the_remedy_converges",
+    "tests/integration/test_intellij_mcp_config_lifecycle.py::test_an_obsolete_copy_moves_only_when_it_proves_apms_write",
+    "tests/integration/test_intellij_mcp_config_lifecycle.py::test_every_printed_obsolete_copy_remedy_converges",
+    "tests/integration/test_intellij_mcp_config_lifecycle.py::test_a_stale_recorded_claim_edited_only_in_the_obsolete_file_is_kept"
   ]
 }

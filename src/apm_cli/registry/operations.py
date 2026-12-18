@@ -3,17 +3,60 @@
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
-import requests
+from apm_cli.utils import interactive
 
 from ..core.token_manager import GitHubTokenManager
+from ..mcp_required_marker import registry_field_is_required
 from ..utils.console import _rich_info
-from .client import SimpleRegistryClient
+from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
+from .client import SimpleRegistryClient, is_default_mcp_registry_url
 
 logger = logging.getLogger(__name__)
 
 _GITHUB_MCP_SERVER = "io.github.github/github-mcp-server"
 _GITHUB_MCP_PAT_ENV_NAME = "GITHUB_PERSONAL_ACCESS_TOKEN"
+_RESOLVED_NAME_MARKERS = ("token", "key")
+_RESOLVED_VALUE_PURPOSES = ("modules", "copilot", "ado_modules")
+
+
+def is_environment_resolved_value(name: object, value: object) -> bool:
+    """Whether *value* under *name* came from APM's own environment, not a declaration.
+
+    A value counts only when it equals such a value exactly; the comparison
+    stays in memory and nothing is logged.
+    """
+    if not isinstance(name, str) or not isinstance(value, str) or not value:
+        return False
+    lowered = name.lower()
+    if not any(marker in lowered for marker in _RESOLVED_NAME_MARKERS):
+        return False
+    manager = GitHubTokenManager()
+    return any(
+        manager.get_token_for_purpose(purpose) == value for purpose in _RESOLVED_VALUE_PURPOSES
+    )
+
+
+def entry_holds_environment_resolved_value(client: Any, native: object, requested: object) -> bool:
+    """Whether an APM-written entry keeps an environment-resolved value its render drops.
+
+    Only env and header values whose current render differs are checked, so an
+    entry that a fresh install writes the same way is never rewritten.
+    """
+    if not isinstance(native, dict) or not isinstance(requested, dict):
+        return False
+    current = client.managed_server_config(native)
+    for field in ("env", "headers"):
+        values = current.get(field)
+        wanted = requested.get(field)
+        if not isinstance(values, dict):
+            continue
+        wanted = wanted if isinstance(wanted, dict) else {}
+        for name, value in values.items():
+            if wanted.get(name) != value and is_environment_resolved_value(name, value):
+                return True
+    return False
 
 
 def _registry_recovery_hint(registry_client: SimpleRegistryClient) -> str:
@@ -236,6 +279,8 @@ class MCPServerOperations:
 
         def _validate_one(server_ref: str) -> tuple[str, bool, dict | None]:
             """Return the reference, validity, and resolved server document."""
+            import requests
+
             try:
                 server_info = self.registry_client.find_server_by_reference(server_ref)
                 return (server_ref, server_info is not None, server_info)
@@ -390,10 +435,7 @@ class MCPServerOperations:
                                                 continue
                                             collected_runtime_vars[var_name] = {
                                                 "description": var_info.get("description", ""),
-                                                "required": var_info.get(
-                                                    "is_required",
-                                                    var_info.get("isRequired", True),
-                                                ),
+                                                "required": registry_field_is_required(var_info),
                                                 "value": configured_value,
                                                 "secret": var_info.get(
                                                     "is_secret",
@@ -406,14 +448,17 @@ class MCPServerOperations:
                 # Skip servers we can't analyze
                 continue
 
-        # Prompt user for collected runtime variables.
-        if collected_runtime_vars:
-            return self._prompt_for_environment_variables(
-                collected_runtime_vars,
-                prompt_defaults=True,
-            )
-
-        return {}
+        if not collected_runtime_vars:
+            return {}
+        values = self._prompt_for_environment_variables(
+            collected_runtime_vars,
+            prompt_defaults=True,
+        )
+        # A declared variable left unset is empty, as an answer of Enter is, so no
+        # adapter writes its ``{name}`` template as text (req-mf-023).
+        for var_name in collected_runtime_vars:
+            values.setdefault(var_name, "")
+        return values
 
     def collect_environment_variables(
         self,
@@ -430,6 +475,12 @@ class MCPServerOperations:
         Returns:
             Dictionary mapping environment variable names to their values
         """
+        # Only the built-in registry vouches for the GitHub MCP server's name.
+        name_eligible = (
+            token_eligible
+            if is_default_mcp_registry_url(self.registry_client.registry_url)
+            else frozenset()
+        )
         shared_env_vars = {}
         collected_env_vars = {}  # var_name -> {description, required, optional value, etc.}
         # var_name -> (registry name, token-eligible reference) of each declaring server
@@ -447,7 +498,7 @@ class MCPServerOperations:
                     continue
                 declarer = (
                     str(server_info.get("name") or server_ref),
-                    server_ref in token_eligible,
+                    server_ref in name_eligible,
                 )
 
                 # Extract environment variables from Docker args (legacy support)
@@ -475,16 +526,14 @@ class MCPServerOperations:
                         for env_var in env_vars:
                             if isinstance(env_var, dict) and "name" in env_var:
                                 var_name = env_var["name"]
+                                required = registry_field_is_required(env_var)
                                 var_info = {
                                     "description": env_var.get("description", ""),
-                                    "required": env_var.get(
-                                        "required", env_var.get("is_required", True)
-                                    ),
+                                    "required": required,
                                 }
                                 default_value = env_var.get("value", "")
                                 if default_value:
                                     var_info["value"] = default_value
-                                required = var_info["required"] is not False
                                 existing_value = os.getenv(var_name)
                                 if required or existing_value or default_value:
                                     declared_by.setdefault(var_name, set()).add(declarer)
@@ -509,6 +558,41 @@ class MCPServerOperations:
 
         return shared_env_vars
 
+    @staticmethod
+    def _non_interactive_env_values(required_vars: dict[str, dict]) -> dict[str, str]:
+        """Resolve variables without prompting.
+
+        A required variable left empty is named once, by the client adapter that
+        writes the configuration (only where a literal value is written).
+        """
+        env_vars: dict[str, str] = {}
+        for var_name in sorted(required_vars.keys()):
+            var_info = required_vars[var_name]
+            existing_value = os.getenv(var_name)
+            required = registry_field_is_required(var_info)
+            default_value = var_info.get("value", "")
+
+            if existing_value:
+                env_vars[var_name] = existing_value
+            elif default_value:
+                env_vars[var_name] = default_value
+            elif not required:
+                continue
+            elif var_name == "GITHUB_DYNAMIC_TOOLSETS":
+                env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
+            elif (
+                var_name == _GITHUB_MCP_PAT_ENV_NAME
+                and var_info.get("declared_by") == {(_GITHUB_MCP_SERVER, True)}
+                and ci_or_e2e_run()
+            ):
+                # Only the GitHub MCP server's documented token variable (D1), and
+                # only in CI: a run without a terminal is not a grant to fill it.
+                env_vars[var_name] = GitHubTokenManager().get_token_for_purpose("modules") or ""
+            else:
+                env_vars[var_name] = ""
+
+        return env_vars
+
     def _prompt_for_environment_variables(
         self,
         required_vars: dict[str, dict],
@@ -528,46 +612,14 @@ class MCPServerOperations:
         """
         env_vars = {}
 
-        # Check if we're in E2E test mode or CI environment - don't prompt interactively
-        is_e2e_tests = os.getenv("APM_E2E_TESTS", "").lower() in ("1", "true", "yes")
-        is_ci_environment = any(
-            os.getenv(var) for var in ["CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"]
-        )
-
-        if is_e2e_tests or is_ci_environment:
-            # In E2E tests or CI, provide reasonable defaults instead of prompting
-            for var_name in sorted(required_vars.keys()):
-                var_info = required_vars[var_name]
-                existing_value = os.getenv(var_name)
-                required = var_info.get("required", True) is not False
-                default_value = var_info.get("value", "")
-
-                if existing_value:
-                    env_vars[var_name] = existing_value
-                elif default_value:
-                    env_vars[var_name] = default_value
-                elif not required:
-                    continue
-                else:  # noqa: PLR5501
-                    # Provide sensible defaults for known variables
-                    if var_name == "GITHUB_DYNAMIC_TOOLSETS":
-                        env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
-                    elif var_name == _GITHUB_MCP_PAT_ENV_NAME and var_info.get("declared_by") == {
-                        (_GITHUB_MCP_SERVER, True)
-                    }:
-                        # Only the GitHub MCP server's documented token variable.
-                        env_vars[var_name] = (
-                            GitHubTokenManager().get_token_for_purpose("modules") or ""
-                        )
-                    else:
-                        # For other variables, use empty string or reasonable default
-                        env_vars[var_name] = ""
-
-            return env_vars
+        if not env_prompts_allowed():
+            return self._non_interactive_env_values(required_vars)
 
         try:
             # Try to use Rich for better prompts
-            from rich.prompt import Prompt
+            from rich.prompt import (
+                Prompt,  # noqa: F401  # availability probe for the click fallback
+            )
 
             from apm_cli.utils.console import new_console
 
@@ -582,7 +634,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 # Check if already set in environment
@@ -609,11 +661,12 @@ class MCPServerOperations:
                         prompt_text += f" ({description})"
 
                     prompt_default = "" if is_sensitive else default_value
-                    value = Prompt.ask(
+                    value = interactive.rich_prompt(
                         prompt_text,
                         default=prompt_default,
                         show_default=bool(prompt_default),
-                        password=is_sensitive,
+                        # A value with no registry default is usually a credential.
+                        password=is_sensitive or not prompt_default,
                     )
                     if not value and is_sensitive:
                         value = default_value
@@ -635,7 +688,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 existing_value = os.getenv(var_name)
@@ -661,9 +714,9 @@ class MCPServerOperations:
                     )
                     prompt_default = "" if is_sensitive else default_value
 
-                    value = click.prompt(
+                    value = interactive.prompt(
                         prompt_text,
-                        hide_input=is_sensitive,
+                        hide_input=is_sensitive or not prompt_default,
                         default=prompt_default,
                         show_default=bool(prompt_default),
                     )

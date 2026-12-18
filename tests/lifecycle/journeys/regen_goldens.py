@@ -33,6 +33,7 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
 
 from tests.lifecycle.journeys import normalize as norm  # noqa: E402
+from tests.lifecycle.journeys.effective import effective_oracles  # noqa: E402
 
 
 def golden_ids(*, every: bool = False) -> list[str]:
@@ -42,7 +43,7 @@ def golden_ids(*, every: bool = False) -> list[str]:
         journey["id"]
         for journey in index["journeys"]
         if journey.get("golden")
-        or (every and any("O1" in step.get("oracles", ()) for step in journey["steps"]))
+        or (every and any("O1" in effective_oracles(journey, step) for step in journey["steps"]))
     ]
 
 

@@ -15,6 +15,7 @@ from apm_cli.install.package_resolution import (
     update_existing_dependency_entry_if_needed,
 )
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.unit
 
@@ -23,7 +24,9 @@ pytestmark = pytest.mark.unit
 def _enable_package_registry(monkeypatch):
     import apm_cli.config as _conf
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
 
 
 def test_persist_dependency_list_reports_generic_manifest_update():

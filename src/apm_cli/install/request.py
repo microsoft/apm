@@ -70,6 +70,9 @@ class InstallRequest:
     # the named packages' servers (service_integration.named_install, #5555).
     named_install: bool = False
     dry_run: bool = False
+    # apm update --dry-run: the pipeline resolves a plan the caller only
+    # previews and never applies, so, as for dry_run, no lifecycle script runs.
+    preview_plan: bool = False
     trust_bin: bool | None = None
     # Set when the caller integrates LSP after the pipeline: declared LSP
     # without a capable target fails before the pipeline writes (#3727).

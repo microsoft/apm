@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -445,3 +446,62 @@ def test_symlinked_skill_roots_are_not_traversed(tmp_path: Path, symlink_root: s
     )
 
     assert plan.paths == frozenset()
+
+
+def test_skill_plan_never_includes_version_control_metadata(tmp_path: Path) -> None:
+    """A non-native skill source plan excludes .git at any depth and in any spelling."""
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+
+    skill = tmp_path / "skills" / "clean"
+    (skill / ".git").mkdir(parents=True)
+    (skill / ".git" / "config").write_text("[remote]\n", encoding="utf-8")
+    (skill / "vendor").mkdir()
+    (skill / "vendor" / ".GIT").write_text("gitdir: x\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text("---\nname: clean\ndescription: d\n---\n", encoding="utf-8")
+    (skill / "vendor" / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    plan = DeployableSourcePlan.create(
+        _package(tmp_path),
+        [_skill_target()],
+        skill_subset=None,
+        hooks_approved=False,
+        canvas_approved=False,
+        skip_bin=True,
+    )
+
+    dest = tmp_path / "copy"
+    shutil.copytree(skill, dest, ignore=plan.copy_ignore)
+    assert (dest / "SKILL.md").exists()
+    assert (dest / "vendor" / "notes.md").exists()
+    assert not (dest / ".git").exists()
+    assert not (dest / "vendor" / ".GIT").exists()
+
+
+@pytest.mark.parametrize("spelling", [".git", ".GIT", ".Git", "git~1", "GIT~1"])
+def test_native_copy_and_scan_leave_out_the_same_vcs_metadata(
+    tmp_path: Path, spelling: str
+) -> None:
+    """The native copy set and the pre-deploy scan read one .git predicate (#6016)."""
+    from pathlib import PurePath
+
+    from apm_cli.install.deployable_source_plan import _never_deployed
+    from apm_cli.native_plugins.layout import deploy_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash, in_native_plugin_files
+
+    root = tmp_path / "plugin"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")
+    metadata = [f"{spelling}/config", f"skills/a/{spelling}/config"]
+    for relative in metadata:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("[remote]\n", encoding="utf-8")
+
+    plugins = tmp_path / "plugins"
+    deploy_plugin(plugins, "p", root, compute_native_plugin_hash(root), compute_native_plugin_hash)
+
+    deployed = plugins / "p"
+    assert (deployed / ".claude-plugin" / "plugin.json").exists()
+    for relative in metadata:
+        assert not (deployed / relative).parent.exists()
+        assert _never_deployed(relative, native=True)
+        assert not in_native_plugin_files(PurePath(relative))

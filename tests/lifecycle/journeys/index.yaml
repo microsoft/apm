@@ -44,8 +44,8 @@ oracles:
   O8a:
     name: REMEDIATION-TRUTH
     invariant: I3
-    check: 'parse every Run ''apm ...'' remediation advice from a failing step, execute it in the same state, re-run the failing command: it must now pass (or reach the documented next state)'
-    applies: every red step whose advice is remediation
+    check: 'parse every Run ''apm ...'' remediation advice a step prints, execute it as printed in the same state, re-run the command: a failing step must now pass (or reach the documented next state), and a warning step must no longer print the warning'
+    applies: every step that prints remediation advice (a red step, a warning step, or the step that runs the advice as printed)
   O8b:
     name: DIAGNOSTIC-TRUTH
     invariant: I3
@@ -59,8 +59,8 @@ oracles:
   O10:
     name: TWIN-FIDELITY
     invariant: '-'
-    check: hermetic content twins are byte-shape equal to the real upstream at the documented ref (nightly), and the first-run journey on the real upstream prints zero [!] lines
-    applies: J01, J04, J05, P01 (nightly real-network variant)
+    check: 'served hermetic content twins have the primitive layout recorded from the real upstream at the documented ref (PR tier, twins.twin_layouts.json; the nightly live node keeps the recording equal to the upstream), and, nightly only, the first-run journey on the real upstream prints zero [!] lines'
+    applies: J01 step 4 (recorded layout); J01, J04, J05, P01 first-run zero [!] lines (nightly real-network variant)
   O11:
     name: VENDOR-SHAPE
     invariant: '-'
@@ -150,7 +150,6 @@ journeys:
     - apm.yml
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O7
@@ -186,7 +185,6 @@ journeys:
     - .claude/
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O5
@@ -194,7 +192,7 @@ journeys:
     - O9
     - O10
   - n: 5
-    cmd: git add apm.yml apm.lock.yaml .gitignore .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
+    cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
     exit: 0
     key_lines: []
@@ -461,7 +459,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
     - O5
   - n: 7
     cmd: edit apm.yml to add a dep without re-locking; apm install --frozen
@@ -478,8 +475,15 @@ journeys:
     - O6
     - O8a
   - n: 8
-    cmd: copy docs CI workflow snippet; check pinned versions
-    kind: manual
+    cmd: revert the step-7 edit; run the docs CI workflow snippet as written; check pinned versions
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []
@@ -661,11 +665,18 @@ journeys:
     - O6
     - O9
   - n: 4
-    cmd: 'harness check: Claude /plugin listing or recorded vendor sample'
-    kind: manual
+    cmd: apm deps list
+    argv:
+    - - apm
+      - deps
+      - list
+    kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
+    key_lines:
+    - '[i] 1 native plugin(s) activated from .agents/plugins: commit-commands'
+    forbidden_lines:
+    - '[!]'
+    - '[x]'
     files: []
     oracles:
     - O11
@@ -702,6 +713,20 @@ journeys:
     oracles:
     - O1
     - O4
+  - n: 7
+    cmd: apm list
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 0
+    key_lines:
+    - the native plugin row names its APM package
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
 - id: J06
   persona: consumer
   title: Add an MCP server (and LSP)
@@ -798,7 +823,7 @@ journeys:
     - O1
     - O4
   - n: 5
-    cmd: apm uninstall --mcp-equivalent removal (edit apm.yml, apm install)
+    cmd: remove the MCP server entry from apm.yml; apm install
     kind: edit
     exit: 0
     key_lines: []
@@ -933,6 +958,78 @@ journeys:
     - O4
     - O5
     - O9
+  - n: 8
+    cmd: apm marketplace add lifecycle/marketplace --ref v1.0.0 --name lifecycle-mirror (a second alias of the world marketplace)
+    argv:
+    - - apm
+      - marketplace
+      - add
+      - lifecycle/marketplace
+      - --ref
+      - v1.0.0
+      - --name
+      - lifecycle-mirror
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 9
+    cmd: apm install -g <pkg>
+    argv:
+    - - apm
+      - install
+      - -g
+      - <pkg>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm update -g --yes (~/.apm/apm.yml declares <pkg> through both aliases; refused, names the -g recovery)
+    argv:
+    - - apm
+      - update
+      - -g
+      - --yes
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: apm install -g (step 10's printed hint, run as printed after keeping one declaration)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 12
+    cmd: apm update -g (step 10's printed hint, run as printed)
+    argv:
+    - - apm
+      - update
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J08
   persona: consumer
   title: Uninstall and cleanup
@@ -1071,7 +1168,6 @@ journeys:
     files:
     - .cursor/ files added; others unchanged
     oracles:
-    - O2
     - O6
     - O9
   - n: 3
@@ -1115,6 +1211,38 @@ journeys:
     oracles:
     - O5
     - I3
+  - n: 6
+    cmd: 'targets: [claude] plus a hooked package; apm install'
+    kind: edit
+    exit: 0
+    key_lines:
+    - 'the team deploys to claude only (source: apm.yml)'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: corrupt the merge hook settings; apm targets remove claude
+    kind: edit
+    exit: 1
+    key_lines:
+    - the refusal names the removal that finishes the migration
+    forbidden_lines:
+    - then run apm install
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: fix the settings; run the printed apm targets remove; apm audit
+    kind: edit
+    exit: 0
+    key_lines:
+    - the empty team set retires the team files
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
 - id: J10
   persona: consumer
   title: Global (-g) setup
@@ -1214,6 +1342,332 @@ journeys:
     oracles:
     - O9
     - I5
+  - n: 6
+    cmd: apm install -g ~/zw-pkg --target codex (a user package whose global instruction holds U+200B)
+    argv:
+    - - apm
+      - install
+      - -g
+      - ~/zw-pkg
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: apm compile -g (step 6's printed hint, run as printed after adding codex to targets)
+    argv:
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: apm compile -g (converged; nothing rewritten)
+    argv:
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 9
+    cmd: apm audit --file <path> (step 7's printed hint, run as printed)
+    argv:
+    - - apm
+      - audit
+      - --file
+      - ~/.codex/AGENTS.md
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm install -g p-skill@lifecycle-market --target claude
+    argv:
+    - - apm
+      - install
+      - -g
+      - p-skill@lifecycle-market
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: corrupt the user released-source record; drop receipts; apm uninstall -g p-skill@lifecycle-market; follow 'apm install -g'
+    kind: edit
+    exit: 1
+    key_lines:
+    - could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted).
+    - '[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 12
+    cmd: 'edit the user lock mirror only; apm audit --ci from APM_HOME (fails, names --global)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 13
+    cmd: 'apm install --global (step 12''s printed rewrite); apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --global
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 14
+    cmd: 'edit the user lock mirror only under CI; apm audit --ci from APM_HOME (fails, names --global --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 15
+    cmd: 'apm install --global --no-frozen (step 14''s printed rewrite) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --global
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 16
+    cmd: APM_POLICY_SOURCE=./no-such-policy.yml apm install -g --dry-run --target codex
+    argv:
+    - - apm
+      - install
+      - -g
+      - --dry-run
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 17
+    cmd: apm config set policy-source <file-or-https-url> (step 16's printed hint, run as printed)
+    argv:
+    - - apm
+      - config
+      - set
+      - policy-source
+      - ~/org-policy.yml
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 18
+    cmd: apm experimental enable copilot-cowork; apm targets add copilot-cowork --local; follow 'apm install --target copilot-cowork --global --only=apm'
+    argv:
+    - - apm
+      - experimental
+      - enable
+      - copilot-cowork
+    - - apm
+      - targets
+      - add
+      - copilot-cowork
+      - --local
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 19
+    cmd: apm install <package> --target copilot-cowork --global --only=apm (step 18's printed package form, run as printed)
+    argv:
+    - - apm
+      - install
+      - ~/cw-pkg
+      - --target
+      - copilot-cowork
+      - --global
+      - --only=apm
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 20
+    cmd: apm install -g ~/hook-pkg --target copilot (a user package with a Copilot hook, parked pending approval)
+    argv:
+    - - apm
+      - install
+      - -g
+      - ~/hook-pkg
+      - --target
+      - copilot
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 21
+    cmd: apm approve -g ~/hook-pkg (approve its hook)
+    argv:
+    - - apm
+      - approve
+      - -g
+      - ~/hook-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 22
+    cmd: apm install -g (deploys the approved hook)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 23
+    cmd: apm audit --ci --no-policy (from the user workspace, after an older apm left the hook in a retired shape)
+    argv:
+    - - apm
+      - audit
+      - --ci
+      - --no-policy
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 24
+    cmd: apm install -g (step 23's printed hint, run as printed)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 25
+    cmd: apm audit --ci --no-policy (clean after the refresh)
+    argv:
+    - - apm
+      - audit
+      - --ci
+      - --no-policy
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -1239,7 +1693,6 @@ journeys:
     - 'Skipped <file>: file exists with different content'
     files: []
     oracles:
-    - O2
     - O4
     - O6
     - O9
@@ -1315,7 +1768,7 @@ journeys:
   fixtures: null
   steps:
   - n: 1
-    cmd: edit a deployed skill; apm audit
+    cmd: edit a deployed skill; apm audit; apm audit --ci; apm list p-skill
     kind: edit
     exit: 1
     key_lines:
@@ -1348,21 +1801,22 @@ journeys:
     key_lines: []
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 4
-    cmd: apm audit
+    cmd: apm audit; apm list p-skill
     argv:
     - - apm
       - audit
+    - - apm
+      - list
+      - p-skill
     kind: apm
     exit: 0
     key_lines:
     - '[+] No drift detected'
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 5
     cmd: plant hidden Unicode; apm audit --strip --dry-run; apm audit --strip; apm audit --ci --no-drift
     kind: edit
@@ -1373,6 +1827,119 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: commit an edited deployed file with its lock hash; CI=true apm install; follow the frozen restore as printed
+    kind: edit
+    exit: 1
+    key_lines:
+    - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - run 'apm install --no-frozen' to restore the locked content, then commit the result
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 7
+    cmd: apm profile apply mine
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 8
+    cmd: 'follow hint: apm profile save mine <source>...; apm profile apply mine --dry-run'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ./mine-pkg
+    - - apm
+      - profile
+      - apply
+      - mine
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 9
+    cmd: 'edit the lock mirror only; apm audit --ci (fails, names the rewrite)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 10
+    cmd: 'apm install (step 9''s printed rewrite); apm audit --ci'
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 11
+    cmd: 'edit the lock mirror only under CI; apm audit --ci (fails, names --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 12
+    cmd: 'apm install --no-frozen (step 11''s printed rewrite) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
@@ -1581,6 +2148,7 @@ journeys:
   docs:
   - getting-started/coming-from.md
   - reference/cli/init.md
+  - reference/cli/targets.md
   fixtures: null
   steps:
   - n: 1
@@ -1625,6 +2193,7 @@ journeys:
     forbidden_lines: []
     files:
     - apm.yml with local path deps
+    - apm.lock.yaml with each consented skill pinned in place
     oracles:
     - O6
     - O9
@@ -1643,18 +2212,38 @@ journeys:
     - O5
     - O7
   - n: 5
-    cmd: claude-only repo with .claude/skills/<s>/ equal to package output; apm install <pkg> --target claude
+    cmd: no team recorded; .claude/skills/<s>/ equal to package output; apm install <pkg> --target claude (a personal deploy)
     kind: edit
     exit: 0
     key_lines:
-    - adopted
+    - '|-- 1 personal file -> .claude/skills/p-skill/SKILL.md'
     forbidden_lines:
+    - adopted
     - 1 file skipped
     files: []
     oracles:
     - O4
     - O6
   - n: 6
+    cmd: apm targets add claude; apm install (the team adopts the identical copy)
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '|-- 1 skill(s) adopted -> .claude/skills/'
+    forbidden_lines:
+    - 1 file skipped
+    files: []
+    oracles:
+    - O4
+    - O6
+  - n: 7
     cmd: apm audit
     argv:
     - - apm
@@ -1667,6 +2256,180 @@ journeys:
     files: []
     oracles:
     - I3
+  - n: 8
+    cmd: rewrite apm.lock.yaml as a v0.8.6-v0.31 lock (lockfile_version '1', legacy hash stream)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O9
+  - n: 9
+    cmd: new skill folder; apm init --discover --apply --yes over the legacy lock
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 1
+    key_lines:
+    - '[x] apm.lock.yaml predates the format a pin needs.'
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O5
+    - O6
+    - O8a
+  - n: 10
+    cmd: apm init --discover --apply --yes (after the step-8 advice, apm install)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml with the pinned skill
+    oracles:
+    - O6
+    - O9
+  - n: 11
+    cmd: git init ../bob; cd ../bob (a teammate's own clone)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 12
+    cmd: write a team project with a tracked .cursor/mcp.json; apm install
+    kind: edit
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 13
+    cmd: commit; apm targets add cursor --local
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 14
+    cmd: codex appears in the home folder; apm install
+    kind: edit
+    exit: 0
+    key_lines:
+    - found-harness hint and tracked-MCP share hint
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 15
+    cmd: apm targets add codex --local (step 14's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - codex
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 16
+    cmd: apm targets add cursor (step 14's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 17
+    cmd: git init ../carol; chdir ../carol
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 18
+    cmd: apm init --discover --apply --yes (pins Carol's hand-copied skill)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 19
+    cmd: apm audit --ci under CI (fails, names --no-frozen)
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 20
+    cmd: apm install --no-frozen (step 19's printed remedy) under CI; apm audit --ci
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: P01
   persona: producer
   title: Create and release a package
@@ -1694,7 +2457,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O3
     - O7
   - n: 2
@@ -1760,7 +2522,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
     - O13
   - n: 7
@@ -1965,8 +2726,37 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
+  - n: 9
+    cmd: apm init --plugin second-plugin --yes (removed in 0.37; prints the replacement)
+    argv:
+    - - apm
+      - init
+      - --plugin
+      - second-plugin
+      - --yes
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm plugin init <name> --yes (step 9's printed replacement, run as printed)
+    argv:
+    - - apm
+      - plugin
+      - init
+      - second-plugin
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: P04
   persona: producer
   title: Author hooks and lifecycle scripts
@@ -2055,6 +2845,47 @@ journeys:
     oracles:
     - O6
     - I4
+  - n: 6
+    cmd: apm lifecycle trust; apm install
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 7
+    cmd: apm lifecycle trust
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: apm lifecycle untrust
+    argv:
+    - - apm
+      - lifecycle
+      - untrust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: E01
   persona: enterprise
   title: Org policy rollout and CI policy gate
@@ -2312,13 +3143,12 @@ journeys:
   - n: 2
     cmd: same env; apm install --mcp <registry server>
     kind: shell
-    exit: 1 with announced refusal, or 0 via configured MCP_REGISTRY_URL
+    exit: 0 via configured MCP_REGISTRY_URL
     key_lines: []
     forbidden_lines: []
     files: []
     oracles:
     - O12
-    - O8a
   - n: 3
     cmd: same env; apm marketplace add <catalog>
     kind: shell
@@ -2357,6 +3187,16 @@ journeys:
     files: []
     oracles:
     - O12
+  - n: 7
+    cmd: same env, no MCP registry configured; apm install --mcp <registry server>
+    kind: shell
+    exit: 1 with announced refusal
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O12
+    - O8a
 - id: E04
   persona: enterprise
   title: Private hosts (GHE, ADO, GitLab)
@@ -3092,3 +3932,697 @@ journeys:
     - O5
     - O6
     - O9
+- id: J29
+  persona: consumer
+  title: Upgrade and roll back
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - package with tags v1.0.0, v1.1.0 (acme/release-kit, as J07)
+  - real-harness half in scripts/real_harness/upgrade_cells.py (#5749)
+  steps:
+  - n: 1
+    cmd: apm update --yes; git commit
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines:
+    - <pkg> ref -> v1.1.0
+    forbidden_lines: []
+    files:
+    - lock updated; deployed files replaced, added, removed
+    oracles:
+    - O1
+    - O4
+    - O6
+    - O9
+  - n: 2
+    cmd: 'harness check: a fresh session loads v1.1.0 and not v1.0.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 3
+    cmd: edit one deployed skill; apm list <skill>
+    argv:
+    - - apm
+      - list
+      - review
+    kind: apm
+    exit: 0
+    key_lines:
+    - modified
+    forbidden_lines: []
+    files:
+    - the edited skill
+    oracles:
+    - O3
+    - O9
+  - n: 4
+    cmd: git checkout HEAD~1 -- apm.yml apm.lock.yaml
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml restored
+    oracles:
+    - O9
+  - n: 5
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 1
+    key_lines:
+    - --frozen
+    forbidden_lines: []
+    files:
+    - 'apm.yml and apm.lock.yaml restored by git; apm writes nothing'
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 6
+    cmd: mkdir -p edits-backup; mv <edited skill> edits-backup/
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - the edited skill moved aside
+    oracles:
+    - O9
+  - n: 7
+    cmd: apm install --no-frozen
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - deployed files back at v1.0.0; the moved-aside edit kept
+    oracles:
+    - O1
+    - O6
+    - O9
+  - n: 8
+    cmd: 'harness check: a fresh session loads v1.0.0 and not v1.1.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+- id: J28
+  persona: consumer
+  title: Personal skill selection for one checkout
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/profile.md
+  fixtures:
+  - a git checkout with one local team package; a personal skill package in ~/my-pkg
+  steps:
+  - n: 1
+    cmd: 'apm install ./team-pkg (team checkout; personal package in ~/my-pkg)'
+    argv:
+    - - apm
+      - install
+      - ./team-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm profile save mine ~/my-pkg'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - '~/my-pkg'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 3
+    cmd: 'apm profile apply <name> --dry-run (step 2''s printed preview)'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+      - '--dry-run'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 4
+    cmd: 'apm profile apply mine'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 5
+    cmd: 'apm profile reset <name> (step 4''s printed undo)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 6
+    cmd: 'apm profile apply mine'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 7
+    cmd: 'apm profile delete mine'
+    argv:
+    - - apm
+      - profile
+      - delete
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 8
+    cmd: 'apm profile reset <name> (step 7''s printed reset)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 9
+    cmd: 'apm profile save mine ~/my-pkg; apm profile apply mine'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ~/my-pkg
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 10
+    cmd: 'apm profile save mine ~/other-pkg; apm profile apply mine (refused: a dropped skill is applied)'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ~/other-pkg
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 11
+    cmd: 'apm profile reset <name> (step 10''s printed reset); apm profile apply mine'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 12
+    cmd: 'declare a second local team package in apm.yml; apm profile apply mine (refused)'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 13
+    cmd: 'apm install (step 12''s printed install); apm profile apply mine'
+    argv:
+    - - apm
+      - install
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 14
+    cmd: 'apm profile reset mine; apm profile apply mine (a destination changes after planning: refused)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 15
+    cmd: rm -rf .claude/skills/my-other (the user settles the changed file)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 16
+    cmd: 'apm profile apply <name> (step 14''s printed rerun)'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+- id: J30
+  persona: consumer
+  title: Local dependency graph repair
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-packages.md
+  fixtures:
+  - local package ./a with nested local dependency ./b
+  steps:
+  - n: 1
+    cmd: 'apm install ./a (./a depends on ./b)'
+    argv:
+    - - apm
+      - install
+      - ./a
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: rm -rf a/.apm/skills/sa (./a stops shipping sa)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 3
+    cmd: 'break the lock parent of ./b; apm install'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 4
+    cmd: 'apm install (step 3''s printed re-resolve)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+- id: J31
+  persona: consumer
+  title: MCP argument variable at user scope
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-mcp-servers.md
+  fixtures:
+  - registry server io.github.apm-fixture/argsrv with a secret argument variable
+  steps:
+  - n: 1
+    cmd: 'apm install --mcp io.github.apm-fixture/argsrv (codex project)'
+    argv:
+    - - apm
+      - install
+      - --mcp
+      - io.github.apm-fixture/argsrv
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry <registry> (step 1''s printed user-scope install, FOO set)'
+    argv:
+    - - apm
+      - install
+      - -g
+      - --mcp
+      - io.github.apm-fixture/argsrv
+      - --target
+      - codex
+      - --registry
+      - https://mcp-registry.lifecycle.test
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+- id: J32
+  persona: consumer
+  title: Interrupted install recovery
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-packages.md
+  fixtures:
+  - a local package ./pkg
+  steps:
+  - n: 1
+    cmd: 'apm install ./pkg (killed at its seal, apm.yml still staged)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm list (stops on the record; names its retry)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 3
+    cmd: 'apm install ./pkg (killed after apm.yml reached disk, before its lock)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 4
+    cmd: 'apm list (stops on the record)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 5
+    cmd: 'apm install <packages> (step 4''s printed rerun)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 6
+    cmd: 'apm install ./pkg2 (killed; its record torn)'
+    argv:
+    - - apm
+      - install
+      - ./pkg2
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 7
+    cmd: 'apm list (stops on the unreadable record)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: 'apm install (step 7''s printed continue)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+- id: J33
+  persona: consumer
+  title: JSON update preview after a refused --check
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - acme/release-kit pinned at v1.0.0 with v1.1.0 available (J07 twins)
+  steps:
+  - n: 1
+    cmd: 'apm update --check --format json (refused)'
+    argv:
+    - - apm
+      - update
+      - --check
+      - --format
+      - json
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm update --dry-run --format json (step 1''s printed preview)'
+    argv:
+    - - apm
+      - update
+      - --dry-run
+      - --format
+      - json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 3
+    cmd: mkdir ../outside
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: 'apm update acme/release-kit --format json outside any project (refused)'
+    argv:
+    - - apm
+      - update
+      - acme/release-kit
+      - --format
+      - json
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 5
+    cmd: 'apm update acme/release-kit --dry-run --format json inside the project (step 4''s printed preview)'
+    argv:
+    - - apm
+      - update
+      - acme/release-kit
+      - --dry-run
+      - --format
+      - json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3

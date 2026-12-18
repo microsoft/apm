@@ -231,9 +231,14 @@ def _prompt(prose: _Prose, name: str) -> str:
     return f"---\ndescription: {prose.sentence(8)}\n---\n\n{prose.body(name)}"
 
 
-def _hook(name: str) -> dict[str, object]:
+def _hook(name: str, matcher: str) -> dict[str, object]:
     command = {"type": "command", "command": f"echo {name}"}
-    return {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [command]}]}}
+    groups = [{"matcher": matcher, "hooks": [command]}]
+    if matcher != "*":
+        # A translatable group beside the skipped one: Copilot still gets a file (#6261).
+        skipped = {"type": "command", "command": f"echo {name}-skipped"}
+        groups = [{"matcher": "*", "hooks": [command]}, {"matcher": matcher, "hooks": [skipped]}]
+    return {"hooks": {"PostToolUse": groups}}
 
 
 def _mcp(name: str) -> dict[str, object]:
@@ -277,7 +282,7 @@ def author_package(
     for i in range(mix.prompts):
         factory.add_prompt(package, f"{name}-prompt-{i}", _prompt(prose, f"{name}-prompt-{i}"))
     if mix.hook_every > 0 and index % mix.hook_every == 0:
-        factory.add_hook(package, f"{name}-hook", _hook(name))
+        factory.add_hook(package, f"{name}-hook", _hook(name, mix.hook_matcher))
     return package
 
 

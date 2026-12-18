@@ -24,10 +24,16 @@ def _scan_installed_packages(apm_modules_dir: Path) -> list:
     installed: list = []
     if not apm_modules_dir.exists():
         return installed
+    from apm_cli.utils.archive import STAGE_PREFIX
+
     for candidate in apm_modules_dir.rglob("*"):
         if candidate.is_symlink() or not candidate.is_dir():
             continue
         if candidate.name.startswith(".") and candidate.parent != apm_modules_dir:
+            continue
+        rel_parts = candidate.relative_to(apm_modules_dir).parts
+        # A proxy download's stage container is never a package, at any depth (#3110).
+        if any(part.startswith(STAGE_PREFIX) for part in rel_parts):
             continue
         if not (
             manifest_file(candidate).exists()
@@ -37,7 +43,6 @@ def _scan_installed_packages(apm_modules_dir: Path) -> list:
             continue
         if _is_nested_under_package(candidate, apm_modules_dir):
             continue
-        rel_parts = candidate.relative_to(apm_modules_dir).parts
         installed.append("/".join(rel_parts))
     return installed
 
@@ -102,15 +107,11 @@ def _count_primitives(package_path: Path) -> dict[str, int]:
             if path.exists() and path.is_dir():
                 counts[key] += len(list(path.glob(pattern)))
 
-        skills_path = apm_dir / "skills"
-        if skills_path.exists() and skills_path.is_dir():
-            counts["skills"] += len(
-                [
-                    d
-                    for d in skills_path.iterdir()
-                    if d.is_dir() and (d / SKILL_MD_FILENAME).exists()
-                ]
-            )
+        from ...deps.plugin_parser import deployable_skill_dirs
+
+        counts["skills"] += sum(
+            (d / SKILL_MD_FILENAME).exists() for d in deployable_skill_dirs(package_path).values()
+        )
 
     # Also count root-level .prompt.md files
     counts["prompts"] += len(list(package_path.glob("*.prompt.md")))

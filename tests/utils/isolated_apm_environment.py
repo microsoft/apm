@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from apm_cli.integration.targets import USER_ROOT_VARIABLES
+
 _NETWORK_GUARD = """\
 import _socket
 import builtins
@@ -263,6 +265,37 @@ _STRIPPED_ENV_NAMES = (
     | _APM_REMOTE_CONTROL_ENV_NAMES
 )
 _STRIPPED_ENV_PREFIXES = _APM_AUTH_ENV_PREFIXES + _GIT_CONFIG_INJECTION_PREFIXES
+# A harness user-root variable (COPILOT_HOME, CLAUDE_CONFIG_DIR, ...) inherited
+# from the machine would redirect user-scope writes to its real directory
+# (#6371). Read from the product catalog so a new target variable is covered.
+# create() strips every inherited value, so each harness falls back to its
+# default root under the scenario HOME (XDG_CONFIG_HOME is then pinned there).
+# Not protected: a test may still select a root through overrides.
+ISOLATED_USER_ROOT_ENV_NAMES = frozenset(
+    variable.env_var.upper() for variable in USER_ROOT_VARIABLES.values()
+)
+# Harness state an inherited variable would redirect to the machine's real files:
+# the Copilot desktop app resolver prefers APM_COPILOT_APP_DB over HOME, so a
+# developer's value would let a test write workflows into their real app database.
+# Stripped like the user roots above; a test may still pin one through overrides.
+ISOLATED_HARNESS_STATE_ENV_NAMES = frozenset({"APM_COPILOT_APP_DB"})
+
+
+def _transport_env_names() -> frozenset[str]:
+    """Inherited proxy, TLS and HTTP variables that change git's ref request.
+
+    The product's in-process ref listing answers only when none is set and runs
+    ``git ls-remote`` otherwise (``anonymous_ref_listing._FALLBACK_ENV``), so a
+    host value (``GIT_PROXY_COMMAND``, ``SSL_CERT_DIR``, ...) moved a world's
+    counts off the path CI measures. Stripped like the user roots; a test may
+    still set one through overrides.
+    """
+    from apm_cli.deps.anonymous_ref_listing import _FALLBACK_ENV
+
+    return frozenset(name.upper() for name in _FALLBACK_ENV)
+
+
+ISOLATED_TRANSPORT_ENV_NAMES = _transport_env_names()
 DURABLE_ENVIRONMENT_ROOTS = (
     "HOME",
     "USERPROFILE",
@@ -312,8 +345,12 @@ def _is_protected_override(name: str) -> bool:
 
 def _should_strip_inherited(name: str) -> bool:
     normalized_name = _normalized_env_name(name)
-    return normalized_name in _PROTECTED_OVERRIDE_NAMES or normalized_name.startswith(
-        _STRIPPED_ENV_PREFIXES
+    return (
+        normalized_name in _PROTECTED_OVERRIDE_NAMES
+        or normalized_name in ISOLATED_USER_ROOT_ENV_NAMES
+        or normalized_name in ISOLATED_HARNESS_STATE_ENV_NAMES
+        or normalized_name in ISOLATED_TRANSPORT_ENV_NAMES
+        or normalized_name.startswith(_STRIPPED_ENV_PREFIXES)
     )
 
 
@@ -380,7 +417,9 @@ class IsolatedApmEnvironment:
         work_root = root / "work"
         temp_root = root / "tmp"
         guard_root = root / "network_guard"
-        xdg_config_root = root / "xdg-config"
+        # The XDG default (~/.config): OpenCode's user root follows
+        # XDG_CONFIG_HOME, so a root outside HOME would move it (#5844).
+        xdg_config_root = home / ".config"
         xdg_data_root = root / "xdg-data"
         xdg_cache_root = root / "xdg-cache"
         local_app_data = root / "local-app-data"

@@ -33,6 +33,8 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
+from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
+from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -273,7 +275,7 @@ def install_local_bundle(  # noqa: PLR0913
             user_scope=global_,
             logger=logger,
             dry_run=dry_run,
-            mcp_writes=(bundle_mcp_deps, [t.name for t in targets]),
+            service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
@@ -308,8 +310,13 @@ def install_local_bundle(  # noqa: PLR0913
                 f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
             )
             # IM5: list the files in default mode too, so users see WHICH would deploy.
-            for f in (*deployed, *staged_instructions, *result.get("hook_config_files", [])):
-                logger.tree_item(f)
+            _list_dry_run(
+                logger,
+                (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                home=project_root,
+                rendered=deployed_hashes,
+                user_reach=global_ and not legacy_skill_paths,
+            )
             return
 
         if bundle_mcp_present and bundle_info.source_dir is not None:
@@ -397,8 +404,14 @@ def install_local_bundle(  # noqa: PLR0913
             _kept_legacy = (
                 []
                 if legacy_skill_paths
-                else _migrate_legacy_skills(
-                    lockfile, project_root, migration_evidence, migration_diagnostics, logger
+                else migrate_bundle_legacy_skills(
+                    lockfile,
+                    project_root,
+                    migration_evidence,
+                    migration_diagnostics,
+                    logger,
+                    user_scope=global_,
+                    rendered=deployed_hashes,
                 )
             )
 
@@ -417,6 +430,7 @@ def install_local_bundle(  # noqa: PLR0913
         if skipped:
             msg += f" ({skipped} skipped)"
         log_bundle_deployed(logger, msg, deployed, targets)
+        report_skill_read_overlap(logger, deployed, (t.name for t in targets), root=project_root)
         # Policy warnings this entry collected render as the pipeline's do (#4957).
         logger.render_summary()
         from apm_cli.install.mcp.write_receipts import announce_kept_mcp_writes
@@ -446,79 +460,6 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
-
-
-def _migrate_legacy_skills(
-    lockfile, project_root: Path, migration_evidence, migration_diagnostics, logger
-) -> list[str]:
-    """Auto-migrate legacy per-client skill paths (#737); return the kept ones (#4360).
-
-    After deploying new .agents/skills/ files, detect and clean up any legacy
-    paths (e.g. .github/skills/) still recorded in the lockfile from a
-    previous --legacy-skill-paths install.
-    """
-    from ..utils.console import _rich_error, _rich_info
-    from .skill_path_migration import (
-        COLLISION_DETAIL_TEMPLATE,
-        COLLISION_HEADER_TEMPLATE,
-        COLLISION_HINT,
-        MIGRATION_SUMMARY_TEMPLATE,
-    )
-    from .skill_path_migration import (
-        check_collisions as _check_coll,
-    )
-    from .skill_path_migration import (
-        detect_legacy_skill_deployments as _detect_legacy,
-    )
-    from .skill_path_migration import (
-        execute_migration as _exec_mig,
-    )
-
-    _plans = _detect_legacy(lockfile, project_root)
-    if _plans:
-        _colls = _check_coll(_plans, project_root)
-        if _colls:
-            # H2: collision is an error.
-            _rich_error(
-                COLLISION_HEADER_TEMPLATE.format(count=len(_colls)),
-                symbol="error",
-            )
-            # M2: enumerate each collision (parity with pipeline).
-            for _plan in _plans:
-                for _cd in _colls:
-                    if _plan.dst_path in _cd:
-                        _rich_error(
-                            COLLISION_DETAIL_TEMPLATE.format(
-                                dst_path=_plan.dst_path,
-                                src_path=_plan.src_path,
-                                dep_name=_plan.dep_name,
-                            ),
-                            symbol="error",
-                        )
-                        break
-            _rich_info(COLLISION_HINT, symbol="info")
-            # A legacy copy unlike this bundle's render may hold edits (#4360).
-            return [
-                _plan.src_path
-                for _plan in _plans
-                if any(_plan.dst_path in _cd for _cd in _colls)
-                and not migration_evidence.authorizes(_plan.src_path, project_root / _plan.src_path)
-            ]
-        else:
-            _mig_result = _exec_mig(_plans, lockfile, project_root, evidence=migration_evidence)
-            migration_diagnostics.render_summary()
-            _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)
-            if _total:
-                _rich_info(
-                    MIGRATION_SUMMARY_TEMPLATE.format(count=_total),
-                    symbol="info",
-                )
-            if getattr(logger, "verbose", False) and _mig_result.deleted:
-                for _dp in _mig_result.deleted:
-                    _rich_info(f"  removed {_dp}", symbol="info")
-            return _mig_result.failed
-
-    return []
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
@@ -645,7 +586,7 @@ def effective_bundle_allow_map(
 
     policy = resolve_trust_policy(
         manifest_root(project_root, user_scope=user_scope),
-        no_policy=no_policy,
+        consult_policy=not no_policy,
         announce=False,
         raise_blocking_errors=not dry_run,
         fetch_result=policy_fetch_result,
@@ -832,6 +773,14 @@ def _bootstrap_project_manifest(logger) -> None:
     project_name = resolve_bootstrap_project_name(manifest_path.parent.name)
     write_minimal_manifest(bootstrap_config(project_name), target_path=manifest_path)
     logger.success(f"Created {APM_YML_FILENAME}")
+
+
+def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
+    """A dry run's file list (each path once: targets can share .agents/skills) and,
+    under -g, the legacy skill copies the real run would remove (#6254)."""
+    for path in dict.fromkeys(paths):
+        logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

@@ -45,7 +45,7 @@
 # Lanes (all on the tentative merge commit):
 #   - hermetic integration, duration-balanced shards planned by the same
 #     planner as build-release.yml (scripts/ci_sharding.py), while the binary
-#     builds; at most 16 shards, about 16-18 min end to end;
+#     builds; at most 24 shards, about 18-20 min end to end;
 #   - network-dependent integration in one small lane that retries only
 #     failed tests, so a DNS blip cannot fail a long hermetic shard;
 #   - release validation, in parallel with integration.
@@ -134,9 +134,10 @@ jobs:
   # Plans duration-balanced hermetic shards while the binary builds. Same
   # planner and durations as build-release.yml's integration-plan: the
   # nightly integration-durations artifact, or the committed seed. Those are
-  # measured without --cov. Coverage barely slows the subprocess-driven
-  # lifecycle tests but slows the in-process architecture suites about 3x,
-  # so their weights are tripled before planning (merge-queue.json).
+  # measured without --cov, so the seconds measured on real merge-time shards
+  # (.github/ci-durations/linux-x86_64-merge-queue.json, --cov and -n 4)
+  # replace them for every module they cover before planning (merge-queue.json,
+  # scripts.ci_sharding.merge_time_durations; #6505).
   integration-plan:
     name: Integration Shard Plan (Linux)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-integration')
@@ -175,19 +176,19 @@ jobs:
         env:
           APM_E2E_TESTS: "1"
         run: |
-          python3 - <<'PY'
+          uv run --frozen python - <<'PY'
           import json
-          durations = json.load(open("shard-plan/linux-x86_64.json"))
-          weighted = {
-              node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
-              for node, seconds in durations.items()
-          }
+          from scripts.ci_sharding import load_durations, merge_time_durations
+          weighted = merge_time_durations(
+              load_durations("shard-plan/linux-x86_64.json"),
+              load_durations("shard-plan/linux-x86_64-merge-queue.json"),
+          )
           json.dump(weighted, open("shard-plan/merge-queue.json", "w"))
           PY
           uv run --frozen python -m pytest tests/integration --collect-only -q \
             -p no:cacheprovider -p scripts.ci_sharding -m "$HERMETIC_MARK_EXPR" \
             --shard-durations shard-plan/merge-queue.json --shard-plan-out shard-plan/plan.json \
-            --shard-target-seconds 300 --shard-workers 4 --shard-max 16 | tail -n 1
+            --shard-target-seconds 300 --shard-workers 4 --shard-max 24 | tail -n 1
           cat shard-plan/plan.json
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
@@ -359,6 +360,13 @@ jobs:
             apm-cache-shard${{ matrix.shard }}-${{ steps.cache-bucket.outputs.week }}-
             apm-cache-shard${{ matrix.shard }}-
 
+      - name: Select shard test files
+        run: >-
+          uv run --frozen python -m scripts.ci_sharding files
+          --shard-count ${{ needs.integration-plan.outputs.count }} --shard-index ${{ matrix.shard }}
+          --shard-durations shard-plan/merge-queue.json
+          -m "$HERMETIC_MARK_EXPR" --out shard-files.txt tests/integration
+
       - name: Run integration tests (sharded + parallelized)
         env:
           APM_E2E_TESTS: "1"
@@ -369,17 +377,11 @@ jobs:
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           ADO_APM_PAT: ${{ secrets.ADO_APM_PAT }}
           PYTEST_MARK_EXPR: ${{ env.HERMETIC_MARK_EXPR }}
-          # Sharded + parallel pytest invocation passed through to
-          # scripts/test-integration.sh, which still owns runtime setup
-          # (apm runtime setup copilot/codex/llm) and token resolution.
-          # Every shard computes the planner's partition from the same
-          # durations. --dist loadgroup is required: it is the only xdist
-          # scheduler that honors pytest.mark.xdist_group, which keeps
-          # HOME-mutating tests serialized on a single worker.
+          # --dist loadgroup keeps HOME-mutating xdist groups on one worker.
+          PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
-            -p scripts.ci_sharding
-            --shard-count ${{ needs.integration-plan.outputs.count }} --shard-index ${{ matrix.shard }}
-            --shard-durations shard-plan/merge-queue.json
             -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15
         run: |
           chmod +x scripts/test-integration.sh

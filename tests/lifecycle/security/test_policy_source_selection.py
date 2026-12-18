@@ -1,0 +1,727 @@
+"""A selected policy source replaces Git-remote discovery (#5547).
+
+PROMISE: P-OWN-trust-policy-outcome -- with ``APM_POLICY_SOURCE`` set to a
+local file or HTTPS URL, project ``apm install``, ``apm update``,
+``apm audit --ci`` and ``apm policy status`` enforce that source instead of
+the policy discovered from the Git remote, send no policy request to the Git
+host, fail closed when the source is unusable, and name it (source:
+docs/src/content/docs/enterprise/apm-policy.mdx).
+
+CELL. OP in {install, update, audit --ci, policy status} x SRC in {https, file}
+x a checkout whose SSH host is not reachable over HTTPS (``origin`` is
+``git@ssh.lifecycle.test:...``; the policy is served by another host). The
+proxy records every request, refused hosts included, so "no policy request to
+the Git host" is an egress-absence oracle on the SSH host and the GitHub
+Contents API. Blocked runs also assert no durable change (I4, I7).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from dataclasses import replace
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver, oracles
+from tests.lifecycle.security.test_policy_outcomes import _replay
+from tests.lifecycle.world import World, routes, use_policy
+from tests.lifecycle.world.clone import clone
+from tests.lifecycle.world.services import (
+    API_HOST,
+    DENIED_PACKAGE,
+    MALFORMED_POLICY,
+    policy_documents,
+)
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise(
+        "P-OWN-trust-policy-outcome",
+        "P-OWN-policy-outcome-routing",
+        "P-OWN-policy-content-hash",
+        "P-OWN-credential-origin-scope",
+    ),
+]
+
+SSH_HOST = "ssh.lifecycle.test"
+SOURCE_HOST = routes.MIRROR_HOSTS[0]
+NETRC_SECRET = "netrc-sentinel-5547"
+_ALLOW = {"name": "selected-allow", "version": "1.0", "enforcement": "block"}
+
+
+def _document(name: str) -> bytes:
+    return yaml.safe_dump(policy_documents()[name]).encode()
+
+
+def _split_host(world: World) -> None:
+    """Clone over SSH from a host that serves no HTTPS, as in the issue."""
+    git = ("git", "-C", str(world.project))
+    if not (world.project / ".git").exists():
+        subprocess.run((*git, "init", "-q", "--initial-branch=main"), env=world.env, check=True)
+    remote = f"git@{SSH_HOST}:policy-allow/consumer.git"
+    subprocess.run((*git, "remote", "add", "origin", remote), env=world.env, check=True)
+
+
+def _serve(world: World, name: str, body: bytes, status: int = 200) -> str:
+    path = f"/policies/{name}"
+    world.services.script(SOURCE_HOST, path, status, {"Content-Type": "text/yaml"}, body)
+    return f"https://{SOURCE_HOST}{path}"
+
+
+def _select(world: World, ref: str) -> None:
+    world.env["APM_POLICY_SOURCE"] = ref
+
+
+def _git_host_policy_requests(world: World) -> list[dict]:
+    return [
+        entry
+        for entry in world.services.egress_log()
+        if entry["host"] == SSH_HOST
+        or (entry["host"] == API_HOST and "/contents/" in entry["path"])
+    ]
+
+
+def _source_requests(world: World) -> list[dict]:
+    return [entry for entry in world.services.egress_log() if entry["host"] == SOURCE_HOST]
+
+
+def _run(world: World, argv: list[str]) -> CommandResult:
+    return driver.run(world, argv)
+
+
+def _install_exec(world: World) -> CommandResult:
+    return _run(world, ["install", world.packages[DENIED_PACKAGE].spec])
+
+
+def _installed_without_policy(world: World) -> None:
+    world.env["APM_POLICY_DISABLE"] = "1"
+    result = _install_exec(world)
+    del world.env["APM_POLICY_DISABLE"]
+    assert result.returncode == 0, result.stdout + result.stderr
+    world.services.proxy.clear()
+
+
+def _output(result: CommandResult) -> str:
+    return result.stdout + result.stderr
+
+
+OPS = ["install", "update", "audit", "status", "lock"]
+MUTATING = ("install", "update", "lock")
+
+
+def _prepare(world: World, op: str) -> None:
+    """Split-host checkout; update and audit start from an installed package."""
+    _split_host(world)
+    if op in ("update", "audit", "lock"):
+        _installed_without_policy(world)
+
+
+def _argv(world: World, op: str) -> list[str]:
+    return {
+        "install": ["install", world.packages[DENIED_PACKAGE].spec],
+        "update": ["update"],
+        "audit": ["audit", "--ci"],
+        "status": ["policy", "status"],
+        "lock": ["lock"],
+    }[op]
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_selected_source_replaces_discovery(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _prepare(world, op)
+    url = _serve(world, "deny.yml", _document("deny-pkg"))
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, _argv(world, op))
+
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert _source_requests(world), "the selected source was never fetched"
+    assert SOURCE_HOST in _output(result), _output(result)
+    if op == "status":
+        assert result.returncode == 0, _output(result)
+        return
+    assert result.returncode == 1, _output(result)
+    if op in MUTATING:
+        assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_selected_file_source_sends_no_policy_request(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    policy = world.root / "selected-policy.yml"
+    policy.write_bytes(_document("deny-pkg"))
+    _select(world, str(policy))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert "selected-policy.yml" in _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_unset_source_keeps_discovery(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    assert any(entry["host"] == SSH_HOST for entry in world.services.egress_log())
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_warm_cache_sends_no_request_to_the_git_host(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _prepare(world, op)
+    warn = {**_ALLOW, "enforcement": "warn", "dependencies": {"deny": ["nobody/*"]}}
+    _select(world, _serve(world, "warn.yml", yaml.safe_dump(warn).encode()))
+    assert _run(world, ["policy", "status"]).returncode == 0
+    world.services.proxy.clear()
+
+    result = _run(world, _argv(world, op))
+
+    assert result.returncode == 0, _output(result)
+    assert SOURCE_HOST in _output(result), "the command did not name the active source"
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert _source_requests(world) == [], "a fresh cached copy was fetched again"
+
+
+def _pin(world: World, value: str) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["policy"] = {"hash": value}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["match", "mismatch", "mismatch-after-cache"])
+def test_pin_checks_the_selected_source(lifecycle_world: World, case: str) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    body = yaml.safe_dump(_ALLOW).encode()
+    _select(world, _serve(world, "allow.yml", body))
+    if case == "mismatch-after-cache":
+        assert _run(world, ["policy", "status"]).returncode == 0
+    digest = hashlib.sha256(body).hexdigest() if case == "match" else "0" * 64
+    _pin(world, f"sha256:{digest}")
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    if case == "match":
+        assert result.returncode == 0, _output(result)
+        return
+    assert result.returncode == 1, _output(result)
+    assert "hash" in _output(result).lower()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def _age_policy_cache(world: World) -> None:
+    assert world.cache_root is not None
+    metas = sorted(world.cache_root.rglob("*.meta.json"))
+    assert metas, "nothing was cached"
+    for meta_file in metas:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        meta["cached_at"] = time.time() - 2 * 24 * 3600
+        meta_file.write_text(json.dumps(meta), encoding="utf-8")
+
+
+@pytest.mark.parametrize("op", ["install", "update", "audit", "lock"])
+@pytest.mark.parametrize("failure", ["missing", "malformed", "unreachable", "stale-cache"])
+def test_unusable_selected_source_stops_the_command(
+    lifecycle_world: World, failure: str, op: str
+) -> None:
+    world = lifecycle_world
+    _prepare(world, op)
+    if failure == "missing":
+        _select(world, str(world.root / "no-such-policy.yml"))
+    elif failure == "malformed":
+        _select(world, _serve(world, "broken.yml", MALFORMED_POLICY.encode()))
+    elif failure == "unreachable":
+        _select(world, _serve(world, "down.yml", b"", status=503))
+    else:
+        url = _serve(world, "allow.yml", yaml.safe_dump(_ALLOW).encode())
+        _select(world, url)
+        assert _run(world, ["policy", "status"]).returncode == 0
+        _age_policy_cache(world)
+        world.services.reset()
+        _serve(world, "allow.yml", b"", status=503)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, _argv(world, op))
+
+    assert result.returncode == 1, _output(result)
+    assert "APM_POLICY_SOURCE" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    if op in MUTATING:
+        assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_audit_policy_replaces_the_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    selected = _serve(world, "deny.yml", _document("deny-pkg"))
+    _select(world, selected)
+    allow = world.project / "allow.yml"
+    allow.write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+
+    result = _run(world, ["audit", "--ci", "--policy", "./allow.yml"])
+
+    assert result.returncode == 0, _output(result)
+    assert "allow.yml" in result.stderr and SOURCE_HOST in result.stderr, result.stderr
+    assert "replace" in result.stderr.lower(), result.stderr
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+@pytest.mark.parametrize("op", ["install", "lock"])
+def test_no_policy_with_a_selected_source_is_a_usage_error(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    replay = _replay(world)
+    before = replay.observe()
+
+    argv = ["install", "--no-policy", world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv if op == "install" else ["lock", "--no-policy"])
+
+    assert result.returncode == 2, _output(result)
+    assert "APM_POLICY_DISABLE" in result.stderr, result.stderr
+    assert world.services.egress_log() == []
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_disable_wins_over_a_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    world.env["APM_POLICY_DISABLE"] = "1"
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    assert "APM_POLICY_DISABLE" in _output(result)
+    assert _git_host_policy_requests(world) == [] and _source_requests(world) == []
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _prepare(world, op)
+    parent = _serve(world, "base.yml", _document("deny-pkg"))
+    leaf = {**_ALLOW, "name": "selected-leaf", "extends": parent}
+    _select(world, _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode()))
+
+    result = _run(world, _argv(world, op))
+
+    assert result.returncode == (0 if op == "status" else 1), _output(result)
+    paths = {entry["path"] for entry in _source_requests(world)}
+    assert {"/policies/leaf.yml", "/policies/base.yml"} <= paths, paths
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+def test_unknown_policy_keys_warn_and_do_not_block(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    document = {**_ALLOW, "future_section": {"enabled": True}}
+    _select(world, _serve(world, "future.yml", yaml.safe_dump(document).encode()))
+
+    result = _install_exec(world)
+    status = _run(world, ["policy", "status"])
+
+    assert result.returncode == 0, _output(result)
+    assert status.returncode == 0, _output(status)
+    assert "future_section" in _output(status), _output(status)
+    assert _git_host_policy_requests(world) == []
+
+
+def test_selected_url_receives_no_ambient_credentials(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    netrc = world.home / ".netrc"
+    netrc.write_text(f"machine {SOURCE_HOST} login apm password {NETRC_SECRET}\n")
+    netrc.chmod(0o600)
+    _select(world, _serve(world, "allow.yml", yaml.safe_dump(_ALLOW).encode()))
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    requests = [r for r in world.services.proxy.observations if r.host == SOURCE_HOST]
+    assert requests, "the selected source was never fetched"
+    for request in requests:
+        names = {name.lower() for name, _ in request.headers}
+        assert "authorization" not in names, request.headers
+
+
+@pytest.mark.parametrize("op", ["install", "update", "lock"])
+def test_selected_source_is_checked_without_dependencies(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, str(world.root / "no-such-policy.yml"))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, [op])
+
+    assert result.returncode == 1, _output(result)
+    assert "APM_POLICY_SOURCE" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_extends_org_is_refused_for_a_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    leaf = {**_ALLOW, "name": "selected-leaf", "extends": "org"}
+    _select(world, _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode()))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert "Policy chain incomplete: org" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_policy_add_layers_on_the_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    allow = world.project / "allow.yml"
+    allow.write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+
+    result = _run(world, ["audit", "--ci", "--policy-add", "./allow.yml", "-f", "json"])
+
+    assert result.returncode == 1, _output(result)
+    report = json.loads(result.stdout)
+    selected, added = report["policy"]["chain"]
+    assert SOURCE_HOST in selected and added.endswith("allow.yml"), report["policy"]
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+def test_replacing_policy_keeps_its_own_extends_org(lifecycle_world: World) -> None:
+    """Only the selected source's chain refuses discovery; a replacing --policy inherits."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _installed_without_policy(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    child = {**_ALLOW, "name": "audit-child", "extends": "org"}
+    (world.project / "child.yml").write_text(yaml.safe_dump(child), encoding="utf-8")
+
+    result = _run(world, ["audit", "--ci", "--policy", "./child.yml"])
+
+    assert result.returncode == 0, _output(result)
+    assert "child.yml" in result.stderr and SOURCE_HOST in result.stderr, result.stderr
+
+
+def test_relative_selected_file_is_bound_before_install_root(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    (world.project / "selected.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    deploy_root = world.root / "deploy-root"
+    deploy_root.mkdir()
+    (deploy_root / "selected.yml").write_bytes(_document("deny-pkg"))
+    _select(world, "./selected.yml")
+
+    argv = ["install", "--root", str(deploy_root), world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv)
+
+    assert result.returncode == 0, _output(result)
+    assert "denied by pattern" not in _output(result), _output(result)
+
+
+def test_additions_on_a_selected_source_never_use_discovery(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, _serve(world, "allow.yml", yaml.safe_dump(_ALLOW).encode()))
+    child = {**_ALLOW, "name": "added-child", "extends": "org"}
+    (world.project / "child.yml").write_text(yaml.safe_dump(child), encoding="utf-8")
+    replay = _replay(world)
+    before = replay.observe()
+
+    argv = ["install", "--policy", "./child.yml", world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv)
+
+    assert result.returncode == 1, _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_lock_binds_a_relative_selection_before_changing_directory(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    (world.project / "selected.yml").write_bytes(_document("deny-pkg"))
+    subdir = world.project / "sub"
+    subdir.mkdir()
+    (subdir / "selected.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, "./selected.yml")
+
+    result = _run(replace(world, project=subdir), ["lock"])
+
+    assert result.returncode == 0, _output(result)
+    assert "denied by pattern" not in _output(result), _output(result)
+
+
+def test_selection_never_reuses_a_cache_entry_resolved_through_discovery(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "allow")
+    leaf = {**_ALLOW, "name": "url-leaf", "extends": "org"}
+    url = _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode())
+    warmed = _run(world, ["policy", "status", "--policy-source", url])
+    assert warmed.returncode == 0, _output(warmed)
+    world.services.proxy.clear()
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_selection_never_reuses_a_cached_repository_parent(lifecycle_world: World) -> None:
+    """A parent an inspection resolved through extends: org is refused cold and warm alike."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    parent_dir = world.root / "parent-policy"
+    parent_dir.mkdir()
+    parent = {**_ALLOW, "name": "repo-parent", "extends": "org"}
+    (parent_dir / "apm-policy.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
+    world.services.publish("lifecycle/parent-policy", parent_dir)
+    warmed = _run(world, ["policy", "status", "--policy-source", "lifecycle/parent-policy"])
+    assert warmed.returncode == 0, _output(warmed)
+    leaf = {**_ALLOW, "name": "github-leaf", "extends": "lifecycle/parent-policy"}
+    body = yaml.safe_dump(leaf).encode()
+    world.services.script(
+        "github.com", "/policies/leaf.yml", 200, {"Content-Type": "text/yaml"}, body
+    )
+    _select(world, "https://github.com/policies/leaf.yml")
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_a_fragment_url_inspection_never_satisfies_a_selection(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    use_policy(world, "allow")
+    leaf = {**_ALLOW, "name": "url-leaf", "extends": "org"}
+    url = _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode())
+    warmed = _run(world, ["policy", "status", "--policy-source", f"{url}#apm-selected-source"])
+    assert warmed.returncode == 0, _output(warmed)
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_unreadable_selection_is_ignored_when_policy_is_disabled(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    locked = world.project / "locked"
+    locked.mkdir()
+    (locked / "policy.yml").write_bytes(_document("deny-pkg"))
+    locked.chmod(0)
+    _select(world, "locked/policy.yml")
+    world.env["APM_POLICY_DISABLE"] = "1"
+    try:
+        result = _install_exec(world)
+    finally:
+        locked.chmod(0o700)
+
+    assert result.returncode == 0, _output(result)
+    assert "APM_POLICY_DISABLE" in _output(result)
+
+
+@pytest.mark.parametrize("op", ["lock", "install-root"])
+def test_a_missing_relative_selection_never_binds_to_another_directory(
+    lifecycle_world: World, op: str
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    caller, target = world.project / "sub", world.project
+    argv = ["lock"]
+    if op == "install-root":
+        caller, target = world.project, world.root / "deploy-root"
+        argv = ["install", "--root", str(target), world.packages[DENIED_PACKAGE].spec]
+    caller.mkdir(exist_ok=True)
+    (target / "policies").mkdir(parents=True)
+    (target / "policies" / "team.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, "policies/team.yml")
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(replace(world, project=caller), argv)
+
+    assert result.returncode == 1, _output(result)
+    assert "APM_POLICY_SOURCE" in _output(result), _output(result)
+    assert "selected-allow" not in _output(result), _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+@pytest.mark.parametrize(
+    "ref", ["contoso/.github", "git@ssh.lifecycle.test:policy-allow/policy.yml", "ssh://h/p.yml"]
+)
+def test_a_git_ish_or_uri_selection_is_rejected_never_a_path(
+    lifecycle_world: World, ref: str
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    (world.project / "sub").mkdir()
+    if ref == "contoso/.github":
+        (world.project / "contoso").mkdir()
+        (world.project / ref).write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, ref)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(replace(world, project=world.project / "sub"), ["lock"])
+
+    assert result.returncode == 1, _output(result)
+    assert "accepts a local policy file or an https:// URL" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+# -- user scope ignores the selection ---------------------------------------------
+# Documented: "User scope (-g) ignores it" (reference/environment-variables.md,
+# APM_POLICY_SOURCE). A deny-everything selection must not change what a user-scope
+# install decides, deploys or prints; at project scope it blocks (negative control).
+
+_DENY_EVERYTHING = {
+    "name": "deny-everything",
+    "version": "1.0",
+    "enforcement": "block",
+    "dependencies": {"deny": ["**"]},
+}
+_USER_PACKAGE = "p-skill"
+# Per-root bookkeeping that differs between twin worlds by design: caches, and
+# the deployment ledger's random installation identity and receipts keyed by it
+# (core/deployment_ledger.py). Receipts are counted instead.
+_VOLATILE_PARTS = ("cache", "logs", "tmp", ".apm-local", "deployment-receipts")
+
+
+def _deny_everything_file(world: World) -> str:
+    policy = world.root / "deny-everything.yml"
+    policy.write_text(yaml.safe_dump(_DENY_EVERYTHING), encoding="utf-8")
+    return str(policy)
+
+
+def _user_tree(world: World) -> dict[str, str]:
+    """Every durable file under HOME and APM_HOME, by path, with its content digest.
+
+    The world's own root is masked so twin worlds compare byte for byte.
+    """
+    tree: dict[str, str] = {}
+    root_text = str(world.root).encode()
+    for root, label in ((world.home, "home"), (world.apm_home, "apm_home")):
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root)
+            if not path.is_file() or path.is_symlink():
+                continue
+            if any(part in _VOLATILE_PARTS for part in rel.parts):
+                continue
+            body = path.read_bytes().replace(root_text, b"<world>")
+            tree[f"{label}:{rel.as_posix()}"] = hashlib.sha256(body).hexdigest()
+    return tree
+
+
+def _normalized_lines(world: World, result: CommandResult) -> list[str]:
+    """Output lines with the world root and elapsed times masked."""
+    text = _output(result).replace(str(world.root), "<world>")
+    text = re.sub(r"\b\d+(\.\d+)?s\b", "<t>s", text)
+    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+
+
+_USER_SCOPE_NOTICE = (
+    "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run "
+    "'apm config set policy-source <file-or-https-url>' to enforce an org policy on "
+    "user-scope (-g) commands."
+)
+
+
+def _user_install(world: World) -> CommandResult:
+    return driver.run(world, ["install", world.packages[_USER_PACKAGE].spec], scope="user")
+
+
+def test_user_scope_install_ignores_a_selected_source(
+    lifecycle_world: World, lifecycle_template: World, tmp_path
+) -> None:
+    """``apm install -g`` with a deny-everything APM_POLICY_SOURCE == its twin run unset."""
+    unset = lifecycle_world
+    unset.env.pop("APM_POLICY_SOURCE", None)
+    before = _user_tree(unset)
+    control = _user_install(unset)
+    assert control.returncode == 0, _output(control)
+    assert _user_tree(unset) != before, "the control install deployed nothing"
+    assert "APM_POLICY_SOURCE" not in _output(control), _output(control)
+
+    selected = clone(lifecycle_template, tmp_path / "twin")
+    selected.services.reset()
+    source = _deny_everything_file(selected)
+    _select(selected, source)
+    assert _user_tree(selected) == before
+    result = _user_install(selected)
+
+    assert result.returncode == control.returncode, _output(result)
+    assert _user_tree(selected) == _user_tree(unset)
+    assert len(list(selected.apm_home.glob("deployment-receipts/*.json"))) == len(
+        list(unset.apm_home.glob("deployment-receipts/*.json"))
+    )
+    # #3703: only the notice naming the ignored variable is new (QL rule (e)).
+    expected = [_USER_SCOPE_NOTICE, *_normalized_lines(unset, control)]
+    assert _normalized_lines(selected, result) == expected
+    for marker in ("deny-everything", "Policy:", str(source)):
+        assert marker not in _output(result), _output(result)
+
+
+def test_project_scope_install_enforces_the_same_selected_source(lifecycle_world: World) -> None:
+    """Negative control: the same selection blocks the same package at project scope."""
+    world = lifecycle_world
+    _select(world, _deny_everything_file(world))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, ["install", world.packages[_USER_PACKAGE].spec])
+
+    assert result.returncode == 1, _output(result)
+    assert "deny-everything" in _output(result), _output(result)
+    assert not oracles.durable_changes(before, replay.observe())

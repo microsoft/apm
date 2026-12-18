@@ -1,0 +1,6 @@
+{
+  "id": "reference.distinct_declarations_distinct_slots",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Two distinct declared dependencies never share an install slot, a lock entry or a deployed path: each is installed and recorded under its own identity, or the command fails naming both."
+}

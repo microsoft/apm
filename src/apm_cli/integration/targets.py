@@ -44,12 +44,29 @@ from apm_cli.integration.target_locators import (
     _encode_copilot_app_locator,
     _encode_cowork_locator,
 )
+from apm_cli.integration.user_root_paths import (  # the user-root owner (#6824)
+    _PI_DOCS,
+    USER_ROOT_VARIABLES,
+    _default_user_dir,
+    configured_user_root,
+    resolve_user_root,
+)
+from apm_cli.integration.user_root_paths import (
+    USER_ROOT_ENV_VARS as USER_ROOT_ENV_VARS,
+)
+from apm_cli.integration.user_root_paths import (
+    UserRootVariable as UserRootVariable,
+)
+from apm_cli.integration.user_root_paths import (
+    resolve_configured_root as _resolve_configured_root,
+)
 from apm_cli.utils.file_ops import obstructed_path_message
 from apm_cli.utils.path_security import (
     PathTraversalError,
     SymlinkedDeployError,
     ensure_path_within,
     has_symlink_component,
+    linked_component_rel,
 )
 
 if TYPE_CHECKING:
@@ -67,145 +84,6 @@ and :meth:`InstructionIntegrator._render_instruction` dispatches on this same
 set.  Adding a new rule format means: add it here, set ``output_compare=True``
 on the mapping, and add a ``_convert_to_*`` branch in ``_render_instruction``.
 """
-
-
-@dataclass(frozen=True)
-class UserRootVariable:
-    """Environment variable that selects a harness's user-scope home directory."""
-
-    env_var: str
-    default_dir: str
-    """Home-relative default root used when the variable is unset or blank."""
-
-    tool_label: str
-    evidence_url: str
-    """Official documentation of the variable."""
-
-    verbatim: bool = False
-    """Use a nonblank value untrimmed, as the harness's own resolver does."""
-
-
-_PI_DOCS = (
-    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
-    "packages/coding-agent/docs/"
-)
-
-USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
-    "claude": UserRootVariable(
-        env_var="CLAUDE_CONFIG_DIR",
-        default_dir=".claude",
-        tool_label="Claude Code",
-        evidence_url="https://code.claude.com/docs/en/env-vars",
-    ),
-    "hermes": UserRootVariable(
-        env_var="HERMES_HOME",
-        default_dir=".hermes",
-        tool_label="Hermes Agent",
-        evidence_url="https://hermes-agent.nousresearch.com/docs/reference/environment-variables",
-    ),
-    "codex": UserRootVariable(
-        env_var="CODEX_HOME",
-        default_dir=".codex",
-        tool_label="Codex CLI",
-        evidence_url="https://developers.openai.com/codex/config-advanced",
-        verbatim=True,
-    ),
-    "pi": UserRootVariable(
-        env_var="PI_CODING_AGENT_DIR",
-        default_dir=".pi/agent",
-        tool_label="Pi coding agent",
-        evidence_url=_PI_DOCS + "configuration.md",
-        verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
-    ),
-    "copilot": UserRootVariable(
-        env_var="COPILOT_HOME",
-        default_dir=".copilot",
-        tool_label="GitHub Copilot CLI",
-        evidence_url=(
-            "https://docs.github.com/en/copilot/reference/copilot-cli-reference/"
-            "cli-config-dir-reference"
-        ),
-    ),
-}
-"""Canonical owner of harness user-root variables (``harness-user-root-resolution``).
-
-Each value of a variable is a separate profile of the same runtime, and all
-of them share one user lockfile. Read these variables only through
-:func:`configured_user_root` and :func:`resolve_user_root`.
-"""
-
-USER_ROOT_ENV_VARS: dict[str, str] = {
-    name: variable.env_var for name, variable in USER_ROOT_VARIABLES.items()
-}
-"""Targets whose user-scope root an environment variable selects, by variable name."""
-
-
-def _default_user_dir(target: str) -> str:
-    """Return *target*'s home-relative default user root.
-
-    Targets without a user-root variable (OpenCode's ``.config/opencode``) use
-    their profile's documented ``user_root_dir``.
-    """
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is not None:
-        return variable.default_dir
-    root_dir = KNOWN_TARGETS[target].user_root_dir
-    if root_dir is None:
-        raise KeyError(f"target '{target}' has no static user root")
-    return root_dir
-
-
-def configured_user_root(target: str) -> Path | None:
-    """Return the absolute root *target*'s user-root variable selects, or ``None``.
-
-    An unset or blank variable, or a target without a variable, returns
-    ``None`` (the harness default applies).
-    ``~`` is expanded; the path is not resolved, so callers can reject a
-    symlinked location before normalizing. A relative value raises
-    :class:`PathTraversalError` instead of resolving against the working
-    directory, for every variable.
-    """
-    import os
-
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is None:
-        return None
-    raw = os.environ.get(variable.env_var, "")
-    if not raw.strip():
-        return None
-    expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
-    if not expanded.is_absolute():
-        raise PathTraversalError(
-            f"{variable.env_var} is set to a non-absolute path; cannot locate the "
-            f"{variable.tool_label} configuration directory. {variable.env_var} must be "
-            f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
-        )
-    return expanded
-
-
-def _resolve_configured_root(configured: Path) -> Path:
-    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
-    import errno
-
-    try:
-        return configured.resolve(strict=False)
-    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
-        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
-            raise
-        from apm_cli.utils.path_security import SymlinkedDeployError
-
-        home = Path.home()
-        if configured.is_relative_to(home):
-            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
-        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
-
-
-def resolve_user_root(target: str) -> Path:
-    """Return *target*'s user-scope home: the configured root, else ``~/<default>``."""
-    configured = configured_user_root(target)
-    if configured is not None:
-        return configured
-    return Path.home() / _default_user_dir(target)
 
 
 def user_root_is_default(target: str) -> bool:
@@ -529,9 +407,6 @@ class TargetProfile:
     lockfile_uri_schemes: tuple[str, ...] = ()
     """URI prefixes governed by this target during reconciliation."""
 
-    warn_unsupported_primitives: bool = False
-    """Warn when a package contains primitives omitted by this profile."""
-
     native_plugin_settings: str | None = None
     """Project settings file that natively activates plugins (OpenAPM 8.5.11 A1-A5)."""
 
@@ -546,6 +421,9 @@ class TargetProfile:
 
     pack_cross_map: tuple[tuple[str, str], ...] = ()
     """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
+
+    personal_instruction_file: str | None = None
+    """Documented personal, uncommitted project-local instruction file (#6672)."""
 
     governance_dirs: tuple[str, ...] = ()
     """Project dirs the ``unmanaged_files`` policy scans by default."""
@@ -614,6 +492,11 @@ class TargetProfile:
         if user_scope and self.user_root_dir:
             return self.user_root_dir
         return self.root_dir
+
+    @property
+    def project_scope_supported(self) -> bool:
+        """False for a dynamic user-only root (Cowork): install refuses it at project scope."""
+        return self.user_root_resolver is None or self.scope_invariant_resolver
 
     @property
     def managed_deploy_root(self) -> Path | None:
@@ -909,6 +792,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "claude": TargetProfile(
         capability=TARGET_CAPABILITIES["claude"],
         root_dir=".claude",
+        personal_instruction_file="CLAUDE.local.md",
         governance_dirs=(".claude",),
         primitives={
             "instructions": PrimitiveMapping(
@@ -1070,7 +954,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             locator, deploy_root
         ),
         lockfile_uri_schemes=("cowork://",),
-        warn_unsupported_primitives=True,
     ),
     # Cursor -- at user scope, ~/.cursor/ supports instructions, skills,
     # agents, commands, hooks, and MCP.  Rules are file-backed at user
@@ -1126,12 +1009,16 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # per-file rules from .gemini/rules/.
     # Commands are TOML files under .gemini/commands/.
     # Hooks merge into .gemini/settings.json (same pattern as Claude Code).
+    # Agents are validated Markdown files under .gemini/agents/ (local
+    # subagents; the frontmatter allowlist lives in agent_integrator.py).
     # Ref: https://geminicli.com/docs/cli/gemini-md/
     # Ref: https://geminicli.com/docs/reference/configuration/
+    # Ref: https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md
     "gemini": TargetProfile(
         capability=TARGET_CAPABILITIES["gemini"],
         root_dir=".gemini",
         primitives={
+            "agents": PrimitiveMapping("agents", ".md", "gemini_agent"),
             "commands": PrimitiveMapping(
                 "commands", ".toml", "gemini_command", prompt_fields=("prompt",)
             ),
@@ -1299,8 +1186,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_root_dir=".openclaw",
         pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
-    # OpenCode -- at user scope, ~/.config/opencode/ supports skills, agents,
-    # and commands.  OpenCode has no hooks concept, so "hooks" is excluded.
+    # OpenCode -- at user scope, ~/.config/opencode/ holds agents and commands.
+    # Skills go to the shared ~/.agents/skills at both scopes: OpenCode reads it
+    # (opencode.ai/docs/skills), so a separate copy would load twice (#5831).
+    # OpenCode has no hooks concept, so "hooks" is excluded.
     "opencode": TargetProfile(
         capability=TARGET_CAPABILITIES["opencode"],
         root_dir=".opencode",
@@ -1320,9 +1209,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         user_root_dir=".config/opencode",
         unsupported_user_primitives=("hooks",),
-        user_primitive_overrides={
-            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
-        },
         include_scoped_in_user_root_context=True,
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
@@ -1360,7 +1246,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
             name_equivalent=("-", "_"),
         ),
-        warn_unsupported_primitives=True,
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
@@ -1375,7 +1260,9 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # their content to deploy to windsurf must declare it under
     # ``.apm/skills/<name>/SKILL.md`` (not under ``.apm/agents/``).
     # Workflows (~= commands) are markdown files under .windsurf/workflows/.
-    # Hooks are configured in .windsurf/hooks.json.
+    # No hooks: Windsurf is now Devin Local, which reads project hooks only from
+    # .devin/hooks.v1.json (docs.devin.ai/cli/extensibility/hooks/overview.md); it never
+    # read the .windsurf/hooks.json APM used to write, so APM writes none (#6694).
     # At user scope, ~/.codeium/windsurf/ is used.  Global rules use a single
     # file (~/.codeium/windsurf/memories/global_rules.md) with a different
     # format, so "instructions" is excluded from user scope.
@@ -1399,7 +1286,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
                 deploy_root=".agents",
             ),
             "commands": PrimitiveMapping("workflows", ".md", "windsurf_workflow"),
-            "hooks": PrimitiveMapping("", "hooks.json", "windsurf_hooks"),
         },
         auto_create=False,
         detect_by_dir=True,
@@ -1407,7 +1293,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_root_dir=".codeium/windsurf",
         unsupported_user_primitives=("instructions",),
         pack_prefixes=(".windsurf/", ".agents/"),
-        hooks_config_display=".windsurf/hooks.json",
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".windsurf/skills/"),
@@ -1465,15 +1350,6 @@ def target_lockfile_uri_schemes(target: object) -> tuple[str, ...]:
     name = getattr(target, "name", None)
     profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
     return profile.lockfile_uri_schemes if profile is not None else ()
-
-
-def target_warns_unsupported_primitives(target: object) -> bool:
-    """Return the unsupported-primitive warning capability."""
-    if isinstance(target, TargetProfile):
-        return target.warn_unsupported_primitives
-    name = getattr(target, "name", None)
-    profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
-    return bool(profile and profile.warn_unsupported_primitives)
 
 
 def default_governance_dirs() -> tuple[str, ...]:
@@ -1568,14 +1444,14 @@ def should_use_legacy_skill_paths() -> bool:
 
 
 def _resolve_copilot_cowork_root() -> Path | None:
-    """Thin wrapper around ``copilot_cowork_paths.resolve_copilot_cowork_skills_dir()``.
+    """Thin wrapper around ``copilot_cowork_paths.cowork_skills_dir()`` (once per command).
 
     Used as the ``user_root_resolver`` callable for the cowork target.
     Exceptions propagate to the caller (``for_scope`` / install pipeline).
     """
-    from apm_cli.integration.copilot_cowork_paths import resolve_copilot_cowork_skills_dir
+    from apm_cli.integration.copilot_cowork_paths import cowork_skills_dir
 
-    return resolve_copilot_cowork_skills_dir()
+    return cowork_skills_dir()
 
 
 def _resolve_copilot_app_root() -> Path | None:
@@ -1940,7 +1816,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     if profile.resolved_deploy_root is not None:
         return deploy_path
     if has_symlink_component(project_root, deploy_path):
-        raise SymlinkedDeployError(Path(profile.root_dir).as_posix(), project_root)
+        raise SymlinkedDeployError(
+            linked_component_rel(project_root, Path(profile.root_dir)), project_root
+        )
     for mapping in profile.primitives.values():
         primitive_rel = Path(mapping.deploy_root or profile.root_dir, mapping.subdir)
         try:
@@ -1952,7 +1830,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
             # root) is reported by the obstructed-path diagnostics instead.
             continue
         if linked:
-            raise SymlinkedDeployError(primitive_rel.as_posix(), project_root)
+            raise SymlinkedDeployError(
+                linked_component_rel(project_root, primitive_rel), project_root
+            )
     return ensure_path_within(deploy_path, project_root)
 
 
@@ -1962,6 +1842,7 @@ def resolve_targets(
     explicit_target: str | list[str] | None = None,
     *,
     create_config: bool = True,
+    validate_project_roots: bool = True,  # False: a scan reports a linked root itself
 ) -> list:
     """Return scope-resolved ``TargetProfile`` instances.
 
@@ -1987,7 +1868,7 @@ def resolve_targets(
     for t in raw:
         scoped = t.for_scope(user_scope=user_scope)
         if scoped is not None:
-            if not user_scope:
+            if not user_scope and validate_project_roots:
                 _validate_project_target_root(Path(project_root), scoped)
             resolved.append(scoped)
     return resolved

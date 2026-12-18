@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
 
@@ -40,14 +41,7 @@ def _scenario(tmp_path: Path) -> tuple[IsolatedApmEnvironment, Path, ApmLifecycl
         targets=("claude",),
     )
     dump_yaml(load_yaml(package.manifest_path), isolated.config_root / "apm.yml")
-    source = Path(__file__).resolve().parents[2] / "src"
-    runner = ApmLifecycleRunner(
-        (
-            sys.executable,
-            "-c",
-            f"import sys; sys.path.insert(0, {str(source)!r}); from apm_cli.cli import cli; cli()",
-        )
-    )
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     return isolated, package.root, runner
 
 
@@ -599,7 +593,7 @@ def test_user_lockfile_rows_record_user_scope(tmp_path: Path, location: str) -> 
 
     env.run("uninstall", env.profile_b, demo, extra)
     assert _files(env.profile_b) == set()
-    assert not env.lock_path.exists()
+    assert is_empty_lock(env.lock_path)
     assert _declared(env.manifest_path) == []
 
 

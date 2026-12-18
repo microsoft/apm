@@ -152,6 +152,119 @@ def atomic_copy(
     return destination
 
 
+def entry_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """What makes a directory entry the one a caller judged: device, inode, size, times."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def lstat_identity(path: Path) -> tuple[int, int, int, int, int] | None:
+    """:func:`entry_identity` of *path* itself (a link is not followed); None when absent."""
+    try:
+        return entry_identity(os.lstat(path))
+    except FileNotFoundError:
+        return None
+
+
+def entries_identity(*paths: Path) -> tuple:
+    """:func:`lstat_identity` of each of *paths*: the entries a caller judged before a write."""
+    return tuple(lstat_identity(path) for path in paths)
+
+
+def refuse_changed(judged: tuple, *paths: Path) -> None:
+    """Raise when *paths* are no longer the entries *judged* names: a save landed after the
+    caller decided to write, and publishing now would lose it (#6649)."""
+    if entries_identity(*paths) != judged:
+        raise OSError("it changed while it was being restored, so that newer save was kept")
+
+
+def _identity_at(name: str, folder_fd: int) -> tuple[int, int, int, int, int] | None:
+    try:
+        return entry_identity(os.stat(name, dir_fd=folder_fd, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
+def atomic_copy_if_unchanged(
+    source: Path, destination: Path, expect: tuple | None, *, data: bytes | None = None
+) -> bool:
+    """Copy *source* over *destination* only while it is still the entry *expect* names.
+
+    *expect* is the destination's :func:`lstat_identity` when the caller decided
+    to write it (None: absent). Where the platform allows, the destination's
+    folder is opened without following a link, and the staging file is created,
+    checked and renamed through that descriptor, so a folder or file swapped for
+    a link after the decision is never written through. The entry is re-checked
+    before staging and again right before the rename; on a mismatch nothing is
+    published and False is returned. Elsewhere (Windows) the re-check runs on
+    the path, then :func:`atomic_copy`. The source's mode and times are kept.
+    *data*, when given, is the source's content the caller already read and
+    checked: those exact bytes are published and the source is not read again.
+    """
+    nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory) or os.rename not in os.supports_dir_fd:
+        if lstat_identity(destination) != expect:
+            return False
+        atomic_copy(source, destination, data=data)
+        return True
+    folder_fd = os.open(destination.parent, os.O_RDONLY | directory | nofollow)
+    try:
+        name = destination.name
+        if _identity_at(name, folder_fd) != expect:
+            return False
+        source_stat = os.stat(source)
+        tmp_name = f"{STAGING_PREFIX}{secrets.token_hex(4)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=folder_fd)
+        try:
+            try:
+                if data is None:
+                    _stage_copy(source, fd)
+                else:
+                    _stage_bytes(data, fd)
+                _stage_metadata(fd, tmp_name, stat.S_IMODE(source_stat.st_mode), source_stat)
+            finally:
+                os.close(fd)
+            if _identity_at(name, folder_fd) != expect:
+                os.unlink(tmp_name, dir_fd=folder_fd)
+                return False
+            os.replace(tmp_name, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=folder_fd)
+            raise
+    finally:
+        os.close(folder_fd)
+    return True
+
+
+def unlink_if_unchanged(path: Path, expect: tuple) -> bool | None:
+    """Unlink *path* only while it is still the entry *expect* names (:func:`lstat_identity`).
+
+    Where the platform allows, the parent is opened without following a link,
+    the entry is re-checked through that descriptor and unlinked through it, so
+    a parent swapped for a link cannot redirect the delete. Returns False (and
+    keeps the entry) when it no longer matches; None where descriptors are
+    unavailable and the caller's re-checks were the guard (plain unlink).
+    """
+    # Residual window: O_NOFOLLOW covers only the parent itself. Folders above
+    # it are link-checked by the caller just before this open, so a race needs
+    # a concurrent writer with access to the checkout's own ancestor folders.
+    # Windows fallback (no dir_fd): the caller's re-lstat identity check plus
+    # link-free parents, then a plain unlink.
+    nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory) or os.unlink not in os.supports_dir_fd:
+        os.unlink(path)
+        return None
+    folder_fd = os.open(path.parent, os.O_RDONLY | directory | nofollow)
+    try:
+        if _identity_at(path.name, folder_fd) != expect:
+            return False
+        os.unlink(path.name, dir_fd=folder_fd)
+    finally:
+        os.close(folder_fd)
+    return True
+
+
 def _stage_copy(source: Path, fd: int) -> None:
     """Copy *source*'s bytes into the open staging descriptor *fd*."""
     with open(source, "rb") as reader:
@@ -218,6 +331,64 @@ def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
         raise ValueError(f"{parameter} must be a portable filename fragment")
 
 
+def published_status(path: Path) -> os.stat_result:
+    """*path*'s status read on an open descriptor, as :func:`_report_written` reports a
+    write: both sides of a write token use one API (on Windows ``stat`` and ``fstat``
+    may report different identity fields, #6649)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
+def _report_written(
+    path: Path,
+    wrote: os.stat_result | None,
+    data: bytes,
+    written: Callable[[os.stat_result], None] | None,
+) -> None:
+    """Report the published file to *written* while *path* still holds what was written.
+
+    Read after the rename, which changes the change time on some filesystems. The
+    file is opened once and judged on that descriptor: identical status before and
+    after reading it, the inode, mtime and size of the write, and the very bytes it
+    wrote. Anything else (an edit since, even same-size with its mtime set back) is
+    not this write's.
+
+    Named limit (#6649 review): a save of these very bytes in place, in the instant
+    between the rename and this read, is credited to the write. The rename moves the
+    change time on some filesystems, so it cannot be compared with *wrote*, and a
+    coarse change-time clock gives such a save the rename's own. A save after this
+    read moves the recorded token's change time, so it is never the write's.
+    """
+    if written is None or wrote is None:
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size != len(data):
+            return  # a FIFO or device swapped in, or other bytes: never read into memory
+        chunks, left = [], len(data) + 1  # one byte past the write tells a longer file
+        while left > 0 and (chunk := os.read(fd, left)):
+            chunks.append(chunk)
+            left -= len(chunk)
+        after = os.fstat(fd)
+    except OSError:
+        return
+    finally:
+        os.close(fd)
+    stable = ("st_dev", "st_ino", "st_mtime_ns", "st_ctime_ns", "st_size")
+    same = all(getattr(before, f) == getattr(after, f) for f in stable)
+    ours = all(getattr(after, f) == getattr(wrote, f) for f in stable if f != "st_ctime_ns")
+    if same and ours and stat.S_ISREG(after.st_mode) and b"".join(chunks) == data:
+        written(after)
+
+
 def atomic_write_text(
     path: Path,
     data: str,
@@ -228,9 +399,13 @@ def atomic_write_text(
     temp_suffix: str = "",
     create_only: bool = False,
     before_publish: Callable[[], bool] | None = None,
+    written: Callable[[os.stat_result], None] | None = None,
     file_mode: int | None = None,
+    errors: str = "strict",
 ) -> bool:
     """Atomically write ``data`` (UTF-8) to ``path``; return whether it was published.
+
+    ``errors="surrogateescape"`` writes back bytes a ``surrogateescape`` read kept.
 
     The temp file is created in ``path.parent`` so the eventual
     ``os.replace`` is a same-filesystem rename. Caller is responsible
@@ -276,16 +451,21 @@ def atomic_write_text(
         dir=str(path.parent),
     )
     fd_wrapped = False
+    wrote: os.stat_result | None = None
     try:
         # file_mode is the published file's mode whether or not it existed.
         mode = file_mode if file_mode is not None else (existing_mode if existed else new_file_mode)
         if mode is not None and hasattr(os, "fchmod"):
             with contextlib.suppress(OSError):
                 os.fchmod(fd, mode)
-        fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        fh = os.fdopen(fd, "w", encoding="utf-8", errors=errors, newline="")
         fd_wrapped = True
+        text = normalize_crlf_to_lf(data) if normalize_line_endings else data
         with fh:
-            fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
+            fh.write(text)
+            if written is not None:
+                fh.flush()
+                wrote = os.fstat(fh.fileno())
         if before_publish is not None and not before_publish():
             os.unlink(tmp_name)
             return False
@@ -294,7 +474,11 @@ def atomic_write_text(
             os.unlink(tmp_name)
         else:
             _replace_atomic_file(tmp_name, path)
+        if written is not None:  # only a caller asking for the write token pays for it
+            _report_written(path, wrote, text.encode("utf-8"), written)
     except BaseException:  # a cancellation still removes the staged file
+        if wrote is not None:  # an interrupt after the rename: still ours
+            _report_written(path, wrote, text.encode("utf-8"), written)
         if not fd_wrapped:
             # fdopen never took ownership of the descriptor; close it so
             # Windows can release its lock and the tmp file can be unlinked.

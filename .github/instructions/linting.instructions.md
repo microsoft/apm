@@ -38,8 +38,12 @@ The `Lint` job runs (see `.github/workflows/ci.yml`):
    (every registry is `https://pypi.org/simple`, every file is on
    `files.pythonhosted.org`; re-lock with `UV_NO_CONFIG=1` if a private
    index leaked in).
+10. Restored-backup guard (S89): `python3 scripts/check_restored_backup.py`
+    (no tracked `src/` or `tests/` file may be a byte copy of another
+    tracked file; empty files, test fixture trees and generated mirror
+    directories are exempt; an intended copy goes in `_ALLOWED_COPIES`).
 
-All nine must succeed. CI evaluates these on the **PR merge commit**
+All ten must succeed. CI evaluates these on the **PR merge commit**
 (HEAD merged with current `main`), so duplication introduced by a
 recent main commit can fail your PR even if your own diff is clean.
 Always merge `main` locally before running the mirror.
@@ -62,6 +66,7 @@ Always merge `main` locally before running the mirror.
     && bash scripts/lint-auth-signals.sh \
     && uv run --extra dev python scripts/check_complexity_ratchet.py \
        --base-ref origin/main \
+    && python3 scripts/check_restored_backup.py \
     && uv run --extra dev python -m tests.quality.taxonomy --changed
   ```
   The last step is the fast local form of the test-module taxonomy gate
@@ -89,8 +94,18 @@ fails on any remaining diagnostic.
 - `new complexity violation` -- a function outside the baseline exceeds
   a Stage 2 limit. Split it; never add it to the baseline (CI rejects
   baseline growth against the base branch). Renaming a grandfathered
-  function, or moving it to another file or class, makes it new code.
-  After fixing a grandfathered
+  function, or moving it to another file or class, makes it new code
+  unless the move is declared: append `{"from": "path::qualname", "to":
+  "path::qualname"}` to `tests/quality/complexity_moves.json` (append-only)
+  and run `uv run --extra dev python scripts/check_complexity_ratchet.py
+  --base-ref origin/main --apply-moves`, the only way baseline keys
+  change. The ratchet proves each declared move against the base ref: the
+  old key was grandfathered and is gone, the new key was not, the Ruff
+  metrics and the `ast.dump` of the def (body, docstring, decorators) are
+  identical, only the name may differ. Anything else is new code. AST
+  identity is the ratchet's proof only; behaviour drift from the new
+  module context (globals, imports) stays the job of CI and the
+  integration suites. After fixing a grandfathered
   function, prune its entry with
   `uv run --extra dev python scripts/check_complexity_ratchet.py --update-baseline`
   (the check fails while a fixed entry stays listed).

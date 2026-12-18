@@ -823,3 +823,30 @@ def test_a_retired_hook_link_with_only_a_ledger_hash_withholds_the_advice(
     check = _allowlist(root)
 
     assert check.remediations == ()
+
+
+def test_removal_that_drops_a_transitive_required_package_falls_back_to_the_admin(
+    tmp_path: Path, capsys
+) -> None:
+    """A required package present only through ``contoso/parent`` counts (#5991), so the
+    uninstall that would drop it is not suggested."""
+    hidden = LockedDependency(
+        repo_url="acme/hidden", depth=2, resolved_by="contoso/parent", resolved_commit="a" * 40
+    )
+    locked = [
+        _locked("acme/evil-pkg"),
+        _locked("acme/other-pkg"),
+        LockedDependency(repo_url="contoso/parent", resolved_commit="b" * 40),
+        hidden,
+    ]
+    root = _project(
+        tmp_path,
+        ["acme/evil-pkg", "acme/other-pkg", "contoso/parent"],
+        locked,
+        {"contoso/parent": ["acme/hidden"]},
+    )
+
+    check = _allowlist(root, require=("acme/hidden",))
+
+    assert _stderr(capsys, check)[4] == _ADMIN_ONLY
+    assert check.remediations == ()

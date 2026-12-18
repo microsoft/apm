@@ -23,6 +23,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command
 from tests.utils.deployment_evidence import receipted_evidence
 
 V1 = ("lockfile", "v1-git-only.yml")
@@ -546,7 +547,6 @@ def test_frozen_consumer_accepts_equivalent_local_content_hash_encodings(
     """
     import os
     import shutil
-    import sys
 
     from apm_cli.install.phases.local_content import compute_local_package_hash
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -561,7 +561,7 @@ def test_frozen_consumer_accepts_equivalent_local_content_hash_encodings(
         provider, "review", "---\nname: review\ndescription: fixture\n---\nunchanged\n"
     )
     consumer = factory.create("consumer", dependencies=("../provider",), targets=("agent-skills",))
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     environment = isolated.subprocess_env()
     installed = runner.run(("install", "--no-policy"), cwd=consumer.root, env=environment)
     assert installed.returncode == 0, installed.stdout + installed.stderr
@@ -694,7 +694,6 @@ def test_frozen_fails_rather_than_keep_a_stale_executables_decision(tmp_path: Pa
     """
     import json
     import os
-    import sys
 
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
     from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -716,7 +715,7 @@ def test_frozen_fails_rather_than_keep_a_stale_executables_decision(tmp_path: Pa
         "executables:\n  allow:\n    ../hooky: {hooks: true}\n",
         encoding="utf-8",
     )
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     env = isolated.subprocess_env()
 
     def apm(*args: str) -> tuple[int, str]:
@@ -788,7 +787,6 @@ def test_frozen_install_reverifies_deployed_file_hashes_and_fails_closed(tmp_pat
     byte-identical; an unchanged replay of the same project stays green.
     """
     import os
-    import sys
 
     from apm_cli.utils.content_hash import compute_file_hash
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -801,7 +799,7 @@ def test_frozen_install_reverifies_deployed_file_hashes_and_fails_closed(tmp_pat
     provider = factory.create("provider", targets=("agent-skills",))
     factory.add_skill(provider, "review", "---\nname: review\ndescription: fixture\n---\nok\n")
     consumer = factory.create("consumer", dependencies=("../provider",), targets=("agent-skills",))
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     environment = isolated.subprocess_env()
     installed = runner.run(("install", "--no-policy"), cwd=consumer.root, env=environment)
     assert installed.returncode == 0, installed.stdout + installed.stderr
@@ -1625,7 +1623,8 @@ class TestFrozenInstallNeverWritesLockfile:
             "(not written by it). Delete or move it aside if it is not yours to keep, then "
             "run 'apm install --frozen' to retry the frozen install.",
         ]
-        assert "the other unrecorded files were removed again" in exc.value.tip
+        # Nothing was removed (the one unrecorded file was kept), so the tip says so (R15).
+        assert "no file was removed" in exc.value.tip and "removed again" not in exc.value.tip
         assert adopted.read_bytes() == b"user content\n"
         assert lockfile_path.read_bytes() == committed_bytes
 
@@ -1737,3 +1736,23 @@ def test_orphan_cleanup_preserves_paths_an_active_dependency_deploys() -> None:
         )
         assert decision.removed_files["owner/gone"] == ("gone.md",)
         assert decision.claimed_files["owner/gone"] == ("shared.md",)
+
+
+@pytest.mark.req("req-lk-020")
+def test_spec_states_a_claim_leaves_only_on_a_clean_disproof() -> None:
+    """Amendment 0.1.86 (issue #5865, adopted 2026-12-15): req-lk-020 admits dropping a
+    preserved prior path only on clean evidence; inconclusive evidence keeps it,
+    and only the current install target's render can disprove a path."""
+    assert_spec_contains(
+        "consumer read its local deployment records without error and they hold",
+        "nothing for the path, the consumer produced the render of the locked",
+        "version of the owning dependency (of every owning dependency, when the",
+        "path has more than one) for the current install target the path is",
+        "attributable to and that render does not produce the path, and",
+        "the file at the path, when the entry records a content hash for it,",
+        "still matches that hash. A render covers only the current install",
+        "(clause (b) or (c) above) is not disproved, and the consumer MUST",
+        "exists but cannot be read or parsed, or a render the consumer could not",
+        "the path, and the consumer MUST preserve it and its hash entry. Removing",
+        "such a path never removes or modifies the file at it; the consumer MUST",
+    )

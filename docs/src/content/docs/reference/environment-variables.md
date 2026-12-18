@@ -32,7 +32,7 @@ PAT / bearer credentials APM reads when cloning packages, calling host APIs, or 
 | `APM_ADO_HOSTS` | Comma-separated list of on-prem ADO Server FQDNs, all classified as ADO-class. | unset | Entries are trimmed and matched case-insensitively; use for multiple Server instances. |
 | `ARTIFACTORY_APM_TOKEN` | JFrog Artifactory token for `artifactory_modules`. | unset | Deprecated alias of `PROXY_REGISTRY_TOKEN`; sent only to the `PROXY_REGISTRY_URL` (or `ARTIFACTORY_BASE_URL`) origin; ignored with a warning when no proxy URL is set. |
 | `GIT_SSH_COMMAND` | Standard git SSH command override. APM reads it before composing its own SSH env. | unset | If you set it, APM preserves your value. |
-| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
+| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response; on a timeout APM stops git and the helper's whole process tree. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
 
 ## Transport and credential order
 
@@ -87,8 +87,8 @@ The additive setting does not derive trust settings for `apm run` children or co
 | `APM_NO_CACHE` | `1`/`true`/`yes` disables read and write of the cache for the current invocation. | unset | Equivalent to `--no-cache` on commands that support it. |
 | `APM_TEMP_DIR` | Override the temp directory used by clone and download operations. | system default | Useful on Windows when endpoint security blocks `%TEMP%`. Resolution: env var > `temp_dir` in `~/.apm/config.json` > system default. |
 | `APM_HOME` | Override the root for APM-owned user metadata and configuration. | `~/.apm` | Must be writable. Does not redirect files deployed to agent targets. |
-| `APM_INSTALL_FAST_PATH` | `0`/`false`/`no`/`off` turns off the locked-install fast path, so a bare `apm install` or `apm install --frozen` always runs the full pipeline. `trace` prints one stderr line saying whether the fast path applied or why it ran the full pipeline. | unset (fast path on) | The fast path applies only when the lockfile, the caches and the live policy prove the full pipeline would produce the same files; any doubt runs the full pipeline. |
-| `APM_AUDIT_RECORDS` | `0` makes the `apm audit` drift replay re-integrate every package instead of serving byte-copy packages from the records the verifying install wrote. | unset (records on) | A record serves a package only when the lockfile, the current policy and the package's own source bytes prove the same output; `apm audit --ci` prints how many packages it served. |
+| `APM_INSTALL_FAST_PATH` | `0`/`false`/`no`/`off` turns off the install fast paths, so a bare `apm install`, `apm install --frozen` or a repeated `apm install -g <local dirs>` always runs the full pipeline. `trace` prints one stderr line saying whether the fast path applied or why it ran the full pipeline. | unset (fast path on) | The fast path applies only when the lockfile, the caches and the live policy prove the full pipeline would produce the same files; any doubt runs the full pipeline. A repeated `apm install -g <local dirs>` (Linux, macOS) replays the previous identical run's output when nothing that run read has changed; it writes nothing. Its records live in `$APM_HOME/verdicts`; delete that directory to clear them. |
+| `APM_AUDIT_RECORDS` | `0` makes the `apm audit` drift replay re-integrate every package instead of serving byte-copy packages from the records the verifying install wrote. | unset (records on) | A record serves a package only when the lockfile, the current policy and the package's own source bytes prove the same output; `apm audit --ci` prints how many packages it served. If a served destination no longer holds its served bytes, the replay is refused by name and the drift check fails. |
 | `APM_NO_REFLINK` | Any non-empty value disables copy-on-write (reflink) optimisation; APM falls back to plain copies. | unset | Diagnostic / portability escape hatch. |
 | `APM_COPILOT_COWORK_SKILLS_DIR` | Override the destination directory for Copilot cowork skills. | platform auto-detect | Resolution: env var > config > auto-detect. |
 | `APM_COPILOT_APP_DB` | Override the path to the GitHub Copilot desktop App SQLite database used by the `copilot-app` target. | platform auto-detect | Useful for tests or non-standard Copilot installs. Resolution: env var > auto-detect. |
@@ -97,6 +97,7 @@ The additive setting does not derive trust settings for `apm run` children or co
 | `HERMES_HOME` | Override the Hermes home used by user-scope skills and MCP config. | `~/.hermes` | See [harness home variables](#harness-home-variables). Used by the explicit `hermes` target; it does not enable auto-detection. |
 | `PI_CODING_AGENT_DIR` | Override the Pi config directory used by user-scope skills and prompt templates. | `~/.pi/agent` | See [harness home variables](#harness-home-variables). Pi reads the same variable. |
 | `APM_BROAD_FETCH_DEPTH` | Maximum commit depth used by the bare-cache broad fetch when resolving git refs. | `50` | Integer-like string; tune for very deep histories where ref resolution misses. |
+| `XDG_CONFIG_HOME` | Selects OpenCode's user root for user-scope writes: `apm install -g` skills, agents, commands, MCP and LSP config (`opencode.json`), and `apm compile --global` (`AGENTS.md`) go to `$XDG_CONFIG_HOME/opencode`. | unset (`~/.config/opencode`) | See [harness home variables](#harness-home-variables). OpenCode resolves its global config the same way. |
 | `XDG_CACHE_HOME` | Standard XDG base-directory variable APM consults when `APM_CACHE_DIR` is unset (Linux / macOS). | unset | Honoured per the XDG spec. |
 | `LOCALAPPDATA` | Standard Windows variable APM consults when `APM_CACHE_DIR` is unset. | OS-provided | Used to derive the default Windows cache path. |
 | `CLAUDE_CONFIG_DIR` | Override the user-scope destination Claude reads for skills, agents, LSP plugin, and MCP config. | `~/.claude` | See [harness home variables](#harness-home-variables). User-scope MCP servers are managed in `$CLAUDE_CONFIG_DIR/.claude.json` (including installation and stale cleanup); when unset or blank, APM uses `~/.claude.json`. |
@@ -112,10 +113,23 @@ The additive setting does not derive trust settings for `apm run` children or co
 - Relative path: rejected with an error naming the variable. APM never resolves
   it against the current directory.
 
+`XDG_CONFIG_HOME` selects OpenCode's root as `$XDG_CONFIG_HOME/opencode`. As
+the XDG Base Directory spec requires, it applies only when set to an absolute
+path; an unset, blank or relative value keeps `~/.config/opencode`, and `~` is
+not expanded.
+
 Each value is a separate profile of the same harness. Profiles share one user
 lockfile; a global install or uninstall changes files only under the selected
 profile. Files written to another profile, such as `~/.copilot` before you set
-`COPILOT_HOME`, stay in place.
+`COPILOT_HOME` or `~/.config/opencode` before you set `XDG_CONFIG_HOME`, stay
+in place. Run `apm install -g` again to deploy into the newly selected root.
+
+`apm uninstall -g` removes a package from the selected profile only; while another
+profile still has its files, the package stays in your user `apm.yml`. Run
+`apm uninstall -g <pkg>` under each value you installed with to remove it fully.
+If you installed under two custom values with APM 0.40.x or earlier, an
+uninstall under the earlier value can stop for lack of deployment evidence:
+run `apm install -g`, then `apm uninstall -g <pkg>`, under that value.
 
 ### `APM_HOME` path contract
 
@@ -185,7 +199,8 @@ operating-system home and/or set the selected targets' home variables.
 
 | Variable | Purpose | Default | Notes |
 |---|---|---|---|
-| `APM_POLICY_DISABLE` | Set to `1` to skip policy discovery and enforcement for **the entire shell session**. Loudly logged. | unset | Equivalent to the per-invocation `--no-policy` on commands that expose it. The only escape hatch for `apm deps update`. See [`apm policy`](../cli/policy/). |
+| `APM_POLICY_DISABLE` | Set to `1` to skip policy discovery and enforcement for **the entire shell session**. Loudly logged. | unset | Equivalent to the per-invocation `--no-policy` on commands that expose it. The only escape hatch for `apm deps update`. Refused under a [machine policy](../../enterprise/apm-policy/#set-a-machine-policy-as-an-administrator) with `required: true`. See [`apm policy`](../cli/policy/). |
+| `APM_POLICY_SOURCE` | A local policy file or `https://` URL that replaces Git-remote policy discovery for project `install`, `update`, `audit --ci` and `policy status`. No policy request is derived from the Git remote. | unset | Fails closed when the source cannot load or `policy.hash` does not match. `--no-policy` is then a usage error; `APM_POLICY_DISABLE=1` still wins. User scope (`-g`) ignores it and says so once; use `apm config set policy-source` there. See [Select a policy source instead of discovery](../../enterprise/apm-policy/#select-a-policy-source-instead-of-discovery). |
 | `APM_GITLAB_POLICY_REPO` | Override the org policy project name auto-discovered on GitLab (gitlab.com and self-managed). | `apm-policy` | A single project-name segment only; no slash or leading `.` / `_`. GitLab rejects the GitHub-family candidate cascade (`.github-private`, `.github`, `.apm`, `_apm`). See [Policy Files](../../enterprise/apm-policy/#where-it-lives). |
 
 ## External scanners

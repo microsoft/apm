@@ -120,8 +120,11 @@ class MCPConflictDetector:
         # Fallback: return the reference as-is if not found in registry
         return server_ref
 
-    def server_table(self) -> dict[str, Any] | None:
+    def server_table(self, config: Any = None) -> dict[str, Any] | None:
         """The config's MCP server entries; None when its server table is not an object.
+
+        *config* is the adapter's view of a document a caller already read
+        (#4792); omitted, the adapter reads its own config.
 
         The one "object server table" rule (#5653): a list (for example
         ``[[name, entry]]``) would coerce into entries APM never wrote, so it
@@ -130,7 +133,7 @@ class MCPConflictDetector:
         at the top level instead of nested under a ``mcp_servers`` table.
         """
         # None: the adapter refused an unparseable config and already named it (#5596).
-        existing_config = self.adapter.get_current_config() or {}
+        existing_config = (self.adapter.get_current_config() if config is None else config) or {}
         key = self.adapter.mcp_servers_key
         if not key:
             return {}

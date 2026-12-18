@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock_text
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -24,12 +26,11 @@ pytestmark = [
 ]
 
 # Inject only the OS deletion failure, not command logic or persisted state.
-_ENTRYPOINT = """
+_DELETION_FAULT = """
 import errno
 import os
 import shutil
 from pathlib import Path
-from apm_cli.cli import cli
 
 original_rmtree = shutil.rmtree
 original_rename = Path.rename
@@ -58,17 +59,12 @@ def noted_sleep(seconds):
         Path(marker).write_text("retried", encoding="utf-8")
     original_sleep(seconds)
 file_ops._retry_sleep = noted_sleep
-cli()
 """
 
 
 def _child_env(isolated: IsolatedApmEnvironment) -> dict[str, str]:
-    """Return a hermetic child environment that can import the source CLI."""
-    env = isolated.subprocess_env()
-    env["PYTHONPATH"] = os.pathsep.join(
-        [env["PYTHONPATH"], *(str(Path(path).resolve()) for path in sys.path if path)]
-    )
-    return env
+    """Apply only the deletion fault before the guarded engine starts."""
+    return preloaded_env(isolated.subprocess_env(), _DELETION_FAULT, isolated.root / "fault")
 
 
 def _skill_text(name: str, marker: str) -> str:
@@ -158,7 +154,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
                 (repository, f"https://github.com/{owners[package.name]}/{package.name}")
             )
         env = repositories.url_rewrite_subprocess_env_many(rewrites)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="deletion-failure-install",
@@ -204,7 +200,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert all(not path.exists() for path in materialized)
     assert not blocked.exists()
@@ -222,7 +218,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     package = factory.create("global-package", targets=("copilot",))
     factory.add_skill(package, "global-skill", _skill_text("global-skill", "Global skill"))
     factory.add_instruction(package, "global", _instruction_text("Global instruction"))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         (
             "install",
@@ -287,7 +283,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     assert not (isolated.home / ".copilot").exists()
     final = LifecycleStateSnapshot.capture(isolated.config_root)
     assert not load_yaml(isolated.config_root / "apm.yml")["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not materialized.exists()
     assert_unchanged(project_before, ArtifactSnapshot.capture(isolated.work_root))
@@ -309,15 +305,49 @@ def test_shared_local_slot_rename_failure_restores_original_until_retry(
     project = project_factory.create("consumer", targets=("copilot",))
     first_path = Path(os.path.relpath(first.root, project.root)).as_posix()
     second_path = Path(os.path.relpath(second.root, project.root)).as_posix()
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    # Install now refuses two local sources on one slot (#6544), so the shared
+    # slot is the state an older APM left: both rows on _local/Shared Package
+    # with no alias, the last declaration's content in the slot and deployed.
+    rows = []
+    for declared in (first_path, second_path):
+        project_factory.replace_apm_dependencies(project, (declared,))
+        install = runner.run(
+            ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
+            scenario_id="shared-slot-install",
+            cwd=project.root,
+            env=env,
+        )
+        assert install.returncode == 0, install.stdout + install.stderr
+        (row,) = load_yaml(project.root / "apm.lock.yaml")["dependencies"]
+        rows.append(row)
+    for key in ("deployed_files", "deployed_file_hashes"):
+        rows[0].pop(key, None)
+    legacy_lock = load_yaml(project.root / "apm.lock.yaml")
+    legacy_lock["dependencies"] = rows
+    dump_yaml(legacy_lock, project.root / "apm.lock.yaml")
     project_factory.replace_apm_dependencies(project, (first_path, second_path))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
-    install = runner.run(
-        ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
-        scenario_id="shared-slot-install",
-        cwd=project.root,
-        env=env,
-    )
-    assert install.returncode == 0, install.stdout + install.stderr
+    # Precondition: the world the pre-#6544 two-declaration install produced.
+    legacy_rows = load_yaml(project.root / "apm.lock.yaml")["dependencies"]
+    assert [row["local_path"] for row in legacy_rows] == [first_path, second_path]
+    assert {row["repo_url"] for row in legacy_rows} == {"_local/Shared Package"}
+    assert not any("alias" in row for row in legacy_rows)
+    assert "deployed_files" not in legacy_rows[0]
+    assert legacy_rows[1]["deployed_files"] == [
+        ".agents/skills/second",
+        ".agents/skills/second/SKILL.md",
+    ]
+    assert load_yaml(project.manifest_path)["dependencies"]["apm"] == [first_path, second_path]
+    assert sorted(
+        path.relative_to(project.root).as_posix()
+        for base in ("apm_modules", ".agents")
+        for path in (project.root / base).rglob("*")
+        if path.is_file()
+    ) == [
+        ".agents/skills/second/SKILL.md",
+        "apm_modules/_local/Shared Package/apm.yml",
+        "apm_modules/_local/Shared Package/skills/second/SKILL.md",
+    ]
     local_root = project.root / "apm_modules" / "_local"
     materialized = local_root / first.name
     original_materialized = ArtifactSnapshot.capture(materialized)
@@ -377,7 +407,7 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     consumer = factory.create("consumer", targets=("copilot",))
     factory.add_relative_dependency(consumer, package)
     declared_path = Path(os.path.relpath(package.root, consumer.root)).as_posix()
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="target-refusal-install",
@@ -417,7 +447,7 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not target.exists()
 
@@ -453,7 +483,7 @@ def _installed_skill_world(tmp_path: Path) -> tuple[ApmLifecycleRunner, dict, Pa
     factory.add_skill(package, "held-skill", _skill_text("held-skill", "Held skill"))
     consumer = factory.create("consumer", targets=("copilot",))
     factory.add_relative_dependency(consumer, package)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="held-file-install",

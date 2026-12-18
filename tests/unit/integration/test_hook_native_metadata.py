@@ -139,3 +139,22 @@ def test_antigravity_legacy_keys_match_v0392_untranslated_matchers() -> None:
 
     assert _legacy_hook_entries([entry], "antigravity", "PreToolUse") == [entry]
     assert _legacy_hook_entries([entry], "antigravity", "SessionStart") == []
+
+
+def test_copilot_payload_check_rejects_nested_groups_and_accepts_flat_entries() -> None:
+    """#6061: Copilot CLI silently skips an entry that wraps its handlers in hooks."""
+    from apm_cli.integration.hook_native_formats import validate_copilot_payload
+
+    nested = {
+        "version": 1,
+        "hooks": {"sessionStart": [{"hooks": [{"type": "command", "command": "echo x"}]}]},
+    }
+    flat = {
+        "version": 1,
+        "hooks": {"sessionStart": [{"type": "command", "command": "echo x", "timeoutSec": 10}]},
+    }
+
+    assert validate_copilot_payload(nested) == [
+        "hook event 'sessionStart' entry 0 must be a flat handler, not a hooks group"
+    ]
+    assert validate_copilot_payload(flat) == []

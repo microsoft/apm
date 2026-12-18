@@ -1,0 +1,18 @@
+{
+  "issue": 5737,
+  "fixed_in": "Unreleased",
+  "summary": "apm pack read back the .claude-plugin/plugin.json (or .github/plugin/plugin.json) an earlier pack wrote into the project as an authored manifest, so apm.yml edits never reached the next bundle; a bundle build now takes its manifest from apm.yml or a root plugin.json and names a kept manifest that differs from apm.yml.",
+  "failure_modes": [
+    "idempotency",
+    "outcome"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_pack_generated_manifest_lifecycle.py::test_an_apm_yml_edit_reaches_the_next_bundle",
+    "tests/integration/test_pack_generated_manifest_lifecycle.py::test_a_generated_copilot_manifest_is_not_read_back",
+    "tests/integration/test_pack_generated_manifest_lifecycle.py::test_a_manifest_at_a_written_path_keeps_its_bytes_and_stays_out_of_the_bundle"
+  ]
+}

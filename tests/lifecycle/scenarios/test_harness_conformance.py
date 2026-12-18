@@ -28,6 +28,7 @@ import select
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,8 @@ import yaml
 
 from apm_cli.core import target_detection
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.target_warnings import RETIRED_HOOKS_WARNING, UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
@@ -43,6 +46,7 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -80,8 +84,113 @@ def _skill_path(profile) -> str:
     return f"{mapping.deploy_root or profile.root_dir}/{mapping.subdir}/{_SKILL}/SKILL.md"
 
 
+def _receipt(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
 @pytest.mark.parametrize("target", _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT))
 def test_a_skill_deploys_to_the_target_skills_root(lifecycle_world: World, target: str) -> None:
+    """Declared world (``targets: [copilot]``, #6608): a harness outside the team deploys
+    personally, recorded in the clone's overlay receipt, and never changes the lock."""
+    world = lifecycle_world
+    team = (yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}).get(
+        "targets"
+    )
+    if target in team:  # the team's own harness deploys and locks, as before
+        _a_skill_deploys_and_locks(world, target)
+        return
+    subprocess.run(["git", "init", "-q", str(world.project)], check=True)  # receipt home
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
+    spec = world.packages[f"{_SKILL}:git"].spec
+    team_install = driver.run(world, ("install", spec))
+    assert team_install.returncode == 0, team_install.stdout + team_install.stderr
+    lock_before = (world.project / "apm.lock.yaml").read_bytes()
+    roots = {"project": world.project}
+    before = ArtifactSnapshotSet.capture(roots)
+
+    result = driver.run(world, ("install", spec, "--target", target))
+
+    after = ArtifactSnapshotSet.capture(roots)
+    receipt = _receipt(world)
+    if expected in lock_before.decode("utf-8"):  # a skills root the team shares: the team's file
+        assert expected not in receipt, f"the team's {expected} was recorded as personal"
+    else:
+        assert (receipt.get(expected) or {}).get("harness") == target, (
+            f"{expected} not in the overlay receipt for {target}: {sorted(receipt)}\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_before, (
+        f"a personal {target} install changed apm.lock.yaml\n{result.stdout}{result.stderr}"
+    )
+    check_obligation(
+        harness_contract.cell_id("HC-DEPLOY-01.skills", target, harness_contract.PROJECT),
+        strength=harness_contract.STRENGTH,
+        before=before,
+        after=after,
+        result=result,
+        evidence=Evidence(present={"project": [expected]}, exit=0),
+    )
+
+
+@pytest.mark.parametrize("target", _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT))
+def test_a_skill_deploys_and_locks_with_no_declared_targets(
+    lifecycle_world: World, target: str
+) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    _a_skill_deploys_and_locks(lifecycle_world, target)
+
+    lock = (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert _skill_path(KNOWN_TARGETS[target]) in lock
+
+
+def test_outside_git_a_declared_project_deploys_and_locks_any_target(
+    lifecycle_world: World,
+) -> None:
+    """#6608 item (4) cell (a): outside git a project is legacy, so a --target the
+    declared targets do not name deploys and locks as on main, and no personal state
+    exists anywhere (cell (b), inside git, is the declared skill row above)."""
+    world = lifecycle_world
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))["targets"]
+    target = next(
+        param.values[0]
+        for param in _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT)
+        if param.values[0] not in declared
+    )
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
+
+    result = driver.run(
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", target)
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.project / expected).is_file(), output
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert expected in lock, f"outside git the lock must record {expected}\n{output}"
+    assert not (world.project / ".git").exists()
+    assert not list(world.root.rglob("harness-overlay.json")), "personal state outside git"
+
+
+def _a_skill_deploys_and_locks(lifecycle_world: World, target: str) -> None:
+    """The pre-#6608 row: the install deploys the skill and the lock records it."""
     world = lifecycle_world
     profile = KNOWN_TARGETS[target]
     _enable_flag(world, profile)
@@ -120,31 +229,9 @@ HOOK_MARKER = "hc-kit-hook-marker"
 CONTEXT_FILES = {"vscode": ".github/copilot-instructions.md"}
 
 
-# The unsupported-primitive warning HC-UNSUP-01 expects, one [!] line per target.
-# TODO(#5797): import the warn_unsupported_primitives owner's template once every
-# target emits it; today only some profiles do (src/apm_cli/install/target_warnings.py).
-UNSUPPORTED_PRIMITIVES_WARNING = (
-    "{target} target does not support these primitives; {package} ({types}) will not deploy them"
-)
-_UNSUP_5797 = KnownFailure(
-    "#5797",
-    "install drops a primitive kind the target does not carry without a warning",
-    r"no unsupported-primitive warning names",
-)
-# Cells the old HC-UNSUP-01 oracle receipted on incidental output (surprise S137).
-_KNOWN = {
-    f"HC-UNSUP-01|{cell}": _UNSUP_5797
-    for cell in (
-        "agent-skills|project",
-        "agent-skills|user",
-        "antigravity|project",
-        "gemini|project",
-        "gemini|user",
-        "hermes|project",
-        "windsurf|project",
-        "windsurf|user",
-    )
-}
+# Required cells whose witness is a strict KnownFailure the ratchet ledger
+# (required_known_failing) lists; empty while every required witness earns a receipt.
+_KNOWN: dict[str, KnownFailure] = {}
 
 
 def _hc(promise_id: str, scope: str | None = None, known: tuple[KnownFailure, ...] = ()) -> list:
@@ -299,11 +386,19 @@ def _author(root: Path, *, extras: bool = False) -> Path:
     return package.root
 
 
-def _scene(world: World, target: str, scope: str = "project", *, extras: bool = False) -> Scene:
+def _scene(
+    world: World,
+    target: str,
+    scope: str = "project",
+    *,
+    extras: bool = False,
+    author: Callable[[Path], Path] | None = None,
+) -> Scene:
     use_policy(world, "allow")
     _enable_flag(world, _profile(target))
     base = world.root / "hc-src" if scope == "user" else world.project / "vendor"
-    scene = Scene(world, target, scope, _author(base, extras=extras))
+    package = author(base) if author is not None else _author(base, extras=extras)
+    scene = Scene(world, target, scope, package)
     scene.set_targets(target)
     return scene
 
@@ -455,7 +550,13 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
     argv = (*driver.driver_command(), "init")
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        argv, cwd=project, env=world.env, stdin=worker, stdout=worker, stderr=worker, close_fds=True
+        argv,
+        cwd=project,
+        env=driver.driver_env(world.env),
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
     )
     os.close(worker)
     raw, answered, toggled = "", 0, False
@@ -499,7 +600,8 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-INIT-01"))
 def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
-    """``apm init`` offers the target in its picker and records it; ``-y`` detects it."""
+    """``apm init`` names the found folder in its picker and records the choice;
+    ``-y`` records no targets and names the folder (T11: asks, never guesses)."""
     project = _fresh(lifecycle_world, target, "picker")
     scene = Scene(lifecycle_world, target, scope, project, {"fresh": project})
     before = scene.snapshot()
@@ -507,7 +609,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     result = _init_with_picker(lifecycle_world, project, target)
 
     # The picker row init renders (commands/init.py _render_choices), whole line.
-    row = rf"\s+\d+\. \[x\] {re.escape(target)}(?:  \(detected [^)]+\))?"
+    signal = re.escape(target_detection.CANONICAL_SIGNAL[target])
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found {signal}\)"
     assert _has_line(result.stdout, row), (
         f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
@@ -529,8 +632,13 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     detected = _fresh(lifecycle_world, target, "detected")
     quiet = driver.run(_At(lifecycle_world, detected), ("init", "-y"), scope="project")
     assert quiet.returncode == 0, _flat(quiet)
-    declared = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8")).get("targets")
-    assert target in (declared or []), f"init -y did not detect {target}: {declared}"
+    manifest = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8"))
+    assert "targets" not in manifest, f"init -y guessed the team set: {manifest['targets']}"
+    found = (
+        rf"\[i\] Found harness folders: {signal}"
+        r"\. No team targets recorded; declare them under 'targets:' in apm.yml"
+    )
+    assert _has_line(quiet.stdout, found), f"init -y did not name the folder:\n{_flat(quiet)}"
 
 
 # -- HC-ALL-01 / HC-DEPLOY-01 --------------------------------------------------
@@ -538,7 +646,52 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01"))
 def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
+    """#6608 (rule (e)): at project scope apm.yml declares ``targets: [<target>]`` inside
+    use_policy's git checkout, so ``--target all`` keeps the team's rows locked exactly as a
+    team install locks them (the lock byte-identical) and every other harness's files are
+    personal: in the clone's overlay receipt, never in the lock. User scope as before."""
     scene = _scene(lifecycle_world, target, scope)
+    if scope == harness_contract.PROJECT:
+        team = scene.apm("install", scene.spec)
+        assert team.returncode == 0, _flat(team)
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    team_lock = lock_path.read_bytes() if lock_path.is_file() else None
+    before = scene.snapshot()
+
+    result = scene.apm("install", scene.spec, "--target", "all")
+
+    assert result.returncode == 0, _flat(result)
+    skill = scene.primitive_path("skills", SKILL)
+    assert skill in scene.deployed(), f"--target all did not deploy {skill}: {scene.deployed()}"
+    if scope == harness_contract.PROJECT:
+        assert lock_path.read_bytes() == team_lock, (
+            f"--target all changed the lock\n{_flat(result)}"
+        )
+        receipt = _receipt(lifecycle_world)
+        team_files = [p for p, e in receipt.items() if e.get("harness") == target]
+        assert not team_files, f"the team's {target} files were recorded as personal: {team_files}"
+        locked = [p for p in receipt if p in team_lock.decode("utf-8")]
+        assert not locked, f"personal files are in the lock: {locked}"
+    scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
+
+
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present (personal targets)."""
+    homes = [lifecycle_world.home / name for name in HOME_HARNESSES]
+    assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
+    test_hc_all_01(lifecycle_world, target, scope)
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    scene = _scene(lifecycle_world, target, scope)
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     before = scene.snapshot()
 
     result = scene.apm("install", scene.spec, "--target", "all")
@@ -569,6 +722,32 @@ def test_hc_deploy_01_commands(lifecycle_world: World, target, scope) -> None:
     removed = scene.apm("uninstall", scene.spec)
     scene.witness(
         "HC-DEPLOY-01.commands", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-DEPLOY-01.agents"))
+def test_hc_deploy_01_agents(lifecycle_world: World, target, scope) -> None:
+    """Each agent deploys in the target's native agent format and path."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    path = scene.primitive_path("agents", "hc-agent")
+    before = scene.snapshot()
+
+    installed = scene.apm("install", scene.spec)
+
+    assert path in scene.deployed(), f"{path} not recorded: {scene.deployed()}"
+    _, frontmatter, body = (scene.deploy_root / path).read_text(encoding="utf-8").split("---\n", 2)
+    assert yaml.safe_load(frontmatter)["name"] == "hc-agent", frontmatter
+    assert body.strip() == AGENT_MARKER, body
+    scene.witness(
+        "HC-DEPLOY-01.agents",
+        before,
+        installed,
+        Evidence(exit=0, present={scene.root_id: [path]}),
+    )
+    mid = scene.snapshot()
+    removed = scene.apm("uninstall", scene.spec)
+    scene.witness(
+        "HC-DEPLOY-01.agents", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
     )
 
 
@@ -610,8 +789,10 @@ def test_hc_compile_01(lifecycle_world: World, target, scope, override) -> None:
         scoped = _profile(target).for_scope(user_scope=True)
         root, root_id = lifecycle_world.home / scoped.root_dir, "home"
         if override:
-            root = lifecycle_world.home / "profiles" / target
-            lifecycle_world.env[variable.env_var] = str(root)
+            value = lifecycle_world.home / "profiles" / target
+            lifecycle_world.env[variable.env_var] = str(value)
+            # An XDG base variable selects <value>/<xdg_subdir> (OpenCode, #5844).
+            root = value / variable.xdg_subdir if variable.xdg_subdir else value
     context = root / CONTEXT_FILES.get(family, f"{family.upper()}.md")
     before = scene.snapshot()
 
@@ -842,58 +1023,117 @@ def test_hc_targetchange_01(lifecycle_world: World, target, scope) -> None:
 # -- HC-UNSUP-01 ---------------------------------------------------------------
 
 
-def _unsupported_warning(target: str, primitive: str) -> str:
-    """The [!] line naming *primitive* among the kinds *target* cannot carry, as the
-    install summary renders a warning (DiagnosticCollector._render_warning_group)."""
-    others = r"(?:[a-z]+, )*"
-    return r"  \[!\] " + re.escape(UNSUPPORTED_PRIMITIVES_WARNING).replace(
-        re.escape("{target}"), re.escape(target)
-    ).replace(re.escape("{package}"), rf"\S*{PACKAGE}").replace(
-        re.escape("{types}"), rf"{others}{primitive}(?:, [a-z]+)*"
-    )
+# The kit file each package primitive kind deploys with a marker in its body.
+_KIND_MARKERS = {
+    "agents": AGENT_MARKER,
+    "hooks": HOOK_MARKER,
+    "instructions": MARKER,
+    "prompts": "Review hc.",
+}
 
 
-@pytest.mark.parametrize(("target", "scope"), _hc("HC-UNSUP-01"))
-def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
-    """A package primitive the target cannot carry is reported, not written."""
-    scene = _scene(lifecycle_world, target, scope, extras=True)
-    scoped = _profile(target).for_scope(user_scope=scope == USER)
-    carried = {"skills", "commands", "prompts", "instructions", "agents", "hooks"}
-    missing = sorted({"agents", "hooks"} - set(scoped.primitives))
-    if not missing:
-        pytest.skip("N/A: the target carries every primitive this package ships")
-    before = scene.snapshot()
+def _unsupported_warnings(target: str, package: str, kinds: tuple[str, ...]) -> list[str]:
+    """The exact install-summary lines naming *kinds* (DiagnosticCollector._render_warning_group).
 
-    result = scene.apm("install", scene.spec)
-
-    warnings = [_unsupported_warning(target, primitive) for primitive in missing]
-    for primitive, warning in zip(missing, warnings, strict=True):
-        assert _has_line(result.stdout, warning), (
-            f"no unsupported-primitive warning names {primitive}:\n{result.stdout}{result.stderr}"
+    Built from the owner's templates; *package* is the dependency as installed. A
+    target APM no longer writes hooks for names them in its one grouped line (#6694).
+    """
+    lines = []
+    if "hooks" in kinds and retired_hook_target(target):
+        kinds = tuple(kind for kind in kinds if kind != "hooks")
+        lines.append(RETIRED_HOOKS_WARNING.format(target=target, packages=package))
+    if kinds:
+        lines.insert(
+            0,
+            UNSUPPORTED_PRIMITIVES_WARNING.format(
+                target=target, package=package, types=", ".join(kinds)
+            ),
         )
-    written = [
+    return [f"  [!] {text}" for text in lines]
+
+
+def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> list[str]:
+    """The owner's lines are printed, each message on exactly one line (I9)."""
+    warnings = _unsupported_warnings(scene.target, scene.spec, kinds)
+    lines = result.stdout.replace("\r\n", "\n").splitlines()
+    stripped = [line.strip() for line in lines]
+    for warning in warnings:
+        context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
+        assert warning in lines, f"no unsupported-primitive line {context}"
+        assert stripped.count(warning.strip()) == 1, (
+            f"repeated unsupported-primitive line {context}"
+        )
+    return warnings
+
+
+def _uncarried_written(scene: Scene, kinds: tuple[str, ...]) -> list[str]:
+    markers = [_KIND_MARKERS[kind] for kind in kinds]
+    return [
         p.relative_to(scene.deploy_root).as_posix()
         for p in scene.deploy_root.rglob("*")
         if p.is_file()
         and not {"apm_modules", "vendor", "hc-src", ".apm"} & set(p.parts)
-        and any(
-            m in p.read_text(encoding="utf-8", errors="replace")
-            for m in (AGENT_MARKER, HOOK_MARKER)
-        )
+        and any(m in p.read_text(encoding="utf-8", errors="replace") for m in markers)
     ]
-    assert not written, f"[{target}/{scope}] unsupported primitives were written: {written}"
-    assert carried, "package kinds"
-    root = scoped.root_dir
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-UNSUP-01"))
+def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
+    """A package primitive the target cannot carry is reported once, never written."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    kinds = harness_contract.uncarried_kinds(_profile(target), scope)
+    assert kinds, f"[{target}/{scope}] HC-UNSUP-01 applies only where a kind is uncarried"
+    before = scene.snapshot()
+
+    result = scene.apm("install", scene.spec)
+
+    warnings = _assert_reported_once(scene, result, kinds)
+    written = _uncarried_written(scene, kinds)
+    assert not written, f"[{target}/{scope}] uncarried primitives were written: {written}"
     scene.witness(
         "HC-UNSUP-01",
         before,
         result,
-        Evidence(
-            exit=0,
-            output_matches=[_line(warning) for warning in warnings],
-            absent={scene.root_id: [f"{root}/{p}/hc-agent.md" for p in missing]},
-        ),
+        Evidence(exit=0, output_matches=[_line(re.escape(warning)) for warning in warnings]),
     )
+
+
+def _root_layout_kit(root: Path) -> Path:
+    """A kit shipping a root ``*.agent.md`` and Claude-native ``hooks/*.json`` only."""
+    factory = LocalPackageFactory(root)
+    package = factory.create(PACKAGE, version="1.0.0")
+    factory.add_skill(package, SKILL, f"---\nname: {SKILL}\ndescription: hc\n---\n\nUse hc.\n")
+    (package.root / "reviewer.agent.md").write_text(
+        f"---\nname: reviewer\ndescription: hc\n---\n\n{AGENT_MARKER}\n", encoding="utf-8"
+    )
+    (package.root / "hooks").mkdir()
+    hook = {"hooks": {"SessionStart": [{"hooks": [{"command": f"echo {HOOK_MARKER}"}]}]}}
+    (package.root / "hooks" / "session.json").write_text(json.dumps(hook), encoding="utf-8")
+    return package.root
+
+
+# A target that carries neither agents nor hooks at either scope (registry-derived).
+_ROOT_LAYOUT_TARGET = next(
+    name
+    for name in sorted(KNOWN_TARGETS)
+    if all(
+        {"agents", "hooks"} <= set(harness_contract.uncarried_kinds(KNOWN_TARGETS[name], scope))
+        for scope in (PROJECT, USER)
+    )
+)
+
+
+@pytest.mark.parametrize("scope", [PROJECT, USER])
+def test_hc_unsup_01_sees_root_agents_and_native_hooks(lifecycle_world: World, scope) -> None:
+    """The warning finds primitives where install deploys them from: a root
+    ``reviewer.agent.md`` and ``hooks/session.json``, not only ``.apm/<kind>/``."""
+    scene = _scene(lifecycle_world, _ROOT_LAYOUT_TARGET, scope, author=_root_layout_kit)
+
+    result = scene.apm("install", scene.spec)
+
+    _assert_reported_once(scene, result, ("agents", "hooks"))
+    written = _uncarried_written(scene, ("agents", "hooks"))
+    assert not written, f"[{scene.target}/{scope}] uncarried primitives were written: {written}"
 
 
 # -- HC-MCP-02 -----------------------------------------------------------------

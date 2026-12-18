@@ -46,6 +46,10 @@ class TargetCapability:
     accepts_agent_skills_packages: bool = False
     detection: TargetDetection | None = None
     """Folder detection and display data, from :data:`_TARGET_DETECTION`."""
+    command_inputs: str = ""
+    """How the target's commands expand a prompt's ``${input:name}`` (#6935): ``"named"``
+    (``$name`` plus an ``arguments:`` list), ``"positional"`` (``$1..$n`` in ``input:``
+    order, no ``arguments:`` key) or ``""`` (neither: the text is kept, one warning)."""
 
 
 _TARGET_COMMANDS = frozenset({"compile", "install", "update"})
@@ -234,7 +238,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             display_signal=".cursor/",
         ),
         "gemini": TargetDetection(
-            outputs_summary="GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+            outputs_summary="GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
             detect_root=("dir", ".gemini"),
             detection_signals=(
                 ("dir", ".gemini"),
@@ -276,7 +280,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             display_signal=".pi/",
         ),
         "windsurf": TargetDetection(
-            outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + .windsurf/hooks.json",
+            outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/",
             detect_root=("dir", ".windsurf"),
             detection_signals=(("dir", ".windsurf"),),
             display_signal=".windsurf/",
@@ -303,12 +307,15 @@ TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
             primitive_profile="antigravity",
             compile_family="agents",
         ),
-        _capability(
-            "claude",
-            "Claude Code native .claude configuration",
-            in_all=True,
-            primitive_profile="claude",
-            compile_family="claude",
+        replace(
+            _capability(
+                "claude",
+                "Claude Code native .claude configuration",
+                in_all=True,
+                primitive_profile="claude",
+                compile_family="claude",
+            ),
+            command_inputs="named",
         ),
         _capability(
             "codex",
@@ -401,12 +408,15 @@ TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
             experimental_flag="openclaw",
             primitive_profile="openclaw",
         ),
-        _capability(
-            "opencode",
-            "OpenCode native .opencode configuration",
-            in_all=True,
-            primitive_profile="opencode",
-            compile_family="agents",
+        replace(
+            _capability(
+                "opencode",
+                "OpenCode native .opencode configuration",
+                in_all=True,
+                primitive_profile="opencode",
+                compile_family="agents",
+            ),
+            command_inputs="positional",
         ),
         _capability(
             "pi",

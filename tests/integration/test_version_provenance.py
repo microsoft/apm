@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 
 from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 from apm_cli.version import get_version
+from tests.utils.apm_launcher import apm_command, assert_entered, guarded_env, venv_console_script
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 
@@ -69,21 +71,8 @@ def _version_output(
     env.pop("FORCE_COLOR", None)
     env.pop("APM_EXPERIMENTAL_VERBOSE_VERSION", None)
     env.update(overrides or {})
-    code = (
-        "import pathlib, apm_cli, sys; "
-        "assert pathlib.Path(apm_cli.__file__).resolve().parent == "
-        "pathlib.Path(sys.argv.pop(1)).resolve() / 'apm_cli'; "
-    )
+    receipt = cwd / "version-entry.jsonl"
     if installed:
-        probe = subprocess.run(
-            [sys.executable, "-c", code, str(import_root)],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert probe.returncode == 0, probe.stderr
         candidates = [
             import_root / "bin" / "apm",
             import_root / "Scripts" / "apm.exe",
@@ -91,20 +80,22 @@ def _version_output(
         ]
         launcher = next((path for path in candidates if path.is_file()), None)
         assert launcher is not None, "wheel installer did not create the apm console script"
-        command = [str(launcher), "--version"]
+        command = apm_command(env={"APM_BINARY_PATH": str(launcher)})
     else:
-        code += "from apm_cli.entrypoint import main; main()"
-        command = [sys.executable, "-c", code, str(import_root), "--version"]
+        command = apm_command(instrumented=True)
     result = subprocess.run(
-        command,
+        [*command, "--version"],
         cwd=cwd,
-        env=env,
+        env=guarded_env(env, entry_log=receipt),
         capture_output=True,
         text=True,
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
+    assert assert_entered(receipt) == 1
+    package = json.loads(receipt.read_text(encoding="utf-8"))["package"]
+    assert Path(package).resolve().parent == import_root.resolve() / "apm_cli"
     return result.stdout.strip()
 
 
@@ -264,9 +255,9 @@ def test_editable_install_retains_checkout_revision(tmp_path: Path) -> None:
     env.pop("PYTHONPATH", None)
     env.update(NO_COLOR="1", HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     result = subprocess.run(
-        [str(scripts / ("apm.exe" if os.name == "nt" else "apm")), "--version"],
+        [str(venv_console_script(environment)), "--version"],
         cwd=tmp_path,
-        env=env,
+        env=guarded_env(env),
         capture_output=True,
         text=True,
         timeout=30,

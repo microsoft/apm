@@ -24,7 +24,7 @@ See also: [`apm init` reference](../../reference/cli/init/)
 ### `[!] apm.yml uses the deprecated 'target:' key`
 
 ```
-[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in a future release in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
+[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
 ```
 
 Cause: the project `apm.yml` (or `~/.apm/apm.yml`) declares the singular `target:` key. It still works, prints once per run on stderr, and does not change the exit code.
@@ -140,6 +140,12 @@ overwrite, or delete the local file.
 
 See also: [Install failures](../install-failures/)
 
+### `<path> could not be read` or `<path> could not be listed`
+
+APM could not read a file or list a directory while verifying a package. It stops rather than skipping the path. This does not mean the bytes differ from the commit.
+
+Check the operating system error next to the path, restore access and retry the install. On Windows, verification uses extended-length paths even when staging takes the path past 260 characters.
+
 ### `Content hash mismatch for <pkg>: expected <a>, got <b>`
 
 ```
@@ -230,7 +236,7 @@ Fix: run the `apm marketplace add` command the message prints to restore the loc
 github.com/acme/tool and gitlab.example.com/acme/tool are different packages that would both install to apm_modules/acme/tool. Remove one of them, or set 'alias:' on one so it installs to its own directory.
 ```
 
-Cause: the same `owner/repo` is declared from two hosts (or two dependencies share an `alias:`). A transitive declaration is labelled `(required by <pkg>)`. APM stops before downloading either.
+Cause: the same `owner/repo` is declared from two hosts, two dependencies share an `alias:`, or two local paths end in the same directory name (`./a/review`, `./b/review`). A transitive declaration is labelled `(required by <pkg>)`. APM stops before downloading either.
 
 Fix: remove one declaration, or set `alias:` on one.
 
@@ -314,14 +320,6 @@ Cause: the project has no harness markers (`.github/copilot-instructions.md`, `.
 Fix: pass `--target <harness>` on the command, or declare `targets:` in `apm.yml`. Run `apm targets` to list supported harnesses.
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
-
-### `Multiple harnesses detected: <a>, <b>`
-
-Cause: APM found markers for more than one harness and cannot pick.
-
-Fix: deploy to every detected harness with `apm install --target <a>,<b>`, or declare them once under `targets:` in `apm.yml` so plain `apm install` works. Add `--dry-run` to preview.
-
-See also: [`apm targets` reference](../../reference/cli/targets/)
 
 ### `Unknown target '<value>'`
 

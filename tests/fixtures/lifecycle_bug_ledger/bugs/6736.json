@@ -1,0 +1,22 @@
+{
+  "issue": 6736,
+  "pr": 6736,
+  "fixed_in": "Unreleased",
+  "summary": "An apm install rejected by its pure argument checks (for example --mcp x --url http://a --transport stdio) now fails before any write and prints only Click's usage error, without \"[!] Install interrupted after 0.0s.\"; a usage error after the install wrote keeps the F5 elapsed line. The --target bootstrap preflight also no longer extracts an archive bundle (a copy it left in the temp folder when apm.yml was missing); only the local-bundle install extracts and removes it.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_before_any_work_prints_no_interruption_banner",
+    "tests/integration/test_architecture_outcome_guards.py::test_a_rejected_argv_has_no_side_effects",
+    "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line",
+    "tests/integration/test_architecture_outcome_guards.py::test_an_archive_with_an_mcp_only_flag_is_refused_before_any_extraction",
+    "tests/integration/test_architecture_outcome_guards.py::test_the_bootstrap_target_preflight_never_extracts_an_archive",
+    "tests/integration/test_architecture_outcome_guards.py::test_an_archive_bundle_install_leaves_no_extraction_behind"
+  ],
+  "why_missed": "no oracle asserted a usage error prints no interruption banner",
+  "negative_control": "On main 1bd69551 the first cell is red: the output holds \"[!] Install interrupted after 0.0s.\". The second cell keeps the line for a usage error raised after the install wrote (--root creates its folder, then --as is refused), on main and here. On 4373082f both archive cells are red: the preflight's extraction (apm-local-bundle-*) stays in the temp folder; on c7c96cd3 the preflight still extracts (mkdtemp called) before removing it."
+}

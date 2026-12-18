@@ -1,6 +1,6 @@
 {
   "issue": 5611,
-  "summary": "A user-scope install or update failed with 'installation binding does not match' after the home directory was recreated with the same contents (a rebuilt container); receipts now rebind when every recorded deployed file and MCP entry still matches its recorded hash, and otherwise the refusal names the recreated root, the receipt and the remedy.",
+  "summary": "A user-scope install or update failed with 'installation binding does not match' after the home directory was recreated with the same contents (a rebuilt container); receipts now rebind when every recorded deployed file and MCP entry still matches its recorded hash, and otherwise the refusal names the recreated root, the receipt and the remedy. MCP write evidence records every runtime's config under one root-anchored spelling and proves it under either spelling of the root, so a home directory reached through a symbolic link gives the same verdict on Claude Code, Cursor and Codex; a link planted below the root is still refused.",
   "failure_modes": [
     "ownership",
     "outcome",
@@ -20,6 +20,9 @@
     "tests/unit/test_deployment_materialization_receipts.py::test_recreated_root_without_full_file_proof_is_refused",
     "tests/unit/test_deployment_materialization_receipts.py::test_the_recreated_root_proof_reads_files_only_on_an_inode_change",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_rebinds_evidence_its_entries_prove",
-    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_without_entry_proof_is_refused_not_set_aside"
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_without_entry_proof_is_refused_not_set_aside",
+    "tests/integration/test_mcp_receipt_root_spelling_lifecycle.py::test_a_linked_home_gives_every_runtime_the_same_verdict",
+    "tests/integration/test_mcp_receipt_root_spelling_lifecycle.py::test_a_link_planted_below_home_is_never_proven",
+    "tests/unit/core/test_receipt_root_spelling.py::test_a_link_below_the_root_is_refused_under_either_spelling"
   ]
 }

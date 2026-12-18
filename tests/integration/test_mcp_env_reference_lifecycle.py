@@ -210,13 +210,10 @@ def test_project_install_references_variables_and_keeps_authored_values(
     servers = _codex_servers(codex_path)
     assert "root-renamed" not in servers  # C1
     assert "Skipping MCP server 'root-renamed' for codex" in output
-    assert servers["root-stdio"]["env_vars"] == ["HOME_VAR"]
-    assert servers["root-stdio"]["env"] == {
-        "PRICE": "costs $5",
-        "ROOT_TOKEN": ROOT_TOKEN,
-        "ROOT_EXEC": "!echo root",
-    }
-    assert servers["root-stdio"]["args"] == ["s.js", "--key=<HOME_VAR>"]  # C3
+    # C3: an environment reference in a Codex project arg skips the server; the
+    # project file never holds a resolved value (#5881).
+    assert "root-stdio" not in servers
+    assert "Skipping MCP server 'root-stdio' for codex" in output
     assert servers["root-http"]["bearer_token_env_var"] == "HOME_VAR"  # C4
     assert servers["dep-ref"]["env_vars"] == ["HOME_VAR"]
     assert servers["dep-stdio"]["env"] == {"DEP_API_TOKEN": DEP_TOKEN, "DEP_PLAIN": "plain-value"}
@@ -247,12 +244,16 @@ def test_user_scope_install_references_and_forwards_by_name(
     assert result.returncode == 0, output
     gemini_path = world.home / ".gemini" / "settings.json"
     codex_path = world.home / ".codex" / "config.toml"
-    _assert_no_host_value(gemini_path, codex_path)
+    _assert_no_host_value(gemini_path)
     gemini = _json_servers(gemini_path)
     assert gemini["root-stdio"]["env"]["HOME_VAR"] == "${HOME_VAR}"  # G2
     codex = _codex_servers(codex_path)
     assert codex["root-stdio"]["env_vars"] == ["HOME_VAR"]  # C2
     assert "HOME_VAR" not in codex["root-stdio"].get("env", {})
+    # Codex expands no reference in args: its private user file gets the root
+    # server's value there, and only there (#5881).
+    assert codex["root-stdio"]["args"] == ["s.js", f"--key={HOST_VALUE}"]
+    assert codex_path.read_text(encoding="utf-8").count(HOST_VALUE) == 1
     # Claude user scope references like project scope (#5883), for every origin.
     claude_path = world.home / ".claude.json"
     _assert_no_host_value(claude_path)

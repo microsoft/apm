@@ -1,8 +1,9 @@
-"""Explicit ``--policy`` source composition for install/update (#1925)."""
+"""Explicit source composition for install/update (#1925) and CI audit (#5992)."""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -85,6 +86,55 @@ def test_explicit_source_cannot_loosen_discovered(project: Path) -> None:
     assert result.policy.enforcement == "block"
     allowed, _ = check_dependency_allowed("contoso/pkg-b", result.policy.dependencies)
     assert not allowed
+
+
+def test_additions_tighten_one_another_in_order_over_pinned_base(project: Path) -> None:
+    (project / "base.yml").write_text(_LOOSE, encoding="utf-8")
+    (project / "first.yml").write_text(_DENY_B, encoding="utf-8")
+    (project / "last.yml").write_text(
+        _DENY_B.replace("org", "last").replace("pkg-b", "pkg-c"), encoding="utf-8"
+    )
+    pin = f"sha256:{discovery.compute_policy_hash(_LOOSE, 'sha256')}"
+    additions = ("./first.yml", "./last.yml")
+    result = discover_policy_with_chain(
+        project, policy_override="./base.yml", additive_sources=additions, expected_hash=pin
+    )
+    assert result.policy.name == "last" and result.policy.enforcement == "block"
+    for dependency in ("contoso/pkg-b", "contoso/pkg-c"):
+        assert not check_dependency_allowed(dependency, result.policy.dependencies)[0]
+
+    (project / "base.yml").write_text(_DENY_B, encoding="utf-8")
+    mismatch = discover_policy_with_chain(
+        project, policy_override="./base.yml", additive_sources=additions, expected_hash=pin
+    )
+    assert mismatch.outcome == "hash_mismatch" and not mismatch.found
+    assert classify_discovery_outcome(mismatch, fetch_failure_default="warn").blocks
+
+
+def test_addition_does_not_override_required_discovery(project: Path) -> None:
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\npolicy:\n  fetch_failure_default: block\n", encoding="utf-8"
+    )
+    (project / "local.yml").write_text(_DENY_B, encoding="utf-8")
+    result = discover_policy_with_chain(project, additive_sources=("./local.yml",))
+    assert not result.found and result.outcome == "no_git_remote"
+    assert classify_discovery_outcome(result, fetch_failure_default="block").blocks
+
+
+def test_addition_resolution_error_is_required_and_stops_the_fold() -> None:
+    def resolve(source: str) -> PolicyFetchResult:
+        assert source == "team/first"
+        raise OSError("unavailable")
+
+    result = compose_explicit_policy(
+        _found(_DENY_B, "org:contoso/.github"),
+        resolve,
+        additive_sources=("team/first", "team/last"),
+    )
+    (failed,) = result.unavailable_sources
+    assert failed.explicit and failed.source == "team/first"
+    assert "OSError" in failed.fetch_error
+    assert classify_discovery_outcome(result, fetch_failure_default="warn").blocks
 
 
 @pytest.mark.parametrize("default", ["warn", "block"])
@@ -242,3 +292,137 @@ def test_install_logger_names_an_explicit_source_once_even_when_off(
     text = out.out + out.err
     assert "Policy: file:/p.yml" in text
     assert text.count("Discovered policy source org:contoso/.github could not be loaded") == 1
+
+
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [
+        ("https://policies.example.com/apm-policy.yml", True),
+        ("/etc/apm/apm-policy.yml", True),
+        ("./apm-policy.yml", True),
+        ("http://policies.example.com/apm-policy.yml", False),
+        ("contoso/.github", False),
+        ("org", False),
+    ],
+)
+def test_selected_source_accepts_only_a_file_or_https_url(ref: str, accepted: bool) -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source(ref)
+
+    assert (reason is None) is accepted
+    if not accepted:
+        assert "APM_POLICY_SOURCE" in reason and "https://" in reason
+
+
+@pytest.mark.parametrize("ref", ["org", "contoso/.github"])
+def test_selected_source_never_treats_a_directory_as_a_policy_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    """A directory named like a ref must not route the selection to discovery or a repo."""
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    (tmp_path / ref).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    reason = unsupported_selected_source(ref)
+
+    assert reason is not None and "APM_POLICY_SOURCE" in reason
+
+
+def test_rejected_selected_source_never_prints_url_credentials() -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source("http://user:canary-5547@policies.example.com/p.yml")
+
+    assert reason is not None and "canary-5547" not in reason
+
+
+@pytest.mark.skipif(os.name == "nt", reason="':' cannot appear in a Windows path segment")
+def test_selected_https_source_is_never_shadowed_by_a_checkout_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://policies.example.com/policy.yml"
+    shadow = tmp_path / "https:" / "policies.example.com" / "policy.yml"
+    shadow.parent.mkdir(parents=True)
+    shadow.write_text("name: shadow\nversion: '1.0'\nenforcement: off\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", url)
+
+    result = discover_policy_with_chain(tmp_path, cache_only=True)
+
+    assert result.policy is None, result
+    (failed,) = result.unavailable_sources
+    assert failed.source.startswith("APM_POLICY_SOURCE https://")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_selected_source_load_error_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "policy.yml").write_text("name: p\nversion: '1.0'\n", encoding="utf-8")
+    locked.chmod(0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", "./locked/policy.yml")
+    try:
+        result = discover_policy_with_chain(tmp_path, no_cache=True)
+    finally:
+        locked.chmod(0o700)
+
+    assert result.policy is None
+    (failed,) = result.unavailable_sources
+    assert failed.explicit and failed.source.startswith("APM_POLICY_SOURCE ")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_binding_an_unreadable_selection_never_crashes_user_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.policy.selected_source import bind_selected_policy_source
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", "locked/policy.yml")
+    try:
+        bind_selected_policy_source(user_scope=True)
+        assert os.environ["APM_POLICY_SOURCE"] == "locked/policy.yml"
+        bind_selected_policy_source()
+    finally:
+        locked.chmod(0o700)
+
+    assert os.environ["APM_POLICY_SOURCE"] == str(Path.cwd() / "locked" / "policy.yml")
+
+
+def test_the_ignored_policy_source_note_is_rendered_by_the_command_logger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Copilot (_helpers.py:771): the -g note that APM_POLICY_SOURCE does not
+    apply goes through the running command's logger, which owns stream routing in
+    JSON mode; it is never printed past it."""
+    from apm_cli.commands._helpers import note_ignored_policy_variable
+    from apm_cli.core.command_logger import CommandLogger, library_output
+
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text('name: org\nversion: "1.0"\n', encoding="utf-8")
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(policy))
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+
+    class _Recording(CommandLogger):
+        def __init__(self) -> None:
+            super().__init__("update")
+            self.lines: list[str] = []
+
+        def info(self, message: str, symbol: str = "info", *, soft_wrap: bool = False):
+            self.lines.append(message)
+
+    logger = _Recording()
+    with library_output(logger):
+        note_ignored_policy_variable(user_scope=True)
+        note_ignored_policy_variable(user_scope=False)
+
+    assert len(logger.lines) == 1, logger.lines
+    assert logger.lines[0].startswith("APM_POLICY_SOURCE does not apply to user-scope (-g)")

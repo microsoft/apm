@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "description": "Ceiling on the generated obligation baseline per lane (#5510). The baseline is every generated id that is neither required nor known_failing (tests/lifecycle/obligations.py load_generated). tests/quality/test_generated_obligations.py holds each lane's baseline count equal to its ceiling: over it fails, under it fails until the ceiling is lowered. scripts/check_obligation_status_ratchet.py refuses a ceiling above the base ref's unless the same change adds a bumps row for that lane whose to equals the new ceiling and whose reason cites an issue. A lowered ceiling is recorded in burn_downs (lane, from, to, reason).",
+  "lanes": {
+    "T-7a": {"ceiling": 31, "burn_down": "1.0.0"},
+    "T-7c": {"ceiling": 28, "burn_down": "1.0.0"},
+    "T-8a": {"ceiling": 0, "burn_down": "1.0.0"},
+    "T-8b": {"ceiling": 0, "burn_down": "1.0.0"},
+    "T-8c": {"ceiling": 0, "burn_down": "1.0.0"},
+    "harness": {"ceiling": 441, "burn_down": "1.0.0"}
+  },
+  "bumps": [
+    {"lane": "T-8a", "from": 15, "to": 68, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
+    {"lane": "T-8b", "from": 5, "to": 24, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
+    {"lane": "T-8c", "from": 3, "to": 36, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
+    {"lane": "T-8a", "from": 68, "to": 82, "reason": "#5510 review fold: O1 applies to every command step of a golden journey, shell steps included (12 ids), and J03 step 8's catalogue entry now states the commands its journey runs (O1, O6, O9 pending); additions only"},
+    {"lane": "T-8b", "from": 24, "to": 25, "reason": "#5510 review fold: O1 applies to every command step of a golden journey, shell steps included (P01 step 5); additions only"},
+    {"lane": "T-8b", "from": 25, "to": 26, "reason": "#5511: I4 cannot go red in journeys (journey observation carries no deployed surfaces); the 4 J|..|I4 ids return to the baseline until #6372"},
+    {"lane": "T-8c", "from": 36, "to": 39, "reason": "#5511: I4 cannot go red in journeys (journey observation carries no deployed surfaces); the 4 J|..|I4 ids return to the baseline until #6372"}
+  ],
+  "burn_downs": [
+    {"lane": "T-8a", "from": 47, "to": 15, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 32 ids leave the baseline"},
+    {"lane": "T-8b", "from": 20, "to": 6, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 14 ids leave the baseline"},
+    {"lane": "T-8c", "from": 34, "to": 6, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 28 ids leave the baseline"},
+    {"lane": "T-8a", "from": 15, "to": 13, "reason": "#5510 close-out: J|J03|6|O8a and J|J12|3|O8a follow a red step's remedy (remediate_from); O8a is witnessed on that red step (J|J03|4|O8a, J|J12|1|O8a), named removals"},
+    {"lane": "T-8a", "from": 13, "to": 0, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 13 ids"},
+    {"lane": "T-8b", "from": 6, "to": 1, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 5 ids; J|P04|5|I4 stays until #6372"},
+    {"lane": "T-8c", "from": 6, "to": 3, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 3 ids; the 3 E0x I4 ids stay until #6372"},
+    {"lane": "T-8b", "from": 1, "to": 0, "reason": "train T-A #6716: composed-tree regeneration; #6423/#6426 witness the I4 lifecycle-gate ids (lowered only)"},
+    {"lane": "T-8c", "from": 3, "to": 0, "reason": "train T-A #6716: composed-tree regeneration; #6423/#6426 witness the I4 lifecycle-gate ids (lowered only)"}
+  ]
+}

@@ -267,8 +267,13 @@ def run_service_integrations(  # noqa: PLR0913
     claude_native_keys: frozenset[str] = frozenset(),
     frozen_disposition: FrozenDisposition,
     effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
+    judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
-    """Resolve once, then reconcile package-declared MCP and LSP services."""
+    """Resolve once, then reconcile package-declared MCP and LSP services.
+
+    *judge_unmanaged_files* judges ``unmanaged_files`` on the config files
+    about to be written, for an install no earlier gate judged (#4956).
+    """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.install.errors import RequiredIntegrationError
@@ -295,8 +300,15 @@ def run_service_integrations(  # noqa: PLR0913
             user_scope=ctx.scope is InstallScope.USER,
         )
 
+    from apm_cli.install.harness_overlay import team_service_decision
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
+    # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
+    from apm_cli.install.overlay_services import team_service_runtime
+
+    requested = target_decision
+    target_decision = team_service_decision(ctx, target_decision, apm_package)
+    runtime = team_service_runtime(ctx.runtime, requested, target_decision, ctx.logger)
     apm_modules_path = get_modules_dir(ctx.scope)
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.service_sources import upstream_service_sources
@@ -328,7 +340,7 @@ def run_service_integrations(  # noqa: PLR0913
         executable_context=(ctx.exec_allow_map, ctx.exec_allow_resolved),
         no_policy=ctx.no_policy,
         user_scope=ctx.scope is InstallScope.USER,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(apm_config, selected_target, ctx.scope),
         target_decision=target_decision,
@@ -336,7 +348,32 @@ def run_service_integrations(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
         effective_sources=effective_sources,
     )
+    from apm_cli.install.overlay_services import judged_service_writes
+
+    # A server the target policy never judged is not written (#6608 FPpH4).
+    prepared_lsp = replace(
+        prepared_lsp,
+        dependencies=judged_service_writes(
+            prepared_lsp.dependencies, target_decision, ctx.logger, "LSP"
+        ),
+    )
     prepared_lsp.require_capable_target()
+    from apm_cli.install.overlay_services import judge_unjudged_service_targets
+
+    judge_unjudged_service_targets(
+        ctx, target_decision, writes=bool(prepared_lsp.dependencies or mcp_deps)
+    )
+    if judge_unmanaged_files:
+        from apm_cli.install.config_writes import refuse_unmanaged_service_writes
+
+        refuse_unmanaged_service_writes(
+            ctx,
+            mcp_deps=mcp_deps,
+            existing_lock=existing_lock,
+            prepared_lsp=prepared_lsp,
+            target_context=(apm_config, target_decision, ctx.scope),
+            runtime=runtime,
+        )
     prepared_mcp = None
     resolved_mcp_targets = None
     frozen_unrecorded: frozenset[tuple[str, str]] = frozenset()
@@ -381,7 +418,7 @@ def run_service_integrations(  # noqa: PLR0913
         # Resolved (and announced) once: the MCP install below reuses it.
         resolved_mcp_targets = (
             resolve_mcp_targets(
-                runtime=ctx.runtime,
+                runtime=runtime,
                 exclude=ctx.exclude,
                 apm_config=apm_config,
                 project_root=ctx.project_root,
@@ -440,6 +477,7 @@ def run_service_integrations(  # noqa: PLR0913
         )
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
 
     lock_before_mcp = _staged_lockfile_state(lock_path)
     with (
@@ -463,7 +501,7 @@ def run_service_integrations(  # noqa: PLR0913
             should_install=should_install_mcp,
             logger=ctx.logger,
             diagnostics=diagnostics,
-            runtime=ctx.runtime,
+            runtime=runtime,
             exclude=ctx.exclude,
             trust_transitive_mcp=ctx.trust_transitive_mcp,
             no_policy=ctx.no_policy,
@@ -484,6 +522,8 @@ def run_service_integrations(  # noqa: PLR0913
             # apm install <pkg> integrates only what the named packages add (#5555).
             targeted=named_install(ctx),
             effective_sources=effective_sources,
+            # The pin rule judges the root servers the one owner selects (#6590).
+            root_mcp_brought=direct_mcp_policy_brought(ctx),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,
@@ -495,7 +535,7 @@ def run_service_integrations(  # noqa: PLR0913
         should_install=should_install_lsp,
         logger=ctx.logger,
         diagnostics=diagnostics,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(
             mcp_apm_config,
@@ -608,7 +648,13 @@ class ServiceReconciliation:
         try:
             if install_result is not None and install_result.effective_patch_sources:
                 call_options["effective_sources"] = install_result.effective_patch_sources
-            return run_service_integrations(ctx, **call_options, **self._options)
+            # No pipeline ran, so no release gate judged these writes (#4956).
+            return run_service_integrations(
+                ctx,
+                **call_options,
+                **self._options,
+                judge_unmanaged_files=install_result is None,
+            )
         except PolicyBlockError as exc:
             refuse_blocked_mcp(ctx.logger, exc)
         except RequiredIntegrationError as exc:

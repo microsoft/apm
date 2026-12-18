@@ -131,7 +131,10 @@ Write secrets as references, never values:
 APM writes each harness's own reference syntax (Cursor gets
 `${env:LINEAR_TOKEN}`) so the harness reads the value when it starts the
 server. Static values are written as authored. Registry servers prompt once
-for required variables. Harness-by-harness support:
+for required variables that are not set. With no terminal on stdin, or in CI,
+APM never prompts; a target that writes literal values names the unset required
+variables in a warning.
+Harness-by-harness support:
 [MCP variable compatibility](../../reference/mcp-variable-compatibility/).
 
 ### Token injection (GitHub MCP server)

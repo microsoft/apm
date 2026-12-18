@@ -232,8 +232,10 @@ def locked_parent_identity(ctx: InstallContext, node: DependencyNode | None) -> 
 
     if node is None or node.parent is None:
         return None
+    # A diamond pick names the parent whose range forced it (#6797, req-rs-001).
+    parent = getattr(node.dependency_ref, "range_parent", None) or node.parent.dependency_ref
     return lockfile_parent_identity(
-        node.parent.dependency_ref,
+        parent,
         ctx.apm_package.replace_rules if ctx.apm_package is not None else None,
     )
 
@@ -348,6 +350,22 @@ def carried_licenses_for(ctx: Any, dep_key: str, locked_dep: Any) -> tuple:
     if dep_key in ctx.package_carried_licenses:
         return ctx.package_carried_licenses[dep_key]
     return tuple(getattr(locked_dep, "carried_licenses", ()) or ())
+
+
+def locked_copy_verifies(ctx: Any, dep_key: str, locked_dep: Any, install_path: Path) -> bool:
+    """Whether *install_path* still holds the bytes the lock records (#5541 dry-run preview).
+
+    The integrate phase's lock-hash check, with the same owner and inputs: a
+    copy that fails it is downloaded again, so the preview never reads it.
+    """
+    from apm_cli.deps.carried_license import verify_locked_package
+
+    return verify_locked_package(
+        install_path,
+        locked_dep.content_hash,
+        locked_dep.carried_licenses or carried_licenses_for(ctx, dep_key, locked_dep),
+        framed=locked_dep.content_hash_framed,
+    )
 
 
 def package_digests(ctx: Any, package_path: Path, exclude: Any = ()) -> Any:

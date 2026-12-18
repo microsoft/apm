@@ -394,6 +394,94 @@ def plan_local_reanchor(
     )
 
 
+def plan_prune_rekey(lockfile, decision, project_root, declared_refs, *, label):
+    """The re-anchor plan of prune's re-keyed survivors, or refuse (#5435).
+
+    Uninstall's re-anchor in reverse: a survivor apm.yml now declares takes
+    that declaration's identity, and one its remaining parent spells through
+    an alias takes the winning edge's identity, as install records them; the
+    rows prune re-parents take the parent install records, ranked by the new
+    keys. Returns ``(plan, promoted keys)``; nothing is written.
+    """
+    from ...deps.local_identity import root_local_dirs, stored_directory, transitive_local_identity
+    from ...deps.lockfile import lockfile_parent_identity
+
+    walk = decision.reachability
+    project_root = Path(project_root)
+    modules_dir = project_root / "apm_modules"
+    roots = root_local_dirs(declared_refs, project_root)
+    nodes, parents = {}, {}
+    for key, kind in sorted(decision.rekeyed_keys.items()):
+        row = lockfile.get_dependency(key)
+        real_dir = walk.local_dirs.get(key)
+        if row is None or real_dir is None:
+            raise LocalReanchorRefused(f"{label(key)} stays, but its directory is not known")
+        if kind == "promoted":
+            node = roots.get(stored_directory(Path(real_dir), project_root))
+        else:
+            parent = _declaring_edge(walk, key, _nearest_parents(walk, key))
+            declared = walk.local_edge_repos.get((key, parent), (None, None))[0]
+            via = walk.declaring_edges.get(key, {}).get(parent)
+            node = (
+                None
+                if via is None or via[1] is None or declared is None
+                else transitive_local_identity(
+                    replace(row.to_dependency_ref(), local_path=via[1], repo_url=declared),
+                    declaring_parent=parent,
+                    anchored=real_dir,
+                    root=project_root,
+                    root_local_dirs=roots,
+                )
+            )
+            parents[key] = parent
+        if node is None:
+            raise LocalReanchorRefused(f"{label(key)} stays, but its new identity is not known")
+        nodes[key] = node
+    renames = {key: node.get_unique_key() for key, node in nodes.items()}
+    collisions = sorted(
+        new for old, new in renames.items() if new != old and new in lockfile.dependencies
+    )
+    if collisions:
+        raise LocalReanchorRefused(
+            f"{label(collisions[0])} already belongs to another entry, so a survivor "
+            "cannot take that lock identity"
+        )
+    identities = {
+        key: (
+            node.local_path,
+            renames.get(node.declaring_parent, node.declaring_parent),
+            node.anchored_local_path,
+            node.repo_url,
+        )
+        for key, node in nodes.items()
+    }
+    moves = _materialization_moves(lockfile, nodes, modules_dir, label)
+    declaring_parents, resolved_by = reparent_rows(
+        lockfile,
+        walk,
+        decision.rescued_parents,
+        renames,
+        skip=frozenset(nodes),
+        locked_identity=True,
+    )
+    for key, parent in parents.items():
+        resolved_by[key] = lockfile_parent_identity(
+            lockfile.dependencies[parent], lockfile.replacements
+        )
+    plan = LocalReanchorPlan(
+        renames,
+        identities,
+        {key: value for key, value in declaring_parents.items() if key not in nodes},
+        resolved_by,
+        moves=moves,
+        fresh=_stale_excluded_copies(lockfile, nodes, moves, walk, modules_dir),
+        children=_won_children(walk, nodes, renames),
+        visit_order=dict(getattr(walk, "visit_order", {}) or {}),
+    )
+    promoted = frozenset(key for key, kind in decision.rekeyed_keys.items() if kind == "promoted")
+    return plan, promoted
+
+
 def reparent_rows(
     lockfile,
     walk,
@@ -501,13 +589,14 @@ def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
             # case-insensitive filesystem honors (#5091).
             # A short name: the package name may already be near the length limit.
             step = current.with_name(f".apm-case-{secrets.token_hex(4)}")
-            if step.exists():
+            if os.path.lexists(step):
                 raise LocalReanchorRefused(
                     f"{label(key)} stays, but {modules_path(step, modules_dir)} is in the way"
                 )
             moves += [(current, step), (step, target)]
             continue
-        if target.exists():
+        # lexists: a dangling link at the destination is occupied too, refused before any move.
+        if os.path.lexists(target):
             raise LocalReanchorRefused(
                 f"{label(key)} stays, but its re-anchored directory "
                 f"{target.relative_to(modules_dir).as_posix()} in apm_modules already exists"
@@ -620,7 +709,7 @@ def _unhashed_source_files(source: Path) -> dict[str, Path]:
             if entry.is_symlink():
                 try:
                     target = entry.resolve(strict=True)
-                except OSError as exc:
+                except (OSError, RuntimeError) as exc:  # a loop: RuntimeError before 3.13
                     raise PathTraversalError(f"Symlink '{entry}' is unresolvable: {exc}") from exc
                 ensure_path_within(target, source)
                 if target.is_dir():
@@ -808,6 +897,7 @@ def _refuse_unverifiable_local_survivors(
     chain refuses.
     """
     from ...core.remediation import RESYNC_DEPLOYED
+    from ...utils.paths import resolved_or_none
     from .local_survivors import read_survivor_direct_refs
 
     project_root = Path(apm_yml_path).parent
@@ -820,9 +910,9 @@ def _refuse_unverifiable_local_survivors(
                 unresolved.append(package)  # no target to check: unverifiable
                 continue
             raw = Path(row.local_path).expanduser()
-            try:
-                directory = raw.resolve() if raw.is_absolute() else (project_root / raw).resolve()
-            except (OSError, RuntimeError):
+            # The loop-safe owner: a looping path is unverifiable on every Python (#6472).
+            directory = resolved_or_none(raw if raw.is_absolute() else project_root / raw)
+            if directory is None:
                 unresolved.append(package)  # unverifiable: never dropped from the check
                 continue
             local.setdefault(directory, []).append(package)
@@ -952,6 +1042,102 @@ def _plan_reanchor_or_exit(
     # leaves lock and receipts naming different owners (#5077).
     receipts, _identity = materialization_evidence_paths(project_root, InstallScope.PROJECT)
     return snapshot_for_rollback(plan, (apm_yml_path, get_lockfile_path(project_root), receipts))
+
+
+def plan_prune_rekey_or_exit(lockfile, decision, declared_refs, project_root: Path, logger):
+    """Plan prune's survivor re-key (#5435), refusing before any change; ``None`` if none."""
+    from ...core.deployment_reanchor import reanchor_receipt_problems
+    from ...core.scope import InstallScope
+
+    if lockfile is None or not decision.rekeyed_keys or decision.reachability is None:
+        return None
+
+    def label(key: str) -> str:
+        row = lockfile.get_dependency(key)
+        return row.repo_url if row is not None else key
+
+    try:
+        plan, promoted = plan_prune_rekey(
+            lockfile, decision, project_root, declared_refs, label=label
+        )
+        first = label(next(iter(plan.renames), next(iter(decision.rekeyed_keys))))
+        if blocked := _unrelocatable(lockfile, plan, project_root):
+            raise LocalReanchorRefused(f"{first} stays, but {blocked}")
+        if _native_owned(lockfile):
+            raise LocalReanchorRefused(
+                f"{first} stays, but native plugin registrations are reconciled separately"
+            )
+        problems = reanchor_receipt_problems(
+            project_root, InstallScope.PROJECT, lockfile, plan.renames
+        )
+        if problems:
+            raise LocalReanchorRefused(
+                f"{first} stays, but APM cannot prove it wrote {', '.join(problems[:3])}"
+            )
+    except LocalReanchorRefused as exc:
+        logger.error(f"Cannot prune: {exc}, so it cannot take the identity install records.")
+        from ...core.remediation import RESYNC_DEPLOYED
+
+        logger.error_detail(f"Nothing was changed. {RESYNC_DEPLOYED.sentence()}")
+        sys.exit(1)
+    return plan, promoted
+
+
+def apply_prune_rekey(lockfile, rekey) -> None:
+    """Apply a planned prune re-key to the in-memory lock (#5435).
+
+    A promoted survivor becomes the direct row install records: no parent,
+    depth 1. Runs after the deployment ledger is reconciled, so the renamed
+    owners stand.
+    """
+    if rekey is None:
+        return
+    plan, promoted = rekey
+    spelled = {
+        key: _declaring_identity(lockfile.dependencies[key])
+        for key in promoted
+        if key in lockfile.dependencies
+    }
+    apply_local_reanchor(lockfile, plan)
+    for key in promoted:
+        row = lockfile.dependencies.get(plan.renames.get(key, key))
+        if row is not None:
+            row.resolved_by, row.declaring_parent, row.depth = None, None, 1
+    # A promoted parent is now spelled as apm.yml declares it; its children say so.
+    respell = {}
+    for key, before in spelled.items():
+        row = lockfile.dependencies.get(plan.renames.get(key, key))
+        if row is not None and (after := _declaring_identity(row)) != before:
+            respell[before] = after
+    for row in lockfile.dependencies.values():
+        if row.declaring_parent in respell:
+            row.declaring_parent = respell[row.declaring_parent]
+
+
+def _declaring_identity(row) -> str | None:
+    """How a child's ``declaring_parent`` names a local *row* (models/dependency/identity.py)."""
+    return f"local:{row.anchored_local_path}" if row.anchored_local_path else row.local_path
+
+
+def commit_prune_rekey_receipts(rekey, lockfile_path, project_root: Path, moved, logger) -> None:
+    """After the lock commits, carry receipts to the re-keyed owners and drop set-aside copies."""
+    if rekey is None:
+        return
+    from ...core.deployment_reanchor import rename_receipt_owners
+    from ...core.remediation import RESYNC_DEPLOYED
+    from ...core.scope import InstallScope
+    from ...deps.lockfile import LockFile
+
+    plan = rekey[0]
+    try:
+        committed = LockFile.read(lockfile_path)
+        if committed is not None:
+            rename_receipt_owners(project_root, InstallScope.PROJECT, committed, plan.renames)
+    except Exception as exc:
+        logger.error(f"Deployment receipts could not be moved to the re-keyed package ({exc}).")
+        logger.error_detail(RESYNC_DEPLOYED.sentence())
+        sys.exit(1)
+    discard_set_aside_copies(moved, project_root / "apm_modules", logger)
 
 
 def _unrelocatable(lockfile, plan, project_root: Path) -> str | None:
@@ -1327,11 +1513,12 @@ def _rename_reanchored_receipts(repair, lockfile_path, deploy_root, scope, logge
         )
 
 
-def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
+def _move_reanchored_dirs(repair, modules_dir, logger, on_failure=None) -> tuple:
     """Move re-anchored roots' apm_modules directories before the lock commits (#4999).
 
     A copy with stale hash-excluded files is swapped for a verified fresh copy;
-    the old one waits aside until the lock commits (#5102).
+    the old one waits aside until the lock commits (#5102). *on_failure*, given
+    the failure's cause, reports a caller's own outcome and exits (prune, #5435).
     """
     plan = repair.reanchor
     if not plan or not plan.moves:
@@ -1343,6 +1530,8 @@ def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
     except (OSError, ValueError) as exc:
         left = _discard_dirs(staged, modules_dir)
         note = f"; the staged copy {', '.join(left)} could not be removed" if left else ""
+        if on_failure is not None:
+            on_failure(f"({exc}){note}")
         _roll_back_and_exit(
             plan,
             logger,

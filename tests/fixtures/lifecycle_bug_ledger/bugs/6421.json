@@ -1,0 +1,20 @@
+{
+  "issue": 6421,
+  "pr": 6445,
+  "fixed_in": "Unreleased",
+  "summary": "A reinstall after prune rewrote a local package's lock depth because prune kept depths install would compute differently.",
+  "why_missed": "The generated-graph oracle compared every field except depth.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_records_depth_under_the_promoted_parent_of_seed_262487527",
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_changes_only_the_depth_main_wrote_wrong",
+    "tests/unit/commands/test_prune_recorded_depths.py::test_a_shared_legacy_parent_identity_keeps_the_recorded_depth",
+    "tests/unit/commands/test_prune_recorded_depths.py::test_a_unique_legacy_parent_identity_still_corrects_the_depth"
+  ],
+  "negative_control": "tests/integration/test_prune_generated_local_graphs.py::test_prune_records_depth_under_the_promoted_parent_of_seed_262487527"
+}

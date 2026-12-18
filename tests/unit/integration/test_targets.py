@@ -1,6 +1,7 @@
 """Tests for active_targets() resolution in targets.py."""
 
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from apm_cli.integration.targets import (
     active_targets,
     resolve_targets,
 )
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, strip_extended_prefix_text
 
 pytestmark = pytest.mark.component
 
@@ -57,8 +58,10 @@ class TestActiveTargets:
         except OSError:
             pytest.skip("directory symlinks are unavailable")
 
+        pointer = strip_extended_prefix_text(os.readlink(self.root / ".claude"))
         with pytest.raises(
-            PathTraversalError, match=r"symlinked path component: \.claude\. Replace"
+            PathTraversalError,
+            match=re.escape(f"symlinked path component: .claude -> {pointer}. Replace"),
         ):
             resolve_targets(self.root, explicit_target="claude")
 
@@ -593,7 +596,10 @@ class TestHarnessUserRootOwner:
     def test_owner_covers_every_user_root_variable(self):
         from apm_cli.integration.targets import USER_ROOT_ENV_VARS, USER_ROOT_VARIABLES
 
-        assert {name: env for name, (env, _d) in _USER_ROOTS.items()} == USER_ROOT_ENV_VARS
+        # OpenCode's XDG_CONFIG_HOME row has XDG semantics; its lifecycle cells
+        # live in tests/integration/test_opencode_xdg_user_root_lifecycle.py.
+        covered = {name: env for name, (env, _d) in _USER_ROOTS.items()}
+        assert {**covered, "opencode": "XDG_CONFIG_HOME"} == USER_ROOT_ENV_VARS
         for name, variable in USER_ROOT_VARIABLES.items():
             assert variable.default_dir == KNOWN_TARGETS[name].effective_root(user_scope=True)
             assert variable.evidence_url.startswith("https://")
@@ -678,7 +684,7 @@ class TestHarnessUserRootOwner:
         self._home(monkeypatch, tmp_path)
         monkeypatch.setenv("COPILOT_HOME", "relative/copilot")
 
-        assert set(selected_user_profiles()) == {"claude", "codex", "hermes", "pi"}
+        assert set(selected_user_profiles()) == {"claude", "codex", "hermes", "opencode", "pi"}
 
     def test_user_scope_detection_follows_copilot_home(self, monkeypatch, tmp_path):
         from apm_cli.integration.targets import active_targets_user_scope

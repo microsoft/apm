@@ -26,30 +26,45 @@ if TYPE_CHECKING:
 # Re-export for backward compatibility: prior to #832 this class was
 # defined here, and external test/integration code imports it via
 # ``from apm_cli.install.phases.policy_gate import PolicyViolationError``.
-__all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
+__all__ = [
+    "PolicyViolationError",
+    "direct_mcp_policy_brought",
+    "direct_mcp_policy_inputs",
+    "run",
+]
 
 
-def direct_mcp_policy_inputs(ctx: InstallContext) -> list:
+def direct_mcp_policy_inputs(ctx: InstallContext, apm_package=None) -> list:
     """The root-manifest MCP servers this gate judges, for the install and its preview.
 
     A named install (``apm install <pkg>``) never writes a root-only server
     (``CurrentMcpConfigView.for_targeted_install``), so it judges only the root
     servers a resolved dependency also declares: those it writes root-first,
     as the project's own (#5555). Every other install judges the whole root
-    manifest.
+    manifest; see :func:`apm_cli.policy.mcp_version_pinning.root_mcp_policy_inputs`.
     """
-    declared = list(ctx.apm_package.get_all_mcp_dependencies())
+    from apm_cli.policy.mcp_version_pinning import root_mcp_policy_inputs
+
+    return root_mcp_policy_inputs(
+        apm_package or ctx.apm_package, brought=direct_mcp_policy_brought(ctx)
+    )
+
+
+def direct_mcp_policy_brought(ctx: InstallContext) -> set[str] | None:
+    """The root server names this install judges, or ``None`` for every root declaration."""
+    entry = getattr(ctx, "mcp_entry", None)
+    if entry is not None:  # apm.yml already holds the written entry
+        return {entry.dependency.name}
     if not getattr(ctx, "named_install", False):
-        return declared
+        return None
     graph = getattr(ctx, "dependency_graph", None)
     tree = getattr(graph, "dependency_tree", None)
-    brought = {
+    return {
         server.name
         for node in (tree.nodes.values() if tree is not None else ())
         if node.package is not None
         for server in node.package.get_mcp_dependencies()
     }
-    return [server for server in declared if server.name in brought]
 
 
 def run(ctx: InstallContext) -> None:
@@ -138,14 +153,18 @@ def run(ctx: InstallContext) -> None:
         if registries_map is not None:
             extra_kwargs["registries"] = registries_map
 
-    from apm_cli.install.commit_gate import resolved_lockfile
+    from apm_cli.install.commit_gate import pipeline_require_deps, resolved_lockfile
+    from apm_cli.policy.install_preflight import judges_require
     from apm_cli.policy.schema import DependencyPolicy
+
+    require_deps = pipeline_require_deps(ctx) if judges_require(policy) else None
 
     audit_result = run_dependency_policy_checks(
         _with_prefetch_denials(ctx),
         lockfile=ctx.existing_lockfile,
         policy=policy,
         mcp_deps=mcp_deps,
+        root_mcp_deps=None if mcp_deps is None else direct_mcp_policy_inputs(ctx),
         effective_target=None,  # target-aware checks after targets phase
         fetch_outcome=fetch_result.outcome,
         fail_fast=(enforcement == "block"),
@@ -153,6 +172,8 @@ def run(ctx: InstallContext) -> None:
         declared_refs=getattr(ctx, "declared_direct_refs", None) or None,
         # This install locks deps_to_install; a required one it adds is not absent.
         installing=True,
+        # require judges the whole declared set, not only a named install's subtree.
+        require_deps=require_deps,
         # max_depth judges the graph this install resolved, not the lockfile
         # it replaces (#4826); without a limit the check reads no rows.
         depth_lockfile=(
@@ -210,11 +231,28 @@ def run(ctx: InstallContext) -> None:
             audit_result=audit_result,
             policy_source=source or "unknown",
         )
+    if logger and getattr(ctx, "named_install", False):
+        _note_required_not_installed(ctx, policy, require_deps)
 
 
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _note_required_not_installed(ctx: InstallContext, policy, require_deps: list) -> None:
+    """A named install passes a required package apm.yml declares but nothing installed
+    yet; say so, so the pass is not silent (``apm audit --ci`` fails it)."""
+    from apm_cli.core.remediation import REQUIRED_PACKAGE_UNLOCKED
+    from apm_cli.policy.policy_checks import required_packages_not_installed
+
+    for name in required_packages_not_installed(
+        require_deps, ctx.deps_to_install, ctx.existing_lockfile, policy.dependencies
+    ):
+        ctx.logger.info(
+            f"Required package {name} is declared but not installed. "
+            f"{REQUIRED_PACKAGE_UNLOCKED.sentence()}"
+        )
 
 
 def _with_prefetch_denials(ctx: InstallContext) -> list:
@@ -225,6 +263,11 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
     """
     denied = getattr(ctx, "prefetch_policy_denials", None) or ()
     graph = getattr(ctx, "dependency_graph", None)
+    if denied and graph is not None:
+        # Only denials the surviving traversal still reaches: an edge a re-selection
+        # discarded unseen (#6797 F1', Copilot range_selection:82) refuses nothing.
+        tree = graph.dependency_tree
+        denied = [d for d in denied if tree.get_node(d.get_unique_key()) is not None]
     if denied and getattr(ctx, "only_packages", None) and graph is not None:
         from apm_cli.install.package_selection import selected_subtree_dependencies
 
@@ -243,15 +286,24 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
 
 
 def _is_policy_disabled(ctx: InstallContext) -> bool:
-    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env."""
-    logger = ctx.logger
+    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env.
 
-    if getattr(ctx, "no_policy", False):
+    A required admin policy file refuses both, on every route into this gate
+    (``deps update`` included), with the one line that names the file.
+    """
+    from apm_cli.policy.admin_source import refuse_disabled_under_required_admin
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    logger = ctx.logger
+    no_policy = bool(getattr(ctx, "no_policy", False))
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        raise PolicyViolationError(refusal)
+
+    if no_policy:
         if logger:
             logger.policy_disabled("--no-policy")
         return True
-
-    from apm_cli.policy.discovery import policy_disabled_by_env
 
     if policy_disabled_by_env():
         if logger:
@@ -308,15 +360,48 @@ def _prefetch_policy_refusal(ctx: InstallContext):
 
     state: dict = {}
 
-    def refuse(dep_ref) -> bool:
+    def denied(dep_ref) -> bool:
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
-        if identity_policy_denial(dep_ref, state["policy"]) is None:
+        return identity_policy_denial(dep_ref, state["policy"]) is not None
+
+    def refuse(dep_ref) -> bool:
+        if not denied(dep_ref):
             return False
         ctx.prefetch_policy_denials.append(dep_ref)
         return True
 
+    def refused_keys(deps) -> set[str]:
+        """Keys refused by identity: the recorded denials and any planned dependency
+        the policy refuses, since a current one never reaches the fetch (#6321)."""
+        return {d.get_unique_key() for d in (*ctx.prefetch_policy_denials, *deps) if denied(d)}
+
+    refuse.denied = denied
+    refuse.refused_keys = refused_keys
     return refuse
+
+
+class PolicyGuardedResolver:
+    """The resolver's reference lookups, never for an identity org policy refuses: a
+    version-range pick or a literal-pin check lists no tags and runs no ls-remote on a
+    denied origin; its download refuses it with the policy message (#6803)."""
+
+    def __init__(self, resolver, refuse) -> None:
+        self._resolver = resolver
+        self._denied = refuse.denied
+
+    def list_remote_refs(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            return []
+        return self._resolver.list_remote_refs(dep_ref, *args, **kwargs)
+
+    def resolve_git_reference(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            raise ValueError("org policy refuses this dependency before any contact")
+        return self._resolver.resolve_git_reference(dep_ref, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._resolver, name)
 
 
 def _drop_policy_refused_replacement_errors(ctx: InstallContext, dependency_graph) -> None:

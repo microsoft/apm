@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -110,6 +111,11 @@ def hook_handlers(document: object) -> tuple[HookHandlerDeclaration, ...]:
 def parse_hook_source(document: object) -> HookSourceDocument:
     """Validate wrapped or naked hook event maps and locate command fields."""
     return HookSourceDocument(commands=_walk_hook_commands(document, strict=True))
+
+
+def walk_hook_handlers(document: object) -> tuple[HookHandlerDeclaration, ...]:
+    """Locate every handler while tolerating unrelated malformed legacy entries."""
+    return _walk_hook_handlers(document, strict=False)
 
 
 def walk_hook_commands(document: object) -> tuple[HookCommandDeclaration, ...]:
@@ -299,6 +305,86 @@ def _escape_json_pointer(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
 
+def display_hook_command(text: str) -> str:
+    """How APM prints a hook command: the one display owner (#5990).
+
+    One line, shaped by the shared redaction owner
+    (``utils/credential_rendering.shape_command_line``: its structure, every
+    value masked), then printable ASCII. Every printed hook
+    command goes through here.
+    """
+    from apm_cli.utils.credential_rendering import (
+        COMMAND_DISPLAY_CAP,
+        redact_embedded_urls,
+        redact_secrets,
+        shape_command_line,
+    )
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    # Only a bounded prefix is ever read, unnormalised: the owner judges every
+    # character, so a line break is never collapsed into a plain space (#6444).
+    bound = COMMAND_DISPLAY_CAP + 1
+    # Shaped first: its bounded, linear pass is all the later steps ever read.
+    shaped = shape_command_line(text[:bound])
+    return printable_ascii_text(redact_secrets(redact_embedded_urls(shaped, drop_query=True)))
+
+
+# Mappings whose values APM never prints as written, and a value that is only a
+# reference to one held elsewhere (shown as written).
+_MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})
+_PURE_REFERENCE_RE = re.compile(
+    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
+    r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
+def display_hook_document(document: object) -> str:
+    """A hook document as APM prints it (``--verbose``): a display-only JSON copy.
+
+    Every string goes through :func:`display_hook_command`, and each value of an
+    ``env`` or ``headers`` mapping is masked unless it only references another
+    value. The document written to disk is never changed.
+    """
+    import json
+
+    from apm_cli.utils.credential_rendering import REDACTED
+
+    def shown(value: object, masked: bool = False) -> object:
+        if isinstance(value, Mapping):
+            return {
+                key: shown(item, masked or str(key).lower() in _MASKED_MAPPINGS)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            if not masked and value and all(isinstance(item, str) for item in value):
+                return argument_words(value)
+            return [shown(item, masked) for item in value]
+        if not isinstance(value, str):
+            return REDACTED if masked and value is not None else value
+        if masked:  # a pure reference names another value; it is shown as written
+            return value.strip() if _PURE_REFERENCE_RE.match(value.strip()) else REDACTED
+        return display_hook_command(value)
+
+    def argument_words(words: list | tuple) -> list[str]:
+        # An argument list: each element judged whole in its flag's context, never
+        # re-lexed, and no element is a program word (#5990).
+        from apm_cli.utils.credential_rendering import redact_secrets, shape_argv
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        line = printable_ascii_text(redact_secrets(shape_argv(words, program=False)))
+        split = line.split(" ")
+        whole = len(split) == len(words) and not any(" " in w or not w for w in words)
+        return split if whole else [line]
+
+    if isinstance(document, str):
+        try:
+            document = json.loads(document)
+        except ValueError:
+            return display_hook_command(document)
+    return json.dumps(shown(document), indent=2, sort_keys=True)
+
+
 def summarize_hook_command(entry: dict) -> str:
     """Return a human-readable summary for a single hook command entry."""
     command = ""
@@ -309,12 +395,5 @@ def summarize_hook_command(entry: dict) -> str:
             break
     if not command:
         return "runs hook command"
-    # Collapse any internal whitespace (including embedded newlines) so the
-    # summary is always single-line: a hook command containing a newline must
-    # not break install-log formatting or enable log-spoofing.
-    command = " ".join(command.split())
-    for token in command.split():
-        cleaned = token.strip("\"'")
-        if "/" in cleaned or cleaned.startswith("."):
-            return f"runs {cleaned}"
-    return f"runs {command}"
+    # The whole command's outline (one line), so `curl ... | sh` keeps both ends.
+    return f"runs {display_hook_command(command)}"

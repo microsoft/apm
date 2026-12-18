@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,8 +104,8 @@ class TestLegacySkillRoots:
         roots = dict(legacy_skill_roots(user_scope=True))
         assert roots[".copilot/skills"] == ".agents/skills"
         assert roots[".cursor/skills"] == ".agents/skills"
-        # OpenCode still deploys user skills under its own root: never legacy.
-        assert ".config/opencode/skills" not in roots
+        # OpenCode user skills converge on ~/.agents/skills, which it reads (#5831).
+        assert roots[".config/opencode/skills"] == ".agents/skills"
         assert ".claude/skills" not in roots
 
 
@@ -674,3 +675,234 @@ class TestLinkedBelow:
         assert not linked_below(home, home / ".cursor" / "skills" / "alpha")
         assert not linked_below(home, home / ".gemini" / "skills" / "alpha")  # missing
         assert linked_below(home, tmp_path / "elsewhere" / "alpha")  # outside the root
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["nested-source", "control"])
+def test_a_legacy_bundle_holding_a_declared_source_is_never_migrated_away(
+    tmp_path: Path, declared: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unrecorded legacy ``.github/skills/bundle`` whose bytes the receipts prove is
+    still kept when a local source the project declares sits below it (#6553): the
+    folder removal would delete that source. Without one, it migrates (control)."""
+
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text("---\nname: bundle\ndescription: b\n---\n", encoding="utf-8")
+    inner = bundle / "inner" / "SKILL.md"
+    inner.write_bytes(b"---\nname: inner\ndescription: the user's source\n---\n")
+    deps = "  apm:\n    - path: ./.github/skills/bundle/inner\n" if declared else "  apm: []\n"
+    (root / "apm.yml").write_text(
+        f"name: c\nversion: 1.0.0\ndependencies:\n{deps}", encoding="utf-8"
+    )
+    evidence = receipted_evidence(bundle)
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+
+    with invocation_scope():
+        result = execute_migration([plan], _StubLockFile(), root, evidence=evidence)
+
+    assert inner.exists() is declared, result
+    assert bundle.exists() is declared, result
+    named = capsys.readouterr().out.count("it holds a local source apm.yml declares")
+    assert named == (1 if declared else 0)
+    if declared:
+        assert inner.read_bytes() == b"---\nname: inner\ndescription: the user's source\n---\n"
+        assert result.deleted == [], result
+    else:
+        assert result.deleted == [".github/skills/bundle"], result
+
+
+def test_an_undeclared_former_source_in_a_kept_legacy_bundle_survives_a_later_migration(
+    tmp_path: Path,
+) -> None:
+    """Keeping a legacy bundle for the declared source inside it retires that source's
+    deployment receipts (never its bytes): once the user undeclares it, a later install
+    whose sweep finds the bundle again cannot prove the former source APM's (#6553)."""
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.models.apm_package import clear_apm_yml_cache
+    from tests.utils.deployment_evidence import seed_receipts
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text("---\nname: bundle\ndescription: b\n---\n", encoding="utf-8")
+    inner = bundle / "inner" / "SKILL.md"
+    source_bytes = b"---\nname: inner\ndescription: the user's source\n---\n"
+    inner.write_bytes(source_bytes)
+    seed_receipts(root, [bundle / "SKILL.md", inner], target="copilot", owner="pkgs/bundle")
+    manifest = root / "apm.yml"
+    manifest.write_text(
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./.github/skills/bundle/inner\n",
+        encoding="utf-8",
+    )
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+
+    def evidence() -> DeploymentEvidence:
+        return DeploymentEvidence.collect(
+            root, user_scope=False, lockfile=None, lockfile_root=root, diagnostics=None, kept=()
+        )
+
+    with invocation_scope():  # the install that keeps the bundle for its declared source
+        kept = execute_migration([plan], _StubLockFile(), root, evidence=evidence())
+    assert kept.deleted == [] and kept.kept == [".github/skills/bundle"], kept
+
+    manifest.write_text("name: c\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8")
+    clear_apm_yml_cache()
+    with invocation_scope():  # a later install, the source undeclared
+        result = execute_migration([plan], _StubLockFile(), root, evidence=evidence())
+
+    assert inner.read_bytes() == source_bytes, result
+    assert ".github/skills/bundle" not in result.deleted, result
+    assert (bundle / "SKILL.md").is_file(), result
+
+
+def test_a_bundle_reinstall_never_migrates_a_declared_source_away(tmp_path: Path) -> None:
+    """``apm install <bundle>`` migrates legacy skills through the same deletion owner:
+    a ``.github/skills/review`` the lock records as the bundle's legacy deployment, now a
+    declared local source, is kept with its bytes, its folder named once (#6553)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.skill_path_migration import migrate_bundle_legacy_skills
+
+    root = tmp_path / "project"
+    legacy = root / ".github" / "skills" / "review"
+    legacy.mkdir(parents=True)
+    skill = legacy / "SKILL.md"
+    source_bytes = b"---\nname: review\ndescription: now the user's source\n---\n"
+    skill.write_bytes(source_bytes)
+    (root / ".agents" / "skills" / "review").mkdir(parents=True)
+    (root / ".agents" / "skills" / "review" / "SKILL.md").write_bytes(source_bytes)
+    (root / "apm.yml").write_text(
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./.github/skills/review\n",
+        encoding="utf-8",
+    )
+    lock = _StubLockFile(
+        dependencies={"acme/bundle": _StubDep(deployed_files=[".github/skills/review/SKILL.md"])}
+    )
+
+    with invocation_scope():
+        failed = migrate_bundle_legacy_skills(
+            lock,
+            root,
+            receipted_evidence(legacy),
+            SimpleNamespace(render_summary=lambda: None),
+            None,
+            user_scope=False,
+        )
+
+    assert skill.read_bytes() == source_bytes, failed
+    assert failed == []
+
+
+def _legacy_bundle_world(tmp_path: Path):
+    """A legacy bundle whose SKILL.md a receipt proves and whose inner/ (a released former
+    source) no receipt proves; a render of the same bytes; a corrupted record."""
+    import shutil
+
+    from apm_cli.core.released_sources import _record_path
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_bytes(b"---\nname: bundle\ndescription: APM's\n---\n")
+    (bundle / "inner" / "SKILL.md").write_bytes(b"---\nname: inner\ndescription: former\n---\n")
+    (root / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
+    render_root = tmp_path / "render"
+    shutil.copytree(root / ".github", render_root / ".github")
+    record = _record_path(root, False)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{not json", encoding="utf-8")
+    receipts = {(bundle / "SKILL.md").resolve().as_posix(): compute_file_hash(bundle / "SKILL.md")}
+
+    def evidence(diagnostics=None) -> DeploymentEvidence:
+        return DeploymentEvidence(
+            deploy_root=root,
+            receipts=receipts,
+            render=lambda _owner: render_root,
+            kept=(),
+            diagnostics=diagnostics,
+        )
+
+    return root, bundle, record, evidence
+
+
+def test_an_unreadable_released_record_is_named_once_with_a_remedy_that_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A corrupted released-source record fails closed, is named once with its recovery,
+    and that recovery, run as printed ('apm install' rebuilds it), deletes nothing (#6553)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.released_sources import load_released
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    root, bundle, record, evidence = _legacy_bundle_world(tmp_path)
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    before = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*"))
+
+    def migrate() -> tuple[MigrationResult, str]:
+        diagnostics = DiagnosticCollector(verbose=False)
+        with invocation_scope():
+            result = execute_migration(
+                [plan], _StubLockFile(), root, evidence=evidence(diagnostics)
+            )
+            diagnostics.render_summary()
+        return result, capsys.readouterr().out
+
+    kept, output = migrate()
+
+    assert kept.kept == [".github/skills/bundle"] and kept.deleted == [], kept
+    flat = " ".join(output.split())
+    assert flat.count(str(record)) == 1, output
+    assert "[!]" in output, output
+    assert (
+        f"{record} could not be read; running 'apm install' rebuilds it conservatively "
+        "(nothing is deleted)."
+    ) in flat, output
+
+    # The remedy as printed: 'apm install' runs its cleanup phase, which rebuilds the record.
+    ctx = SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence())
+    with invocation_scope():
+        rebuild_unreadable_released_record(ctx)
+    rebuilt, output = migrate()
+
+    assert load_released(root, user_scope=False) is not None
+    assert str(record) not in output
+    assert rebuilt.deleted == [], rebuilt
+    assert sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")) == before
+
+
+def test_a_rebuilt_record_keeps_an_undeclared_former_source_from_a_later_cleanup(
+    tmp_path: Path,
+) -> None:
+    """The fail-closed rebuild records every legacy file no receipt proves (the one allowed
+    over-protection), so a later migration still keeps the former source (#6553)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.released_sources import is_released, load_released
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+
+    root, bundle, _record, evidence = _legacy_bundle_world(tmp_path)
+    inner = bundle / "inner" / "SKILL.md"
+    former = inner.read_bytes()
+    ctx = SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence())
+
+    with invocation_scope():
+        rebuild_unreadable_released_record(ctx)
+    released = load_released(root, user_scope=False)
+
+    assert released is not None
+    assert is_released(released, inner)
+    assert not is_released(released, bundle / "SKILL.md")  # a receipt proves it
+    assert inner.read_bytes() == former and (bundle / "SKILL.md").is_file()
+
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    with invocation_scope():
+        result = execute_migration([plan], _StubLockFile(), root, evidence=evidence())
+
+    assert inner.read_bytes() == former, result
+    assert result.deleted == [], result

@@ -1,0 +1,9 @@
+{
+  "id": "team-t8",
+  "summary": "apm config set target changes what install deploys, so the team lockfile follows a personal setting.",
+  "properties": [
+    "team.personal_config_stays_personal"
+  ],
+  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t8_personal_config_never_changes_shared_files",
+  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T8 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
+}

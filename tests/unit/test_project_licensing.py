@@ -2,6 +2,7 @@
 
 import ast
 import hashlib
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -104,7 +105,9 @@ def test_filelock_notice_matches_reviewed_release() -> None:
     assert component["copyright_snippet"] == (
         "Copyright (c) 2025 Bern\u00e1t G\u00e1bor and contributors"
     )
-    assert "locked 4.2.10 release" in component["notes"]
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = next(item["version"] for item in lock["package"] if item["name"] == "filelock")
+    assert f"locked {locked} release" in component["notes"]
     notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
     section = notice.split("## Component. filelock\n", 1)[1].split("\n## Component.", 1)[0]
     assert "Unlicense" not in section

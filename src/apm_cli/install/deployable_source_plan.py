@@ -8,15 +8,19 @@ because it happens to be scanned.
 
 from __future__ import annotations
 
+import os
 import stat
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+import sys
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED
+from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.install.cache_pin import MARKER_FILENAME
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -27,6 +31,10 @@ from apm_cli.utils.paths import portable_relpath, portable_relpaths, relative_to
 
 if TYPE_CHECKING:
     from apm_cli.utils.diagnostics import DiagnosticCollector
+
+# Primitive files a package may keep at its root (not under .apm/): the package
+# root's direct matches. HOME's own top level is never a package root (is_user_scope_source_root).
+DIRECT_SOURCE_PATTERNS = {"prompts": "*.prompt.md", "agents": "*.agent.md"}
 
 
 def _is_safe_source_path(
@@ -96,6 +104,42 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Builds this plan again with another hook admission (#6802).
+    rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
+        """This plan built again from the same inputs, each hook file judged by *admission*.
+
+        A file another primitive authorizes stays planned when a hook is dropped. The
+        rebuild only ever narrows this plan: a file the preflight checks never saw is
+        never added (#6825 review).
+        """
+        if self.rebuild is None:
+            return self
+        rebuilt = self.rebuild(admission)
+        selection = rebuilt.hook_source_selection
+        if selection is not None:
+            seen = (
+                self.hook_source_selection.files
+                if self.hook_source_selection is not None
+                else frozenset()
+            )
+            selection = replace(
+                selection,
+                descriptor_files={t: f & seen for t, f in selection.descriptor_files.items()},
+                bundle_files={t: f & seen for t, f in selection.bundle_files.items()},
+            )
+        return replace(
+            rebuilt,
+            paths=rebuilt.paths & self.paths,
+            authorized_parent_prefixes=frozenset(),
+            hook_source_selection=selection,
+            plugin_bin_deployable=rebuilt.plugin_bin_deployable and self.plugin_bin_deployable,
+            skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
+            skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
+        )
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -124,8 +168,14 @@ class DeployableSourcePlan:
         native_plugin_root: Path | None = None,
         diagnostics: DiagnosticCollector | None = None,
         package_name: str = "",
+        shadowed_skills: frozenset[str] = frozenset(),
     ) -> DeployableSourcePlan:
-        """Build the authorized deploy set after all deployment gates resolve."""
+        """Build the authorized deploy set after all deployment gates resolve.
+
+        *shadowed_skills* names skills the project ships itself: local files win
+        on collision, so a dependency's skill of the same name is not deployed.
+        """
+        inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -172,14 +222,13 @@ class DeployableSourcePlan:
             nonlocal discovery_complete
             if safe(path, on_symlink) and path.is_file():
                 relative = portable_relpath(path, source_root)
-                if native_plugin_root is not None and (
-                    relative == MARKER_FILENAME or ".git" in Path(relative).parts
-                ):
+                if _never_deployed(relative, native=native_plugin_root is not None):
                     return
                 paths.add(relative)
                 if skill_member:
                     skill_source_files.add(relative)
             else:
+                _refuse_sealed_member(path)  # a sealed member is never skipped (#5838)
                 discovery_complete = False
 
         def source_directory(root: Path, on_symlink: Callable[[Path], None] | None = None) -> bool:
@@ -216,18 +265,21 @@ class DeployableSourcePlan:
         def add_direct_matching_files(
             root: Path, pattern: str, on_symlink: Callable[[Path], None] | None = None
         ) -> None:
-            if not source_directory(root, on_symlink):
+            # HOME's own top level is never content (one predicate: is_user_scope_source_root).
+            if is_user_scope_source_root(root) or not source_directory(root, on_symlink):
                 return
             for path in root.iterdir():
                 if path.match(pattern):
                     add_file(path, on_symlink)
 
         if "prompts" in target_primitives or "commands" in target_primitives:
-            add_direct_matching_files(source_root, "*.prompt.md")
+            add_direct_matching_files(source_root, DIRECT_SOURCE_PATTERNS["prompts"])
             add_matching_files(source_root / ".apm" / "prompts", "*.prompt.md")
 
         if "agents" in target_primitives:
-            add_direct_matching_files(source_root, "*.agent.md", warn_agent_symlink)
+            add_direct_matching_files(
+                source_root, DIRECT_SOURCE_PATTERNS["agents"], warn_agent_symlink
+            )
             add_matching_files(source_root / ".apm" / "agents", "*.md", warn_agent_symlink)
 
         if "instructions" in target_primitives:
@@ -257,7 +309,7 @@ class DeployableSourcePlan:
                             "a live loader cannot honor partial source exclusions."
                         )
                     add_file(path)
-                directories[:] = [name for name in directories if name != ".git"]
+                directories[:] = [name for name in directories if not is_vcs_metadata_name(name)]
 
         if canvas_approved and "canvas" in target_primitives:
             from apm_cli.integration.canvas_integrator import CanvasIntegrator
@@ -266,6 +318,7 @@ class DeployableSourcePlan:
                 add_tree(bundle)
 
         if "skills" in target_primitives:
+            from apm_cli.integration.skill_bundle_routes import promoted_skill_name
             from apm_cli.models.apm_package import PackageType
 
             is_marketplace_plugin = (
@@ -276,7 +329,9 @@ class DeployableSourcePlan:
                 discovery_complete = False
             source_skill = source_root / "SKILL.md"
             has_root_skill = safe(source_skill) and source_skill.is_file()
-            if has_root_skill:
+            if has_root_skill and promoted_skill_name(package_info.install_path.name) not in (
+                shadowed_skills
+            ):
                 skill_source_roots.add(".")
                 for path in tree_files(source_root):
                     relative = path.relative_to(source_root)
@@ -301,32 +356,23 @@ class DeployableSourcePlan:
                 from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 
                 plugin_sources, _declared = normalized_plugin_skill_sources(source_root)
+                _require_sealed_skills(source_root, plugin_sources, selected)
                 candidates = [
                     plugin_sources[name]
                     for name in (
                         sorted(selected) if selected is not None else sorted(plugin_sources)
                     )
                     if name in plugin_sources
+                    and promoted_skill_name(plugin_sources[name].name) not in shadowed_skills
                 ]
             else:
-                candidates = []
-                for skills_root in (
-                    source_root / "skills",
-                    source_root / ".apm" / "skills",
-                ):
-                    if not source_directory(skills_root) or (
-                        has_root_skill
-                        and selected is None
-                        and skills_root == source_root / "skills"
-                    ):
-                        continue
-                    candidates.extend(
-                        [skills_root / name for name in sorted(selected)]
-                        if selected is not None
-                        else skills_root.iterdir()
-                    )
+                candidates = _bundle_skill_candidates(
+                    package_info, source_root, selected, has_root_skill, source_directory
+                )
+                if is_marketplace_plugin:
+                    candidates = _with_receipt_children(candidates, source_root, selected)
 
-            for skill_dir in candidates:
+            for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
                     safe(skill_dir)
                     and skill_dir.is_dir()
@@ -336,21 +382,25 @@ class DeployableSourcePlan:
                 ):
                     continue
                 skill_source_roots.add(portable_relpath(skill_dir, source_root))
-                for path in tree_files(skill_dir):
+                skill_files = list(tree_files(skill_dir))
+                _require_sealed_members(skill_dir, skill_files)
+                for path in skill_files:
                     relative = path.relative_to(skill_dir)
                     if skip_bin and relative.parts[0] == "bin":
                         continue
                     add_file(path, skill_member=True)
             if selected is not None and not set(selected).issubset(
-                Path(root).name for root in skill_source_roots
+                {Path(root).name for root in skill_source_roots} | skill_source_roots
             ):
                 discovery_complete = False
 
         if plugin_bin_deployable:
             add_tree(source_root / "bin")
             add_file(source_root / ".claude-plugin" / "plugin.json")
+        _require_sealed_members_present(source_root, paths, Path(package_info.install_path))
 
         return cls(
+            rebuild=lambda admission: cls.create(**inputs, hook_file_admitted=admission),
             source_root=source_root,
             paths=frozenset(paths),
             selected_skill_names=selected_skill_names,
@@ -360,6 +410,28 @@ class DeployableSourcePlan:
             skill_source_roots=frozenset(skill_source_roots),
             skill_source_files=frozenset(skill_source_files),
         )
+
+    def primitive_of(self, relative_path: str) -> str | None:
+        """The primitive a planned source file deploys as, by the selection :meth:`create`
+        makes: ``prompts``, ``agents`` or ``instructions``; ``None`` for anything else
+        (skills, hooks, canvas, plugin files), which their own rules judge. A file nested
+        below a primitive folder (``.apm/agents/nested/x.agent.md``) is that primitive."""
+        from fnmatch import fnmatch
+
+        path = Path(relative_path)
+        parent, name = path.parent.as_posix(), path.name
+        for kind, pattern in (
+            ("prompts", "*.prompt.md"),
+            ("agents", "*.md"),
+            ("instructions", "*.instructions.md"),
+        ):
+            folder = f".apm/{kind}"
+            if (parent == folder or parent.startswith(f"{folder}/")) and fnmatch(name, pattern):
+                return kind
+        for kind, pattern in DIRECT_SOURCE_PATTERNS.items():
+            if parent == "." and fnmatch(name, pattern):
+                return kind
+        return None
 
     def includes(self, relative_path: str) -> bool:
         """Return whether a portable source-relative path is authorized."""
@@ -396,3 +468,225 @@ class DeployableSourcePlan:
                 continue
             ignored.append(name)
         return ignored
+
+
+def _refuse_sealed_member(path: Path) -> None:
+    """Refuse *path* when it is a bound sealed member the plan cannot admit.
+
+    A verified member that is now missing, a link or a FIFO is a change after the
+    seal; an optional path the image never had stays a silent skip.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    if registry is not None and registry.member_digest(path):
+        raise registry.changed_error(path)
+
+
+def _require_sealed_skills(
+    source_root: Path, present: dict[str, Path], selected: set[str] | None
+) -> None:
+    """Refuse a sealed plugin whose sealed skill lost its directory or entrypoint (#5838).
+
+    *present* is the skills that still exist; membership comes from the seal, so a
+    skill deleted after its seal is refused here instead of silently not deployed.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    members = None if registry is None else registry.members_under(source_root)
+    if not members:
+        return
+    entrypoint = registry.member_name("SKILL.md")
+    if entrypoint in members:  # a root skill whose SKILL.md is gone takes this branch
+        raise registry.changed_error(source_root / entrypoint)
+    mirrors = registry.member_name(".apm/skills/")
+    suffix = "/" + entrypoint
+    kept = {registry.member_name(name) for name in present}
+    wanted = None if selected is None else {registry.member_name(name) for name in selected}
+    for member in sorted(members):
+        name = member[len(mirrors) : -len(suffix)]
+        if (
+            member.startswith(mirrors)
+            and member.endswith(suffix)
+            and name
+            and "/" not in name
+            and name not in kept
+            and (wanted is None or name in wanted)
+        ):
+            raise registry.changed_error(source_root / member)
+
+
+def _require_sealed_members_present(
+    source_root: Path, planned: Iterable[str], install_path: Path
+) -> None:
+    """Refuse a sealed image that lost any member after its seal (#6704).
+
+    The plan lists only what it will deploy, so a removed member (a root SKILL.md,
+    a prompt, a whole folder) would otherwise just be left out under the kept
+    digest. Members the plan listed were just seen; only the others are checked, one
+    lstat per path component, so a folder swapped for a link is refused too.
+    A sealed *install_path* that now resolves to a folder without its own seal
+    (unsealed, or another image's) was swapped for a link after the keep and is
+    refused, never read raw or under the other seal: registry lookups, no syscall.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    members = None if registry is None else registry.members_under(source_root)
+    if registry is not None:
+        # The resolved root must carry the logical path's own seal: unsealed, or
+        # another image's seal, means the root was swapped for a link after the keep.
+        sealed = registry.members_under(install_path)
+        if sealed and registry.seal_identity(source_root) is not registry.seal_identity(
+            install_path
+        ):
+            raise registry.changed_error(install_path / sorted(sealed)[0])
+    if not members:
+        return
+    listed = {registry.member_name(path) for path in planned}
+    listings: dict[str, dict[str, os.DirEntry] | None] = {}  # one scandir per folder
+    for member in sorted(members - listed):
+        if not _present_without_links(source_root, member, listings):
+            raise registry.changed_error(source_root / member)
+
+
+def _present_without_links(
+    root: Path, member: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> bool:
+    """Whether *member* is still a regular file under *root* with no link on the way:
+    a folder or file swapped for a link, a FIFO or a directory is not what the seal
+    verified. Each folder on the way is listed once per check (*listings*) and its
+    entries' types come from that listing, so no component is lstat'd."""
+    parts = member.split("/")
+    folder = ""
+    for index, part in enumerate(parts):
+        entries = _folder_entries(root, folder, listings)
+        entry = None if entries is None else entries.get(part)
+        if entry is None or entry.is_symlink() or _is_reparse_link(entry):
+            return False
+        if index == len(parts) - 1:
+            return entry.is_file(follow_symlinks=False)
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+        folder = f"{folder}/{part}" if folder else part
+    return False
+
+
+def _is_reparse_link(entry: os.DirEntry) -> bool:
+    """A Windows junction or other name-surrogate reparse point, which
+    ``is_symlink`` misses (``path_security.is_link_stat``, the one owner). Windows
+    serves ``DirEntry.stat`` from the listing, so it costs no syscall; elsewhere
+    there are none and it is not asked."""
+    if sys.platform != "win32":
+        return False
+    from apm_cli.utils.path_security import is_link_stat
+
+    return is_link_stat(entry.stat(follow_symlinks=False))
+
+
+def _folder_entries(
+    root: Path, folder: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> dict[str, os.DirEntry] | None:
+    """*folder*'s entries keyed as seal member names fold them (case on Windows)."""
+    if folder not in listings:
+        try:
+            with os.scandir(root / folder if folder else root) as scan:
+                listings[folder] = {os.path.normcase(entry.name): entry for entry in scan}
+        except OSError:
+            listings[folder] = None
+    return listings[folder]
+
+
+def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
+    """Refuse a sealed skill directory whose files are not exactly its verified members (#5838).
+
+    A re-pass integrates a sealed image without walking it again; this walk is
+    the one that would see a member deleted or added after the seal.
+    """
+
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    expected = None if registry is None else registry.members_under(skill_dir)
+    if expected is None:
+        return
+    walked: set[str] = set()
+    for path in files:  # named as walked: a link swapped in is refused by name, never followed
+        relative = path.relative_to(skill_dir).as_posix()
+        folded = registry.member_name(relative)
+        if folded in walked:  # two files that fold to one name: one was added after the seal
+            raise registry.changed_error(skill_dir / relative)
+        walked.add(folded)
+    if walked != expected:
+        changed = sorted(walked ^ expected)[0]
+        raise registry.changed_error(skill_dir / changed)
+
+
+def _never_deployed(relative: str, *, native: bool) -> bool:
+    """Version-control metadata at any depth, and a native plugin's cache pin marker."""
+    if any(is_vcs_metadata_name(part) for part in Path(relative).parts):
+        return True
+    return native and relative == MARKER_FILENAME
+
+
+def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
+    """*candidates* without the skills the project ships itself (#5962)."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]
+
+
+def _with_receipt_children(candidates: list[Path], source_root: Path, selected: Any) -> list[Path]:
+    """A root-skill plugin's children: its receipt's sources replace same-name
+    candidates, and a declared child outside skills/ (``.apm/authored/x``) joins
+    them (#5838: a raw-hashed local install writes no .apm/skills mirror)."""
+    from apm_cli.deps.plugin_parser import receipt_skill_children
+
+    receipt = receipt_skill_children(source_root)  # the native root is never a child
+    if not receipt:
+        return candidates
+    by_name = {path.name: path for path in candidates}
+    for name, path in receipt.items():
+        if selected is None or name in selected:
+            by_name[name] = path
+    return list(by_name.values())
+
+
+def _bundle_skill_candidates(
+    package_info: Any,
+    source_root: Path,
+    selected: set[str] | None,
+    has_root_skill: bool,
+    source_directory: Callable[[Path], bool],
+) -> list[Path]:
+    """Skill folders a non-plugin package may deploy, before shadowing and safety checks.
+
+    A skill bundle without ``apm.yml`` uses the skill discovery owner (#5990);
+    otherwise APM's ``skills/<name>/`` and ``.apm/skills/<name>/`` layout.
+    """
+    from apm_cli.integration.skill_discovery import package_skills, walks_package
+    from apm_cli.models.apm_package import PackageType
+
+    if getattr(package_info, "package_type", None) is PackageType.SKILL_BUNDLE and (
+        walks_package(source_root)
+    ):
+        source_directory(
+            source_root / "skills"
+        )  # a linked or non-directory skills/ stays a witness
+        return [
+            source_root / skill.subpath
+            for skill in package_skills(source_root, package_info).resolve(selected)
+        ]
+    candidates: list[Path] = []
+    for skills_root in (source_root / "skills", source_root / ".apm" / "skills"):
+        if not source_directory(skills_root) or (
+            has_root_skill and selected is None and skills_root == source_root / "skills"
+        ):
+            continue
+        candidates.extend(
+            [skills_root / name for name in sorted(selected)]
+            if selected is not None
+            else skills_root.iterdir()
+        )
+    return candidates

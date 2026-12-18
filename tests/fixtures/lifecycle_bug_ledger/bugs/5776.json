@@ -11,6 +11,6 @@
   "regression_tests": [
     "tests/integration/test_prune_generated_local_graphs.py::test_prune_never_deletes_a_declared_package_on_generated_graphs",
     "tests/integration/test_prune_survivor_metadata_lifecycle.py::test_pack_right_after_prune_leaves_out_a_survivor_now_reached_only_through_dev",
-    "tests/integration/test_prune_survivor_metadata_lifecycle.py::test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain"
+    "tests/integration/test_prune_survivor_metadata_lifecycle.py::test_prune_reparents_a_dev_only_survivor_once_the_alias_chain_is_rekeyed"
   ]
 }

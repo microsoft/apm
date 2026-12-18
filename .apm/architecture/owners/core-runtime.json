@@ -22,9 +22,16 @@
       "id": "effective-install-target-selection",
       "decision": "Effective target selection and its compilation-target policy projection",
       "owner": "core/target_detection.py (EffectiveTargetDecision.canonical_targets, canonical_policy_target_names)",
-      "selectors": ["src/apm_cli/core/target_detection.py", "src/apm_cli/install/phases/targets.py"],
+      "selectors": [
+        "src/apm_cli/core/target_detection.py",
+        "src/apm_cli/core/team_targets.py",
+        "src/apm_cli/install/empty_team.py",
+        "src/apm_cli/install/phases/targets.py",
+        "src/apm_cli/install/team_lock.py"
+      ],
       "guards": [
         "registry-delegation-install-target-selection",
+        "registry-delegation-project-scope-eligibility",
         "registry-delegation-audit-target-selection",
         "registry-delegation-policy-target-projection"
       ]
@@ -47,20 +54,34 @@
       "guards": ["registry-delegation-runtime-descriptors"]
     },
     {
+      "id": "runtime-setup-runnable",
+      "decision": "Runtime setup reports success only when the installed runtime runs (#6582)",
+      "owner": "scripts/runtime/setup-common.sh (require_runnable) + scripts/runtime/setup-common.ps1 (Assert-Runnable)",
+      "selectors": ["scripts/runtime/setup-common.sh", "scripts/runtime/setup-common.ps1"],
+      "guards": ["registry-delegation-runtime-setup-runnable"]
+    },
+    {
       "id": "user-facing-output-diagnostics",
-      "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger",
+      "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger, and the schema_version of every JSON object document (utils/json_output.py)",
       "owner": "core/command_logger.py (CommandLogger, library_output, library_logger); core/deprecations.py owns deprecation warning text",
-      "selectors": ["src/apm_cli/core/command_logger.py", "src/apm_cli/core/deprecations.py"],
+      "selectors": [
+        "src/apm_cli/core/command_logger.py",
+        "src/apm_cli/core/deprecations.py",
+        "src/apm_cli/utils/json_output.py"
+      ],
       "guards": ["registry-delegation-output-diagnostics", "registry-delegation-deprecation-catalog"]
     },
     {
       "id": "console-construction",
       "decision": "Rich Console and Table construction: every console and table comes from one ASCII-rendering factory; the stream and wrap mode of every line (error lines on stderr, no hard wrap when not a terminal)",
-      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo)",
-      "selectors": ["src/apm_cli/utils/console.py"],
+      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo) + core/json_envelope.py (the --format json envelope and its one stdout document; notices stay on stderr)",
+      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py", "src/apm_cli/utils/interactive.py"],
       "guards": [
         "registry-delegation-console-construction",
-        "registry-delegation-console-streams"
+        "registry-delegation-console-streams",
+        "registry-delegation-interactive-questions",
+        "registry-delegation-intentional-stdout",
+        "registry-delegation-json-error-source-free"
       ]
     },
     {
@@ -141,30 +162,35 @@
     {
       "id": "apm-home-resolution",
       "decision": "APM-owned user metadata root, and which apm.yml is the manifest for a directory and a command scope (project root at project scope, $APM_HOME at user scope with no git remote); policy settings and discovery read that root, never the deploy root",
-      "owner": "core/scope.py (get_apm_home, manifest_file, get_manifest_path, manifest_root, scope_manifest_path, is_user_scope_root, policy_discovery_uses_git_remote)",
+      "owner": "core/scope.py (get_apm_home, manifest_file, get_manifest_path, manifest_root, scope_manifest_path, is_user_scope_root, policy_discovery_uses_git_remote; get_source_root records the user scope's source root and is_user_scope_source_root is the one predicate every local-content scanner asks to keep HOME's own top level out at user scope, while a project rooted at HOME keeps it, #6054)",
       "selectors": ["src/apm_cli/core/scope.py"],
       "guards": [
         "registry-delegation-apm-home-resolution",
         "install-deployment-bundle-user-scope-root",
-        "registry-delegation-scope-manifest-path"
+        "registry-delegation-scope-manifest-path",
+        "install-deployment-user-scope-source-root"
       ]
     },
     {
       "id": "harness-user-root-resolution",
-      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME): defaults, absolute-only values and the selected user root",
-      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root)",
+      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME, XDG_CONFIG_HOME for OpenCode): defaults, absolute-only values and the selected user root",
+      "owner": "integration/user_root_paths.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root, and its path helpers); integration/targets.py re-exports them",
       "selectors": [
         "src/apm_cli/integration/canvas_integrator.py",
+        "src/apm_cli/integration/user_root_paths.py",
         "src/apm_cli/commands/uninstall/profile_scope.py"
       ],
       "guards": ["registry-delegation-harness-user-root-resolution"]
     },
     {
       "id": "process-interrupt-signals",
-      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists",
-      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred)",
-      "selectors": ["src/apm_cli/cli.py"],
-      "guards": ["registry-delegation-process-interrupt-signals"]
+      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists; a SIGTERM interrupt Python drops in a finalizer is raised again at the next install phase boundary or lockfile commit point",
+      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred) + core/termination.py (request_termination, raise_if_terminated)",
+      "selectors": ["src/apm_cli/cli.py", "src/apm_cli/core/termination.py"],
+      "guards": [
+        "registry-delegation-process-interrupt-signals",
+        "registry-delegation-sigterm-termination-request"
+      ]
     },
     {
       "id": "cli-startup-import-budget",
@@ -187,6 +213,29 @@
         "src/apm_cli/lens/*"
       ],
       "guards": ["registry-delegation-lens-observation"]
+    },
+    {
+      "id": "personal-skill-selection",
+      "decision": "Personal skill selections for one checkout (#5757): where saved selections and the per-checkout record live, what an apply may write, what a reset may remove, and who may read that private state",
+      "owner": "personal/store.py (saved selections under APM_HOME; the checkout record in the checkout's own Git directory, found by core/git_checkout.py find_git_checkout, the one reader of a checkout's .git (one walk per project per command), whose checkout_state_file is the one builder of a <git-dir>/apm/ path, used by the store, the harness overlay and core/released_sources.py; guard registry-delegation-checkout-state-owner-released-sources is the separate check that core/released_sources.py builds no released-sources/<key> path outside checkout_state_file) + personal/plan.py (plan_apply(): the only judgment of a selection, every refusal before any write) + personal/apply.py (the only writer and remover of personal copies); read only by commands/profile.py, lens/personal_layer.py and security/file_scanner.py (which only leaves exactly the recorded personal copies out of audit, #6490)",
+      "selectors": [
+        "src/apm_cli/personal/*",
+        "src/apm_cli/core/git_checkout.py",
+        "src/apm_cli/commands/profile.py"
+      ],
+      "guards": [
+        "registry-delegation-personal-state-readers",
+        "registry-delegation-personal-state-readers-audit",
+        "registry-delegation-checkout-state-owner",
+        "registry-delegation-checkout-state-owner-released-sources"
+      ]
+    },
+    {
+      "id": "openapm-schema-id-grammar",
+      "decision": "OpenAPM schema $id grammar: the published schema base URL, parsing <kind>-[v]MAJOR.MINOR[.PATCH][-rc.N].schema.json identities and ordering their versions, shared by the manifest and policy $schema negotiators",
+      "owner": "models/openapm_schema_id.py (SCHEMA_BASE, SchemaVersion, parse_version, parse_schema_id); used by models/manifest_contract.py; policy/parser.py adopts it after #6656",
+      "selectors": ["src/apm_cli/models/openapm_schema_id.py"],
+      "guards": ["registry-delegation-openapm-schema-id-grammar"]
     }
   ]
 }

@@ -55,6 +55,7 @@ from ..constants import APM_YML_FILENAME
 from ..core.command_logger import CommandLogger
 from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
 from ..utils.content_hash import _EXCLUDED_DIRS
+from ..utils.credential_rendering import display_ref
 from ..utils.normalization import _normalize
 
 if TYPE_CHECKING:
@@ -132,8 +133,9 @@ def patch_ref(dep: LockedDependency) -> str:
     """
     if dep.source == "registry":
         return str(dep.version or "unknown")
-    if dep.resolved_ref:
-        return str(dep.resolved_ref)
+    # A credential-shaped ref is masked before names are made unique.
+    if ref := display_ref(dep.resolved_ref):
+        return ref
     if dep.resolved_commit:
         return str(dep.resolved_commit)[:12]
     return str(dep.version or "unknown")
@@ -311,22 +313,17 @@ def _header_value(value: object) -> str:
 
 
 def _strip_userinfo(url: str) -> str:
-    """Drop URL userinfo (``user:token@host``) before it reaches a header.
+    """Drop URL userinfo and the query before a URL reaches a header.
 
     Private-registry and authenticated-source URLs can legally embed
-    credentials; a patch file is made to be shared, so they must never
-    be written into it.
-
-    The authority run is matched greedily up to its LAST ``@``: a
-    password carrying an unencoded ``@`` (``//user:p@ss@host/x``) splits
-    the userinfo into two segments, and stopping at the first ``@`` would
-    strip only ``user:`` and leave the secret in the header. Anchoring on
-    ``//`` and forbidding ``/`` keeps the match inside the authority, so
-    an ``@`` in the path (``//host/pkg@v1``) is never touched.
+    credentials, in ``user:token@host`` or in a query such as ``?token=``
+    or ``?X-Amz-Signature=``; a patch file is made to be shared, so they
+    must never be written into it. The shared redaction owner decides the
+    displayed form; the lockfile keeps the URL as written.
     """
-    if "://" not in url:
-        return url
-    return re.sub(r"(?<=//)[^/]*@", "", url)
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    return redact_url_userinfo(url, drop_query=True)
 
 
 def _base_label(dep: LockedDependency) -> str:
@@ -338,8 +335,8 @@ def _base_label(dep: LockedDependency) -> str:
         return " ".join(parts)
     if dep.resolved_commit:
         label = f"commit {_header_value(dep.resolved_commit)}"
-        if dep.resolved_ref:
-            label += f" ({_header_value(dep.resolved_ref)})"
+        if ref := display_ref(dep.resolved_ref):
+            label += f" ({_header_value(ref)})"
         return label
     return f"version {_header_value(dep.version or 'unknown')}"
 
@@ -815,6 +812,7 @@ def _run_export_patch(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError
     from ..install.errors import PolicyViolationError
 
     if _single_claude_export_row(project_root, lockfile):
@@ -827,7 +825,12 @@ def _run_export_patch(
         except CacheMissError as exc:
             logger.error(f"Cannot replay the locked install: {exc}")
             sys.exit(1)
-        except (LocalResolutionError, NotImplementedError, PolicyViolationError) as exc:
+        except (
+            LocalResolutionError,
+            NotImplementedError,
+            PolicyViolationError,
+            ServedDestinationChangedError,
+        ) as exc:
             logger.error(f"Drift replay failed: {exc}")
             sys.exit(1)
 

@@ -26,6 +26,7 @@ from tests.integration._lockfile_chain_kit import (
     status,
     tree,
 )
+from tests.utils.empty_lock import is_empty_lock
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary, pytest.mark.e2e]
 
@@ -208,7 +209,7 @@ def test_edit_frozen_audit_revert_prune_uninstall_chain(tmp_path, apm_binary_pat
     _assert_ok(removed)
     manifest = load_yaml(project / "apm.yml")
     assert not manifest["dependencies"]["apm"]
-    assert not (project / "apm.lock.yaml").exists()
+    assert is_empty_lock(project / "apm.lock.yaml")
     leftovers = [path for path in tree(project) if path.startswith((".claude/", ".agents/"))]
     assert leftovers == [], leftovers
     _between(kit, mode)

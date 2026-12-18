@@ -4,12 +4,17 @@
     {
       "id": "remediation-advice",
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
-      "owner": "core/remediation.py (Remediation catalog and renderers); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
-      "selectors": ["src/apm_cli/core/remediation.py", "src/apm_cli/policy/allowlist_remedy.py"],
+      "owner": "core/remediation.py (Remediation catalog and renderers; its install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
+      "selectors": [
+        "src/apm_cli/core/remediation.py",
+        "src/apm_cli/core/remediation_install_policy.py",
+        "src/apm_cli/policy/allowlist_remedy.py"
+      ],
       "guards": [
         "contracts-tooling-kept-note-owner",
         "contracts-tooling-remediation-advice",
-        "contracts-tooling-remediation-drift-kinds"
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers"
       ]
     },
     {
@@ -47,14 +52,15 @@
       "decision": "Discovery inventory and consented consumer dependency delta; never source or deployment mutation",
       "owner": "adopt/discovery.py + adopt/materialize.py + adopt/manifest_edit.py",
       "selectors": ["src/apm_cli/adopt/*.py", "src/apm_cli/commands/discover.py", "src/apm_cli/commands/init.py"],
-      "guards": ["onboarding-metadata-only"]
+      "guards": ["onboarding-metadata-only", "registry-delegation-init-discovery-user-profiles"]
     },
     {
       "id": "dependency-identity-materialization",
-      "decision": "Dependency comparison identity and policy casing vs display-cased materialization path; host-bound exact policy require identity (required_package_policy_hosts), resolved once by policy/matcher.py DependencyPolicyIndex.find for the manifest and, via the matched dependency's unique key, the lockfile; distinct remote packages never share one materialization directory (MaterializationSlots, before fetch); root-owned exact source replacement and original ownership; embedded git URL subpath validation; the anchor a relative local_path resolves against (the declaring package at every scope; a root-declared relative path at user scope is refused)",
-      "owner": "models/dependency/identity.py + materialization.py + replacement.py (typed root binding and clean selected-source projection) + object_fields.py (alias validation) + deps/apm_resolver.py (remote source-coordinate anchoring; a same-repository path child is fetched at its parent's resolved commit through deps/same_repo_pin.py, #5525) + DependencyReference (_check_no_embedded_subpath consumes core/host_providers.py) + install/plan.py (root intent comparison; update plans compare the ref the lockfile records) + install/phases/lockfile.py (including empty-graph root intent persistence) + deps/path_anchoring.py local_dep_base_dir (local_path anchor: it decides which directory a relative dependency path names, so it is the local half of materialization identity) + deps/local_identity.py transitive_local_identity (one anchored directory is one dependency: the node key of a declared local edge for install, the --frozen verdict and the reachability walk, #4731; a pre-#5418 absolute local identity is re-keyed once by install/phases/lockfile_rekey.py) + install/phases/lockfile_commit_guard.py (no remote row is written without resolved_commit after an indeterminate commit resolution, #5552)",
+      "decision": "Dependency comparison identity and policy casing vs display-cased materialization path; host-bound exact policy require identity (required_package_policy_hosts), resolved once by policy/matcher.py DependencyPolicyIndex.find for the manifest and, via the matched dependency's unique key, the lockfile; the dependency set a require entry is resolved in is the project's resolved graph, built once by policy/required_graph.py required_presence_graph (declared roots first, then the resolved set, then the lock rows those roots reach through resolved_by), #5991; distinct remote packages never share one materialization directory (MaterializationSlots, before fetch); root-owned exact source replacement and original ownership; embedded git URL subpath validation; the anchor a relative local_path resolves against (the declaring package at every scope; a root-declared relative path at user scope is refused)",
+      "owner": "models/dependency/identity.py + materialization.py + replacement.py (typed root binding and clean selected-source projection) + object_fields.py (alias validation) + deps/apm_resolver.py (remote source-coordinate anchoring; a same-repository path child is fetched at its parent's resolved commit through deps/same_repo_pin.py, #5525) + DependencyReference (_check_no_embedded_subpath consumes core/host_providers.py) + install/plan.py (root intent comparison; update plans compare the ref the lockfile records) + install/phases/lockfile.py (including empty-graph root intent persistence) + deps/path_anchoring.py local_dep_base_dir (local_path anchor: it decides which directory a relative dependency path names, so it is the local half of materialization identity) + deps/local_identity.py transitive_local_identity (one anchored directory is one dependency: the node key of a declared local edge for install, the --frozen verdict and the reachability walk, #4731; a pre-#5418 absolute local identity is re-keyed once by install/phases/lockfile_rekey.py; a row an earlier APM keyed by a GITHUB_HOST fold is recognised by deps/lockfile_legacy_identity.py and its references move through core/deployment_reanchor.py, #5965) + install/phases/lockfile_commit_guard.py (no remote row is written without resolved_commit after an indeterminate commit resolution, #5552); the update plan's primitive changes (#6331) are indexed only by install/helpers/plan_inputs.py through install/primitive_index.py (package_primitive_index), and install/plan.py (diff_primitives) compares them without I/O",
       "selectors": [
         "src/apm_cli/models/dependency/identity.py",
+        "src/apm_cli/policy/required_graph.py",
         "src/apm_cli/models/dependency/materialization.py",
         "src/apm_cli/models/dependency/object_fields.py",
         "src/apm_cli/models/dependency/reference.py",
@@ -64,19 +70,23 @@
         "src/apm_cli/deps/apm_resolver.py",
         "src/apm_cli/deps/same_repo_pin.py",
         "src/apm_cli/commands/deps/_inventory.py",
+        "src/apm_cli/commands/deps/_json_report.py",
         "src/apm_cli/commands/deps/cli.py",
+        "src/apm_cli/deps/outdated_report.py",
         "src/apm_cli/install/phases/download.py",
         "src/apm_cli/install/phases/integrate.py",
         "src/apm_cli/install/helpers/plan_inputs.py",
         "src/apm_cli/install/presentation/resolution.py",
         "src/apm_cli/install/helpers/no_work.py",
+        "src/apm_cli/install/primitive_index.py",
         "src/apm_cli/install/plan.py",
         "src/apm_cli/deps/path_anchoring.py",
         "src/apm_cli/deps/local_identity.py",
+        "src/apm_cli/deps/lockfile_legacy_identity.py",
         "src/apm_cli/install/phases/lockfile_rekey.py",
         "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop", "contracts-tooling-recreated-root-proof-every-os"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -99,27 +109,33 @@
     },
     {
       "id": "generated-python-artifact-membership",
-      "decision": "Generated Python bytecode membership across copy, inventory, and cleanup",
-      "owner": "security/gate.py (is_generated_python_artifact, is_python_bytecode_cache_path)",
+      "decision": "Generated Python bytecode and version-control metadata (.git in every spelling, directory or gitlink file, at any depth) membership across copy, inventory, and cleanup",
+      "owner": "security/gate.py (is_generated_python_artifact, is_python_bytecode_cache_path, is_vcs_metadata_name); consumers: install/phases/local_content.py (local package image), gate.ignore_non_content (skill deploy copies), install/deployable_source_plan.py, utils/content_hash.py (native plugin file set), install/diff_apply.py, core/command_logger.py (cleanup listing)",
       "selectors": ["src/apm_cli/security/gate.py"],
-      "guards": ["contracts-tooling-python-artifact-membership"]
+      "guards": [
+        "contracts-tooling-python-artifact-membership",
+        "contracts-tooling-vcs-metadata-membership"
+      ]
     },
     {
       "id": "cached-policy-shape",
-      "decision": "Cached policy shape, that a cached policy document is verified against its recorded fingerprint and the project policy.hash pin before any command uses it (#4218), and the APM_POLICY_DISABLE switch reader",
-      "owner": "policy/discovery.py (_policy_to_dict via _serialize_policy; _read_cache_entry, the only policy cache reader, verifying through policy/_cache_verify.py _cached_policy_verified; ADO_POLICY_PROJECT; ADO_POLICY_REPOSITORY; policy_disabled_by_env); a GitHub Contents 404 is reused only within one command run through core/invocation_memo.py (invocation_scope opened once by cli.py, memoized_per_invocation), never persisted",
+      "decision": "Cached policy shape, that a cached policy document is verified against its recorded fingerprint and the project policy.hash pin before any command uses it (#4218), a cached merged policy only while every local file it was built from is unchanged, the set of policy files the loader opened, which the install replay record keys by content (#6475), and the APM_POLICY_DISABLE switch reader",
+      "owner": "policy/discovery.py (_policy_to_dict via _serialize_policy; _read_cache_entry, the only policy cache reader, verifying through policy/_cache_verify.py _cached_policy_verified; ADO_POLICY_PROJECT; ADO_POLICY_REPOSITORY; policy_disabled_by_env); policy/opened_files.py (note_opened, opened_policy_files, content_identity, chain_files_unchanged) owns the opened-file set; a GitHub Contents 404 is reused only within one command run through core/invocation_memo.py (invocation_scope opened once by cli.py, memoized_per_invocation), never persisted",
       "selectors": [
         "src/apm_cli/core/invocation_memo.py",
         "src/apm_cli/policy/discovery.py",
         "src/apm_cli/policy/discovery_support.py",
         "src/apm_cli/policy/_cache_verify.py",
         "src/apm_cli/policy/_cached_candidates.py",
+        "src/apm_cli/policy/opened_files.py",
+        "src/apm_cli/policy/_ref_kind.py",
         "src/apm_cli/core/policy_fetch_ledger.py"
       ],
       "guards": [
         "contracts-tooling-cached-policy-shape",
         "install-deployment-policy-cache-pin",
-        "install-deployment-policy-disable-switch-owner"
+        "install-deployment-policy-disable-switch-owner",
+        "install-deployment-policy-opened-files"
       ]
     },
     {
@@ -142,9 +158,9 @@
     {
       "id": "frontmatter-bom-bounded-yaml",
       "decision": "Frontmatter delimiter detection, BOM decoding, and bounded YAML parsing",
-      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler)",
+      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler, yaml_roundtrip_for)",
       "selectors": ["src/apm_cli/utils/yaml_io.py"],
-      "guards": ["contracts-tooling-frontmatter-yaml"]
+      "guards": ["contracts-tooling-frontmatter-yaml", "contracts-tooling-yaml-roundtrip-bom"]
     },
     {
       "id": "deterministic-atomic-text-writes",
@@ -178,10 +194,12 @@
     },
     {
       "id": "lockfile-write-authority",
-      "decision": "When apm.lock.yaml reaches disk and which command may persist it: a closed writer set (install, install --mcp, local bundle install, lock, update, uninstall, prune, compile) commits the lockfile once per command",
-      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged)",
+      "decision": "When apm.lock.yaml reaches disk and which command may persist it: a closed writer set (install, install --mcp, local bundle install, lock, update, uninstall, prune, compile) commits the lockfile once per command; its first changed commit of the user-scope lockfile keeps the pair the command started from under $APM_HOME/previous/ (#6330)",
+      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged); deps/lockfile_pins.py (pin_local_skills: init --discover --apply pins local_path rows through LockFile.write under INIT, #6550); deps/previous_user_state.py (capture, keep), called only from the commit point",
       "selectors": [
         "src/apm_cli/deps/lockfile_write_authority.py",
+        "src/apm_cli/deps/previous_user_state.py",
+        "src/apm_cli/deps/lockfile_pins.py",
         "src/apm_cli/install/phases/services.py",
         "src/apm_cli/deps/lockfile_extensions.py",
         "src/apm_cli/deps/lockfile_fields.py",
@@ -266,6 +284,34 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "journal-kill-points",
+      "decision": "Which journaled phases the crash grid kills on both sides: every public method of a *Journal class under src/apm_cli/, each registered with the scenario that reaches it",
+      "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
+      "selectors": ["tests/lifecycle/crash/kill_points.py"],
+      "guards": ["contracts-tests-journal-kill-points"]
+    },
+    {
+      "id": "test-harness-launch",
+      "decision": "How test and benchmark harnesses start APM: only through the shipped apm command (console script apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli (#6295)",
+      "owner": "tests/utils/apm_launcher.py (apm_command resolves the shipped command; guarded_env adds the in-child entry guard in tests/utils/entry_guard)",
+      "selectors": ["tests/utils/apm_launcher.py", "tests/utils/entry_guard/sitecustomize.py"],
+      "guards": ["contracts-tests-shipped-entrypoint-launch"]
+    },
+    {
+      "id": "journey-oracle-set",
+      "decision": "Which oracles apply to a journey step: derived from each oracle's applies predicate plus the step's hand-listed oracles (additive only), for both the obligation generator and the journey runner",
+      "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
+      "selectors": ["tests/lifecycle/journeys/effective.py"],
+      "guards": ["contracts-tests-journey-oracle-owner"]
+    },
+    {
+      "id": "mutating-command-set",
+      "decision": "Whether an APM command line may change durable state (manifest, lock, deployed files, stores): for the I-laws (operation_for), the journey runner and the journey O6/O9 predicate",
+      "owner": "tests/lifecycle/oracles.py (mutates, MUTATING_COMMANDS)",
+      "selectors": ["tests/lifecycle/oracles.py"],
+      "guards": ["contracts-tests-mutating-command-owner"]
     }
   ]
 }

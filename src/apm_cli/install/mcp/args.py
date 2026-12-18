@@ -24,10 +24,10 @@ def parse_kv_pairs(
     result: dict[str, str] = {}
     for raw in pairs or ():
         if "=" not in raw:
-            raise click.UsageError(f"Invalid {flag_name} '{raw}': expected KEY=VALUE")
+            raise click.UsageError(f"Invalid {flag_name} value: expected KEY=VALUE")
         key, _, value = raw.partition("=")
         if not key:
-            raise click.UsageError(f"Invalid {flag_name} '{raw}': key cannot be empty")
+            raise click.UsageError(f"Invalid {flag_name} value: key cannot be empty in KEY=VALUE")
         result[key] = value
     return result
 

@@ -1,6 +1,6 @@
 # J05 Add a marketplace plugin, nightly (#4110). Schema: test_journeys.py.
 # Twins (twins_consumer_a.py): anthropics/claude-code serves the claude-code-plugins
-# marketplace at v2.1.0; its entries are git-subdir sources into
+# marketplace at v2.1.328; its entries are git-subdir sources into
 # anthropics/claude-plugins-official. broken-paths declares a missing component path.
 schema: 1
 id: J05
@@ -12,8 +12,15 @@ world:
   setup: ["apm init -y --target claude"]
 steps:
   - n: 1
-    run: [apm marketplace add anthropics/claude-code --ref v2.1.0]
+    run: [apm marketplace add anthropics/claude-code --ref v2.1.328]
     exit: 0
+    # O2 (#6511): the page runs this same pinned add; its first output line is this step's.
+    # The page shows the real catalog (12); the twin adds TWIN_ONLY_PLUGINS, so its key
+    # line counts 13. O2 masks the count; the twin-catalog cells check the real one.
+    docs:
+      page: getting-started/coming-from.md
+      commands: [apm marketplace add anthropics/claude-code --ref v2.1.328]
+      output: ["[+] Marketplace 'claude-code-plugins' registered (12 plugins)"]
     files: []
     key_lines:
       - "[+] Marketplace 'claude-code-plugins' registered (13 plugins)"
@@ -30,6 +37,18 @@ steps:
     forbidden_lines: ["[!]"]
   - n: 3
     run: [apm install commit-commands@claude-code-plugins]
+    # O2 (#6511): the quickstart's block; the trust notice shows the reader's own names.
+    docs:
+      page: quickstart.mdx
+      commands: [apm install commit-commands@claude-code-plugins]
+      output:
+        - "[+] anthropics/claude-plugins-official/plugins/commit-commands#main"
+        - "..."
+        - "[!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code."
+        - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them."
+        - "..."
+        - "  [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106."
+        - "[*] Installed 1 APM dependency in 2.3s."
     exit: 0
     files:
       - apm.yml
@@ -51,11 +70,19 @@ steps:
       - Skipped inactive experimental resolver
       - "[x]"
   - n: 4
-    run: []
+    # #6513: the user inspects what step 3 deployed. apm deps list names the native
+    # plugin folder; O11 requires both the catalog and the plugin tree (vendor_files,
+    # #6839 review: either one alone never credits it) and validates every vendor file
+    # under the folder against the recorded Claude Code shapes.
+    run: [apm deps list]
+    vendor_files:
+      - .agents/plugins/.claude-plugin/marketplace.json
+      - .agents/plugins/commit-commands/.claude-plugin/plugin.json
     exit: 0
-    note: >-
-      manual harness check (Claude /plugin listing or a recorded vendor sample);
-      O11 has no hermetic implementation yet
+    files: []
+    key_lines:
+      - "[i] 1 native plugin(s) activated from .agents/plugins: commit-commands"
+    forbidden_lines: ["[!]", "[x]"]
   - n: 5
     run: [apm install broken-paths@claude-code-plugins]
     exit: 1
@@ -75,4 +102,18 @@ steps:
       - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
       - "[i] Deployed files verified against apm.lock.yaml."
     forbidden_lines: ["#main #<SHA40>"]
+  - n: 7
+    run: [apm list]
+    exit: 0
+    # #6764: after the install (step 3, replayed by step 6) apm list names the native
+    # plugin APM enabled by its package, never untracked. JSON output repeats lines,
+    # which O4 refuses, so `apm list -f json` runs through the installed CLI in
+    # tests/integration/test_list_native_plugin_attribution_lifecycle.py.
+    promises: [P-LAW-outcome.status_matches_state]
+    files: []
+    key_lines:
+      - "commit-commands  plugin  project  edits not tracked       commit-commands@main"
+      - "Edits not tracked (project-scope plugins): commit-commands"
+      - "0 untracked (no APM package)."
+    forbidden_lines: [Traceback]
 known_cells:

@@ -104,11 +104,18 @@ POLICY_VARIANTS = (
     "garbage_response",
     "cached_stale",
     "deny-all-deps",
+    "deny-range-tags",
+    "deny-p-skill-tree",
     "mcp-deny-all",
     "allow-list",
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
+    "unmanaged-deny-kiro",
+    "unmanaged-deny-lsp",
+    "unmanaged-warn-lsp",
+    "unmanaged-deny-lsp-excluded",
+    "unmanaged-deny-mcp-excluded",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -121,6 +128,8 @@ ALLOWED_PACKAGE = "p-skill"
 # serves denies nothing.
 RECOMMENDED_ONLY = f"{ORG}/p-recommended"
 _CHAIN_PEER = "chain-cycle-peer"
+# The directories holding the LSP config files an install writes (#4956).
+_LSP_GOVERNED = [".github", ".claude", "opencode.json"]
 
 
 def policy_org(variant: str) -> str:
@@ -194,6 +203,18 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             },
             "mcp": {"deny": ["**"]},
         },
+        # #6803: a version-range diamond on a denied repository lists none of its tags.
+        "deny-range-tags": {
+            "name": "deny-range-tags",
+            **base,
+            "dependencies": {"deny": ["**/g-tags"]},
+        },
+        # Denies p-skill and every subdirectory a catalog entry selects in it (#6332).
+        "deny-p-skill-tree": {
+            "name": "deny-p-skill-tree",
+            **base,
+            "dependencies": {"deny": ["**/p-skill", "**/p-skill/**"]},
+        },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {
             "name": "unmanaged-deny",
@@ -204,6 +225,42 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "unmanaged-deny-dirs",
             **base,
             "unmanaged_files": {"action": "deny", "directories": ["governed"]},
+        },
+        # A governed entry that may be a directory link (#5507).
+        "unmanaged-deny-kiro": {
+            "name": "unmanaged-deny-kiro",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": [".kiro/settings"]},
+        },
+        # The three LSP config files an install writes are governed (#4956).
+        "unmanaged-deny-lsp": {
+            "name": "unmanaged-deny-lsp",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-warn-lsp": {
+            "name": "unmanaged-warn-lsp",
+            **base,
+            "unmanaged_files": {"action": "warn", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-deny-lsp-excluded": {
+            "name": "unmanaged-deny-lsp-excluded",
+            **base,
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": _LSP_GOVERNED,
+                "exclude": [".github/lsp.json", "opencode.json", ".claude/skills/apm-lsp/**"],
+            },
+        },
+        # The Kiro MCP config is allow-listed; every other governed file is denied (#4956).
+        "unmanaged-deny-mcp-excluded": {
+            "name": "unmanaged-deny-mcp-excluded",
+            **base,
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": [".github", ".kiro"],
+                "exclude": [".kiro/settings/mcp.json"],
+            },
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {
@@ -329,9 +386,7 @@ class WorldServices:
         self.proxy.clear()
         self.ado_auth_required = False
         self.routes.clear()
-        for slug, refs in self._ref_snapshots.items():
-            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
-        self._ref_snapshots.clear()
+        self.restore_revisions()
         for slug in self._published:
             self._repositories.pop(slug, None)
         self._published.clear()
@@ -339,6 +394,12 @@ class WorldServices:
         self._overridden.clear()
         for slug in list(self._unserved):
             self.restore(slug)
+
+    def restore_revisions(self) -> None:
+        """Move every ref ``publish_revision`` changed back to where it was."""
+        for slug, refs in self._ref_snapshots.items():
+            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
+        self._ref_snapshots.clear()
 
     def require_ado_auth(self, required: bool = True) -> None:
         """Make dev.azure.com refuse anonymous git and REST requests with 401."""
@@ -724,14 +785,18 @@ class WorldServices:
                 return ScriptedResponse(200, {"Content-Type": "text/plain"}, content)
         return _not_found()
 
-    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+    def registry_documents(self) -> dict[str, dict]:
+        """Every MCP registry server document this world serves, by name."""
         document = {
             "name": REGISTRY_SERVER,
             "description": "Lifecycle world registry server",
             "version": "1.0.0",
             "remotes": [{"transport_type": "http", "url": REGISTRY_REMOTE}],
         }
-        documents = {REGISTRY_SERVER: document, **self.mcp_servers}
+        return {REGISTRY_SERVER: document, **self.mcp_servers}
+
+    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+        documents = self.registry_documents()
         path = urlsplit(request.target).path
         if path == "/v0.1/servers":
             summaries = [

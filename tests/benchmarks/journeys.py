@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end journey benchmarks of the real ``apm`` CLI on the perf fixtures.
 
-Runs the installed CLI as a subprocess (``--apm``, else ``APM_BINARY_PATH``,
-else ``.venv/bin/apm`` or ``.venv/Scripts/apm.exe``, else ``apm`` on PATH)
+Runs the installed CLI as a subprocess (``--apm``, else the shared launcher;
+counts and profiles require a Python console script, never a PATH fallback)
 through critical user journeys on the seeded fixtures of ``tests/fixtures/perf``
 and writes JSON plus
 markdown: wall p50/p90, requests, round trips and connects per command, the
@@ -43,11 +43,14 @@ import math
 import os
 import platform
 import pstats
+import select
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
@@ -69,9 +72,21 @@ from tests.fixtures.perf import (  # noqa: E402
     isolated_environment,
     serve_offline,
 )
-from tests.fixtures.perf.counters import read_spawn_log  # noqa: E402
+from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR, read_spawn_log  # noqa: E402
 from tests.fixtures.perf.generator import consumer_manifest, remove_tree, write_lf  # noqa: E402
-from tests.fixtures.perf.offline import POLICY_ORG  # noqa: E402
+from tests.fixtures.perf.offline import POLICY_ORG, carry_system_tls  # noqa: E402
+from tests.fixtures.perf.plugins import (  # noqa: E402
+    NEW_FILES,
+    NEW_SKILLS,
+    PluginWorld,
+    build_plugin_world,
+)
+from tests.utils.apm_launcher import (  # noqa: E402
+    LauncherError,
+    apm_command,
+    explicit_console_script,
+    guarded_env,
+)
 
 LOCAL_JOURNEYS = ("compile", "audit", "audit-ci", "pack", "install-bundle")
 NETWORK_JOURNEYS = (
@@ -93,12 +108,21 @@ NETWORK_JOURNEYS = (
     "prune",
 )
 BOOT_JOURNEYS = ("boot-version", "boot-help")
-ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS
+# The #5838 world (tests/fixtures/perf/plugins.py): local plugins, no network,
+# independent of the fixture, so they run once per run like the boot journeys.
+PLUGIN_JOURNEYS = (
+    "install-g-14-plugins",
+    "install-g-23-plugins-repass",
+    "install-g-23-plugins-replay",
+    "install-g-23-plugins-replay-claude-churn",
+    "install-g-23-plugins-replay-home-churn",
+    "copy-14-plugins",
+)
+ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS + PLUGIN_JOURNEYS
 _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
 DEFAULT_RTT_JOURNEYS = ("install-cold", "install-warm", "install-frozen", "update")
 _COMMAND_TIMEOUT_S = 1800
-_SPAWN_COUNTER_DIR = Path(__file__).resolve().parent / "spawn_counter"
 
 # The North Star scoreboard: tree-10 at 30 ms RTT, 5 runs, CPU and counts on.
 # Mode -> journey: no-op (all installed), warm (lockfile, no apm_modules, warm
@@ -246,11 +270,30 @@ class _RealWorld:
         self.cache_dir.mkdir(parents=True)
 
 
+def _carry_system_tls(env: dict[str, str]) -> dict[str, str]:
+    """Copy Git for Windows' system TLS settings into the isolated global config.
+
+    Git for Windows keeps its TLS backend and CA bundle in the SYSTEM config,
+    which the isolated world hides (``GIT_CONFIG_NOSYSTEM``). Copying them back
+    preserves the runner's configured trust source (the backend and any CA
+    bundle), so a real-network cell measures what a Windows user with that
+    configuration gets, whichever fetch path ``cache/inprocess_fetch.py`` then
+    picks for it. Returns the copied values, so the record shows which backend
+    was modeled.
+    """
+    if sys.platform != "win32" or not env.get("GIT_CONFIG_GLOBAL"):
+        return {}
+    return carry_system_tls(env["GIT_CONFIG_GLOBAL"])
+
+
 @contextlib.contextmanager
 def open_world(fixture: Fixture, directory: Path) -> Iterator[object]:
     remove_tree(directory / "env")
     if fixture.real:
         isolated, env = isolated_environment(directory / "env")
+        system_tls = _carry_system_tls(env)
+        if system_tls:
+            fixture.stats["git_system_tls"] = system_tls
         with counting_tunnel() as tunnel:
             yield _RealWorld(isolated, env, tunnel)
         return
@@ -298,22 +341,76 @@ def _routes(observations) -> dict[str, int]:
 def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int, object]:
     """``wait4`` the child (CPU of it and its waited-for descendants), bounded.
 
-    A child still running at the deadline is killed and reaped, and the
-    command fails like ``subprocess.run(timeout=...)`` would.
+    Blocks until the child exits, so a clock read right after the return sees
+    the exit within the scheduler's wake-up latency. A ``WNOHANG`` poll with
+    sleep steps quantized every wall sample to the step (up to 100 ms). A child
+    still running at the deadline is killed before it is reaped (its PID is
+    still ours), and the command fails like ``subprocess.run(timeout=...)`` would.
     """
-    deadline = time.monotonic() + timeout_s
-    delay = 0.005
-    while True:
-        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
-        if pid:
-            return status, usage
-        if time.monotonic() >= deadline:
-            proc.kill()
-            _, killed, _ = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(killed)
-            raise subprocess.TimeoutExpired(proc.args, timeout_s)
-        time.sleep(delay)
-        delay = min(delay * 2, 0.1)
+    exited = _wait_exit(proc.pid, timeout_s)
+    if not exited:
+        os.kill(proc.pid, signal.SIGKILL)
+    _, status, usage = os.wait4(proc.pid, 0)
+    if not exited:
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    return status, usage
+
+
+def _wait_exit(pid: int, timeout_s: float) -> bool:
+    """Block until child *pid* exits (True) or *timeout_s* passes (False); never reap it.
+
+    An unreaped child keeps its PID, so killing it afterwards cannot hit another process.
+    """
+    if hasattr(select, "kqueue"):
+        return _kqueue_wait_exit(pid, timeout_s)
+    return _waitid_wait_exit(pid, timeout_s)
+
+
+def _kqueue_wait_exit(pid: int, timeout_s: float) -> bool:
+    """macOS and BSD (no ``os.waitid`` on macOS before Python 3.13): ``NOTE_EXIT``."""
+    queue = select.kqueue()
+    try:
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        try:
+            return bool(queue.control([event], 1, timeout_s))
+        except ProcessLookupError:
+            return True  # already a zombie: nothing left to watch
+    finally:
+        queue.close()
+
+
+def _waitid_wait_exit(pid: int, timeout_s: float) -> bool:
+    """``waitid(WNOWAIT)``; it has no timeout, so a timer kills the child at the deadline.
+
+    The timer kills under the lock before ``exited`` is set, and ``waitid`` never
+    reaps, so the kill always lands on our still-unreaped child.
+    """
+    expired = threading.Event()
+    exited = threading.Event()
+    lock = threading.Lock()
+
+    def _expire() -> None:
+        with lock:
+            if not exited.is_set():
+                expired.set()
+                os.kill(pid, signal.SIGKILL)
+
+    timer = threading.Timer(timeout_s, _expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        with lock:
+            exited.set()
+        timer.cancel()
+    return not expired.is_set()
 
 
 _CREATE_SUSPENDED = 0x00000004
@@ -468,21 +565,53 @@ def _job_cpu_seconds(user_100ns: int, kernel_100ns: int) -> float:
 
 def _run_measured(
     argv: list[str], timeout_s: float, *, platform: str = sys.platform, **popen_kwargs
-) -> tuple[int, float]:
-    """Run *argv* to completion, bounded; return its exit code and CPU seconds.
+) -> tuple[int, float, int]:
+    """Run *argv* to completion, bounded; return its exit code, CPU seconds and wall ns.
 
     CPU is user + sys of the child and its descendants: ``wait4`` on POSIX
     (descendants it waited for), a Job Object on Windows (every process ever
-    in the job).
+    in the job). Wall is ``perf_counter_ns`` read right before the spawn and
+    right after the blocking wait returns.
     """
     if platform == "win32":
+        start = time.perf_counter_ns()
         proc, job = _job_popen(argv, **popen_kwargs)
         cpu = _job_wait_with_deadline(proc, job, timeout_s)
-        return proc.returncode, cpu
+        return proc.returncode, cpu, time.perf_counter_ns() - start
+    start = time.perf_counter_ns()
     proc = subprocess.Popen(argv, **popen_kwargs)
     status, usage = _wait4_with_deadline(proc, timeout_s)
+    wall_ns = time.perf_counter_ns() - start
     proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_utime + usage.ru_stime
+    return proc.returncode, usage.ru_utime + usage.ru_stime, wall_ns
+
+
+def timer_resolution(reads: int = 2000) -> dict:
+    """The wall clock's declared resolution and its smallest measured step."""
+    info = time.get_clock_info("perf_counter")
+    step = math.inf
+    for _ in range(reads):
+        first = time.perf_counter_ns()
+        second = time.perf_counter_ns()
+        while second == first:
+            second = time.perf_counter_ns()
+        step = min(step, second - first)
+    return {
+        "clock": "perf_counter_ns",
+        "implementation": info.implementation,
+        "monotonic": info.monotonic,
+        "declared_resolution_ns": info.resolution * 1e9,
+        "measured_step_ns": int(step),
+    }
+
+
+def _timer_text(timer: dict | None) -> str:
+    if not timer:
+        return "unrecorded"
+    return (
+        f"{timer['clock']} ({timer['implementation']}), declared resolution "
+        f"{timer['declared_resolution_ns']:g} ns, measured step {timer['measured_step_ns']} ns"
+    )
 
 
 @dataclass
@@ -505,50 +634,71 @@ class Context:
 
     spawn_log: Path | None = None
     count_fs: bool = False
+    # The resolver's sequential parity path: work counts repeat exactly (S91, #5838).
+    serial_resolve: bool = False
     # Setup reuse: the installed state survives a no-op sample, and the
     # committed lockfiles are captured once per fixture (generation is seeded).
     is_installed: bool = False
     # The CLI emitted verified-state record diagnostics during replay setup.
     replay_supported: bool = False
     locks: dict[str, bytes] | None = None
+    # Paths that carry the Windows profile's DACL for the plugin journeys (car D).
+    home_dacl: tuple[Path, ...] = ()
+    # The setup recording run's verified-state outcome, for the next sample.
+    recording: str = ""
+    # The plugin journeys' world, regenerated by their setup before every sample.
+    plugins: PluginWorld | None = None
+
+    def child_env(self) -> dict[str, str]:
+        """The env every apm child of this context gets, setup and timed alike: the
+        verified-state record binds some of it (APM_RESOLVE_PARALLEL among them)."""
+        env = dict(self.world.env)
+        if self.serial_resolve:
+            env["APM_RESOLVE_PARALLEL"] = "1"
+        return env
 
     def run(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
             [*self.apm, *argv],
             cwd=cwd,
-            env=self.world.env,
+            env=guarded_env(self.child_env()),
             capture_output=True,
             text=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
         )
 
-    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float]:
-        """Run one command; return its exit code, output tail and CPU seconds.
+    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float, int]:
+        """Run one command; return its exit code, output tail, CPU seconds and wall ns.
 
         CPU is user + sys of the child and every descendant it waited for
         (``wait4``; on Windows, every process of its Job Object), so
         server-side ``git http-backend`` work is excluded.
         """
-        env = dict(self.world.env)
+        env = self.child_env()
         if self.spawn_log is not None:
             env["APM_PERF_SPAWN_LOG"] = str(self.spawn_log)
-            env["PYTHONPATH"] = str(_SPAWN_COUNTER_DIR)
+            env["PYTHONPATH"] = os.pathsep.join(
+                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
+            )
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
+        full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
+        if not isinstance(argv, Exec):
+            env = guarded_env(env)
         with (
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
         ):
-            returncode, cpu = _run_measured(
-                [*self.apm, *argv], _COMMAND_TIMEOUT_S, cwd=cwd, env=env, stdout=out, stderr=err
+            returncode, cpu, wall_ns = _run_measured(
+                full, _COMMAND_TIMEOUT_S, cwd=cwd, env=env, stdout=out, stderr=err
             )
             out.seek(0)
             err.seek(0)
             # Redact before slicing: a token cut at the boundary leaves no fragment.
             tail = _redact(out.read().decode(errors="replace"))[-3000:] + "\n"
             tail += _redact(err.read().decode(errors="replace"))[-3000:]
-        return returncode, tail, cpu
+        return returncode, tail, cpu, wall_ns
 
     def checked(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         """Run one untimed setup command; a nonzero exit fails the cell (redacted)."""
@@ -624,6 +774,10 @@ class Context:
                 path.unlink()
         remove_tree(Path(self.world.env["HOME"]) / ".copilot")
         shutil.copyfile(self.fixture.template / "apm.yml", home / "apm.yml")
+
+
+class Exec(list):
+    """A whole argv timed as is: a step that is not an ``apm`` command (a comparator)."""
 
 
 Step = tuple[list[str], Path]
@@ -727,6 +881,9 @@ class Journey:
     steps: Callable[[Context], list[Step]]
     # Extra child environment for this journey only (setup, timed steps, profile).
     env: tuple[tuple[str, str], ...] = ()
+    # Deployed-output oracle, read untimed after every successful sample: equal
+    # digests on base and new prove both sides produced the same result.
+    oracle: Callable[[Context], dict] | None = None
 
 
 def _noop(_ctx: Context) -> None:
@@ -740,6 +897,18 @@ _REPLAY_LINE = "[i] verdict record: "
 # Journeys whose setup keeps the installed project between their own samples.
 # install-noop does not: a kept project would replay from sample 2 on.
 _KEEP_INSTALLED = ("install-noop-replay",)
+# The release budget's fresh cells (#6279): with --trace-fresh they carry the
+# verdict-record trace too, so each sample proves the shipped entrypoint ran
+# ("attested": a full install that wrote its record). Off by default.
+FRESH_TRACE_JOURNEYS = ("install-cold", "install-cold-auth")
+
+
+def _journey(name: str, args: argparse.Namespace) -> Journey:
+    """*name*'s journey, with the verdict-record trace on a fresh cell under --trace-fresh."""
+    journey = JOURNEYS[name]
+    if getattr(args, "trace_fresh", False) and name in FRESH_TRACE_JOURNEYS:
+        return replace(journey, env=(*journey.env, *_REPLAY_TRACE))
+    return journey
 
 
 def _setup_replay(ctx: Context) -> None:
@@ -807,6 +976,350 @@ _AUTH = (("GITHUB_APM_PAT", "ghp_" + "0" * 36), ("APM_GITHUB_AUTH_FIRST", "1"))
 _BENCH_REAL_TOKEN = os.environ.pop("APM_BENCH_REAL_TOKEN", "")
 
 
+# -- the #5838 plugin journeys ---------------------------------------------------
+
+# A user-scope install of local Claude-style plugins for OpenCode; local paths
+# need no auth probe (the count-budget journeys run the same command).
+_PLUGIN_ENV = (("APM_GITHUB_AUTH_FIRST", "0"),)
+_PRE_SKILLS = 27
+_SKILLS_AFTER = _PRE_SKILLS + NEW_SKILLS
+# The issue's comparator: shutil.copytree of each new plugin dir, in a Python child.
+_COPY_PLUGINS = (
+    "import os, shutil, sys\n"
+    "for src in sys.argv[2:]:\n"
+    "    shutil.copytree(src, os.path.join(sys.argv[1], os.path.basename(src)))\n"
+)
+
+
+def _home(ctx: Context) -> Path:
+    return ctx.world.isolated.home
+
+
+def _opencode_root(ctx: Context) -> Path:
+    """OpenCode's user root as APM resolves it (#5844): $XDG_CONFIG_HOME/opencode
+    when the world sets it (the isolated env does), else ~/.config/opencode."""
+    xdg = (getattr(ctx.world, "env", None) or {}).get("XDG_CONFIG_HOME", "")
+    base = Path(xdg).expanduser() if xdg.strip() else _home(ctx) / ".config"
+    return base / "opencode"
+
+
+# Prints OpenCode's USER-SCOPE skills mapping (deploy_root, subdir) as the build under
+# test resolves it: for_scope applies the scope's overrides (before #5831 a user-scope
+# override dropped deploy_root, so skills went under OpenCode's own user root).
+_SKILLS_MAPPING_PROBE = (
+    "from apm_cli.integration.targets import KNOWN_TARGETS as T; "
+    "p = T['opencode'].for_scope(user_scope=True); "
+    "m = p.primitives['skills']; print(m.deploy_root or ''); print(m.subdir)"
+)
+_SKILLS_MAPPINGS: dict[tuple, tuple[str, str]] = {}
+
+
+def _build_python(apm: list[str]) -> str | None:
+    """The interpreter of the apm build *apm* runs: its venv's python, or ``python -m``."""
+    if not apm:
+        return None
+    first = Path(apm[0])
+    if len(apm) > 1 and apm[1] == "-m":
+        return str(first)
+    sibling = first.with_name("python.exe" if first.suffix == ".exe" else "python")
+    return str(sibling) if sibling.is_file() else None
+
+
+def _skills_mapping(ctx: Context) -> tuple[str, str]:
+    """OpenCode's skills (deploy_root, subdir) in the build under test, not the harness's.
+
+    A bench compares two builds and the skills folder moved between versions
+    (#5831: the shared ~/.agents/skills; before it, OpenCode's own user root), so
+    each side is judged by where its OWN code deploys. Asked once per build.
+    """
+    apm = list(getattr(ctx, "apm", None) or [])
+    key = (tuple(apm), os.environ.get("PYTHONPATH", ""))
+    if key not in _SKILLS_MAPPINGS:
+        python = _build_python(apm)
+        if python is None:
+            # Never fall back to the harness's own apm_cli: that judges a build by
+            # another build's code (the same-engine trap). Fail closed instead.
+            raise RuntimeError(
+                f"cannot ask the apm build {apm!r} where it deploys OpenCode skills: "
+                "pass an apm installed in a venv (its python beside it)"
+            )
+        out = subprocess.run(
+            [python, "-c", _SKILLS_MAPPING_PROBE],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        ).stdout.splitlines()
+        _SKILLS_MAPPINGS[key] = (out[0].strip(), out[1].strip())
+        root = "/".join(part for part in _SKILLS_MAPPINGS[key] if part) or "-"
+        print(f"[i] skills root of {apm[0]}: {root} (user scope)", file=sys.stderr, flush=True)
+    return _SKILLS_MAPPINGS[key]
+
+
+def _skills_dir(ctx: Context) -> Path:
+    """Where this side's ``apm install -g --target opencode`` deploys skills: the oracle
+    counts exactly this root, so a build deploying anywhere else fails its samples."""
+    deploy_root, subdir = _skills_mapping(ctx)
+    if deploy_root:
+        return _home(ctx) / deploy_root / subdir  # shared at user scope (#5831)
+    return _opencode_root(ctx) / subdir
+
+
+def _copy_dest(ctx: Context) -> Path:
+    return ctx.work / "copy-14-plugins"
+
+
+def _fresh_plugin_world(ctx: Context) -> PluginWorld:
+    """Regenerate the 23 plugins (seeded): every sample reads identical sources."""
+    root = ctx.work / "plugins"
+    remove_tree(root)
+    ctx.plugins = build_plugin_world(root)
+    return ctx.plugins
+
+
+# A real Windows user's home carries the profile's DACL (the user, SYSTEM and
+# Administrators); a runner temp directory inherits broader grants, which the
+# verified-state record refuses (AUD W1-W5, car D). The plugin journeys mirror
+# the runner's own profile DACL onto the isolated HOME (and the APM home when it
+# is elsewhere); measure() resets it, so no other journey sees it.
+_PROFILE_DACL = (
+    "$src = Get-Acl -LiteralPath $env:USERPROFILE; "
+    "$dst = Get-Acl -LiteralPath {path}; "
+    "$dst.SetSecurityDescriptorSddlForm($src.GetSecurityDescriptorSddlForm('Access'), 'Access'); "
+    "$dst.SetAccessRuleProtection($true, $true); "
+    "Set-Acl -LiteralPath {path} -AclObject $dst"
+)
+_ACCESS_RULES = (
+    "ConvertTo-Json -Compress -InputObject @((Get-Acl -LiteralPath {path}).Access | "
+    "ForEach-Object {{ ,@($_.IdentityReference.Value, [int64]$_.FileSystemRights, "
+    "[string]$_.AccessControlType, [string]$_.InheritanceFlags, [string]$_.PropagationFlags) }})"
+)
+
+
+def _powershell(script: str) -> str:
+    # Windows PowerShell 5.1 must not inherit a PowerShell 7 PSModulePath (hosted
+    # runners set one): it then fails to load Microsoft.PowerShell.Security (Get-Acl).
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"powershell failed ({done.returncode}): {done.stderr.strip()[:300]}")
+    return done.stdout
+
+
+def _ps_path(path: Path | str) -> str:
+    return "'" + str(path).replace("'", "''") + "'"
+
+
+def access_rules(path: Path | str) -> list[tuple]:
+    """A directory's access rules, inherited or explicit alike, sorted (Windows)."""
+    # The unary comma keeps each rule one array through the pipeline.
+    rows = json.loads(_powershell(_ACCESS_RULES.format(path=_ps_path(path))) or "[]")
+    return sorted(tuple(row) for row in rows)
+
+
+def _profile_like_home(ctx: Context) -> None:
+    """Give the isolated HOME (and an APM home outside it) the profile's DACL."""
+    if os.name != "nt" or ctx.home_dacl:
+        return
+    home, apm_home = _home(ctx), ctx.world.apm_home
+    paths = (home,) if apm_home.is_relative_to(home) else (home, apm_home)
+    ctx.home_dacl = paths
+    profile = access_rules(os.environ["USERPROFILE"])
+    for path in paths:
+        _powershell(_PROFILE_DACL.format(path=_ps_path(path)))
+        if access_rules(path) != profile:
+            raise RuntimeError(f"the bench home's DACL does not mirror the profile's: {path}")
+
+
+def _reset_home_dacl(ctx: Context) -> None:
+    for path in ctx.home_dacl:
+        subprocess.run(["icacls", str(path), "/reset", "/T", "/C", "/Q"], capture_output=True)
+    ctx.home_dacl = ()
+
+
+def _plugin_install(ctx: Context, paths) -> Step:
+    return (["install", "-g", "--target", "opencode", *map(str, paths)], _home(ctx))
+
+
+def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
+    """An empty user home with OpenCode, then the 9 plugins (and the 14 for a repass)."""
+    ctx.fresh_user_state()
+    _profile_like_home(ctx)
+    plugins = _fresh_plugin_world(ctx)
+    _opencode_root(ctx).mkdir(parents=True, exist_ok=True)
+    ctx.checked(*_plugin_install(ctx, plugins.pre))
+    if repass:
+        ctx.checked(*_plugin_install(ctx, plugins.new))
+
+
+def _claude_user(ctx: Context) -> None:
+    """A Claude user's home: session logs under ~/.claude and ~/.claude.json."""
+    home = _home(ctx)
+    sessions = home / ".claude" / "projects" / "p"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / "session.jsonl").write_text('{"turn": 1}\n', encoding="utf-8")
+    (home / ".claude.json").write_text('{"numStartups": 1}', encoding="utf-8")
+
+
+def _claude_churn(ctx: Context) -> None:
+    """What Claude writes between two installs: a session line, a settings rewrite."""
+    home = _home(ctx)
+    with (home / ".claude" / "projects" / "p" / "session.jsonl").open("a", encoding="utf-8") as log:
+        log.write('{"turn": 2}\n')
+    (home / ".claude.json").write_text('{"numStartups": 2}', encoding="utf-8")
+
+
+def _home_churn(ctx: Context) -> None:
+    """A new top-level home entry between two installs (a shell or app dotfile)."""
+    (_home(ctx) / ".lesshst").write_text("x\n", encoding="utf-8")
+
+
+# The verified-state record keys a file written within its racy grain (2 s) of the
+# record by its bytes and re-hashes it on every hit; how many fall in that window
+# depends on runner timing. The setup waits past it, so the hit path is settled.
+_RACY_SETTLE_S = 2.5
+
+
+def _setup_plugins_replay_churned(ctx: Context, churn: Callable[[Context], None]) -> None:
+    """A Claude user's third re-pass, with what changed in the home since the second."""
+    _setup_plugins(ctx, repass=True)
+    _claude_user(ctx)
+    time.sleep(_RACY_SETTLE_S)
+    _record_re_pass(ctx)
+    _claude_churn(ctx)
+    churn(ctx)
+
+
+def _setup_plugins_replay(ctx: Context) -> None:
+    """The re-pass state after one untimed identical re-pass: the user's third run."""
+    _setup_plugins(ctx, repass=True)
+    time.sleep(_RACY_SETTLE_S)
+    _record_re_pass(ctx)
+
+
+def _record_re_pass(ctx: Context) -> None:
+    plugins = ctx.plugins
+    # The timed run's own environment (spawn counter included): a user re-runs
+    # the same command in the same shell.
+    argv, cwd = _plugin_install(ctx, (*plugins.pre, *plugins.new))
+    code, tail, _cpu, _wall_ns = ctx.timed_run(argv, cwd)
+    if code != 0:
+        raise RuntimeError(f"setup `apm {' '.join(argv)}` failed ({code}):\n{tail}")
+    # Why a replay later hits or misses starts here: "recorded" or "no record (...)".
+    ctx.recording = _replay_outcome(tail) or "untraced"
+
+
+def _setup_copy(ctx: Context) -> None:
+    _fresh_plugin_world(ctx)
+    remove_tree(_copy_dest(ctx))
+    _copy_dest(ctx).mkdir(parents=True)
+
+
+def _copy_steps(ctx: Context) -> list[Step]:
+    argv = [sys.executable, "-c", _COPY_PLUGINS, str(_copy_dest(ctx)), *map(str, ctx.plugins.new)]
+    return [(Exec(argv), ctx.work)]
+
+
+def tree_digest(root: Path) -> tuple[str, int]:
+    """sha256 (16 hex) over the relative POSIX path and bytes of every file, plus the count."""
+    digest = hashlib.sha256()
+    files = sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*") if p.is_file())
+    for rel, path in files:
+        data = path.read_bytes()
+        digest.update(f"{rel}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()[:16], len(files)
+
+
+def lockfile_digest(path: Path, plugins_root: Path) -> str:
+    """sha256 (16 hex) of the lockfile, independent of where the side's work dir is.
+
+    The plugin sources' absolute path becomes ``<plugins>`` and the version
+    stamps (``apm_version``, ``generated_at``) are dropped: base and new run
+    from different work dirs and, in an A/B, are different versions.
+    """
+    if not path.is_file():
+        return "missing"
+    text = path.read_text(encoding="utf-8")
+    forms = {str(plugins_root), plugins_root.as_posix(), str(plugins_root).replace("\\", "\\\\")}
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, "<plugins>")
+    kept = [
+        line for line in text.splitlines() if not line.startswith(("apm_version:", "generated_at:"))
+    ]
+    return hashlib.sha256("\n".join(kept).encode()).hexdigest()[:16]
+
+
+def _plugin_oracle(ctx: Context) -> dict:
+    skills = _skills_dir(ctx)
+    deployed, files = tree_digest(skills) if skills.is_dir() else ("missing", 0)
+    count = len(list(skills.glob("*/SKILL.md")))
+    oracle = {
+        "deployed": deployed,
+        "lockfile": lockfile_digest(ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins"),
+        "skills": count,
+        "files": files,
+    }
+    if count != _SKILLS_AFTER:
+        oracle["mismatch"] = f"deployed {count} skills, expected {_SKILLS_AFTER}"
+    return oracle
+
+
+def _copy_oracle(ctx: Context) -> dict:
+    copied, files = tree_digest(_copy_dest(ctx))
+    oracle = {"deployed": copied, "lockfile": "-", "skills": 0, "files": files}
+    if files != NEW_FILES:
+        oracle["mismatch"] = f"copied {files} files, expected {NEW_FILES}"
+    return oracle
+
+
+def _plugin_journeys() -> tuple[Journey, ...]:
+    return (
+        Journey(
+            "install-g-14-plugins",
+            _setup_plugins,
+            lambda c: [_plugin_install(c, c.plugins.new)],
+            _PLUGIN_ENV,
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-repass",
+            lambda c: _setup_plugins(c, repass=True),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            _PLUGIN_ENV,
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay",
+            _setup_plugins_replay,
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay-claude-churn",
+            lambda c: _setup_plugins_replay_churned(c, lambda _c: None),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay-home-churn",
+            lambda c: _setup_plugins_replay_churned(c, _home_churn),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
+            _plugin_oracle,
+        ),
+        Journey("copy-14-plugins", _setup_copy, _copy_steps, oracle=_copy_oracle),
+    )
+
+
 JOURNEYS: dict[str, Journey] = {
     j.name: j
     for j in (
@@ -865,6 +1378,7 @@ JOURNEYS: dict[str, Journey] = {
             lambda c: [(["pack", "--archive", "-o", str(c.work / "dist")], c.roots()[0])],
         ),
         Journey("install-bundle", _setup_install_bundle, _install_bundle_steps),
+        *_plugin_journeys(),
     )
 }
 
@@ -903,13 +1417,18 @@ class Sample:
     traffic: dict
     returncode: int
     cpu_s: float = 0.0
-    spawns: dict = field(default_factory=dict)
-    modules: int = 0
+    # None when the run had no counter hook (no --counts, a frozen binary): N/A, not 0.
+    spawns: dict | None = field(default_factory=dict)
+    modules: int | None = 0
     routes: dict = field(default_factory=dict)
-    git_verbs: dict = field(default_factory=dict)
+    git_verbs: dict | None = field(default_factory=dict)
     fs: dict = field(default_factory=dict)
     # Verified-state record outcome per step (noop journeys): "hit", "miss (...)".
     replay: str = ""
+    # Journey.oracle after a successful sample (deployed-tree and lockfile digests).
+    oracle: dict = field(default_factory=dict)
+    # The setup recording run's outcome (replay journeys): "recorded", "no record (...)".
+    recording: str = ""
 
 
 def _read_spawn_log(path: Path | None) -> tuple[dict, int]:
@@ -927,23 +1446,30 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     returncode = 0
     cpu = 0.0
     replays: list[str] = []
-    start = time.perf_counter()
+    # Wall is the sum of each child's spawn-to-reap time, never the harness between them.
+    wall_ns = 0
     for argv, cwd in journey.steps(ctx):
-        code, tail, step_cpu = ctx.timed_run(argv, cwd)
+        code, tail, step_cpu, step_wall_ns = ctx.timed_run(argv, cwd)
         cpu += step_cpu
+        wall_ns += step_wall_ns
         replays.append(_replay_outcome(tail))
         if code != 0:
             returncode = code
             output = f"$ apm {' '.join(argv)}\n{tail}"
             break
-    wall = time.perf_counter() - start
+    oracle = journey.oracle(ctx) if journey.oracle and returncode == 0 else {}
     counters = read_spawn_log(ctx.spawn_log)
     spawns, modules = counters["spawns"], counters["modules"]
-    sample = Sample(round(wall, 4), 0.0, True, _traffic(ctx.world), returncode)
+    sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
+    if ctx.spawn_log is None:
+        sample.spawns = sample.modules = sample.git_verbs = None
     sample.routes = _routes(_observations(ctx.world)[seen:])
-    sample.replay = "; ".join(r for r in replays if r)
+    # Keep an untraced step as an empty outcome: dropping it would hide a step
+    # that bypassed the entrypoint behind its traced neighbours (#6279).
+    sample.replay = "; ".join(replays) if any(replays) else ""
+    sample.oracle = oracle
     return sample, output
 
 
@@ -955,14 +1481,18 @@ def _profile(ctx: Context, journey: Journey, out: Path) -> str | None:
         return None
     python = first[2:].decode().strip()
     journey.setup(ctx)
+    steps = journey.steps(ctx)
+    # A non-apm step (a comparator) has no apm to profile.
+    if any(isinstance(argv, Exec) for argv, _cwd in steps):
+        return None
     prof = out / "profiles" / f"{ctx.fixture.name}-{journey.name}-rtt{int(ctx.world.rtt_ms)}.prof"
     prof.parent.mkdir(parents=True, exist_ok=True)
-    for index, (argv, cwd) in enumerate(journey.steps(ctx)):
+    for index, (argv, cwd) in enumerate(steps):
         target = prof if index == 0 else prof.with_suffix(f".{index}.prof")
         result = subprocess.run(
             [python, "-m", "cProfile", "-o", str(target), str(apm), *argv],
             cwd=cwd,
-            env=ctx.world.env,
+            env=guarded_env(ctx.world.env),
             capture_output=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
@@ -1046,6 +1576,20 @@ def measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
         # Installed state kept between one journey's samples never leaks into the next.
         ctx.is_installed = False
         ctx.replay_supported = False
+        ctx.recording = ""
+        _reset_home_dacl(ctx)
+
+
+def _oracle_mismatch(sample: Sample, earlier: list[Sample]) -> str:
+    """Why *sample*'s deployed output is wrong or differs from an earlier sample's; ""."""
+    if not sample.oracle:
+        return ""
+    if sample.oracle.get("mismatch"):
+        return f"oracle: {sample.oracle['mismatch']}"
+    for other in earlier:
+        if other.oracle and other.oracle != sample.oracle:
+            return f"oracle differs between samples: {other.oracle} vs {sample.oracle}"
+    return ""
 
 
 def _measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
@@ -1059,11 +1603,15 @@ def _measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
             break
         load = wait_for_load(args.max_load, args.load_wait_min * 60)
         sample, output = _timed(ctx, journey)
+        sample.recording, ctx.recording = ctx.recording, ""
         if journey.name not in _KEEP_INSTALLED:
             ctx.is_installed = False
         # A replay cell never times a full re-proof: the bench fails instead.
         if sample.returncode == 0 and (miss := _replay_miss(ctx, journey, sample)):
             error = miss
+            break
+        if mismatch := _oracle_mismatch(sample, samples):
+            error = mismatch
             break
         sample.load1 = load
         sample.load_ok = load < args.max_load
@@ -1097,6 +1645,10 @@ def _measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
         "git_verbs": ok[-1].git_verbs if ok else {},
         "fs": ok[-1].fs if ok else {},
         "replay": ok[-1].replay if ok else "",
+        **({"oracle": ok[-1].oracle if ok else {}} if journey.oracle else {}),
+        # The run asked for the verified-state record's trace: an empty outcome is
+        # "untraced" (the record did not engage), never "nothing to report".
+        **({"traced": True} if _REPLAY_TRACE[0] in journey.env else {}),
         "samples": [asdict(s) for s in samples],
         "error": error,
     }
@@ -1115,25 +1667,42 @@ def _git_sha() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def resolve_apm(explicit: str | None) -> list[str]:
-    venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return [str(Path(candidate).resolve())]
-    found = shutil.which("apm")
-    if found:
-        return [found]
-    raise SystemExit("no apm CLI found: pass --apm or set APM_BINARY_PATH")
+def resolve_apm(explicit: str | None, *, instrumented: bool = False) -> list[str]:
+    """The shipped apm the bench runs: ``--apm`` when given, else the shared launcher.
+
+    A named executable that is missing fails closed; nothing falls back to another
+    build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
+    """
+    # Only None means omitted: an explicit empty --apm "" is an error, never a fallback.
+    if explicit is not None and not explicit.strip():
+        raise SystemExit(f"--apm {explicit!r}: empty path (no fallback to another apm)")
+    try:
+        if explicit is not None:
+            if instrumented:
+                return [str(explicit_console_script(explicit))]
+            return list(apm_command(env={"APM_BINARY_PATH": explicit}))
+        return list(apm_command(instrumented=instrumented))
+    except LauncherError as exc:
+        if explicit is not None:
+            if instrumented and Path(explicit).is_file() and os.access(explicit, os.X_OK):
+                raise SystemExit(
+                    f"--apm {explicit!r} needs an installed console script for instrumentation; no fallback: {exc}"
+                ) from exc
+            raise SystemExit(
+                f"--apm {explicit!r} is not an executable file; pass an installed apm "
+                "(a venv's bin/apm or Scripts/apm.exe, or a packaged binary); no fallback"
+            ) from exc
+        raise SystemExit(f"no shipped apm to bench: {exc}") from exc
 
 
 def _journeys_for(
     fixture: Fixture, rtt: float, first: bool, wanted: list[str], rtt_journeys: list[str]
 ) -> list[str]:
-    """Boot runs once (first fixture, first RTT); other non-RTT journeys only at RTT 0."""
+    """Boot and plugin journeys run once (first fixture, first RTT); other non-RTT
+    journeys only at RTT 0."""
     names = []
     for name in wanted:
-        if name in BOOT_JOURNEYS:
+        if name in BOOT_JOURNEYS or name in PLUGIN_JOURNEYS:
             if first:
                 names.append(name)
             continue
@@ -1153,11 +1722,17 @@ def _journeys_for(
 
 
 def run(args: argparse.Namespace) -> dict:
-    apm = resolve_apm(args.apm)
+    apm = resolve_apm(args.apm, instrumented=args.counts or args.profile)
     work = Path(args.work).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    version = subprocess.run([*apm, "--version"], capture_output=True, text=True, check=False)
+    version = subprocess.run(
+        [*apm, "--version"],
+        env=guarded_env(os.environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     report: dict = {
         "meta": {
             "sha": _git_sha(),
@@ -1178,10 +1753,12 @@ def run(args: argparse.Namespace) -> dict:
             "rtt_journeys": args.rtt_journeys,
             "max_load": args.max_load,
             "uptime_start": _uptime(),
+            "timer": timer_resolution(),
         },
         "fixtures": {},
         "results": [],
     }
+    print(f"[i] wall clock: {_timer_text(report['meta']['timer'])}", flush=True)
     wanted = args.journeys.split(",") if args.journeys else list(ALL_JOURNEYS)
     for index, name in enumerate(args.fixtures.split(",")):
         fixture = prepare_fixture(name, work)
@@ -1193,13 +1770,14 @@ def run(args: argparse.Namespace) -> dict:
             if args.counts:
                 ctx.spawn_log = ctx.work / "spawns.jsonl"
                 ctx.count_fs = args.count_fs
+            ctx.serial_resolve = args.serial_resolve
             ctx.fresh_project()
             for rtt_index, rtt in enumerate(rtts):
                 world.rtt_ms = rtt
                 first = index == 0 and rtt_index == 0
                 names = _journeys_for(fixture, rtt, first, wanted, args.rtt_journeys)
                 for journey in names:
-                    record = measure(ctx, JOURNEYS[journey], args)
+                    record = measure(ctx, _journey(journey, args), args)
                     report["results"].append(record)
                     _progress(record)
                     _write(report, out)
@@ -1305,7 +1883,7 @@ def _cell(value) -> str:
 def _spawn_cell(spawns: dict | None) -> str:
     """Total spawns plus the per-executable split, e.g. ``42 (git 40, uv 2)``."""
     if not spawns:
-        return "0" if spawns == {} else "-"
+        return "0" if spawns == {} else "N/A"
     split = ", ".join(f"{name} {count}" for name, count in spawns.items())
     return f"{sum(spawns.values())} ({split})"
 
@@ -1360,7 +1938,8 @@ def scoreboard_row(report: dict, previous: tuple[str, dict[str, float]] = ("", {
         cells.append(f"{_cell(r['p50_s'])} / {_cell(cpu)}")
         if mode != "boot":
             requests.append(str(r["traffic"].get("requests", "-")))
-            spawns.append(str(sum((r.get("spawns") or {}).values())))
+            hooked = r.get("spawns")
+            spawns.append("N/A" if hooked is None else str(sum(hooked.values())))
         if mode in _NORTH_STAR:
             if r["p50_s"] is not None:
                 wall_gaps.append(r["p50_s"] - 1.0)
@@ -1402,6 +1981,7 @@ def render_markdown(report: dict) -> str:
         "",
         f"- CLI: `{meta['apm_version']}` ({meta['apm']})",
         f"- Host: {meta['platform']}, {meta['cpus']} CPUs, Python {meta['python']}",
+        f"- Wall clock: {_timer_text(meta.get('timer'))}",
         f"- Started: {meta['started']}; runs per cell: {meta['runs']}; "
         f"samples count only at 1-min load < {meta['max_load']}",
         f"- uptime at start: `{meta['uptime_start']}`",
@@ -1479,7 +2059,7 @@ def verify_real(args: argparse.Namespace) -> int:
             result = subprocess.run(
                 [*apm, "install"],
                 cwd=project,
-                env=world.env,
+                env=guarded_env(world.env),
                 capture_output=True,
                 text=True,
                 timeout=600,
@@ -1531,6 +2111,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --counts, also count files written, lockfile reads, realpath/stat "
         "calls and hashing (adds CPU: counts only, never compare its timings)",
+    )
+    run_parser.add_argument(
+        "--serial-resolve",
+        action="store_true",
+        help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
+        "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
+    )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release budget (#6279): the fresh install journeys also carry the "
+        "verdict-record trace, so every sample proves the shipped entrypoint ran",
     )
     run_parser.add_argument(
         "--preset",

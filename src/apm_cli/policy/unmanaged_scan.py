@@ -67,6 +67,16 @@ def _walked_label(project_root: Path, file_path: Path) -> str:
     can never pose as an exempt path (fail closed). Only a path holding ``.``
     or ``..`` pays for the realpath comparison.
     """
+    if not file_path.is_relative_to(project_root):
+        # Under a client root outside the project (#6734): the same lexical form and
+        # parent-realpath guard as an in-project label, on the absolute path.
+        walked = file_path.as_posix()
+        lexical = _lexical_posix(walked)
+        if lexical != walked and os.path.realpath(file_path.parent) == os.path.realpath(
+            posixpath.dirname(lexical)
+        ):
+            return lexical
+        return walked
     walked = file_path.relative_to(project_root).as_posix()
     lexical = _lexical_posix(walked)
     if lexical == walked:
@@ -75,6 +85,41 @@ def _walked_label(project_root: Path, file_path: Path) -> str:
     if os.path.realpath(file_path.parent) == os.path.realpath(lexical_parent):
         return lexical
     return walked
+
+
+def client_roots() -> tuple[Path, ...]:
+    """The real paths of every env-configured client root (``CODEX_HOME`` and kin).
+
+    ``unmanaged_files`` judges a file under one of them by its absolute path, even
+    outside the scope root (#3703 slice 3, amendment 0.1.98).
+    """
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, configured_user_root
+    from apm_cli.utils.path_security import PathTraversalError
+
+    roots = []
+    for name in USER_ROOT_VARIABLES:
+        try:
+            configured = configured_user_root(name)
+        except PathTraversalError:
+            continue
+        if configured is not None:
+            roots.append(Path(os.path.realpath(configured)))
+    return tuple(roots)
+
+
+def _client_root_of(target: str) -> Path | None:
+    """The configured client root holding the real path *target*, if any."""
+    for root in client_roots():
+        if not _outside(_relpath(target, root)):
+            return root
+    return None
+
+
+def _boundary(project_root: Path, entry: str) -> Path:
+    """The root a walk of *entry* never leaves: its client root when absolute, else the project."""
+    if os.path.isabs(entry):
+        return _client_root_of(os.path.realpath(entry)) or project_root
+    return project_root
 
 
 class EntryOutsideProject(ValueError):
@@ -108,6 +153,8 @@ def _workspace_entry(project_root: Path, entry: str) -> str:
         real = _relpath(os.path.realpath(target), os.path.realpath(project_root))
     except OSError:
         real = _relpath(os.path.normpath(target), os.path.normpath(project_root))
+    if _outside(real) and os.path.isabs(raw) and _client_root_of(os.path.realpath(target)):
+        return PurePosixPath(raw).as_posix()  # judged by its absolute path
     if _outside(real):
         raise EntryOutsideProject(
             f"unmanaged_files.directories entry '{entry}' is outside the project; "
@@ -128,14 +175,28 @@ def _workspace_entry(project_root: Path, entry: str) -> str:
 def _projection_roots(project_root: Path, entry: str) -> set[str]:
     """The labels a projected write must sit under to be in *entry*'s walked subtree.
 
-    The walk's realpath-guarded label of the entry, plus its resolved path when
-    that label keeps a ``..`` the filesystem does not honour (``.claude/link/..``
-    walks ``.claude/commands``, never ``.claude``).
+    The walk's realpath-guarded label of the entry, plus its in-project real
+    path when that differs: the entry or a parent folder is a link (an install
+    writes through ``.claude/commands`` -> ``tools/cmds`` to ``tools/cmds/x.md``,
+    #5507), or the label keeps a ``..`` the filesystem does not honour
+    (``.claude/link/..`` walks ``.claude/commands``, never ``.claude``). Only the
+    link target itself is added, never its siblings; a target outside the
+    project, or the project root, adds nothing.
     """
     label = _walked_label(project_root, project_root / entry)
-    if label == _lexical_posix(label):
+    if os.path.isabs(entry):
+        # Projected client-root writes carry canonical labels; a linked root also
+        # governs its real path, within a configured client root only (#6734).
+        real = Path(os.path.realpath(entry))
+        if any(real == root or root in real.parents for root in client_roots()):
+            return {label, real.as_posix()}
         return {label}
-    real = _relpath(os.path.realpath(project_root / entry), os.path.realpath(project_root))
+    try:
+        real = _relpath(os.path.realpath(project_root / entry), os.path.realpath(project_root))
+    except OSError:
+        return {label}
+    if _outside(real) or real == os.curdir:
+        return {label}
     return {label, Path(real).as_posix()}
 
 
@@ -153,13 +214,13 @@ def _candidate_files(project_root: Path, dirs: Sequence[str]) -> Iterator[Path]:
     """
     for gov_dir in dirs:
         entry_path = project_root / gov_dir
-        # An entry that resolves out of the project is never walked.
-        if _symlink_escapes_workspace(entry_path, project_root):
+        boundary = _boundary(project_root, gov_dir)
+        # An entry that resolves out of its root (the project, or its client root) is
+        # never walked.
+        if _symlink_escapes_workspace(entry_path, boundary):
             continue
         if os.path.lexists(entry_path) and not entry_path.is_dir():
-            if not (
-                entry_path.is_symlink() and _symlink_escapes_workspace(entry_path, project_root)
-            ):
+            if not (entry_path.is_symlink() and _symlink_escapes_workspace(entry_path, boundary)):
                 yield entry_path
             continue
         if not entry_path.is_dir():
@@ -172,7 +233,7 @@ def _candidate_files(project_root: Path, dirs: Sequence[str]) -> Iterator[Path]:
             for fname in filenames:
                 file_path = Path(dirpath) / fname
                 # File-symlink guard: never follow a link out of the workspace.
-                if file_path.is_symlink() and _symlink_escapes_workspace(file_path, project_root):
+                if file_path.is_symlink() and _symlink_escapes_workspace(file_path, boundary):
                     continue
                 if file_path.is_dir():  # a FIFO or other special file is counted
                     continue
@@ -236,3 +297,21 @@ def scan_governed_files(project_root: Path, directories: Sequence[str] | None) -
             continue
         scan.files.append((rel, file_path))
     return scan
+
+
+def absolute_claims(
+    project_root: Path, deployed: set[str], dir_prefixes: tuple[str, ...], files
+) -> set[str]:
+    """The absolute labels (files under a client root outside the scope root, #3703
+    slice 3) that a lock entry claims, judged by the same absolute path."""
+    wanted = [rel for rel, _ in files if Path(rel).is_absolute()]
+    if not wanted:
+        return set()
+    import posixpath
+
+    def absolute(entry: str) -> str:
+        return posixpath.normpath((project_root / entry).as_posix())
+
+    claimed = {absolute(entry) for entry in deployed}
+    prefixes = tuple(absolute(prefix) + "/" for prefix in dir_prefixes)
+    return {rel for rel in wanted if rel in claimed or rel.startswith(prefixes)}

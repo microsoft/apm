@@ -232,7 +232,7 @@ class TestWhyJsonOutput:
                 result = runner.invoke(cli, ["deps", "why", "nope", "--json"])
             assert result.exit_code == 1
             payload = json.loads(result.output)
-            assert payload == {"error": "not_installed", "query": "nope"}
+            assert payload == {"schema_version": 1, "error": "not_installed", "query": "nope"}
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +310,7 @@ class TestWhyErrorPaths:
             assert result.stdout == ""
             # The JSON error envelope is routed to stderr.
             payload = json.loads(result.stderr.strip().splitlines()[-1])
-            assert payload == {"error": "no_lockfile"}
+            assert payload == {"schema_version": 1, "error": "no_lockfile"}
 
 
 # ---------------------------------------------------------------------------

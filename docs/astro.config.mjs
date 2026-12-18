@@ -274,6 +274,8 @@ export default defineConfig({
 						{ label: 'apm.yml', slug: 'reference/manifest-schema' },
 						{ label: 'apm.lock.yaml', slug: 'reference/lockfile-spec' },
 						{ label: 'Compatibility', slug: 'reference/compatibility' },
+						{ label: 'Compatibility guarantees', slug: 'reference/compatibility-guarantees' },
+						{ label: 'Performance budget', slug: 'reference/performance-budget' },
 						{ label: 'apm-policy.yml', slug: 'reference/policy-schema' },
 						{ label: 'Targets matrix', slug: 'reference/targets-matrix' },
 						{ label: 'Primitive types', slug: 'reference/primitive-types' },
@@ -308,6 +310,7 @@ export default defineConfig({
 					items: [
 						// Starlight strips dots from slugs: openapm-v0.1.md -> /specs/openapm-v01/.
 						{ label: 'OpenAPM v0.1', slug: 'specs/openapm-v01' },
+						{ label: "Editor's draft", slug: 'specs/openapm-editors-draft' },
 						{ label: 'Conformance', slug: 'specs/conformance' },
 					],
 				},

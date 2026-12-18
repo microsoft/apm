@@ -126,6 +126,12 @@ class LifecycleEvidencePlugin:
         self.domains: dict[tuple[str, int | None, str], dict[str, str]] = {}
         self.patch = pytest.MonkeyPatch()
 
+    def _shipped_command(self) -> tuple[str, ...]:
+        """The one accepted launch: the pinned console script, else this env's (#6295)."""
+        from tests.utils.apm_launcher import apm_command
+
+        return (str(self.executable),) if self.executable else apm_command(instrumented=True)
+
     def _source_identity(
         self,
         cwd: Path,
@@ -133,12 +139,8 @@ class LifecycleEvidencePlugin:
         timeout: float,
         entrypoint: tuple[str, ...] | None = None,
     ) -> dict[str, str]:
-        """Probe actual child import resolution, accounting for script versus -m."""
-        path_head = (
-            self.executable.parent
-            if self.executable and entrypoint == (str(self.executable),)
-            else cwd.resolve()
-        )
+        """Probe actual child import resolution: a console script puts its own directory first."""
+        path_head = Path(entrypoint[0]).parent if entrypoint else cwd.resolve()
         probe = subprocess.run(
             [
                 sys.executable,
@@ -223,9 +225,9 @@ class LifecycleEvidencePlugin:
             if self.active not in self.nodeids or self.phase != "call":
                 return original(runner, args, **kwargs)
             command = runner._command
-            if command != (sys.executable, "-m", "apm_cli.cli") and not (
-                self.executable and command == (str(self.executable),)
-            ):
+            if is_module_launch(command):
+                raise EvidenceError(f"{_MODULE_LAUNCH_REFUSAL}: {command}")
+            if command != self._shipped_command():
                 raise EvidenceError(f"Unverified source executable: {command}")
             if (
                 self.executable and fingerprint(self.executable) != self.executable_hash
@@ -327,8 +329,8 @@ _TRACEBACK = "Traceback (most recent call last)"
 _POLICY_CACHE_AGE = re.compile(r"fetched \d+[smhd] ago")
 _STATUS_PREFIXES = ("[+]", "[!]", "[x]", "[i]", "[*]", "[>]")
 _TREE_PREFIXES = ("|--", "+--", "`--", "\\--")
-# The narrowest console width Rich wraps at when stdout is not a terminal.
-_WRAP_WIDTH = 79
+# Rich's console width when stdout is not a terminal and COLUMNS is unset.
+DEFAULT_CONSOLE_WIDTH = 80
 # Starts of a printed line (status, tree or box row) as opposed to a wrap continuation.
 _LINE_OPENERS = (*_STATUS_PREFIXES, "|", "+", "`", "\\")
 _ALLOWED_CONTROL = frozenset("\n\r\t")
@@ -357,6 +359,12 @@ class KnownOutputCell:
     applies: Callable[[tuple[str, ...], str], bool]
     message: str
     output: str = ""
+    # Owned by the family I9 law in tests/lifecycle/oracles.py only: a repeat
+    # split across stdout and stderr, which the per-stream global hook never sees.
+    family_only: bool = False
+    # Family cells: *output* on stderr also covers, unless stdout already prints
+    # this summary in another form (so a fix that keeps one copy still covers).
+    stdout_summary: str = ""
 
     def covers(self, args: tuple[str, ...], scenario_id: str, stdout: str) -> bool:
         return self.applies(args, scenario_id) and (
@@ -367,6 +375,49 @@ class KnownOutputCell:
 def _runs(command: str, *flags: str) -> Callable[[tuple[str, ...], str], bool]:
     """Cell predicate: the command is *command* and every flag in *flags* is passed."""
     return lambda args, _scenario: _command_name(args) == command and all(f in args for f in flags)
+
+
+def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
+    """Cell predicate: ``apm audit`` rendering its text report to the console.
+
+    Options are parsed by Click on the real command, and the report is chosen
+    as the CLI chooses it: with ``--ci`` anything but JSON or SARIF (from
+    ``--format``, else the output file's extension) renders text; without it,
+    only the text format with no output file does (text refuses ``--output``).
+    A structured report prints its summary once by design, so a cell about a
+    repeated text line never covers it.
+    """
+
+    def applies(args: tuple[str, ...], _scenario: str) -> bool:
+        if _command_name(args) != command:
+            return False
+        params = _audit_params(args)
+        if params is None:
+            return False
+        fmt = str(params.get("output_format") or "text").lower()
+        path = params.get("output_path")
+        if params.get("ci"):
+            if path and fmt == "text":
+                from pathlib import Path
+
+                from apm_cli.security.audit_report import detect_format_from_extension
+
+                fmt = detect_format_from_extension(Path(path))
+            return fmt not in ("json", "sarif")
+        return fmt == "text" and not path
+
+    return applies
+
+
+def _audit_params(args: tuple[str, ...]) -> dict[str, object] | None:
+    """``apm audit``'s parsed option values for *args*, or None if Click cannot parse them."""
+    from apm_cli.commands.audit import audit
+
+    rest = list(args[args.index(_command_name(args)) + 1 :])
+    try:
+        return dict(audit.make_context("audit", rest, resilient_parsing=True).params)
+    except Exception:
+        return None
 
 
 def _runs_any(*commands: str) -> Callable[[tuple[str, ...], str], bool]:
@@ -386,6 +437,7 @@ def _scenario_runs(command: str, *ids: str) -> Callable[[tuple[str, ...], str], 
 
 # Product defects the oracle observes on main; each one names its issue and
 # is keyed by the surface family (command, flags, output shape) it occurs in.
+# Empty while no strict output cell is open (#6552's drift summary repeat is fixed).
 KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = ()
 
 _EXPECTED_VIOLATIONS: ContextVar[frozenset[str]] = ContextVar(
@@ -415,20 +467,48 @@ def expect_output_violation(*laws: str, reason: str) -> Iterator[None]:
         _EXPECTED_VIOLATIONS.reset(token)
 
 
-def is_apm_entry_point(prefix: Sequence[str]) -> bool:
-    """True when *prefix* runs APM.
+_MODULE_LAUNCH_REFUSAL = (
+    "APM was started as a module, skipping apm_cli.entrypoint.main; "
+    "start it through tests/utils/apm_launcher.py (apm_command) (#6295)"
+)
 
-    That is ``-m apm_cli.cli``, an ``apm`` binary, or a recorded mutant
-    launcher under ``tests/fixtures/*_mutants/`` (it runs the real CLI).
+
+def is_module_launch(prefix: Sequence[str]) -> bool:
+    """True when *prefix* ends in ``-m apm_cli...``, the launch #6295 retired."""
+    return len(prefix) >= 2 and prefix[-2] == "-m" and prefix[-1].startswith("apm_cli")
+
+
+def is_apm_entry_point(prefix: Sequence[str]) -> bool:
+    """Recognize a shipped console script or binary, including a preloaded mutant.
+
+    The binary ``APM_BINARY_PATH`` names counts whatever its file name. Refuse
+    obsolete module or mutant script launches instead of silently skipping the
+    output oracle.
     """
     if not prefix:
         return False
+    if is_module_launch(prefix):
+        raise EvidenceError(f"{_MODULE_LAUNCH_REFUSAL}: {tuple(prefix)}")
     last = Path(prefix[-1])
-    return (
-        prefix[-1] == "apm_cli.cli"
-        or last.name.lower() in {"apm", "apm.exe"}
-        or (last.suffix == ".py" and last.parent.name.endswith("_mutants"))
-    )
+    names = {"apm", "apm.exe"}
+    if (
+        last.suffix == ".py"
+        and last.parent.name.endswith("_mutants")
+        and Path(prefix[0]).name.lower() not in names
+    ):
+        raise EvidenceError("APM mutant scripts must run as a preload on the shipped command")
+    return last.name.lower() in names or _is_configured_binary(last)
+
+
+def _is_configured_binary(path: Path) -> bool:
+    """True when *path* is the binary ``APM_BINARY_PATH`` names, whatever its file name."""
+    configured = os.environ.get("APM_BINARY_PATH", "").strip()
+    if not configured:
+        return False
+    try:
+        return path.resolve() == Path(configured).resolve()
+    except (OSError, RuntimeError):  # Python 3.11/3.12 raise RuntimeError on a symlink loop
+        return False
 
 
 def _command_name(args: Sequence[str]) -> str:
@@ -460,10 +540,21 @@ def _ascii_violations(stream: str, text: str, echoed: str = "") -> list[OutputVi
 _VERBOSE_LABELS = ("Phase:",)
 
 
-def _logical_lines(text: str) -> list[str]:
+def console_width(env: Mapping[str, str] | None) -> int:
+    """The width a command's console wraps at: its own COLUMNS, else Rich's default.
+
+    Only the environment the command ran with counts; without one the width is
+    Rich's default, never this process's (the runner's terminal) COLUMNS.
+    """
+    value = (env or {}).get("COLUMNS", "").strip()
+    return int(value) if value.isdigit() and int(value) > 0 else DEFAULT_CONSOLE_WIDTH
+
+
+def _logical_lines(text: str, width: int = DEFAULT_CONSOLE_WIDTH) -> list[str]:
     """Non-blank lines with terminal wraps undone.
 
-    The console wraps a long status or tree line at its width: the broken
+    The console wraps a long status or tree line at *width* (the command's
+    ``console_width``): the broken
     line ends with the space it broke at, or fills the width when a word is
     split, and the continuation starts at column 0 with no status, tree or
     box prefix (or with the one space it broke at, when the broken line
@@ -477,9 +568,9 @@ def _logical_lines(text: str) -> list[str]:
     previous_raw = ""
     for raw in text.splitlines():
         broke_at_space = previous_raw.endswith(" ")
-        # A console wrap never exceeds the 80-column width; a longer line is
-        # unwrapped output (RA-010).
-        filled = _WRAP_WIDTH <= len(previous_raw) <= _WRAP_WIDTH + 1
+        # A console wrap never exceeds the width; a longer line is unwrapped
+        # output (RA-010), and a line that fills another width is not a wrap.
+        filled = width - 1 <= len(previous_raw) <= width
         line = raw.rstrip()
         if filled and re.match(r" \S", line):
             # The continuation of a line that filled the width keeps the space it broke at.
@@ -500,13 +591,29 @@ def _logical_lines(text: str) -> list[str]:
     return lines
 
 
-def _noise_violations(stream: str, text: str) -> list[OutputViolation]:
+_UNCAUGHT_LOOP = "Error: Symlink loop from "
+
+
+def stops_on_symlink_loop(text: str) -> bool:
+    """Whether *text* ends a command on pathlib's raw loop error (links.loop_fails_closed).
+
+    A loop must fail closed with a finding or a refusal; the top-level ``Error:``
+    line carrying pathlib's own wording means it escaped instead (#6472).
+    """
+    return any(line.startswith(_UNCAUGHT_LOOP) for line in text.splitlines())
+
+
+def _noise_violations(
+    stream: str, text: str, width: int = DEFAULT_CONSOLE_WIDTH
+) -> list[OutputViolation]:
     """One I9 violation per distinct duplicated line (one per cause), plus tracebacks."""
     found: list[OutputViolation] = []
     if _TRACEBACK in text:
         found.append(OutputViolation("I9", f"{stream} has a Python traceback"))
     # A cached-policy age ticks between phases; the same banner must still compare equal.
-    lines = [_POLICY_CACHE_AGE.sub("fetched <AGE> ago", line) for line in _logical_lines(text)]
+    lines = [
+        _POLICY_CACHE_AGE.sub("fetched <AGE> ago", line) for line in _logical_lines(text, width)
+    ]
     # Rules and table borders legitimately repeat; diagnostics carry words.
     consecutive = dict.fromkeys(
         first.strip()
@@ -554,7 +661,8 @@ def output_violations(
     """Every I6, I8 and I9 violation in one APM command result.
 
     *env* is the environment the command ran with; ``None`` falls back to this
-    process's environment.
+    process's environment for APM_DEBUG, and to Rich's default for the wrap
+    width (``console_width``).
     """
     found: list[OutputViolation] = []
     # A path-corner world puts non-ASCII characters in the test's own paths;
@@ -573,11 +681,20 @@ def output_violations(
             OutputViolation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
         )
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+        if stops_on_symlink_loop(text):
+            found.append(OutputViolation("I8", f"{stream} has an uncaught symlink loop error"))
+    for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+        if _command_name(args) == "run":
+            # apm run forwards a script's own output: its repeats are not APM's,
+            # so only a Python traceback is judged.
+            if _TRACEBACK in text:
+                found.append(OutputViolation("I9", f"{stream} has a Python traceback"))
+            continue
         if stream == "stderr" and _diagnostic_run(args, env):
             # A verbose or debug run asked for Python logging records; they are
             # diagnostics, not user output, so I9 does not judge their repeats.
             text = "\n".join(line for line in text.splitlines() if not _LOG_RECORD.match(line))
-        found.extend(_noise_violations(stream, text))
+        found.extend(_noise_violations(stream, text, console_width(env)))
     return found
 
 
@@ -592,7 +709,7 @@ def _diagnostic_run(args: Sequence[str], env: Mapping[str, str] | None) -> bool:
 
 
 def apm_args(command: Sequence[str]) -> tuple[str, ...]:
-    """The APM arguments of a full command line (after ``-m apm_cli.cli`` or the binary)."""
+    """The APM arguments of a full command line (after the ``apm`` command)."""
     command = tuple(command)
     for index in range(len(command), 0, -1):
         if is_apm_entry_point(command[:index]):
@@ -643,6 +760,8 @@ def check_cli_output(
     cell_stdout = _without_echoed_non_ascii(result.stdout, str(getattr(result, "cwd", "")))
     problems: list[str] = []
     for cell in KNOWN_OUTPUT_CELLS if known_cells is None else known_cells:
+        if cell.family_only:
+            continue
         if cell.law in expected or not cell.covers(args, scenario_id, cell_stdout):
             continue
         owned = [v for v in violations if v.law == cell.law and re.search(cell.message, v.message)]

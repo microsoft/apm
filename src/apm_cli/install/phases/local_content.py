@@ -34,9 +34,12 @@ materialize_local_package
 """
 
 import contextlib
+import hashlib
+import os
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
@@ -53,9 +56,12 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    is_link_stat,
+    resolve_for_containment,
     safe_rmtree,
 )
 from apm_cli.utils.yaml_io import load_frontmatter
@@ -238,6 +244,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         PrimitiveKind,
         classify_agent_source_file,
     )
+    from apm_cli.integration.skill_discovery import finds_skills, no_skills_reason
     from apm_cli.utils.helpers import find_plugin_json
 
     selected = Path(dep_ref.local_path).expanduser()
@@ -251,12 +258,14 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 or (local / "SKILL.md").exists()
                 or find_plugin_json(local, include_codex=True) is not None
                 or has_marketplace_deployable_manifest(dep_ref)
+                or finds_skills(local)
             ):
                 return LocalPackageSource(local)
+            reason = no_skills_reason(local, str(dep_ref.local_path))
             raise LocalPackageError(
                 "Local package is not a valid APM package "
                 f"(no apm.yml, SKILL.md, or plugin.json): {dep_ref.local_path}. "
-                "Select a package directory or a supported single-file primitive."
+                + (reason or "Select a package directory or a supported single-file primitive.")
             )
         if not local.is_file():
             raise LocalPackageError(
@@ -313,12 +322,14 @@ def materialize_local_package(
             *install_path* is removed so no partial copy remains.
     """
     from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.integration.skill_discovery import forget_walk
     from apm_cli.utils.sealed_files import unseal_image
 
     source = read_local_package_source(dep_ref, base_dir)
     install_path.parent.mkdir(parents=True, exist_ok=True)
     unseal_image(install_path)  # this image is rewritten from source (#5838)
     forget_normalized_image(install_path)
+    forget_walk(install_path)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),
         # but use safe_rmtree for defense-in-depth.
@@ -381,6 +392,9 @@ def _copy_tree_dereferencing_validated(
                        immediately, aborting the copy.
     * Directory     -> recurse.
 
+    Version-control metadata (``.git`` directories and gitlink files, at
+    any depth) is never copied.
+
     Each symlink undergoes a per-file resolve -> validate -> copy2 sequence
     rather than a bulk copytree that resolves and copies in separate passes,
     so the containment check fires before any filesystem write for that entry.
@@ -413,12 +427,16 @@ def _copy_tree_dereferencing_validated(
         ) from exc
 
     for entry in entries:
+        if is_vcs_metadata_name(entry.name):
+            # Repository state (remotes, hooks, objects), never package content.
+            continue
         dst_entry = dst / entry.name
 
-        if entry.is_symlink():
+        # One lstat: a symlink or a Windows directory junction, which is_symlink() misses.
+        if is_link_stat(entry.lstat()):
             try:
                 resolved = entry.resolve(strict=True)
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:  # a loop: RuntimeError before 3.13
                 raise PathTraversalError(
                     f"Symlink '{entry}' has a broken or unresolvable target: {exc}. "
                     f"Remove the dangling symlink or restore its target. "
@@ -426,7 +444,7 @@ def _copy_tree_dereferencing_validated(
                 ) from exc
 
             try:
-                ensure_path_within(resolved, pkg_root)
+                contained = ensure_path_within(resolved, pkg_root)
             except PathTraversalError as _exc:
                 raise PathTraversalError(
                     f"Symlink '{entry}' resolves to '{resolved}', which escapes "
@@ -435,6 +453,10 @@ def _copy_tree_dereferencing_validated(
                     f"Remove the symlink or replace it with a real file copy. "
                     f"Local install aborted."
                 ) from _exc
+
+            if _resolves_into_vcs_metadata(contained, pkg_root):
+                # `info -> .git` or `cfg -> .git/config`: never dereference repository state.
+                continue
 
             if resolved.is_dir():
                 if resolved in _visited:
@@ -455,6 +477,20 @@ def _copy_tree_dereferencing_validated(
             _copy_owner_writable(entry, dst_entry, shutil.copystat)
         else:
             _copy_owner_writable(entry, dst_entry, shutil.copy2)
+
+
+def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
+    """Whether a contained symlink *target* (as resolved for containment) is VCS metadata.
+
+    Checks the target's package-relative components with the same predicate
+    the name check uses. Runs only for symlinks, never on the regular-file path.
+    """
+    try:
+        parts = target.relative_to(resolve_for_containment(pkg_root)).parts
+    except ValueError:
+        # Admitted through a user-level link outside the package: judge every component.
+        parts = target.parts
+    return any(is_vcs_metadata_name(part) for part in parts)
 
 
 def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
@@ -569,7 +605,39 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
 
     if not (dep_ref.is_local and dep_ref.local_path):
-        return False
+        # A re-selection pass reuses this run's copy of a release it did not move (#6797).
+        from apm_cli.install.helpers.ref_reuse import reselected
+
+        if reselected(ctx, dep_ref):
+            staging_session.reselect(install_path)  # its fetch replaces this run's copy
+            return False
+        # A path this session already staged is this run's copy (a later pass reuses it),
+        # whether or not any range was resolved by download this run.
+        if not staging_session.owns_path(install_path):
+            return False
+        # A staged copy is reused only for the request it was fetched for: the selector
+        # and, for a range, the pick that chose it (Copilot local_content:621, :622). A
+        # changed tag, branch, range or pick re-stages and fetches; a pick made under a
+        # range the restart discarded never survives.
+        request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+        staged = ctx.__dict__.setdefault("_staged_selectors", {})
+        if staged.get(install_path, (None,))[0] != request:
+            # Retired by retire_failed_pass if this fetch fails (Copilot local_content:626).
+            staged[install_path] = (request, dep_ref.get_unique_key())
+            staging_session.reselect(install_path)
+            if dep_ref.ref_kind != "semver":
+                # The request is no longer a range: an earlier pass's semver resolution
+                # must not reach the lock writer (Copilot local_content, B^2 -> B#v1).
+                resolved = getattr(ctx, "git_semver_resolutions", None) or {}
+                resolved.pop(dep_ref.get_unique_key(), None)
+            return False
+        resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
+        cached = resolutions.get(dep_ref.get_unique_key())
+        if cached is not None and dep_ref.ref_kind == "semver":
+            # The tag this run fetched, as a download rewrites it: the next level's ranges
+            # check that release (the declared range stays in the resolution record).
+            dep_ref.reference = cached.resolved_tag
+        return True
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(
@@ -582,9 +650,315 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         source_root=ctx.source_root,
         user_scope=ctx.scope is InstallScope.USER,
     )
-    return source_dir is not None and reuse_unchanged_local_plugin(
+    if source_dir is None:
+        return False
+    return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
+    ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def record_fetched_selector(ctx, dep_ref, install_path) -> None:
+    """Record the request a remote fetch serves, before it runs (Copilot local_content:626).
+
+    A restart pass that reaches the same selector and pick then reuses this run's copy
+    (:func:`keeps_local_image`) instead of staging it again; a changed selector or pick
+    still re-fetches, and :func:`retire_failed_pass` drops the record if the fetch fails.
+    """
+    if dep_ref.is_local and dep_ref.local_path:
+        return
+    request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+    staged = ctx.__dict__.setdefault("_staged_selectors", {})
+    staged.setdefault(install_path, (request, dep_ref.get_unique_key()))
+
+
+def retire_failed_pass(ctx, transitive_failures: list, callback_failures: set) -> None:
+    """A restart discards the pass that recorded these failures (#6797 class B).
+
+    The next pass re-fetches every edge it still reaches, so a failure fails nothing on
+    its own; a failed fetch also leaves no evidence behind: neither its semver
+    resolution (Copilot range_selection:94) nor its staged selector (local_content:626),
+    so the lock never pairs another release's metadata with the bytes fetched later.
+    """
+    failed = set(callback_failures)
+    resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
+    for key in failed:
+        resolutions.pop(key, None)
+    staged = ctx.__dict__.get("_staged_selectors", {})
+    for path in [path for path, (_request, key) in staged.items() if key in failed]:
+        del staged[path]
+    transitive_failures.clear()
+    callback_failures.clear()
+
+
+def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged plain local package; True when kept.
+
+    A converged install writes nothing (#6704): deleting and recopying the same
+    bytes is still a write. The image is kept only when the lock already records
+    the package and the image is exactly what the copier would write from *source*
+    now: every folder and file it writes (``__pycache__`` and ``.apm-pin``
+    included), byte for byte, with the copier's modes, and nothing else (no link,
+    no repository metadata). A plugin image is normalized in place,
+    so it never equals its raw source and stays with
+    :func:`reuse_unchanged_local_plugin`. Integrate reads ``ctx.kept_local_images``
+    (the image's digests) and skips its copy and hash.
+    """
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    if not _keep_candidate(ctx, lockfile, dep_key, source, install_path):
+        return False
+    from apm_cli.utils import sealed_files
+
+    proven = _prove_unchanged_image(source, install_path)
+    if proven is None:
+        return False
+    files = {rel: digest for rel, (digest, _stamp, _kept, _at) in proven.items()}
+    manifest = {
+        rel: kept for rel, (_digest, _stamp, kept, _at) in proven.items() if kept is not None
+    }
+    digests = _kept_digests(ctx, lockfile, install_path, files)
+    if digests is None:
+        return False
+    # Every reader that deploys a member takes only bytes hashing to its digest
+    # here (sealed_files.read_sealed), so the recorded digests always describe the
+    # deployed bytes: a member changed after this check is refused, nothing recorded.
+    # The stamp lets an unchanged member be served without hashing it again; the
+    # manifest's verified bytes are sealed too, so every manifest reader
+    # (yaml_io.sealed_bytes) parses exactly what was hashed.
+    token = sealed_files.seal_image(
+        install_path,
+        manifest,
+        files,
+        owner=dep_ref.get_display_name(),
+        key=dep_key,
+        stamps={rel: stamp for rel, (_digest, stamp, _kept, _at) in proven.items()},
+        verified_at={rel: at for rel, (_digest, _stamp, _kept, at) in proven.items()},
     )
+    root = _folder_identity(install_path)
+    if root is None:
+        return False
+    ctx.kept_local_images[dep_key] = (digests, token, root)
+    return True
+
+
+def _folder_identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the folder at *path* itself (never through a link), or None."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino) if stat.S_ISDIR(status.st_mode) else None
+
+
+def _keep_candidate(ctx, lockfile, dep_key: str, source: Path, install_path: Path) -> bool:
+    """Whether a keep may be tried: the lock records the package, no update asked,
+    a real image folder, a source folder (a single-file package is synthesized), an
+    open invocation (the seal lives for one command) and a pinned walk (no dir_fd on
+    Windows: recopy)."""
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.utils.path_security import descriptor_walk_supported
+
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    return (
+        locked is not None
+        and bool(locked.content_hash)
+        and not getattr(ctx, "update_refs", False)
+        and not install_path.is_symlink()
+        and install_path.is_dir()
+        and source.is_dir()
+        and invocation_active()
+        and descriptor_walk_supported()
+    )
+
+
+def _prove_unchanged_image(source: Path, install_path: Path) -> dict | None:
+    """:func:`_paired_files` of an image exactly as the copier would write it from
+    *source* now (shape, folder modes, root mode), else None."""
+    folders: list[int] = []
+    try:
+        written = _copier_listing(source, source_side=True, folders=folders)
+        image_root = len(folders)
+        image = _copier_listing(install_path, source_side=False, folders=folders)
+        if written is None or image is None or _shape(image) != _shape(written, copied=True):
+            return None
+        if not _root_as_copier_creates(folders[image_root]):
+            return None
+        return _paired_files(written, image, manifest_file(install_path).name)
+    except OSError:
+        return None
+    finally:
+        for descriptor in folders:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def _kept_digests(ctx, lockfile, install_path: Path, files: dict[str, str]):
+    """The digests integrate records for the kept image, from the verified hashes; or
+    None when they cannot describe the verified bytes.
+
+    A v1-3 lock records the legacy stream, which needs the bytes once more: that
+    pass also yields the framed digest, which must equal the verified one, so a file
+    edited after the verified read is never recorded (the image is recopied).
+    """
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils.content_hash import framed_package_digests
+
+    verified = framed_package_digests(files)
+    if records_framed_content_hashes(lockfile):
+        return verified
+    digests = package_digests(ctx, install_path)
+    return digests if digests.framed == verified.framed else None
+
+
+def kept_local_image(ctx, dep_key: str, install_path: Path):
+    """The digests of the image resolve kept for *dep_key* this run, or None (#6704).
+
+    Integrate then keeps that image (no delete, no copy) and records these digests
+    instead of hashing it a second time, while the seal resolve put on its members
+    still holds and the root is the same folder (device, inode) the keep proved;
+    deploy reads each member through that seal.
+    """
+    from apm_cli.utils import sealed_files
+
+    kept = getattr(ctx, "kept_local_images", None)
+    if not isinstance(kept, dict) or dep_key not in kept:
+        return None
+    digests, token, root = kept[dep_key]
+    # The very folder the keep proved: a root swapped for a link or another folder at
+    # the same path is recopied, never kept under the old seal (lstat, no follow).
+    if _folder_identity(install_path) != root:
+        return None
+    return digests if sealed_files.seal_of(install_path, dep_key) is token else None
+
+
+def _copier_listing(
+    root: Path, *, source_side: bool, folders: list[int]
+) -> dict[str, tuple[str, int, tuple[int, str]]] | None:
+    """``{rel: (kind, mode or 0, (folder descriptor, name))}`` of what the copier writes.
+
+    One descriptor walk: *root* and every folder below it are opened no-follow,
+    each relative to its parent's descriptor, checked against the listing's own
+    entry (device, inode), and scanned through that descriptor, so the walk never
+    re-resolves a path: a folder swapped for a link after its parent was listed
+    fails (ELOOP or another inode) and the image is recopied. Files are opened
+    later relative to their folder's descriptor (:func:`_paired_files`). On the
+    source side the entries the copier leaves out
+    (:func:`apm_cli.security.gate.is_vcs_metadata_name`, the rule the copier itself
+    reads) are left out; in an image one means it is not the copier's output. A
+    link proves nothing (the copier dereferences links), so the listing is None.
+    The opened descriptors are appended to *folders*; the caller closes them.
+    """
+    from apm_cli.utils.path_security import open_directory_at
+
+    listing: dict[str, tuple[str, int, tuple[int, str]]] = {}
+    top = open_directory_at(root)
+    folders.append(top)
+    pending = [(top, "")]
+    while pending:
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as children:
+            entries = list(children)
+        for child in entries:
+            if is_vcs_metadata_name(child.name):
+                if source_side:
+                    continue
+                return None
+            rel = prefix + child.name
+            if child.is_symlink():
+                return None
+            if child.is_dir(follow_symlinks=False):
+                listed = child.stat(follow_symlinks=False)
+                opened = open_directory_at(child.name, folder)
+                folders.append(opened)
+                status = os.fstat(opened)
+                if (status.st_dev, status.st_ino) != (listed.st_dev, listed.st_ino):
+                    return None
+                listing[rel] = ("dir", stat.S_IMODE(status.st_mode), (folder, child.name))
+                pending.append((opened, rel + "/"))
+            else:
+                listing[rel] = ("file", 0, (folder, child.name))
+    return listing
+
+
+def _root_as_copier_creates(descriptor: int) -> bool:
+    """Whether the image root has the mode the copier gives it (``mkdir`` under this
+    process's umask); a root widened since is not its output, so it is recopied."""
+    from apm_cli.cache.deploy_store import process_umask
+
+    return stat.S_IMODE(os.fstat(descriptor).st_mode) == 0o777 & ~process_umask()
+
+
+def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) -> dict:
+    """Each entry's kind and folder mode; *copied* adds the owner rwx the copier grants."""
+    grant = stat.S_IRWXU if copied else 0
+    return {
+        rel: (kind, mode | grant if kind == "dir" else 0)
+        for rel, (kind, mode, _path) in listing.items()
+    }
+
+
+def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None:
+    """``{rel: (sha256, stamp, kept, read_at)}`` of image files equal to their source, else None.
+
+    Both files are opened relative to their folder's descriptor without following a
+    link (the path-security owner, ``S_ISREG`` on the descriptor), and mode and link count come from those
+    descriptors: a file swapped for a link mid-walk is refused, never read through.
+    The two are compared chunk by chunk and only the image is hashed, once; its
+    digest and its descriptor's stamp (:func:`_stamp`) seal it.
+    """
+    from apm_cli.utils.path_security import open_regular_file_at
+    from apm_cli.utils.stat_token import stamp_of
+
+    proven: dict[str, tuple] = {}
+    owner_rw = stat.S_IRUSR | stat.S_IWUSR
+    for rel, (kind, _mode, image_path) in image.items():
+        if kind != "file":
+            continue
+        try:
+            source_file = open_regular_file_at(*written[rel][2])
+        except OSError:
+            return None
+        with source_file:
+            try:
+                image_file = open_regular_file_at(*image_path)
+            except OSError:
+                return None
+            with image_file:
+                read_at = time.time_ns()  # this member's stamp is judged at its own read
+                source_status = os.fstat(source_file.fileno())
+                status = os.fstat(image_file.fileno())
+                if status.st_nlink > 1 or stat.S_IMODE(status.st_mode) != (
+                    stat.S_IMODE(source_status.st_mode) | owner_rw
+                ):
+                    return None
+                keep_bytes = rel == manifest_name
+                digest, kept = _hash_if_equal(source_file, image_file, keep_bytes=keep_bytes)
+                # The stamp must describe the bytes hashed: an edit landing during
+                # the read moves the descriptor's stamp, so the image is recopied.
+                if stamp_of(os.fstat(image_file.fileno())) != stamp_of(status):
+                    return None
+        if digest is None:
+            return None
+        proven[rel] = (digest, stamp_of(status), kept, read_at)
+    return proven
+
+
+def _hash_if_equal(source_file, image_file, *, keep_bytes: bool = False):
+    """``(sha256, bytes or None)`` of the image when its bytes equal the source's,
+    else ``(None, None)``; a fixed buffer, the bytes kept only when asked (the
+    manifest, sealed for its readers)."""
+    hasher = hashlib.sha256()
+    chunks: list[bytes] | None = [] if keep_bytes else None
+    while True:
+        chunk = image_file.read(1 << 16)
+        if chunk != source_file.read(len(chunk) or 1):
+            return None, None
+        if not chunk:
+            return hasher.hexdigest(), (b"".join(chunks) if chunks is not None else None)
+        hasher.update(chunk)
+        if chunks is not None:
+            chunks.append(chunk)
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

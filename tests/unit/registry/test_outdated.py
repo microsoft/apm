@@ -16,6 +16,7 @@ from apm_cli.deps.registry.outdated import (
     load_registry_outdated_context,
 )
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -85,7 +86,7 @@ def _enable_package_registry(monkeypatch):
     monkeypatch.setattr(
         _conf,
         "_config_cache",
-        {"experimental": {"registries": True}},
+        config_cache_for({"experimental": {"registries": True}}),
     )
 
 
@@ -191,7 +192,7 @@ class TestCheckRegistryLockedDep:
     def test_unknown_when_feature_disabled(self, monkeypatch):
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {}})
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for({"experimental": {}}))
         ctx = _ctx()
         locked = _locked()
 
@@ -239,10 +240,11 @@ class TestCheckRegistryLockedDep:
         assert "(lockfile)" in result.source
 
     def test_unknown_when_invalid_manifest_range(self):
-        # A range-shaped but malformed ref ('^1.0') is genuinely invalid.
+        # A range-shaped but malformed ref ('^1.0.a': a non-numeric part) is
+        # genuinely invalid; a two-part '^1.0' is a valid range (#6702).
         dep = DependencyReference(
             repo_url="nadavy/e2e-demo",
-            reference="^1.0",
+            reference="^1.0.a",
             source="registry",
             registry_name="test-reg",
         )
@@ -321,15 +323,17 @@ class TestLoadRegistryOutdatedContext:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {
-                "experimental": {"registries": True},
-                "registries": {
-                    "global-reg": {
-                        "url": "https://global.example.com/apm",
-                        "default": True,
-                    }
-                },
-            },
+            config_cache_for(
+                {
+                    "experimental": {"registries": True},
+                    "registries": {
+                        "global-reg": {
+                            "url": "https://global.example.com/apm",
+                            "default": True,
+                        }
+                    },
+                }
+            ),
         )
         clear_apm_yml_cache()
         (tmp_path / "apm.yml").write_text(
@@ -365,7 +369,7 @@ class TestLoadRegistryOutdatedContext:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"registries": True}},
+            config_cache_for({"experimental": {"registries": True}}),
         )
         clear_apm_yml_cache()
 

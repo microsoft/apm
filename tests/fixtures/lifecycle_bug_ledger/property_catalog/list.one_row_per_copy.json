@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "Every copy in the scanned roots appears exactly once, under its folder heading, with its own path; the text rows equal the JSON locations.",
-  "forward": "#5745"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder",
+    "fault": "list-law-one-row-per-item"
+  }
 }

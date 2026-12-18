@@ -150,6 +150,10 @@ Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
 harness that supports user scope exits 2 before changing anything. Details:
 [Environment variables](../../reference/environment-variables/#harness-home-variables).
 
+Your own primitives and hooks deploy at `-g` only from `~/.apm/` (for example
+`~/.apm/prompts/`, `~/.apm/agents/` or `~/.apm/hooks/`), never from files or a
+`hooks/` folder at the top level of your home folder.
+
 ## Compiled outputs
 
 Codex, Gemini CLI, OpenCode and Pi read instructions from one root file
@@ -170,6 +174,12 @@ instructions. Commit the generated file and rerun `apm compile` when
 instructions change. `apm uninstall` and `apm prune` print a matching hint
 when a removed package's instructions are still in the root file. Flags:
 [`apm compile`](../../reference/cli/compile/).
+
+For a personal harness the team does not declare, compile writes the team's
+instructions only to that harness's own uncommitted file. Today only Claude
+Code has one (`CLAUDE.local.md`); other personal harnesses get no compiled
+instructions. See
+[personal instructions](../../reference/cli/targets/#personal-instructions).
 
 ## Verify
 

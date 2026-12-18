@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apm_cli.integration.mcp_integrator import MCPIntegrator
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -370,6 +371,7 @@ class TestRemoveStaleVscode:
             stale_names={"stale-srv"},
             runtime="vscode",
             project_root=tmp_path,
+            **owned_baseline("vscode", {"stale-srv"}, project_root=tmp_path),
         )
 
         data = json.loads((vscode_dir / "mcp.json").read_text())
@@ -395,7 +397,9 @@ class TestRemoveStaleVscode:
         )
         # Should not raise; errors are logged to _log.debug
 
-    def test_full_reference_matched_by_short_name(self, tmp_path):
+    def test_a_stale_full_reference_keeps_a_short_name_entry(self, tmp_path):
+        """VS Code keys APM's entries by the full reference, so a short-name entry is
+        not APM's and a stale full reference never removes it (#4792)."""
         vscode_dir = tmp_path / ".vscode"
         vscode_dir.mkdir()
         mcp_config = {
@@ -405,15 +409,16 @@ class TestRemoveStaleVscode:
         }
         (vscode_dir / "mcp.json").write_text(json.dumps(mcp_config), encoding="utf-8")
 
-        # stale_names has the full reference
+        stale = {"io.github.github/github-mcp-server"}
         MCPIntegrator.remove_stale(
-            stale_names={"io.github.github/github-mcp-server"},
+            stale_names=stale,
             runtime="vscode",
             project_root=tmp_path,
+            **owned_baseline("vscode", stale, project_root=tmp_path),
         )
 
         data = json.loads((vscode_dir / "mcp.json").read_text())
-        assert "github-mcp-server" not in data["servers"]
+        assert data["servers"] == {"github-mcp-server": {"type": "stdio"}}
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +439,7 @@ class TestRemoveStaleCursor:
             stale_names={"stale-srv"},
             runtime="cursor",
             project_root=tmp_path,
+            **owned_baseline("cursor", {"stale-srv"}, project_root=tmp_path),
         )
 
         data = json.loads((cursor_dir / "mcp.json").read_text())
@@ -466,6 +472,7 @@ class TestRemoveStaleGemini:
             runtime="gemini",
             project_root=tmp_path,
             logger=logger,
+            **owned_baseline("gemini", {"stale-srv"}, project_root=tmp_path),
         )
 
         data = json.loads((gemini_dir / "settings.json").read_text())
@@ -498,6 +505,7 @@ class TestRemoveStaleOpencode:
             runtime="opencode",
             project_root=tmp_path,
             logger=logger,
+            **owned_baseline("opencode", {"stale-srv"}, project_root=tmp_path),
         )
 
         data = json.loads((tmp_path / "opencode.json").read_text())

@@ -139,3 +139,31 @@ def test_an_interrupt_during_handler_restore_still_restores_every_handler() -> N
         for num, handler in saved.items():
             if handler is not None:
                 signal.signal(num, handler)
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX signals")
+def test_a_second_ctrl_c_while_spawning_after_the_commit_stops_at_once() -> None:
+    """After the lockfile commit the first Ctrl+C is deferred; a second one pressed while
+    a post-commit script spawns is replayed too and stops the command at once (#6519)."""
+    code = (
+        "import os, signal, subprocess, sys\n"
+        "import apm_cli.core.termination as termination\n"
+        "from apm_cli.cli import _interrupt_on_sigint, interrupts_deferred\n"
+        "signal.signal(signal.SIGINT, _interrupt_on_sigint)\n"
+        "termination.note_durable_commit()\n"
+        "child = None\n"
+        "try:\n"
+        "    with interrupts_deferred():\n"
+        "        os.kill(os.getpid(), signal.SIGINT)\n"
+        "        os.kill(os.getpid(), signal.SIGINT)\n"
+        "        child = subprocess.Popen([sys.executable, '-c', 'pass'])\n"
+        "except KeyboardInterrupt:\n"
+        "    child.wait()\n"
+        "    sys.exit(4 if termination.termination_deferred() else 5)\n"
+        "child.wait()\n"
+        "sys.exit(3)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 4, (result.returncode, result.stderr)

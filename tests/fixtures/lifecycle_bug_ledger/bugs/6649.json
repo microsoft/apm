@@ -1,0 +1,434 @@
+{
+  "issue": 6649,
+  "pr": 6649,
+  "fixed_in": "Unreleased",
+  "summary": "The #6383 reader gate read APM home (install-snapshots) for every project-state reader, so `apm list` in CI read an APM-home path without -g. Each install now marks its workspace before its journals reach APM home, and readers stat that project-local marker first, reading APM home only where an install left one. Second case: after a kill tore an install record, readers printed \"Run 'apm install' to continue\" and apm install refused that record, so the printed remedy looped (a user-scope remedy also omitted -g); apm install now sets a torn record aside and goes on.",
+  "failure_modes": [
+    "observation",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.printed_remedy_converges",
+    "list.ci_isolation"
+  ],
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner; and ownership of a restored apm.yml was proven by equal bytes, not by the write this command made; and the journal, marker and store modules had no static guard against raw reads, probes, removals and renames; and the apm.yml write token counted as proof of APM's bytes on Windows, where ctime is the creation time; and directory listings used Path.glob, which reads a folder it cannot list as empty, and the marker's Windows path fallback had no no-follow of its own; and the pre-check's user-scope decision was celled only on real flags, never on a -g after --, which a raw-token scan took for the flag, so apm list -- -g in CI probed APM home (now decided from Click's parse of the invoked command).",
+  "cases": [
+    {
+      "case": "reader reads APM home only where an install marked the workspace",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked"
+    },
+    {
+      "case": "printed remedy for a torn install record converges",
+      "regression_test": "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+      "regression_tests": [
+        "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+        "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
+        "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
+        "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope"
+      ],
+      "why_missed": "remedy cells never ran the printed command against the installer's own refusal",
+      "negative_control": "mutation: src/apm_cli/install/manifest_journal.py replay_abandoned_manifest drops the (json.JSONDecodeError, UnicodeDecodeError) set-aside branch -> tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on[json] fails (the install refuses the record and asks for a delete); the trust refusals (test_a_record_replay_cannot_trust_stays_a_refusal) pass with and without the fix"
+    },
+    {
+      "case": "a journal swapped to not private as it is read stays refused",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_found_not_private_as_it_is_read_stays_a_refusal",
+      "negative_control": "mutation: src/apm_cli/install/deploy_snapshot.py _read_manifest catches every ValueError as JournalUnparsable -> this cell fails (DID NOT RAISE: the swapped journal is set aside)"
+    },
+    {
+      "case": "an empty journal is a torn write",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
+      "negative_control": "mutation: _read_manifest raises ValueError('journal manifest has no header') for no lines -> [empty] fails with JournalReplayError"
+    },
+    {
+      "case": "a record nested too deeply is refused cleanly",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery",
+      "negative_control": "mutation: replay_abandoned_manifest drops RecursionError from its refusal -> this cell fails with RecursionError (a traceback, no refusal)"
+    },
+    {
+      "case": "a linked apm.yml marks the folder it names",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_marks_and_settles_the_folder_it_names",
+      "negative_control": "mutation: ManifestJournal marks only the workspace and the apm.yml's folder -> this cell fails (T is never marked)"
+    },
+    {
+      "case": "a torn --root record still stops its source",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets_it_aside",
+      "negative_control": "mutation: unfinished_install_advice skips torn_records -> this cell fails (S's reader returns None over a torn record that declared S/apm.yml)"
+    },
+    {
+      "case": "a marker never touches a file outside the record store",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_listing_a_file_outside_the_record_store_never_touches_it",
+      "negative_control": "mutation: unfinished_marker.listed drops the is_record_path filter -> this cell fails (apm install renames the listed notes.txt to notes.txt.unreadable)"
+    },
+    {
+      "case": "a linked marker is refused",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_that_is_a_link_is_refused_and_its_target_untouched",
+      "negative_control": "mutation: unfinished_marker.mark opens without O_NOFOLLOW and skips has_symlink_component -> this cell fails (the record path is appended to victim.txt)"
+    },
+    {
+      "case": "a relinked apm.yml's record is found from its referent",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves",
+      "negative_control": "mutation: workspaces_naming matches only realpath(record['manifest']) -> this cell fails (T's reader returns None after S is relinked to U)"
+    },
+    {
+      "case": "a listed record that cannot be inspected is refusal evidence",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_deeply_nested_root_record_stops_its_source_and_keeps_its_marker",
+      "negative_control": "mutation: unfinished_install_advice and settle_marker consider only torn listed records -> this cell fails (S's reader returns None and S loses its marker)"
+    },
+    {
+      "case": "a failed bootstrap install never deletes an apm.yml the user edited",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_failed_bootstrap_install_never_deletes_an_apm_yml_the_user_edited",
+      "negative_control": "mutation: rollback_manifest removes a created apm.yml before restore_overwrites_user -> this cell fails (the user's bytes are deleted); the unedited bootstrap cell still sees the created apm.yml removed"
+    },
+    {
+      "case": "an owner lock or kept copy a marker lists is never taken for a record",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_owner_file_a_marker_lists_is_never_taken_for_a_record",
+      "negative_control": "mutation: is_record_path accepts any name with the record prefix -> this cell fails (the .owner file is inspected as a record)"
+    },
+    {
+      "case": "an empty listed record is torn for its source",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_empty_root_record_is_torn_for_its_source",
+      "negative_control": "mutation: listed_records accepts any JSON object -> this cell fails (S's reader proceeds over the uncommitted manifest)"
+    },
+    {
+      "case": "apm doctor stops on an unfinished install",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_apm_doctor_stops_on_an_unfinished_install",
+      "negative_control": "mutation: drop doctor from _PROJECT_STATE_READERS -> this cell fails (doctor reads project state past the gate)"
+    },
+    {
+      "case": "a refused commit point prints an error line",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_refused_commit_point_prints_an_error_line",
+      "negative_control": "mutation: _refuse_if_edited calls _rich_error without symbol=error -> this cell fails (no [x] on the refusal)"
+    },
+    {
+      "case": "a FIFO or link named like a record never blocks discovery or is followed",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_fifo_or_link_named_like_a_record_never_blocks_discovery",
+      "negative_control": "mutation: workspaces_naming reads records with path.read_text -> this cell fails (the scan blocks on the FIFO); the real record is still found"
+    },
+    {
+      "case": "a FIFO at the workspace's own record path is refused without blocking",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_fifo_at_the_record_path_is_refused_without_blocking",
+      "negative_control": "mutation: _load reads the record with path.read_text -> this cell fails (the install blocks on the FIFO)"
+    },
+    {
+      "case": "a listed record its source cannot inspect stops the source's install with the reader's refusal",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_its_source_cannot_inspect_stops_the_sources_install",
+      "negative_control": "mutation: replay sets aside only torn listed records and skips the rest -> this cell fails (install proceeds over the unfinished record)"
+    },
+    {
+      "case": "a listed record removed between the existence check and the read is settled",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
+      "negative_control": "mutation: listed_records keeps FileNotFoundError as evidence -> this cell fails (the reader refuses a completed install)"
+    },
+    {
+      "case": "find and profile apply/reset stop on an unfinished install; profile save does not",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
+      "negative_control": "mutation: drop find and profile from _PROJECT_STATE_READERS -> this cell fails; control test_profile_save_reads_no_checkout_and_is_not_stopped stays green"
+    },
+    {
+      "case": "a refused record's one error names the record, what it is (FIFO, link and target) and the way out",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_refused_record_names_what_it_is_and_the_way_out",
+      "negative_control": "mutation: refused_record prints the bare errno and only 'delete <record>' -> this cell fails (no kind, no permissions way out)"
+    },
+    {
+      "case": "a refused link record prints its target as one printable-ASCII line",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text",
+      "negative_control": "mutation: record_kind prints os.readlink raw -> this cell fails (an escape or a forged [x] line reaches the terminal); a plain target still renders verbatim"
+    },
+    {
+      "case": "a listed record a newer APM wrote (another format or version) is refused and kept, never set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source",
+      "negative_control": "mutation: listed_records maps every _load ValueError to InvalidRecord -> this cell fails (the newer journal is set aside); test_an_empty_root_record_is_torn_for_its_source keeps {} torn"
+    },
+    {
+      "case": "a record a newer APM wrote is refused with one [x] that names it and says to upgrade APM, listed or own",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_record_a_newer_apm_wrote_says_to_upgrade",
+      "negative_control": "mutation: refused_record words an UnsupportedRecord like any other refusal -> this cell fails (no upgrade remedy); test_an_empty_root_record_is_torn_for_its_source keeps a current-version torn record set aside"
+    },
+    {
+      "case": "a hard-linked marker is refused before any write; the file sharing its inode keeps its bytes",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched",
+      "negative_control": "mutation: mark() checks only S_ISREG on the descriptor -> this cell fails (the record path is appended to the other file); test_a_marker_that_is_a_link_is_refused_and_its_target_untouched stays green"
+    },
+    {
+      "case": "a FIFO swapped in for apm.yml is refused at the commit point, never read blocking",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point",
+      "negative_control": "mutation: _refuse_if_edited reads apm.yml with Path.read_bytes -> this cell fails (the commit point blocks under the lifecycle lock)"
+    },
+    {
+      "case": "a user save equal to the staged bytes is never restored over; only a file this command published is",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
+      "negative_control": "mutation: restore_overwrites_user credits the digests expect() named -> this cell fails (the user's save is APM's); the published file is still restored"
+    },
+    {
+      "case": "an unreadable marker is refusal evidence, never an empty marker",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
+      "negative_control": "mutation: listed returns [] on any OSError -> this cell fails (S's reader proceeds over the torn D record); a missing marker still lists nothing"
+    },
+    {
+      "case": "an in-place user save of the published apm.yml with its mtime set back is the user's",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_with_its_mtime_restored_is_the_users",
+      "negative_control": "mutation: the write token drops st_ctime_ns -> this cell fails (the user's save is restored over); the published file is still APM's"
+    },
+    {
+      "case": "a same-size save between the rename and the ownership check, mtime set back, is never credited to APM's write",
+      "regression_test": "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write",
+      "negative_control": "mutation: _report_written credits a path stat matching dev, ino, mtime and size -> this cell fails (the user's save becomes APM's token); test_a_write_left_alone_is_credited_to_the_write stays green"
+    },
+    {
+      "case": "a marker line accepted only in its exact canonical spelling: one climbing out through a link is never read or set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside",
+      "negative_control": "mutation: is_record_path checks only the normalized path -> this cell fails (the external file is renamed to .unreadable); test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside covers a doubled separator"
+    },
+    {
+      "case": "settling a folder never unlinks another folder's marker through a linked apm_modules",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link",
+      "negative_control": "mutation: clear() unlinks the marker by path -> this cell fails (T's marker is removed); clearing T itself still removes it"
+    },
+    {
+      "case": "a record store swapped for a link is refused with one [x]; nothing outside is set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_record_store_swapped_for_a_link_is_never_renamed_into",
+      "negative_control": "mutation: set_aside renames by path (os.replace(path, kept)) -> this cell fails (the outside entry is renamed .unreadable); a torn record in a real store is still set aside (test_an_empty_root_record_is_torn_for_its_source)"
+    },
+    {
+      "case": "a FIFO left for apm.yml never hangs the transaction rollback",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback",
+      "negative_control": "mutation: InstallTransaction._manifest_restored reads apm.yml with Path.read_bytes -> this cell fails (the rollback blocks on the FIFO)"
+    },
+    {
+      "case": "an unsearchable apm_modules still stops the reader",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_an_unsearchable_apm_modules_still_stops_the_reader",
+      "negative_control": "mutation: marked() probes with os.path.lexists -> this cell fails (EACCES reads as no marker; install-deployment-journal-fs-safety MutationCase bites the same line)"
+    },
+    {
+      "case": "an unsearchable record store is evidence and keeps the marker",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_record_store_is_evidence_and_keeps_the_marker",
+      "negative_control": "mutation: listed_records probes a listed record with os.path.lexists -> this cell fails (the record is read as settled)"
+    },
+    {
+      "case": "an apm_modules swapped for a link while marking is never written through",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through",
+      "negative_control": "mutation: mark() opens the marker by its full path -> this cell fails (the marker lands in the link's target)"
+    },
+    {
+      "case": "an unsearchable deploy store stays unfinished evidence for the gate",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_deploy_store_stays_unfinished_evidence",
+      "negative_control": "mutation: unfinished_deploy probes the store's journal with os.path.lexists -> this cell fails (the store is read as journal-less); install-deployment-journal-fs-safety now covers deploy_replay_state.py"
+    },
+    {
+      "case": "where ctime is the creation time (Windows), a same-size in-place apm.yml save with its mtime set back is still the user's",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms",
+      "negative_control": "mutation: restore_overwrites_user trusts a matching write token without reading the bytes APM wrote -> this cell fails (the restore writes over the user's save)"
+    },
+    {
+      "case": "a deploy-snapshots folder that can be searched but not listed is unfinished evidence, never an empty store",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
+      "negative_control": "mutation: unfinished_deploy lists the snapshots folder with Path.glob -> this cell fails (the unlistable folder reads as empty); install-deployment-journal-fs-safety now bans raw glob, rglob, iterdir, listdir, scandir and walk"
+    },
+    {
+      "case": "where no folder handle exists (Windows), a marker that is a link is refused before it is opened",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
+      "negative_control": "mutation: mark() opens the marker by path without the fallback link and identity check -> this cell fails (the record is appended to the linked file)"
+    },
+    {
+      "case": "an unlistable record store never reads as naming no workspace",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace",
+      "negative_control": "mutation: workspaces_naming returns [] when the record store cannot be listed -> this cell fails"
+    },
+    {
+      "case": "an apm.yml back at its record's prior bytes stops readers and install replay keeps those bytes",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_an_apm_yml_back_at_its_prior_bytes_stops_readers_and_replay_keeps_it",
+      "negative_control": "mutation: manifest_journal.unfinished_manifest_advice returns None when current == record prior again -> this cell fails on 'assert advice is not None' (staged_publish), and tests/integration/test_pair_reader_durability_matrix.py compile-lf-plain-add-published fails (apm compile writes into the half-applied project)"
+    },
+    {
+      "case": "settling two marked folders lists the journal folder once",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_settling_two_marked_folders_lists_the_journal_folder_once",
+      "negative_control": "mutation: unfinished_marker.settle's journals_left lists install-snapshots for every marked folder again -> this cell fails on 'assert len(listed) == 1' (2 listings)"
+    },
+    {
+      "case": "a record naming a commit whose lockfile never landed still restores apm.yml",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_lockfile_write_that_fails_after_its_commit_was_named_still_restores",
+      "negative_control": "mutation: replay_abandoned_manifest retires a record whose commit is named without checking the lockfile on disk -> this cell fails on 'assert manifest.read_bytes() == _PRIOR'"
+    },
+    {
+      "case": "a journal whose lockfile reached disk is reported until install settles it",
+      "regression_test": "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_journal_whose_lockfile_reached_disk_is_reported_until_install_settles_it",
+      "negative_control": "mutation: deploy_replay_state.unfinished_deploy skips a store whose marks settle it again -> this cell fails on the audit report assertion (readers trust a half-recorded state)"
+    },
+    {
+      "case": "a successful install leaves no journal, so readers go on",
+      "regression_test": "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_successful_install_leaves_no_journal_so_readers_go_on",
+      "negative_control": "mutation: DeploySnapshot.discard keeps the store -> this cell fails on 'assert _stores(world) == []' and apm list stops"
+    },
+    {
+      "case": "audit reports an add killed before its commit and one install replays it",
+      "regression_test": "tests/integration/test_journal_kill_windows_lifecycle.py::test_audit_ci_reports_an_add_killed_before_its_commit_until_install_replays_it",
+      "negative_control": "mutation: unfinished_manifest_advice returns None for a record whose apm.yml holds its prior bytes again -> this cell fails on the audit report assertion"
+    },
+    {
+      "case": "a fast apply journal writes no owner lock",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_fast_apply_journal_writes_no_owner_lock",
+      "negative_control": "mutation: DeploySnapshot._store owns every store again -> this cell fails on 'journal.owner' in the store (every no-op install writes it)"
+    },
+    {
+      "case": "a --root through a link is checked where the command writes",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_a_root_through_a_link_is_checked_where_the_command_writes",
+      "negative_control": "mutation: cli._may_read_marked joins --root without realpath again -> this cell fails (compile runs past T's unfinished install)"
+    },
+    {
+      "case": "the gate pre-check probes APM home only for a command that reads it",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it",
+      "negative_control": "mutation: cli._may_read_marked always adds get_apm_home() again -> this cell fails on ('list', []) in CI"
+    },
+    {
+      "case": "a snapshots folder whose stores cannot be inspected keeps the marker",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_snapshots_folder_whose_stores_cannot_be_inspected_keeps_the_marker",
+      "negative_control": "mutation: journal_modes.workspace_stores_left suppresses OSError and returns False again -> this cell fails (the marker is removed)"
+    },
+    {
+      "case": "a published apm.yml that cannot be read is kept and named",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_published_apm_yml_that_cannot_be_read_is_kept_and_named",
+      "negative_control": "mutation: restore_overwrites_user returns False on any OSError again -> this cell fails on 'assert kept is True'"
+    },
+    {
+      "case": "a killed bootstrap the user edits keeps the user's apm.yml (integration)",
+      "regression_test": "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_killed_bootstrap_the_user_edits_keeps_the_users_apm_yml",
+      "negative_control": "mutation: manifest_journal.replay_abandoned_manifest restores an apm.yml the killed command did not write (drops the written-digest check) -> this cell fails (the user's apm.yml is deleted)"
+    },
+    {
+      "case": "a marker listing a user file never touches it (integration)",
+      "regression_test": "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_marker_listing_a_user_file_never_touches_it",
+      "negative_control": "mutation: manifest_journal.is_record_path accepts any path -> this cell fails (apm list reads and names the user's file)"
+    },
+    {
+      "case": "a torn root record stops a source whose apm_modules is linked",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_a_source_whose_apm_modules_is_linked",
+      "negative_control": "mutation: unfinished_install_advice drops the linked-workspace unreadable-record check -> this cell fails (S's reader goes on)"
+    },
+    {
+      "case": "the gate leaves the home manifest warning to the command",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_leaves_the_home_manifest_warning_to_the_command",
+      "negative_control": "mutation: cli._discovered_project calls discover_project_manifest without quiet -> this cell fails ('Not using' printed twice)"
+    },
+    {
+      "case": "a nested reader's printed step names the interrupted install's folder and settles it",
+      "regression_test": "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install",
+      "negative_control": "mutation: unfinished_manifest_advice drops the change-to-source step -> this cell fails (no 'Change to <project>' step; the retry from docs/ reads another apm.yml)"
+    },
+    {
+      "case": "a linked apm.yml's retry names the folder the install ran in, never the link's target",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_s_retry_names_the_folder_the_install_ran_in",
+      "negative_control": "mutation: unfinished_manifest_advice resolves the source through apm.yml (realpath of the file) again -> this cell fails (the reader in S is told to change to T)"
+    },
+    {
+      "case": "a deploy journal a newer APM wrote is refused however its last line ends",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_a_newer_apm_wrote_is_refused_however_its_last_line_ends",
+      "negative_control": "mutation: journal_modes.journal_lines ignores the stamp before forgiving a torn tail -> this cell fails (DID NOT RAISE JournalReplayError: the store is set aside and the install goes on)"
+    },
+    {
+      "case": "a reader through a linked apm.yml stops on the install the link's folder left",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_a_reader_through_a_linked_apm_yml_stops_on_the_install_its_folder_left",
+      "negative_control": "mutation: unfinished_install.candidate_workspaces and cli._may_read_marked drop the linked apm.yml's folder -> this cell fails (apm compile from S reads T's unfinished apm.yml)"
+    },
+    {
+      "case": "a journal header naming no root is refused however its last line ends",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends",
+      "negative_control": "mutation: journal_lines checks only the stamp before forgiving a torn tail -> this cell fails (the store is set aside)"
+    },
+    {
+      "case": "a user-scope reader through a linked user apm.yml stops on its folder's install",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_a_user_scope_reader_through_a_linked_user_apm_yml_stops_on_its_folders_install",
+      "negative_control": "mutation: the pre-check skips APM home's referent again -> this cell fails (apm compile -g reads T's unfinished apm.yml)"
+    },
+    {
+      "case": "a FIFO swapped in after the rename is never read and not credited",
+      "regression_test": "tests/unit/utils/test_atomic_io.py::test_a_fifo_swapped_in_after_the_rename_is_never_read",
+      "negative_control": "mutation: atomic_io._report_written reads before checking S_ISREG again -> this cell fails ('the swapped-in FIFO was read')"
+    }
+  ],
+  "regression_tests": [
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked",
+    "tests/unit/install/test_unfinished_marker.py::test_the_marker_reaches_disk_before_the_install_record",
+    "tests/unit/install/test_unfinished_marker.py::test_the_first_journal_to_settle_leaves_the_marker_for_the_other",
+    "tests/unit/install/test_unfinished_marker.py::test_a_settled_install_leaves_apm_modules_as_it_found_it",
+    "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+    "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_found_not_private_as_it_is_read_stays_a_refusal",
+    "tests/unit/install/test_manifest_journal.py::test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery",
+    "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_marks_and_settles_the_folder_it_names",
+    "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets_it_aside",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_listing_a_file_outside_the_record_store_never_touches_it",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_that_is_a_link_is_refused_and_its_target_untouched",
+    "tests/unit/install/test_unfinished_marker.py::test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves",
+    "tests/unit/install/test_unfinished_marker.py::test_a_deeply_nested_root_record_stops_its_source_and_keeps_its_marker",
+    "tests/unit/install/test_manifest_journal.py::test_a_failed_bootstrap_install_never_deletes_an_apm_yml_the_user_edited",
+    "tests/unit/install/test_unfinished_marker.py::test_an_owner_file_a_marker_lists_is_never_taken_for_a_record",
+    "tests/unit/install/test_unfinished_marker.py::test_an_empty_root_record_is_torn_for_its_source",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_apm_doctor_stops_on_an_unfinished_install",
+    "tests/unit/install/test_manifest_journal.py::test_a_refused_commit_point_prints_an_error_line",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_or_link_named_like_a_record_never_blocks_discovery",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_at_the_record_path_is_refused_without_blocking",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_its_source_cannot_inspect_stops_the_sources_install",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
+    "tests/unit/install/test_unfinished_marker.py::test_a_refused_record_names_what_it_is_and_the_way_out",
+    "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source",
+    "tests/unit/install/test_unfinished_marker.py::test_a_record_a_newer_apm_wrote_says_to_upgrade",
+    "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched",
+    "tests/unit/install/test_manifest_journal.py::test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point",
+    "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
+    "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_with_its_mtime_restored_is_the_users",
+    "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside",
+    "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link",
+    "tests/unit/install/test_unfinished_marker.py::test_a_record_store_swapped_for_a_link_is_never_renamed_into",
+    "tests/unit/install/test_manifest_journal.py::test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_an_unsearchable_apm_modules_still_stops_the_reader",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_record_store_is_evidence_and_keeps_the_marker",
+    "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_deploy_store_stays_unfinished_evidence",
+    "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace",
+    "tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_corrupt_journal_is_kept_and_refused",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_malformed_journal_is_kept_and_reported_not_applied",
+    "tests/unit/install/test_unfinished_marker.py::test_an_attempt_that_names_no_write_leaves_no_marker_and_no_record",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_pre_check_finds_every_marked_workspace_an_invocation_reads",
+    "tests/integration/test_noop_hit_path_imports.py::test_a_noop_hit_does_not_import_the_http_stack",
+    "tests/lifecycle/scenarios/test_list_laws.py::test_list_imports_stay_within_their_budget",
+    "tests/unit/install/test_manifest_journal.py::test_the_file_apm_published_stays_apms_where_stat_and_fstat_disagree",
+    "tests/integration/test_home_manifest_discovery_lifecycle.py::test_the_printed_remedies_each_work",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_seal_cut_short_keeps_the_users_prior_bytes",
+    "tests/unit/install/test_manifest_journal.py::test_an_apm_yml_back_at_its_prior_bytes_stops_readers_and_replay_keeps_it",
+    "tests/unit/install/test_unfinished_marker.py::test_settling_two_marked_folders_lists_the_journal_folder_once",
+    "tests/unit/install/test_manifest_journal.py::test_a_lockfile_write_that_fails_after_its_commit_was_named_still_restores",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_journal_whose_lockfile_reached_disk_is_reported_until_install_settles_it",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_successful_install_leaves_no_journal_so_readers_go_on",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_audit_ci_reports_an_add_killed_before_its_commit_until_install_replays_it",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_fast_apply_journal_writes_no_owner_lock",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_a_root_through_a_link_is_checked_where_the_command_writes",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it",
+    "tests/unit/install/test_unfinished_marker.py::test_a_snapshots_folder_whose_stores_cannot_be_inspected_keeps_the_marker",
+    "tests/unit/install/test_manifest_journal.py::test_a_published_apm_yml_that_cannot_be_read_is_kept_and_named",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_killed_bootstrap_the_user_edits_keeps_the_users_apm_yml",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_marker_listing_a_user_file_never_touches_it",
+    "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_a_source_whose_apm_modules_is_linked",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_leaves_the_home_manifest_warning_to_the_command",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install",
+    "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_s_retry_names_the_folder_the_install_ran_in",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_a_newer_apm_wrote_is_refused_however_its_last_line_ends",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_a_reader_through_a_linked_apm_yml_stops_on_the_install_its_folder_left",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_a_user_scope_reader_through_a_linked_user_apm_yml_stops_on_its_folders_install",
+    "tests/unit/utils/test_atomic_io.py::test_a_fifo_swapped_in_after_the_rename_is_never_read",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_a_group_flag_never_reaches_the_subcommand_the_gate_checks"
+  ],
+  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots; mutation: src/apm_cli/install/read_set.py ReadSet.at returns None -> tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records fails on 'assert clean == []' (the marker's held-folder open and removal are doubted, so no re-pass records); mutation: src/apm_cli/install/journal_modes.py journal_lines raises JournalUnparsable for a complete line that does not parse -> tests/unit/install/test_deploy_snapshot.py::test_a_corrupt_journal_is_kept_and_refused fails (DID NOT RAISE JournalReplayError: a corrupt journal set aside and the install continued over its unrolled-back deploy); mutation: src/apm_cli/install/manifest_journal.py ManifestJournal writes its record and markers in __init__ again -> tests/unit/install/test_unfinished_marker.py::test_an_attempt_that_names_no_write_leaves_no_marker_and_no_record fails on 'assert not _marker(workspace).exists()' (a no-op install leaves a marker and a record); mutation: src/apm_cli/cli.py _gate drops the install/update raw-args skip -> tests/integration/test_noop_hit_path_imports.py::test_a_noop_hit_does_not_import_the_http_stack fails (the gate resolves commands/install.py, which imports the HTTP stack, before the fast path); mutation: src/apm_cli/cli.py _may_read_marked ignores --root -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_pre_check_finds_every_marked_workspace_an_invocation_reads fails (a marked --root folder is cleared); mutation: src/apm_cli/install/manifest_journal.py restore_overwrites_user reads the token with os.stat again -> tests/unit/install/test_manifest_journal.py::test_the_file_apm_published_stays_apms_where_stat_and_fstat_disagree fails (APM's own published apm.yml is taken for a user edit and never restored, as on Windows)"
+}

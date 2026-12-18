@@ -69,6 +69,11 @@ class ReceiptHistory:
         else:
             self._hashes.pop(key, None)
 
+    def rekey(self, old: str, new: str) -> None:
+        """Carry *old*'s history to *new*: the same receipt under another key."""
+        if old in self._hashes:
+            self._hashes[new] = self._hashes.pop(old)
+
     def forget(self, key: str) -> None:
         """Drop the history of *key*, whose binding changed."""
         self._hashes.pop(key, None)

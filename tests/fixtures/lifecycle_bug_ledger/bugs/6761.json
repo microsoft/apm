@@ -1,0 +1,23 @@
+{
+  "issue": 6761,
+  "pr": 6761,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.lock.yaml claiming CLAUDE.local.md in another spelling (./CLAUDE.local.md, another letter case) and the team's file absent, the personal compile recreated and git-excluded the team's file. The compile now asks the one lock-claim predicate, so any spelling of a claim keeps it off the team's path. Promise: compile and install route personal outputs from the same team decision; with no apm.yml targets: compile now splits through install's team owner (team_split.manifest_split), so a git-inferred team leaves this clone's harness personal for compile too. A personal-instruction retirement with nothing to retire writes no record and no exclude block, so a linked git exclude stays one named warning and the team install succeeds.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file",
+    "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[dot-slash]",
+    "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[case-variant]",
+    "tests/integration/test_harness_overlay.py::test_compile_routes_personal_outputs_from_installs_team_decision",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_linked_git_info_never_redirects_the_personal_exclude[linked-team-only]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_crash_before_the_publish_leaves_every_personal_file_excluded[True]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_team_only_install_with_a_linked_exclude_keeps_the_one_off_personal_files[plain]"
+  ],
+  "why_missed": "the oracle compared claim strings rather than the canonical claim predicate; compile split targets with its own call instead of install's team owner, and no cell compiled a project without targets: on a git-inferred team; the retirement step rewrote git's exclude even with nothing to retire, and no personal-instructions cell crossed a linked .git/info",
+  "negative_control": "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[unclaimed] (a claim on another path leaves the personal file written)"
+}

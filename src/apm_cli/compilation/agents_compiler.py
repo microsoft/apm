@@ -47,7 +47,11 @@ from .constants import (
 )
 from .footer import VALID_AGENTS_MD_MODES, build_generation_footer
 from .inventory import CompileInventory
-from .link_resolver import resolve_markdown_links, validate_link_targets
+from .link_resolver import (
+    instruction_link_inliner,
+    resolve_markdown_links,
+    validate_link_targets,
+)
 from .managed_section import ManagedSectionError
 from .output_writer import output_error_message, refuse_unsafe_output
 from .root_context_protection import (
@@ -1421,13 +1425,14 @@ class AgentsCompiler:
         Returns:
             str: Generated AGENTS.md content.
         """
-        content = generate_agents_md_template(template_data, config.agents_md_mode)
+        # Links resolve while the template data is built, per instruction (#6035).
+        return generate_agents_md_template(template_data, config.agents_md_mode)
 
-        # Resolve markdown links if enabled
-        if config.resolve_links:
-            content = resolve_markdown_links(content, self.base_dir)
-
-        return content
+    def _instruction_link_inliner(self, primitives: PrimitiveCollection, config: CompilationConfig):
+        """Per-instruction single-file link resolution (#6035), or ``None``."""
+        if not config.resolve_links:
+            return None
+        return instruction_link_inliner(self.source_dir, primitives, self.warnings, self.base_dir)
 
     def _generate_template_data(
         self, primitives: PrimitiveCollection, config: CompilationConfig
@@ -1445,7 +1450,9 @@ class AgentsCompiler:
         # display paths relative to the user's working directory when
         # `apm compile --root` redirects writes elsewhere.
         instructions_content = build_conditional_sections(
-            primitives.instructions, source_dir=self.source_dir
+            primitives.instructions,
+            source_dir=self.source_dir,
+            resolve_links=self._instruction_link_inliner(primitives, config),
         )
 
         # Metadata (version only; timestamp intentionally omitted for determinism)
@@ -1457,6 +1464,8 @@ class AgentsCompiler:
             chatmode = find_chatmode_by_name(primitives.chatmodes, config.chatmode)
             if chatmode:
                 chatmode_content = chatmode.content
+                if config.resolve_links:
+                    chatmode_content = resolve_markdown_links(chatmode_content, self.base_dir)
             else:
                 self.warnings.append(f"Chatmode '{config.chatmode}' not found")
 
@@ -1533,7 +1542,12 @@ class AgentsCompiler:
             result.stats.setdefault("copilot_root_instructions_removed", 0)
             return result
 
-        content = self._generate_copilot_root_instructions_content(global_instructions, config)
+        collected = len(self.warnings)
+        content = self._generate_copilot_root_instructions_content(
+            global_instructions, config, primitives
+        )
+        # The result copied self.warnings earlier: carry the link diagnostics just collected.
+        result.warnings.extend(w for w in self.warnings[collected:] if w not in result.warnings)
 
         result.stats["copilot_root_instructions_generated"] = 1
         result.stats.setdefault("copilot_root_instructions_skipped", 0)
@@ -1616,8 +1630,12 @@ class AgentsCompiler:
         self,
         instructions,
         config: CompilationConfig,
+        primitives: PrimitiveCollection | None = None,
     ) -> str:
         """Generate root Copilot instructions content from global instruction primitives."""
+        inline = self._instruction_link_inliner(
+            primitives if primitives is not None else PrimitiveCollection(), config
+        )
         # Functional marker and Build ID are always present (injection/drift/cleanup coupling).
         sections = [
             AGENTS_MD_GENERATED_MARKER,
@@ -1636,7 +1654,10 @@ class AgentsCompiler:
             rel_path = portable_relpath(instruction.file_path, self.source_dir)
             if config.source_attribution:
                 sections.append(f"<!-- Source: {rel_path} -->")
-            sections.append(instruction.content.strip())
+            content = instruction.content.strip()
+            if inline is not None:
+                content = inline(content, instruction.file_path)
+            sections.append(content)
             if config.source_attribution:
                 sections.append(f"<!-- End source: {rel_path} -->")
             sections.append("")
@@ -1644,10 +1665,7 @@ class AgentsCompiler:
         if config.source_attribution:
             sections.extend(build_generation_footer())
 
-        content = "\n".join(sections)
-        if config.resolve_links:
-            content = resolve_markdown_links(content, self.base_dir)
-        return self._finalize_build_id(content)
+        return self._finalize_build_id("\n".join(sections))
 
     def _finalize_build_id(self, content: str) -> str:
         """Replace the build-id placeholder with a deterministic content hash."""

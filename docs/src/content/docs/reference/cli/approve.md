@@ -194,7 +194,9 @@ that layer and how to lift it, and writes nothing.
 item, summary, and the first 8 hex of the fingerprint. MCP summaries show the
 stdio command and args or the http URL; env keys are shown, values only for
 `${VAR}` references and code-loading keys such as `NODE_OPTIONS`,
-`LD_PRELOAD`, `DYLD_*`, and `PYTHONPATH`; headers show names only.
+`LD_PRELOAD`, `DYLD_*`, and `PYTHONPATH`; headers show names only. A hook file
+lists each `<event>: <command>` it runs; a prompt or agent handler, which runs
+no shell, is listed as `<event>: [prompt hook]` or `<event>: [agent hook]`.
 
 ```
 $ apm approve acme/agent-kit

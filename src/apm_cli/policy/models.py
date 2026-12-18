@@ -13,14 +13,17 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from apm_cli.core.remediation import Remediation
     from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.policy.attribution import RuleHit
     from apm_cli.security.content_scanner import ScanFinding
     from apm_cli.security.file_scanner import CoverageEntry
 
 # Check name -> most relevant artifact for SARIF locations.
 _CHECK_ARTIFACT_MAP: dict[str, str] = {
+    "generated-marking": ".gitattributes",
     "lockfile-exists": "apm.lock.yaml",
     "ref-consistency": "apm.lock.yaml",
     "deployment-ledger-owners": "apm.lock.yaml",
+    "lockfile-mirror-consistent": "apm.lock.yaml",
     "deployed-files-present": "apm.lock.yaml",
     "no-orphaned-packages": "apm.lock.yaml",
     "lockfile-targets-current": "apm.lock.yaml",
@@ -37,11 +40,13 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "mcp-denylist": "apm.yml",
     "mcp-transport": "apm.yml",
     "mcp-self-defined": "apm.yml",
+    "mcp-pinned-version": "apm.yml",
     "mcp-trust-transitive": "apm.yml",
     "compilation-target": "apm.yml",
     "compilation-strategy": "apm.yml",
     "source-attribution": "apm.yml",
     "required-manifest-fields": "apm.yml",
+    "explicit-targets": "apm.yml",
     "scripts-policy": "apm.yml",
     "unmanaged-files": "apm.yml",
     "manifest-parse": "apm.yml",
@@ -134,8 +139,13 @@ class CheckResult:
     # ``details`` stays the report contract for ``apm audit``.
     subjects: tuple[PolicySubject, ...] = ()
     # A violation downgraded to pass by ``enforcement: warn``; text output
-    # still names its subjects (#3994). Not serialized: ``passed`` is the contract.
+    # still names its subjects (#3994). JSON adds ``"warned": true`` and counts it
+    # in ``summary.warned`` (#6305); ``passed`` keeps its gate meaning.
     warned: bool = False
+    # A WARN-level check that never fails (#3207 generated-marking): SARIF
+    # reports it at level "warning"; JSON marks it warned like any warned check.
+    # shared-mcp-entries is one too: it only ever warns, under any policy (#6473).
+    advisory: bool = False
     # Structured advice that clears this failure, first one primary; serialized
     # by ``apm audit --format json`` as ``remediation`` and ``remediations``.
     remediations: tuple[Remediation, ...] = ()
@@ -146,6 +156,12 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
+    # False keeps a passing warned check out of SARIF: its owner rules it is no
+    # SARIF result (stale-render, #6382).
+    sarif_reportable: bool = True
+    # The rule behind each violation, for ``apm audit --ci`` JSON
+    # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
+    rule_hits: tuple[RuleHit, ...] = ()
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -172,6 +188,40 @@ class CheckResult:
         return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
 
 
+def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
+    """One warning-level SARIF result for an advisory or warned check, on its artifact.
+
+    The rule identity and artifact are the ones the check reports when it fails.
+    """
+    return {
+        "ruleId": check.name,
+        "level": "warning",
+        "message": {"text": check.message if text is None else text},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml"),
+                    },
+                },
+            }
+        ],
+    }
+
+
+def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
+    """One rule descriptor per reported check name, in first-report order.
+
+    A check may report several results under one id (an unreadable config and a
+    missing entry, #6472); SARIF rule ids are unique, so the first describes it.
+    """
+    rules: dict[str, dict] = {}
+    for check in checks:
+        if (not check.passed or check.advisory) and check.name not in rules:
+            rules[check.name] = {"id": check.name, "shortDescription": {"text": check.message}}
+    return list(rules.values())
+
+
 @dataclass
 class CIAuditResult:
     """Aggregate result of all CI checks."""
@@ -189,8 +239,10 @@ class CIAuditResult:
     def to_json(self) -> dict:
         """Serialize to JSON-compatible dict."""
         from apm_cli.security.audit_report import finding_to_json
+        from apm_cli.utils.json_output import JSON_SCHEMA_VERSION
 
         return {
+            "schema_version": JSON_SCHEMA_VERSION,
             "passed": self.passed,
             "checks": [
                 {
@@ -198,6 +250,7 @@ class CIAuditResult:
                     "passed": c.passed,
                     "message": c.message,
                     "details": c.details,
+                    **({"warned": True} if c.warned else {}),
                     **(
                         {"content_findings": [finding_to_json(f) for f in c.content_findings]}
                         if c.content_findings
@@ -223,11 +276,17 @@ class CIAuditResult:
                 "total": len(self.checks),
                 "passed": sum(1 for c in self.checks if c.passed),
                 "failed": sum(1 for c in self.checks if not c.passed),
+                "warned": sum(1 for c in self.checks if c.warned),
             },
         }
 
     def to_sarif(self) -> dict:
-        """Serialize to SARIF v2.1.0 format for GitHub Code Scanning."""
+        """Serialize to SARIF v2.1.0 format for GitHub Code Scanning.
+
+        Failed and advisory checks always appear, and each check passed under
+        ``enforcement: warn`` adds one ``warning``-level result (#6463). The
+        verdict and exit code do not depend on it.
+        """
         from apm_cli.security.audit_report import finding_to_sarif
 
         try:
@@ -239,7 +298,12 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if not check.passed:
+            if check.advisory or (check.warned and check.passed and check.sarif_reportable):
+                # The details name what the warning is about (runtime, file, server).
+                details = "; ".join(check.details)
+                text = f"{check.message}: {details}" if details else check.message
+                results.append(_advisory_sarif_result(check, text))
+            elif not check.passed:
                 artifact = _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
                 content_details = {
                     f"unicode: {finding.location}" for finding in check.content_findings
@@ -287,14 +351,7 @@ class CIAuditResult:
                             "name": "apm-audit",
                             "version": tool_version,
                             "informationUri": "https://github.com/microsoft/apm",
-                            "rules": [
-                                {
-                                    "id": check.name,
-                                    "shortDescription": {"text": check.message},
-                                }
-                                for check in self.checks
-                                if not check.passed
-                            ],
+                            "rules": _sarif_rules(self.checks),
                         },
                     },
                     "results": results,

@@ -21,7 +21,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 frozen-policy --\n(?P<body>.*?)# -- end W4 frozen-policy --",
     re.S,
@@ -61,12 +68,16 @@ COMPONENT_ONLY: dict[str, str] = {
     "(tests/lifecycle/journeys/enterprise/E01-org-policy-rollout.yaml step 4, #4570)",
     "drift-cache-unpopulated": "audit replay re-fetches a missing remote package; only a "
     "missing local source misses, and install cannot restore that",
+    "frozen-vcs-metadata-deployed": "executed with CI set, plain, --global and --root by "
+    "test_local_copy_vcs_metadata::test_the_printed_frozen_remedy_runs_under_ci (#6016)",
     "frozen-target-dropped": "executed by test_frozen_dropped_target_lifecycle::"
     "test_frozen_refuses_a_dropped_target_with_zero_writes_and_its_remedy_runs (#4519)",
     "frozen-local-content-changed": "needs a frozen local-path dependency; covered by the "
     "frozen local content unit tests",
     "frozen-hook-pins-stale": "covered by the hook approval pin parity lifecycle test, "
     "which retires the stale hook with a plain install",
+    "frozen-rendering-changed": "executed by test_copilot_flat_hook_lifecycle::"
+    "test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote",
     "frozen-lockfile-withheld": "covered by the frozen deployed-hash lifecycle test, which "
     "re-renders a locked file with an older APM rendering",
     "frozen-operation-rejected": "usage refusal; the reported state is the flag combination, "
@@ -79,6 +90,23 @@ COMPONENT_ONLY: dict[str, str] = {
     "check tests in tests/unit/policy/test_ci_checks.py",
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
+    "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
+    "test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config "
+    "(runs the remedy)",
+    "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
+    "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
+    "pins the unusable row",
+    "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
+    "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "mcp-user-scope-install": "executed as printed by test_mcp_registry_argument_reference_"
+    "lifecycle::test_the_printed_user_scope_remedy_installs_the_skipped_server and "
+    "test_mcp_ci_env_fallback_lifecycle::test_the_printed_user_scope_remedy_installs_the_"
+    "skipped_server (#6673)",
+    "mcp-user-scope-declared": "executed as printed by test_mcp_registry_argument_reference_"
+    "lifecycle::test_the_printed_user_scope_remedy_keeps_the_declared_package and "
+    "test_mcp_project_env_reference::test_the_printed_user_scope_hint_installs_the_server (#6673)",
+    "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"
+    "test_the_kept_entry_remedy_converges_with_the_receipt_untouched",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "
     "tests/lifecycle/scenarios/test_mcp_write_receipts.py and the audit --ci kept-mcp-entries "
     "check test in tests/unit/install/test_mcp_write_receipts.py",
@@ -96,12 +124,15 @@ COMPONENT_ONLY: dict[str, str] = {
     "required-package-unlocked": "executed end to end by "
     "tests/integration/test_policy_refusal_stderr_lifecycle.py (RA-015)",
     "unmanaged-file-track": _POLICY,
+    "user-policy-source-unset": "proved end to end by "
+    "tests/lifecycle/security/test_user_scope_policy_source.py, which sets the key and "
+    "asserts -g enforces it",
 }
 
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 frozen-policy block markers missing from core/remediation.py"
+    assert match, "W4 frozen-policy block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -297,14 +296,11 @@ def _masked_user_target() -> str:
 
 
 MASKED = _masked_user_target()
-_SRC = Path(__file__).resolve().parents[3] / "src"
 # Runs the CLI with the fingerprint form an earlier release recorded (the exact
 # digest of the entry). Used only to seed an earlier-version state.
 _EARLIER_RELEASE = (
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.install.mcp.fingerprint as o; "
-    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed); "
-    "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
+    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed)\n"
 )
 
 
@@ -407,12 +403,54 @@ def test_a_hand_value_edit_is_kept_and_removing_the_server_removes_it(
     assert not _lock_hashes(world, "user", MASKED)
 
 
+def test_an_unedited_entry_with_a_host_argument_reference_is_removed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _user_world(lifecycle_world, monkeypatch)
+    assert _install(world, "user").returncode == 0
+    client, _ = _entry_file(world)
+    assert ARG_VALUE in json.dumps(_native(client)), "precondition: the argument was resolved"
+
+    # The lock replays the declaration without the root grant, so its baseline
+    # cannot render HC_FP_ARG; the recorded fingerprint proves the entry (#5881).
+    _declare(_manifest(world, "user"), [], [MASKED])
+    removed = _install(world, "user")
+
+    assert removed.returncode == 0, _flat(removed)
+    assert _native(client) is None, _native(client)
+    assert not _lock_hashes(world, "user", MASKED)
+
+
+def test_a_literal_reference_entry_with_no_fingerprint_survives_removal(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _user_world(lifecycle_world, monkeypatch)
+    assert _install(world, "user").returncode == 0
+    # A lock that recorded no fingerprint, and an entry holding the reference as
+    # text: nothing proves APM wrote it, so it never matches by equality.
+    lock = _manifest(world, "user").with_name("apm.lock.yaml")
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    for row in data.get("deployments") or []:
+        if row.get("target") == "mcp" and row.get("runtime") == MASKED:
+            row.pop("content_hash", None)
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _rewrite_entry(world, lambda entry: {**entry, "args": ["--token=${" + ARG_VAR + "}"]})
+    _, path = _entry_file(world)
+    edited = path.read_bytes()
+
+    _declare(_manifest(world, "user"), [], [MASKED])
+    removed = _install(world, "user")
+
+    assert removed.returncode == 1, _flat(removed)
+    assert path.read_bytes() == edited, "the unproven entry was removed or rewritten"
+    assert f"Preserved MCP connection(s) {NAME} in" in _flat(removed), _flat(removed)
+
+
 def test_an_earlier_fingerprint_form_is_recorded_once(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = _user_world(lifecycle_world, monkeypatch)
-    earlier = (sys.executable, "-c", _EARLIER_RELEASE, str(_SRC))
-    seeded = driver.run(world, ("install",), scope="user", entry_point=earlier)
+    seeded = driver.run(world, ("install",), scope="user", preload=_EARLIER_RELEASE)
     assert seeded.returncode == 0, _flat(seeded)
     assert [h.split(":")[0] for h in _lock_hashes(world, "user", MASKED)] == ["sha256"]
 

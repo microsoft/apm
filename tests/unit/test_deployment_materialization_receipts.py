@@ -287,16 +287,12 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         identity = root / ".apm-local/installation"
         identity.parent.mkdir()
         identity.write_bytes((tmp_path / "old-consumer/.apm-local/installation").read_bytes())
-        from apm_cli.core import deployment_ledger
-
-        if deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
-            # #5611: every recorded file holds its bytes, so the recreated root rebinds.
-            assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
-        else:
-            with pytest.raises(ValueError, match="appears to have been recreated"):
-                _session(root, lock)
+        # #5611, #6332: every recorded file holds its bytes, so the recreated root
+        # rebinds on every OS.
+        assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
 
 
 def test_atomic_failure_cannot_publish_new_receipt(
@@ -545,10 +541,13 @@ def _empty_cleanup_outcome():
     return IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0)
 
 
-@pytest.mark.parametrize("defer", [True, False])
-def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
-    tmp_path: Path, defer: bool
-) -> None:
+@pytest.mark.parametrize("keep", [True, False])
+def test_empty_uninstall_lock_is_kept_unless_told_otherwise(tmp_path: Path, keep: bool) -> None:
+    """The last package's uninstall keeps an empty lock (#3188).
+
+    Converted from the deferred-removal pin per the QL and regent rulings of
+    2026-12-13 12:30.
+    """
     from unittest.mock import MagicMock
 
     from apm_cli.commands.uninstall.cli import _persist_uninstall_lockfile
@@ -556,19 +555,23 @@ def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
     lock_path = tmp_path / "apm.lock.yaml"
     lock_path.write_text("stale\n", encoding="utf-8")
     outcome = _persist_uninstall_lockfile(
-        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), defer_empty_removal=defer
+        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), keep_empty=keep
     )
     assert outcome.saved is True
-    assert outcome.removal_pending is defer
-    assert lock_path.exists() is defer
-    if defer:
+    assert lock_path.exists() is keep
+    if keep:
         assert not LockFile.read(lock_path).dependencies
 
 
 @pytest.mark.parametrize("native_fails", [False, True])
-def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
+def test_empty_uninstall_lock_is_kept_through_native_resync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_fails: bool
 ) -> None:
+    """The empty lock exists during native resync and stays after it (#3188).
+
+    Converted from the removal pin per the QL and regent rulings of
+    2026-12-13 12:30: uninstall of the last package keeps an empty lock.
+    """
     import contextlib
     from unittest.mock import MagicMock
 
@@ -599,7 +602,7 @@ def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
             scope=InstallScope.USER,
             native_before=cli._NativeBefore({}, None),
         )
-    assert lock_path.exists() is native_fails
+    assert LockFile.read(lock_path).dependencies == {}
 
 
 @pytest.mark.parametrize("case", ["withheld", "write_failed", "unchanged"])
@@ -926,12 +929,19 @@ def _root_stat(dev: int, ino: int, birth_time: float | None) -> SimpleNamespace:
 
 
 @pytest.fixture
-def simulated_root_stat(monkeypatch: pytest.MonkeyPatch) -> dict[str, SimpleNamespace]:
-    """Drive the root's reported stat; every other path keeps the real filesystem."""
+def simulated_root_stat(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> dict[str, SimpleNamespace]:
+    """Drive the root's reported stat; every other path keeps the real filesystem.
+
+    The platform's device-rebind flag is on unless the test passes ``False``
+    indirectly (the Windows value, #6332).
+    """
     from apm_cli.core import deployment_ledger
 
     current: dict[str, SimpleNamespace] = {}
-    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", True)
+    flag = getattr(request, "param", True)
+    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", flag)
     monkeypatch.setattr(
         DeploymentMaterializationSession, "_root_stat", lambda self: current["stat"]
     )
@@ -1190,6 +1200,37 @@ def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
         data["records"], data["destinations"], data["bindings"] = [], {}, {}
     if case in {"outside-root", "receipt-hash", "no-records"}:
         receipt.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("simulated_root_stat", [False], indirect=True, ids=["win32-flag"])
+@pytest.mark.parametrize("edited", [False, True], ids=["identical", "edited"])
+def test_a_recreated_root_with_crlf_files_is_proven_on_every_os(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    edited: bool,
+) -> None:
+    """#6332: with the Windows platform flag, byte-identical CRLF files rebind; an edit refuses."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    path.write_bytes(b"---\r\nname: alpha\r\n---\r\n# alpha\r\n")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock)
+    session.record({path: compute_file_hash(path)}, [TARGET], "pkg")
+    session.flush()
+    proof = session.state_path.read_bytes()
+    if edited:
+        path.write_bytes(b"---\r\nname: alpha\r\n---\r\n# alpha edited\r\n")
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)  # a recreated root
+
+    if edited:
+        with pytest.raises(ValueError, match="appears to have been recreated") as refused:
+            _session(root, lock)
+        assert "not every file it records still holds the bytes APM wrote" in str(refused.value)
+        assert session.state_path.read_bytes() == proof
+    else:
+        rebound = _session(root, lock)
+        assert rebound.baseline(path, [TARGET]) == compute_file_hash(path)
+        assert path.read_bytes().count(b"\r\n") == 4
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,6 @@
+# Code scanning covers the code apm ships. Tests are not shipped, and their
+# fixtures and callbacks would otherwise be analyzed as production data flows.
+name: apm CodeQL config
+
+paths-ignore:
+  - tests/**

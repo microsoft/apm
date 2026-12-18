@@ -21,6 +21,7 @@ from ..constants import APM_MODULES_DIR, APM_YML_FILENAME
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import DeploymentLedgerCodec
 from ..core.deployment_state import LocatorKind
+from ..core.receipt_orphans import receipt_orphans, remove_receipt_orphans
 from ..core.scope import InstallScope, manifest_file
 
 # APM Dependencies
@@ -32,6 +33,7 @@ from ..deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
     InstalledPaths,
@@ -39,6 +41,7 @@ from ..install.orphans import (
     ReachabilityProbe,
     decide_orphan_removal,
 )
+from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
@@ -444,6 +447,7 @@ def _preflight_prune_survivors(
 )
 @click.pass_context
 @serialized_lifecycle_unless("dry_run")
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.PRUNE)
 def prune(ctx, dry_run):
     """Remove orphaned packages and repair stale deployment ownership.
@@ -588,12 +592,20 @@ def prune(ctx, dry_run):
             lockfile.absent_staging_slugs(apm_modules_dir) if lockfile is not None else []
         )
 
+        # Receipted files no lock entry claims any more, e.g. after a pull
+        # dropped their package (#3188); they go only if the prune succeeds.
+        unclaimed_targets = _harness_targets(project_root, apm_package)
+        unclaimed, prior_lockfile = _unclaimed_receipted_files(
+            project_root, lockfile, unclaimed_targets
+        )
+        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
             and not owner_violations
             and not absent_staging
             and not native_retired
+            and prior_lockfile is None
         ):
             logger.nothing_to_prune()
             _resync_native_plugins(
@@ -647,6 +659,7 @@ def prune(ctx, dry_run):
                 logger.dry_run_notice(
                     f"forget {len(absent_staging)} stale local bundle staging record(s)"
                 )
+            _preview_unclaimed(logger, unclaimed)
             planned_owner_repairs = (
                 DeploymentLedgerCodec.owner_reference_violations(
                     lockfile,
@@ -682,11 +695,11 @@ def prune(ctx, dry_run):
             return
 
         # Again on the lockfile reconciliation left, right before the first removal.
-        _refuse_lock_graph(
+        rekey = _refuse_graph_then_plan_rekey(
             lockfile,
             planned_pruned_keys | set(missing_orphaned_keys),
             logger,
-            "No package directory was removed.",
+            (decision, declared_deps, project_root),
         )
 
         # Deletion evidence (#3701): receipts, or the locked render, which is
@@ -765,8 +778,10 @@ def prune(ctx, dry_run):
             for dep_key, (paths, hashes) in cleanup_claims.items():
                 trusted_paths = set(paths)
                 trusted_cleanup_paths.update(trusted_paths)
+                owned = sorted(trusted_paths - retained_paths)
+                kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
                 cleanup = remove_stale_deployed_files(
-                    trusted_paths - retained_paths,
+                    {path for path in owned if path not in kept},
                     project_root,
                     dep_key=dep_key,
                     targets=None,
@@ -800,7 +815,10 @@ def prune(ctx, dry_run):
             _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
-            DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)
+            rekey = _apply_ledger_and_rekey(
+                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
+            )
+            _depths_from_recorded_parents(lockfile)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
                 lockfile,
@@ -817,7 +835,7 @@ def prune(ctx, dry_run):
                 else:
                     remove_lockfile(lockfile_path)
             except Exception as e:
-                logger.render_summary()
+                _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
                 logger.error(f"Failed to update apm.lock.yaml: {e}")
                 if removed_packages:
                     logger.error_detail(
@@ -828,6 +846,17 @@ def prune(ctx, dry_run):
                 )
                 sys.exit(1)
 
+        receipt_cleaned = (
+            0
+            # A failed removal or LSP reconciliation fails the prune: delete nothing more.
+            if failed_count or lsp_cleanup_error is not None or prior_lockfile is None
+            else _remove_unclaimed(
+                project_root, lockfile, prior_lockfile, logger, unclaimed_targets
+            )
+        )
+        if pruned_keys and not (dry_run or failed_count or lsp_cleanup_error is not None):
+            _retire_personal_outputs(project_root, lockfile, logger)
+
         _resync_native_plugins(
             project_root,
             apm_modules_dir,
@@ -835,6 +864,7 @@ def prune(ctx, dry_run):
             logger,
             dry_run,
             native_before,
+            rekey=rekey,
         )
 
         logger.render_summary()
@@ -884,23 +914,153 @@ def prune(ctx, dry_run):
             logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_INCOMPLETE.sentence()}")
             sys.exit(1)
 
-        if removed_count > 0:
-            message = f"Pruned {removed_count} orphaned package(s)"
-            if owner_violations:
-                message += f" and repaired {len(owner_violations)} deployment ownership record(s)"
-            logger.success(message)
-        elif pruned_keys:
-            logger.success(f"Repaired {len(pruned_keys)} stale dependency record(s)")
-        elif owner_violations:
-            logger.success(f"Repaired {len(owner_violations)} deployment ownership record(s)")
-        else:
-            logger.warning("No packages were removed")
+        _report_prune(
+            logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
+        )
 
     except Exception as e:
         logger.error(f"Error pruning packages: {e}")
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
+    """Refuse a broken lock graph, then plan the survivor re-key (#5435); before any removal."""
+    from .uninstall.local_reanchor import plan_prune_rekey_or_exit
+
+    _refuse_lock_graph(lockfile, keys, logger, "No package directory was removed.")
+    decision, declared_deps, project_root = planning
+    return plan_prune_rekey_or_exit(lockfile, decision, declared_deps, project_root, logger)
+
+
+def _apply_ledger_and_rekey(
+    ledger, lockfile, rekey, apm_modules_dir: Path, logger, removed_packages: list[str]
+):
+    """Apply the reconciled ledger, re-key survivors so the renamed owners stand, and move
+    their apm_modules copies before the lock commits. Returns ``(plan, promoted, moved)``."""
+    from types import SimpleNamespace
+
+    from .uninstall.local_reanchor import _move_reanchored_dirs, apply_prune_rekey
+
+    DeploymentLedgerCodec.apply_to_lockfile(ledger, lockfile)
+    if rekey is None:
+        return None
+    apply_prune_rekey(lockfile, rekey)
+
+    def move_failed(cause: str) -> None:
+        # The moves were undone and the lock never written, but the orphan
+        # directories are already gone: say so, never "every file is kept" (I7).
+        logger.render_summary()
+        logger.error(
+            f"The re-keyed package's apm_modules directory could not be moved {cause}; "
+            "apm.lock.yaml was not changed."
+        )
+        if removed_packages:
+            logger.error_detail(
+                f"Package directories already removed: {', '.join(removed_packages)}."
+            )
+        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
+        sys.exit(1)
+
+    moved = _move_reanchored_dirs(
+        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
+    )
+    return (*rekey, moved)
+
+
+def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
+    """The lock did not commit: move re-keyed copies back, then render the summary."""
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import _report_unrestored, _restore_reanchored_dirs
+
+        _report_unrestored(_restore_reanchored_dirs(rekey[2], apm_modules_dir), logger)
+    logger.render_summary()
+
+
+def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
+    """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
+    from ..install.overlay_state import retire_uninstalled
+    from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    try:
+        notes = retire_uninstalled(project_root, lockfile)
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes:
+        logger.warning(note)
+
+
+def _harness_targets(project_root: Path, apm_package) -> list:
+    """The harnesses apm.yml deploys; none (keep every file) when they cannot be resolved."""
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    try:
+        return resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except Exception:
+        return []
+
+
+def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, targets):
+    """Receipted files no lock entry claims (#3188), and the lock they were judged against.
+
+    The lock is ``None`` when there is no receipt work: neither a file to remove
+    nor a stale receipt (its file already gone) to retire.
+    """
+    missing: list[Path] = []
+    unclaimed = receipt_orphans(
+        project_root,
+        InstallScope.PROJECT,
+        lockfile,
+        targets=targets,
+        missing=missing,
+        retires_personal=False,
+    )
+    return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
+
+
+def _preview_unclaimed(logger, unclaimed) -> None:
+    for orphan in unclaimed:
+        verb = "remove" if orphan.held else "keep edited"
+        logger.dry_run_notice(f"{verb} {orphan.path}: no package in apm.lock.yaml claims it")
+
+
+def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> int:
+    """Delete the receipted files a successful prune leaves unclaimed; return how many."""
+    return logger.receipt_orphan_cleanup(
+        remove_receipt_orphans(
+            project_root,
+            InstallScope.PROJECT,
+            lockfile,
+            diagnostics=logger.diagnostics,
+            targets=targets,
+            prior=prior,
+            retires_personal=False,
+        )
+    )
+
+
+def _report_prune(
+    logger, removed_count: int, pruned_keys, owner_violations, unclaimed, receipt_cleaned: int
+) -> None:
+    """The one summary line of a prune that ran to completion."""
+    if removed_count > 0:
+        message = f"Pruned {removed_count} orphaned package(s)"
+        if owner_violations:
+            message += f" and repaired {len(owner_violations)} deployment ownership record(s)"
+        logger.success(message)
+    elif pruned_keys:
+        logger.success(f"Repaired {len(pruned_keys)} stale dependency record(s)")
+    elif owner_violations:
+        logger.success(f"Repaired {len(owner_violations)} deployment ownership record(s)")
+    elif unclaimed and receipt_cleaned:
+        logger.success(f"Cleaned {receipt_cleaned} deployed file(s) no package claims")
+    elif unclaimed:
+        logger.warning("No files were removed")
+    else:
+        logger.warning("No packages were removed")
 
 
 def _keep_failed_chains(
@@ -1012,6 +1172,59 @@ def _reparent_survivors(lockfile, decision) -> None:
             lockfile.dependencies[key].resolved_by = parent
 
 
+def _recorded_parent(row, declaring: dict, resolving: dict):
+    """The lock row *row* records as its parent, or None (direct, unknown or ambiguous)."""
+    key = row.declaring_parent
+    parent = declaring.get(key) if key is not None else None
+    if parent is None and row.resolved_by is not None:
+        parent = resolving.get(row.resolved_by)
+    return parent
+
+
+def _depths_from_recorded_parents(lockfile) -> None:
+    """Each row prune writes sits one below the parent it records (#6421).
+
+    A row's depth becomes its recorded parent's depth plus one (a direct row
+    counts as 1), cascading top-down. The recorded parent is never changed;
+    which parent wins stays install's (#5435). A row whose depth already agrees
+    is left untouched, and so is one whose recorded parent identity several
+    rows share (ambiguous), or that closes a cycle. The walk is iterative and
+    memoized: one parent lookup per row, no recursion limit (#6484).
+    """
+    from ..deps.lockfile import lockfile_parent_identity
+    from ..deps.reachability import parent_identity_counts
+    from .uninstall.local_reanchor import _declaring_identity
+
+    rows = list(lockfile.dependencies.values())
+    declaring = {_declaring_identity(row): row for row in rows}
+    shared = parent_identity_counts(lockfile)
+    resolving = {
+        identity: row
+        for row in rows
+        if shared[identity := lockfile_parent_identity(row, lockfile.replacements)] == 1
+    }
+    settled: dict[int, int] = {}
+    for start in rows:
+        # Climb to a settled row or a chain top, then settle the climbed rows top-down.
+        trail: list = []
+        on_trail: set[int] = set()
+        row = start
+        while id(row) not in settled:
+            parent = _recorded_parent(row, declaring, resolving)
+            if parent is None or parent is row or id(parent) in on_trail:
+                settled[id(row)] = row.depth or 1
+                break
+            trail.append(row)
+            on_trail.add(id(row))
+            row = parent
+        depth = settled[id(row)]
+        for row in reversed(trail):
+            depth += 1
+            if row.depth != depth:
+                row.depth = depth
+            settled[id(row)] = depth
+
+
 def _native_ownership(lockfile, lockfile_path):
     """Native ownership and lock bytes before prune mutates the lock (req-na-004)."""
     from ..claude_plugins.registrar import native_ownership
@@ -1022,11 +1235,21 @@ def _native_ownership(lockfile, lockfile_path):
 
 
 def _resync_native_plugins(
-    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before
+    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before, rekey=None
 ) -> None:
-    """Retire pruned and gate-retired native plugins through the shared owner."""
+    """Retire pruned and gate-retired native plugins through the shared owner.
+
+    A committed survivor re-key (#5435) first carries its receipts.
+    """
     from ..claude_plugins.admission import ClaudeNativePluginError
     from ..native_plugins.uninstall import reconcile_after_uninstall
+
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import commit_prune_rekey_receipts
+
+        commit_prune_rekey_receipts(
+            rekey[:2], get_lockfile_path(project_root), project_root, rekey[2], logger
+        )
 
     ownership, lock_bytes = native_before
     try:

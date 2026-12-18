@@ -10,6 +10,7 @@ next run (#3401, folding in #3392 and #3501).
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -100,14 +101,13 @@ def test_local_package_that_drops_a_dependency_removes_it_in_one_install(
     assert "pkg-b" not in tree.stdout
 
 
-def test_local_sources_sharing_one_slot_reuse_this_runs_copy(
+def test_local_sources_sharing_one_slot_are_refused_naming_both(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Two local packages in same-named directories share one ``_local/`` slot.
+    """Two root local packages in same-named directories cannot share ``_local/shared``.
 
-    Now that every local source is rechecked, the second one reaches the slot
-    after the first already staged it this run. It must reuse that copy, as
-    before, instead of failing to stage the slot twice, on cold and warm runs.
+    Sharing the slot installed one package and dropped the other behind exit 0
+    (#6544). Install refuses before staging anything, cold and warm.
     """
     isolated = IsolatedApmEnvironment.create(tmp_path / "shared", base_env=dict(os.environ))
     env = isolated.subprocess_env()
@@ -131,13 +131,12 @@ def test_local_sources_sharing_one_slot_reuse_this_runs_copy(
 
     for scenario in ("shared-cold", "shared-warm"):
         result = runner.run(_INSTALL, scenario_id=scenario, cwd=project.root, env=env)
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "already staged" not in result.stdout + result.stderr
-        lock = load_yaml(project.root / "apm.lock.yaml")
-        assert sorted(dep["local_path"] for dep in lock["dependencies"]) == [
-            "../../packages/a/shared",
-            "../../packages/b/shared",
-        ]
+        out = result.stdout + result.stderr
+        assert result.returncode == 1, out
+        assert "../../packages/a/shared and ../../packages/b/shared" in out, out
+        assert "set 'alias:' on one" in out, out
+        assert not (project.root / "apm.lock.yaml").exists()
+        assert not (project.root / "apm_modules" / "_local").exists()
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -266,3 +265,379 @@ def test_update_resolves_the_child_pinned_by_a_branch_parent_new_commit(
     replay = runner.run(_INSTALL, scenario_id="update-replay", cwd=project.root, env=env)
     assert replay.returncode == 0, replay.stderr
     assert_unchanged(after_update, ArtifactSnapshot.capture(project.root))
+
+
+_PACKS_URL = "https://gitlab.example.invalid/acme/packs.git"
+_DEMO = "packs/demo"
+
+
+def _skill_package(tree: Path, name: str) -> None:
+    """Write ``skills/<name>`` as an APM package holding one skill."""
+    folder = tree / "skills" / name
+    folder.mkdir(parents=True)
+    dump_yaml({"name": name, "version": "1.0.0"}, folder / "apm.yml")
+    (folder / "SKILL.md").write_text(_skill(name, name), encoding="utf-8")
+
+
+def _set_demo_children(repository, children: list[str]):
+    """Point ``packs/demo/apm.yml`` at ``skills/<child>`` for each child."""
+    path = repository.worktree / _DEMO / "apm.yml"
+    manifest = load_yaml(path)
+    manifest["dependencies"] = {"apm": [f"../../skills/{child}" for child in children]}
+    dump_yaml(manifest, path)
+
+
+def _virtual_pack_repository(tmp_path: Path, apm_binary_path: Path):
+    """One repository: skill packages ``one`` and ``two``, and ``packs/demo`` listing both.
+
+    The project depends on ``packs/demo`` only, as a virtual subdirectory package
+    on the repository's default branch.
+    """
+    isolated = IsolatedApmEnvironment.create(tmp_path / "virtual", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    source = isolated.package_root / "packs-source"
+    for name in ("one", "two"):
+        _skill_package(source, name)
+    (source / _DEMO).mkdir(parents=True)
+    dump_yaml({"name": "demo", "version": "1.0.0"}, source / _DEMO / "apm.yml")
+    repository = repositories.create("packs", source_tree=source)
+    _set_demo_children(repository, ["one", "two"])
+    repositories.commit(repository, message="demo lists one and two")
+    project = LocalPackageFactory(isolated.work_root).create(
+        "project",
+        dependencies=({"git": _PACKS_URL, "path": _DEMO, "type": "gitlab"},),
+        targets=("copilot",),
+    )
+    env = repositories.url_rewrite_subprocess_env_many(((repository, _PACKS_URL),))
+    return repositories, repository, project, env, _runner(apm_binary_path)
+
+
+def _virtual_pack_commits(lock_path: Path) -> dict[str, object]:
+    return {
+        dep.get("virtual_path"): dep.get("resolved_commit")
+        for dep in load_yaml(lock_path).get("dependencies", [])
+        if dep["repo_url"] == "acme/packs"
+    }
+
+
+def _converged_runs(
+    runner: ApmLifecycleRunner, project: LocalPackage, env: dict[str, str], scenario: str
+) -> list[tuple[str, int, bool, str]]:
+    """Re-run update (I2), then ``install --frozen`` and ``audit --ci`` (I3).
+
+    Returns each command's exit code, whether the project bytes changed, and
+    its output.
+    """
+    outcomes = []
+    for suffix, argv in (
+        ("again", _UPDATE),
+        ("frozen", ("install", "--frozen", "--target", "copilot", "--no-policy")),
+        ("audit", ("audit", "--ci")),
+    ):
+        before = ArtifactSnapshot.capture(project.root)
+        result = runner.run(argv, scenario_id=f"{scenario}-{suffix}", cwd=project.root, env=env)
+        changed = before != ArtifactSnapshot.capture(project.root)
+        outcomes.append((suffix, result.returncode, changed, result.stdout + result.stderr))
+    return outcomes
+
+
+def test_update_installs_child_added_by_a_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895 (a): one update installs a child the virtual package's new commit adds."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    installed = runner.run(_INSTALL, scenario_id="virtual-add-first", cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert not (project.root / ".agents/skills/three").exists()
+
+    _skill_package(repository.worktree, "three")
+    _set_demo_children(repository, ["one", "two", "three"])
+    added = repositories.commit(repository, message="demo also lists three")
+
+    updated = runner.run(_UPDATE, scenario_id="virtual-add-update", cwd=project.root, env=env)
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (project.root / ".agents/skills/three/SKILL.md").is_file()
+    # The parent and every child it lists lock the commit this update read.
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": added.sha,
+        "skills/one": added.sha,
+        "skills/two": added.sha,
+        "skills/three": added.sha,
+    }
+    # Converged: update again, --frozen and audit --ci all pass and write nothing.
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "virtual-add"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895 (b): one update removes a child the new commit drops and whose folder it deleted."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    installed = runner.run(_INSTALL, scenario_id="virtual-drop-first", cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (project.root / ".agents/skills/two/SKILL.md").is_file()
+
+    shutil.rmtree(repository.worktree / "skills" / "two")
+    _set_demo_children(repository, ["one"])
+    dropped = repositories.commit(repository, message="demo drops two and deletes its folder")
+
+    updated = runner.run(_UPDATE, scenario_id="virtual-drop-update", cwd=project.root, env=env)
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert not (project.root / ".agents/skills/two").exists()
+    assert (project.root / ".agents/skills/one/SKILL.md").is_file()
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": dropped.sha,
+        "skills/one": dropped.sha,
+    }
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "virtual-drop"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+def test_update_installs_grandchild_added_under_a_nested_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: a same-repo child re-pinned to the new commit re-reads its own manifest."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    inner = repository.worktree / "packs" / "inner"
+    inner.mkdir(parents=True)
+    dump_yaml(
+        {"name": "inner", "version": "1.0.0", "dependencies": {"apm": ["../../skills/two"]}},
+        inner / "apm.yml",
+    )
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    demo = load_yaml(demo_manifest)
+    demo["dependencies"]["apm"] = ["../../skills/one", "../inner"]
+    dump_yaml(demo, demo_manifest)
+    repositories.commit(repository, message="nest two under inner")
+    first = runner.run(_INSTALL, scenario_id="nested-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (project.root / ".agents/skills/two/SKILL.md").is_file()
+
+    three = repository.worktree / "skills" / "three"
+    three.mkdir(parents=True)
+    (three / "apm.yml").write_text("name: three\nversion: 1.0.0\n", encoding="utf-8")
+    (three / "SKILL.md").write_text(_skill("three", "three"), encoding="utf-8")
+    inner_manifest = load_yaml(inner / "apm.yml")
+    inner_manifest["dependencies"]["apm"].append("../../skills/three")
+    dump_yaml(inner_manifest, inner / "apm.yml")
+    added = repositories.commit(repository, message="inner adds three")
+
+    updated = runner.run(_UPDATE, scenario_id="nested-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (project.root / ".agents/skills/three/SKILL.md").is_file()
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": added.sha,
+        "packs/inner": added.sha,
+        "skills/one": added.sha,
+        "skills/two": added.sha,
+        "skills/three": added.sha,
+    }
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "nested"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+_SOLO_URL = "https://gitlab.example.invalid/acme/solo.git"
+
+
+def _pack_rows(lock_path: Path) -> dict[str, object]:
+    lock = load_yaml(lock_path)
+    return {
+        f"{dep['repo_url']}/{dep.get('virtual_path') or ''}": dep.get("resolved_commit")
+        for dep in lock.get("dependencies", [])
+        if dep["repo_url"] == "acme/packs"
+    }
+
+
+def test_targeted_update_keeps_an_unselected_virtual_package_and_its_children(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: refetching virtual packages during an update stays within the selection."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    solo_tree = tmp_path / "solo-tree"
+    (solo_tree / "skills" / "solo").mkdir(parents=True)
+    (solo_tree / "apm.yml").write_text("name: solo\nversion: 1.0.0\n", encoding="utf-8")
+    solo_skill = solo_tree / "skills" / "solo" / "SKILL.md"
+    solo_skill.write_text(_skill("solo", "solo version one"), encoding="utf-8")
+    solo = repositories.create("solo", source_tree=solo_tree)
+    repositories.commit(solo, message="solo one")
+    env = repositories.url_rewrite_subprocess_env_many(
+        ((repository, _PACKS_URL), (solo, _SOLO_URL))
+    )
+    manifest = load_yaml(project.manifest_path)
+    manifest["dependencies"]["apm"].append({"git": _SOLO_URL, "type": "gitlab", "ref": "main"})
+    dump_yaml(manifest, project.manifest_path)
+
+    first = runner.run(_INSTALL, scenario_id="virtual-select-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = project.root / "apm.lock.yaml"
+    pack_rows = _pack_rows(lock_path)
+    assert len(pack_rows) == 3
+
+    three = repository.worktree / "skills" / "three"
+    three.mkdir(parents=True)
+    (three / "apm.yml").write_text("name: three\nversion: 1.0.0\n", encoding="utf-8")
+    (three / "SKILL.md").write_text(_skill("three", "three"), encoding="utf-8")
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    demo = load_yaml(demo_manifest)
+    demo["dependencies"]["apm"].append("../../skills/three")
+    dump_yaml(demo, demo_manifest)
+    repositories.commit(repository, message="add three")
+    (solo.worktree / "skills" / "solo" / "SKILL.md").write_text(
+        _skill("solo", "solo version two"), encoding="utf-8"
+    )
+    solo_two = repositories.commit(solo, message="solo two")
+
+    updated = runner.run(
+        (*_UPDATE, "acme/solo"), scenario_id="virtual-select-update", cwd=project.root, env=env
+    )
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert _locked_keys(lock_path)["acme/solo"]["resolved_commit"] == solo_two.sha
+    assert "solo version two" in (project.root / ".agents/skills/solo/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert _pack_rows(lock_path) == pack_rows
+    assert not (project.root / ".agents/skills/three").exists()
+
+
+def _sha_pinned_world(tmp_path: Path, apm_binary_path: Path):
+    """A whole-repository package at two commits; the project pins the first by full SHA."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "pinned", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    tree = tmp_path / "solo-tree"
+    (tree / "skills" / "solo").mkdir(parents=True)
+    (tree / "apm.yml").write_text("name: solo\nversion: 1.0.0\n", encoding="utf-8")
+    skill = tree / "skills" / "solo" / "SKILL.md"
+    skill.write_text(_skill("solo", "solo at the first pin"), encoding="utf-8")
+    solo = repositories.create("solo", source_tree=tree)
+    first = repositories.commit(solo, message="solo one")
+    (solo.worktree / "skills" / "solo" / "SKILL.md").write_text(
+        _skill("solo", "solo at the second pin"), encoding="utf-8"
+    )
+    second = repositories.commit(solo, message="solo two")
+    env = repositories.url_rewrite_subprocess_env_many(((solo, _SOLO_URL),))
+    project = LocalPackageFactory(isolated.work_root).create(
+        "project",
+        dependencies=({"git": _SOLO_URL, "type": "gitlab", "ref": first.sha},),
+        targets=("copilot",),
+    )
+    runner = _runner(apm_binary_path)
+    installed = runner.run(_INSTALL, scenario_id="pinned-first", cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == first.sha
+    manifest = load_yaml(project.manifest_path)
+    manifest["dependencies"]["apm"][0]["ref"] = second.sha
+    dump_yaml(manifest, project.manifest_path)
+    return project, env, runner, second, solo.origin
+
+
+def test_update_moves_a_full_sha_pin_to_the_commit_apm_yml_now_names(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895 contract: a full-SHA pin that differs from its lock row is re-read on update."""
+    project, env, runner, second, _origin = _sha_pinned_world(tmp_path, apm_binary_path)
+
+    updated = runner.run(_UPDATE, scenario_id="pinned-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (
+        _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == second.sha
+    )
+    deployed = project.root / ".agents/skills/solo/SKILL.md"
+    assert "solo at the second pin" in deployed.read_text(encoding="utf-8")
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "pinned"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+@pytest.mark.parametrize(
+    ("remedy", "argv"),
+    [
+        pytest.param(
+            "frozen",
+            ("install", "--no-frozen", "--target", "copilot", "--no-policy"),
+            id="frozen-remedy",
+        ),
+        pytest.param("audit", _UPDATE, id="audit-remedy"),
+    ],
+)
+def test_frozen_and_audit_refuse_a_full_sha_pin_that_moved_past_its_lock_row(
+    tmp_path: Path, apm_binary_path: Path, remedy: str, argv: tuple[str, ...]
+) -> None:
+    """#5895 contract, I3: before the update, --frozen and audit --ci both refuse.
+
+    Neither re-resolves silently, and the remedy each one prints converges the
+    project on the new pin.
+    """
+    project, env, runner, second, _origin = _sha_pinned_world(tmp_path, apm_binary_path)
+    before = ArtifactSnapshot.capture(project.root)
+
+    frozen = runner.run(
+        ("install", "--frozen", "--target", "copilot", "--no-policy"),
+        scenario_id="pinned-frozen",
+        cwd=project.root,
+        env=env,
+    )
+    # Wide enough that audit's table keeps the remedy on one line.
+    audit = runner.run(
+        ("audit", "--ci"),
+        scenario_id="pinned-audit",
+        cwd=project.root,
+        env={**env, "COLUMNS": "240"},
+    )
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    assert "apm.lock.yaml is out of sync with apm.yml" in frozen.stdout + frozen.stderr
+    assert "Run 'apm install --no-frozen'" in frozen.stdout + frozen.stderr
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert "1 ref mismatch -- run 'apm update' to update lockfile" in audit.stdout
+    assert_unchanged(before, ArtifactSnapshot.capture(project.root))
+
+    fixed = runner.run(argv, scenario_id=f"pinned-{remedy}-remedy", cwd=project.root, env=env)
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert (
+        _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == second.sha
+    )
+    deployed = project.root / ".agents/skills/solo/SKILL.md"
+    assert "solo at the second pin" in deployed.read_text(encoding="utf-8")
+    for step, returncode, changed, output in _converged_runs(runner, project, env, remedy):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+def test_update_of_an_unreachable_whole_repository_package_keeps_the_update_failure(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Parity with v0.40.2: a whole-repository failure keeps update's own message.
+
+    Only the virtual-subdirectory failures #5895 moved into resolution take
+    install's direct-failure message.
+    """
+    project, env, runner, _second, origin = _sha_pinned_world(tmp_path, apm_binary_path)
+    manifest = load_yaml(project.manifest_path)
+    manifest["dependencies"]["apm"][0]["ref"] = "main"
+    dump_yaml(manifest, project.manifest_path)
+    branch = runner.run(_INSTALL, scenario_id="unreachable-branch", cwd=project.root, env=env)
+    assert branch.returncode == 0, branch.stdout + branch.stderr
+    shutil.rmtree(origin)
+    before = ArtifactSnapshot.capture(project.root)
+
+    updated = runner.run(_UPDATE, scenario_id="unreachable-update", cwd=project.root, env=env)
+
+    output = updated.stdout + updated.stderr
+    assert updated.returncode == 1, output
+    lines = [line.strip() for line in output.splitlines()]
+    assert "[x] One or more dependencies failed to resolve; nothing was changed." in lines, output
+    assert "failed validation" not in output, output
+    assert_unchanged(before, ArtifactSnapshot.capture(project.root))

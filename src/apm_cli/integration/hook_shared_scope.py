@@ -1244,8 +1244,9 @@ def retire_marker_entries(
     config and sidecar in ``failed_paths``.
     """
     from apm_cli.integration import user_config_reader as user_config
+    from apm_cli.integration._hook_dropped_targets import retirement_hook_config
     from apm_cli.integration.hook_bundle import hook_cleanup_root
-    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
     from apm_cli.integration.hook_ownership import clean_source_entries, target_user_scope
     from apm_cli.utils.paths import portable_relpath
 
@@ -1254,7 +1255,7 @@ def retire_marker_entries(
         "deleted_paths": [],
     }  # fmt: skip
     for target in targets:
-        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        config = retirement_hook_config(getattr(target, "name", ""))
         if config is None:
             continue
         json_path = project_root / target.root_dir / config.config_filename
@@ -1284,9 +1285,9 @@ def retire_marker_entries(
 
 
 def _config_path_shown(target) -> str:
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration._hook_dropped_targets import retirement_hook_config
 
-    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    config = retirement_hook_config(getattr(target, "name", ""))
     name = config.config_filename if config is not None else ""
     return f"{target.root_dir}/{name}".strip("/")
 

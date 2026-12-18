@@ -8,6 +8,7 @@ and what it returns.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -105,6 +106,70 @@ def test_no_provider_yields_means_no_policy(
     assert result.policy is None and result.outcome == "absent"
 
 
+@pytest.mark.req("req-pl-001")
+@pytest.mark.parametrize("usable", [True, False])
+def test_operator_selected_source_replaces_every_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usable: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.policy import policy
+
+    project = _git_project(tmp_path / "app", {"origin": "git@ssh.example.com:acme/app.git"})
+    (project / "apm.yml").write_text("name: app\nversion: 1.0.0\n", encoding="utf-8")
+    fetches = _Fetches(monkeypatch, found={"acme/.github": "org-policy"})
+    selected = _policy_file(tmp_path, "selected") if usable else tmp_path / "missing.yml"
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(policy, ["status", "--no-cache", "--json"])
+
+    assert fetches.calls == []
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    source = report["source"]
+    if usable:
+        assert source.endswith("selected.yml"), source
+    else:
+        assert source.startswith("APM_POLICY_SOURCE ") and source.endswith("missing.yml")
+        assert "not found" in (report["error"] or ""), report
+
+
+@pytest.mark.req("req-pl-001")
+def test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Project operations take APM_POLICY_SOURCE; the user-scope config key never applies.
+
+    The ``policy-source`` key (an editor's-draft amendment for user-scope
+    operations) must not change v0.1's project-operation selection.
+    """
+    from click.testing import CliRunner
+
+    from apm_cli.commands.policy import policy
+
+    project = _git_project(tmp_path / "app", {"origin": "git@ssh.example.com:acme/app.git"})
+    (project / "apm.yml").write_text("name: app\nversion: 1.0.0\n", encoding="utf-8")
+    fetches = _Fetches(monkeypatch, found={"acme/.github": "org-policy"})
+    selected = _policy_file(tmp_path, "selected")
+    user_file = _policy_file(tmp_path, "user-scope")
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    (home / "config.json").write_text(
+        json.dumps({"policy_source": str(user_file)}), encoding="utf-8"
+    )
+    monkeypatch.setenv("APM_HOME", str(home))
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(policy, ["status", "--no-cache", "--json"])
+
+    assert fetches.calls == []
+    assert result.exit_code == 0, result.output
+    source = json.loads(result.stdout)["source"]
+    assert source.endswith("selected.yml"), source
+
+
 # --- req-pl-004: extends pinned to the leaf host -------------------------------
 
 
@@ -165,6 +230,26 @@ def test_single_non_origin_remote_identifies_the_project(tmp_path: Path) -> None
     """Without origin, the single remote names the project (#4279)."""
     project = _git_project(tmp_path / "app", {"upstream": "https://github.com/acme/app.git"})
     assert _extract_org_host_port_from_git_remote(project) == ("acme", "github.com", None)
+
+
+@pytest.mark.req("req-pl-012")
+def test_a_remote_git_cannot_read_is_never_treated_as_no_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a project with no remote skips discovery; an unreadable one is reported (#4279)."""
+    project = _git_project(tmp_path / "app", {"origin": "https://github.com/acme/app.git"})
+    # Only this test's git config decides trust; a host may trust every directory.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    fetches = _Fetches(monkeypatch)
+    before = sorted(project.iterdir())
+    result = discovery.discover_policy(project, no_cache=True)
+
+    assert result.outcome == "remote_unreadable"
+    assert "dubious ownership" in (result.error or "")
+    assert fetches.calls == []
+    assert sorted(project.iterdir()) == before
 
 
 @pytest.mark.req("req-pl-012")

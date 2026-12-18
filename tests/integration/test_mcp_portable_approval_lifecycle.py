@@ -88,7 +88,8 @@ def test_two_clones_reproduce_an_approved_transitive_server(
     first.ok("install")
     assert SERVER not in first.servers("claude")
     listing = _approve(first)
-    assert "npx -y leaf@1" in listing, "approve lists what the server runs"
+    # The server's program and flags, its values masked (#5990).
+    assert "npx [REDACTED]" in listing and "leaf@1" not in listing, listing
     manifest = yaml.safe_load((first.project / "apm.yml").read_text(encoding="utf-8"))
     pin = manifest["executables"]["allow"][LEAF]["mcp"][SERVER]
     assert pin.startswith("sha256:") and len(pin) == 71
@@ -199,7 +200,7 @@ def test_changed_definition_is_parked_until_reapproved(
     assert check["passed"] and "definition changed" in check["message"]
 
     pending = _text(chain.ok("approve", "--pending"))
-    assert "leaf@2" in pending and "changed since approval" in pending
+    assert "npx [REDACTED]" in pending and "changed since approval" in pending
     _approve(chain)
     chain.ok("install")
     assert SERVER in chain.servers("claude")

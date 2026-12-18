@@ -6,7 +6,7 @@ import errno
 import json
 import logging
 import os
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
@@ -21,14 +21,27 @@ from apm_cli.integration.hook_config_ownership import (
     read_hook_sidecar,
     scope_owns_hook_config,
 )
+from apm_cli.integration.hook_dependency_sources import (
+    add_dependency_source,
+    bounded_dependency_hook_sources,
+    safe_dependency_path,
+)
+from apm_cli.integration.hook_event_validation import (
+    _owned_entry,
+    _refuse_non_text_marker,
+    reinject_apm_source_from_sidecar,
+    special_hook_config_refusal,
+)
+from apm_cli.integration.hook_event_validation import canonical_hook_order as canonical_hook_order
+from apm_cli.integration.hook_event_validation import (
+    require_hook_event_lists as require_hook_event_lists,
+)
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
-    ensure_path_within,
     first_symlink_component,
     has_symlink_component,
     open_regular_file,
-    validate_path_segments,
 )
 
 _log = logging.getLogger(__name__)
@@ -363,130 +376,6 @@ def read_cleanup_hook_configs(
     return data, sidecar
 
 
-def _refuse_non_text_marker(sidecar: Any, path: Path) -> None:
-    """A sidecar record with a non-text ``_apm_source`` proves nothing: refuse it by name (1b)."""
-    if (event := user_config.non_string_marker(sidecar)) is not None:
-        shown = user_config.display_path(path, path.parent.parent, user_scope=False)
-        raise user_config.UnparseableUserConfigError(
-            shown,
-            "JSON",
-            f"'{event}'",
-            "found a non-text _apm_source",
-            expected="a valid hook record",
-        )
-
-
-def require_hook_event_lists(
-    hooks: dict, events, path: Path, project_root: Path, user_scope: bool = False
-) -> None:
-    """Ensure the merge target event, and every alias it clears, is a list (#5137).
-
-    The first of *events* is created when missing; a present event (or alias
-    spelling) that is not a list raises a ``ValueError`` naming the file and
-    that event, with the scope's remedy.
-    """
-    hooks.setdefault(events[0], [])
-    for event in events:
-        if event in hooks and not isinstance(hooks[event], list):
-            raise ValueError(malformed_hook_event(path, project_root, event, user_scope))
-
-
-def malformed_hook_event(
-    path: Path, project_root: Path, event: str, user_scope: bool = False
-) -> str:
-    """Name a hook event in a deployed config that is not a list of entries (#5137)."""
-    from apm_cli.core.remediation import HOOK_EVENT_MALFORMED
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    remedy = (
-        HOOK_EVENT_MALFORMED.with_command("apm install -g") if user_scope else HOOK_EVENT_MALFORMED
-    )
-    # The event name comes from package and user files: never print control bytes.
-    return (
-        f"{_shown_path(path, project_root)}: hook event '{printable_ascii_text(event)}' is not a "
-        f"list of hook entries. {remedy.sentence()}"
-    )
-
-
-def special_hook_config_refusal(
-    path: Path,
-    project_root: Path,
-    reason: str = "is not a regular file",
-    *,
-    user_scope: bool = False,
-    subject: str = "merge hooks into a config",
-) -> str:
-    """The one refusal of a hook config install cannot read safely (#5561).
-
-    *reason* completes "a config that ...". The path is shown as the user
-    spelled it; a link is named ``link -> target``. The next step is the
-    ``hook-config-not-regular`` catalog entry. *subject* names a per-file hook
-    target's write or an uninstall cleanup instead of a merge.
-    """
-    from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    shown = shown_config_path(path, project_root, user_scope=user_scope)
-    remedy = (
-        HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
-        if user_scope
-        else HOOK_CONFIG_NOT_REGULAR
-    )
-    return (
-        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
-    )
-
-
-def _shown_path(path: Path, project_root: Path) -> str:
-    """*path* as printed: relative to *project_root* when below it, ASCII only."""
-    from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.paths import portable_relpath
-
-    try:
-        shown = portable_relpath(path, project_root)
-    except ValueError:
-        shown = path.as_posix()
-    return printable_ascii_text(shown)
-
-
-def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
-    """Restore sidecar ownership markers onto matching in-memory entries."""
-    from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
-
-    live: list = []  # read once, and only when two owners record identical content
-    for event_name, sidecar_entries in sidecar_data.items():
-        if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
-            # A missing or malformed event on disk holds no entry to mark (#5137).
-            continue
-        # One slot per (content, live owner), in sidecar order (R163, R163b).
-        owners: dict[str, list[str]] = {}
-        for sidecar_entry in sidecar_entries:
-            if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
-                found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
-                if sidecar_entry["_apm_source"] not in found:
-                    found.append(sidecar_entry["_apm_source"])
-        if any(len(found) > 1 for found in owners.values()) and not live:
-            live.append(live_hook_owners())
-        pool = {
-            key: deque(proving_owners(found, live[0] if live else None))
-            for key, found in owners.items()
-        }
-
-        for disk_entry in hooks[event_name]:
-            if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
-                continue
-            comparable = {
-                key: value for key, value in sorted(disk_entry.items()) if key != "_apm_source"
-            }
-            content_key = json.dumps(comparable, sort_keys=True)
-            sources = pool.get(content_key)
-            if sources:
-                disk_entry["_apm_source"] = sources.popleft()
-                if not sources:
-                    del pool[content_key]
-
-
 def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: bool) -> dict:
     """Return the existing merged hook config, or ``{}`` when absent.
 
@@ -568,40 +457,6 @@ def drop_source_entries(
             hooks[event_name] = kept
         else:
             del hooks[event_name]
-
-
-def _owned_entry(entry: Any) -> bool:
-    return isinstance(entry, dict) and isinstance(entry.get("_apm_source"), str)
-
-
-def _slot_sorted(items: list, owned: Callable[[Any], bool], key: Callable[[Any], str]) -> list:
-    """*items* with the owned ones stably sorted by *key* inside the slots they hold."""
-    ranked = iter(sorted((item for item in items if owned(item)), key=key))
-    return [next(ranked) if owned(item) else item for item in items]
-
-
-def canonical_hook_order(hooks: dict) -> None:
-    """Give APM's merged hook entries one order, whatever order packages were added (#5285).
-
-    In every event, APM-owned entries are stably sorted by ``_apm_source``
-    inside the slots they already hold, and events holding only APM entries
-    are sorted by name inside their key slots. User entries and events never
-    move, so a single, incremental, full or update install writes the same
-    bytes for the same set of packages.
-    """
-    for event_name, entries in hooks.items():
-        if isinstance(entries, list):
-            hooks[event_name] = _slot_sorted(entries, _owned_entry, lambda e: e["_apm_source"])
-
-    def apm_only(event_name: str) -> bool:
-        entries = hooks[event_name]
-        return isinstance(entries, list) and bool(entries) and all(map(_owned_entry, entries))
-
-    order = _slot_sorted(list(hooks), apm_only, str)
-    if order != list(hooks):
-        reordered = {name: hooks[name] for name in order}
-        hooks.clear()
-        hooks.update(reordered)
 
 
 def drop_dependency_owned_entries(
@@ -915,7 +770,7 @@ def verified_apm_hook_files(project_root: Path, lock) -> frozenset[str]:
     try:
         sources = {
             dependency_hook_source_marker(locked.to_dependency_ref())
-            for locked in lock.get_all_dependencies()
+            for locked in lock.get_package_dependencies()
         }
         approved = _approved_bundle_hook_keys(project_root)
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
@@ -1038,141 +893,6 @@ def lockfile_dependency_identities(
         return identities, True
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return [], False
-
-
-def safe_dependency_path(apm_modules: Path, relative_path: str) -> Path | None:
-    """Return a lockfile dependency path without escaping apm_modules."""
-    try:
-        validate_path_segments(
-            relative_path,
-            context="lockfile dependency path",
-            reject_empty=True,
-        )
-        package_path = apm_modules / Path(relative_path)
-        ensure_path_within(package_path, apm_modules)
-        if has_symlink_component(apm_modules, package_path):
-            return None
-        return package_path
-    except (OSError, PathTraversalError, RuntimeError, TypeError):
-        return None
-
-
-def is_dependency_package_dir(path: Path) -> bool:
-    """Return True when a path looks like an installed package root."""
-    try:
-        hooks = path / "hooks"
-        apm_hooks = path / ".apm" / "hooks"
-        apm_yml = manifest_file(path)
-        skill_md = path / "SKILL.md"
-        return (
-            (hooks.is_dir() and not hooks.is_symlink())
-            or (apm_hooks.is_dir() and not apm_hooks.is_symlink())
-            or (apm_yml.is_file() and not apm_yml.is_symlink())
-            or (skill_md.is_file() and not skill_md.is_symlink())
-        )
-    except OSError:
-        return False
-
-
-def add_dependency_source(
-    sources: set[str],
-    package_path: Path,
-    apm_modules: Path,
-) -> bool:
-    """Add legacy leaf and canonical install-path markers for one package."""
-    try:
-        if (
-            not package_path.is_dir()
-            or package_path.is_symlink()
-            or not is_dependency_package_dir(package_path)
-        ):
-            return False
-        sources.add(package_path.name)
-        sources.add(package_path.relative_to(apm_modules).as_posix())
-        return True
-    except (OSError, ValueError):
-        return False
-
-
-def child_dependency_dirs(path: Path) -> list[Path]:
-    """Return direct non-hidden child dirs without following symlink roots."""
-    try:
-        if path.is_symlink() or not path.is_dir():
-            return []
-        return sorted(
-            [
-                child
-                for child in path.iterdir()
-                if not child.is_symlink() and child.is_dir() and not child.name.startswith(".")
-            ],
-            key=lambda child: child.name,
-        )
-    except OSError:
-        return []
-
-
-def collect_known_subdirectory_sources(
-    sources: set[str],
-    repo_root: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect sources from known virtual subdirectory layouts."""
-    for namespace in ("collections", "skills"):
-        for package_path in child_dependency_dirs(repo_root / namespace):
-            add_dependency_source(sources, package_path, apm_modules)
-
-    apm_dir = repo_root / ".apm"
-    try:
-        if apm_dir.is_symlink() or not apm_dir.is_dir():
-            return
-    except OSError:
-        return
-    for primitive in ("agents", "commands", "hooks", "instructions", "prompts", "skills"):
-        for package_path in child_dependency_dirs(apm_dir / primitive):
-            add_dependency_source(sources, package_path, apm_modules)
-
-
-def collect_remote_dependency_sources(
-    sources: set[str],
-    namespace: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect fallback sources from explicit remote install layouts."""
-    if add_dependency_source(sources, namespace, apm_modules):
-        return
-
-    for repo_or_project in child_dependency_dirs(namespace):
-        if add_dependency_source(sources, repo_or_project, apm_modules):
-            continue
-        collect_known_subdirectory_sources(sources, repo_or_project, apm_modules)
-        for ado_repo in child_dependency_dirs(repo_or_project):
-            if add_dependency_source(sources, ado_repo, apm_modules):
-                continue
-            collect_known_subdirectory_sources(sources, ado_repo, apm_modules)
-
-
-def collect_local_dependency_sources(
-    sources: set[str],
-    local_namespace: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect direct and parent-anchored local package roots."""
-    for local_package in child_dependency_dirs(local_namespace):
-        if add_dependency_source(sources, local_package, apm_modules):
-            continue
-        for anchored_package in child_dependency_dirs(local_package):
-            add_dependency_source(sources, anchored_package, apm_modules)
-
-
-def bounded_dependency_hook_sources(apm_modules: Path) -> set[str]:
-    """Fallback source scan limited to known apm_modules package layouts."""
-    sources: set[str] = set()
-    for package_root in child_dependency_dirs(apm_modules):
-        if package_root.name == "_local":
-            collect_local_dependency_sources(sources, package_root, apm_modules)
-            continue
-        collect_remote_dependency_sources(sources, package_root, apm_modules)
-    return sources
 
 
 def dependency_hook_sources(project_root: Path) -> set[str]:
@@ -1473,6 +1193,8 @@ def retire_unshipped_hooks(
             package=name,
         )
     elif edited:
+        from apm_cli.integration.hook_edited_notice import _edited_notice
+
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
     return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
@@ -1711,6 +1433,8 @@ def edited_entries_left_by_removal(
             ):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
+                from apm_cli.integration.hook_edited_notice import _edited_notice
+
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
@@ -1745,6 +1469,8 @@ def edited_entry_notice(
         return []
     _sidecar_path, sidecar, hooks, shown = view
     kept = kept_unproven_entries(hooks, sidecar, markers)
+    from apm_cli.integration.hook_edited_notice import _edited_notice
+
     return _edited_notice(kept, owner, shown, refusing=refusing)
 
 
@@ -1874,35 +1600,6 @@ def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
 def _refusal_note(subject: str, reason: str) -> str:
     """An uninstall refusal line (R94b): nothing was kept or changed, so no "Kept"."""
     return f"Cannot remove {subject}: {reason}."
-
-
-def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False) -> list[str]:
-    """One [!] line per remaining candidate of *owner*, with its next step (R100, R132r).
-
-    Never called theirs (not proven): it says what it matches and what to do;
-    its record stays (R134). A twin the R189c owner named is skipped. Exit 0.
-    """
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.integration.hook_exact_twin import named_twin
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    lines = []
-    for event, entry in (pair for pair in kept if refusing or not named_twin(shown, *pair)):
-        matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-        slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
-        subject = f"a hook entry in {shown} that matches {slot} entry"
-        subject += _commands_suffix([(event, entry)])
-        lines.append(
-            _refusal_note(subject, "APM cannot prove it wrote it")
-            if refusing
-            else kept_note(
-                subject,
-                "it differs from what APM deployed, so APM did not remove it",
-                "Remove it yourself if it is no longer wanted, or restore the deployed "
-                "entry so the next install retires it.",
-            )
-        )
-    return list(dict.fromkeys(lines))
 
 
 def _unrecorded_notice(kept: list, shown: str, root_dir: str, state: str) -> list[str]:
@@ -2041,14 +1738,14 @@ def _record_state(json_path: Path, sidecar: dict, unreadable: bool) -> str:
 
 
 def _commands_suffix(entries: list[tuple[str, dict]]) -> str:
-    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.hook_contract import display_hook_command
 
     commands = list(
         dict.fromkeys(c for event, entry in entries for c in _entry_commands(event, entry))
     )
     if not commands:
         return ""
-    return f" (command: {printable_ascii_text('; '.join(commands))})"
+    return f" (command: {display_hook_command('; '.join(commands))})"
 
 
 _SIDECAR_MEMO = "hook-ownership-sidecars"

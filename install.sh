@@ -1985,6 +1985,14 @@ if [ -n "$_apm_had_old_bundle" ] &&
     apm_install_error "Could not preserve the previous shell setup receipt. Existing installation was left unchanged."
 fi
 
+# mktemp -d creates the stage 0700; a root --prefix install must stay usable by every user.
+# Strip group/other writes while the stage is still private, then open the directory.
+if ! chmod -R go-w "$_apm_stage_dir" ||
+    ! chmod 755 "$_apm_stage_dir"; then
+    rm -rf "$_apm_stage_dir"
+    apm_install_error "Could not set permissions on the staged APM bundle. Existing installation was left unchanged."
+fi
+
 if ! INSTALLED_VERSION=$("$_apm_stage_dir/$BINARY_NAME" --version); then
     rm -rf "$_apm_stage_dir"
     apm_install_error "Downloaded APM failed its --version check. Existing installation was left unchanged."

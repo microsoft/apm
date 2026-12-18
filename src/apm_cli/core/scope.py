@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import contextvars
 import os
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -40,6 +42,9 @@ from pathlib import Path
 
 USER_APM_DIR = ".apm"
 """Directory under ``$HOME`` for user-scope metadata."""
+
+_IS_USER_SCOPE_ROOT_MEMO = "is-user-scope-root"
+"""Invocation memo of :func:`is_user_scope_root` verdicts, per (root, APM_HOME)."""
 
 
 def _startup_cwd() -> Path | None:
@@ -173,11 +178,60 @@ def get_source_root(scope: InstallScope) -> Path:
     references.
     """
     if scope is InstallScope.USER:
-        return Path.home()
+        home = Path.home()
+        _record_user_scope_source_root(home)
+        return home
     override = _SOURCE_ROOT_OVERRIDE.get()
     if override is not None:
         return override
     return Path.cwd()
+
+
+_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"
+
+
+def _record_user_scope_source_root(home: Path) -> None:
+    """Remember, for this command, that the user scope reads its sources from *home*."""
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if roots is None:
+        return
+    lexical = os.path.normcase(os.path.abspath(home))
+    if lexical in roots:
+        return
+    from ..utils.realpath import resolve_path
+
+    try:
+        roots[lexical] = os.path.normcase(os.fspath(resolve_path(home)))
+    except (OSError, RuntimeError):
+        roots[lexical] = None
+
+
+def is_user_scope_source_root(path: Path) -> bool:
+    """Whether *path* is the source root of this command's user scope (HOME at ``-g``).
+
+    The user scope's synthetic local package is rooted at HOME, but only its
+    APM source subdirectories (``~/.apm/...``) are content (#830, #6054): HOME's
+    own top level never is. A project whose root is HOME is project scope and
+    never asks :func:`get_source_root` for the user scope, so its top level
+    stays content. The one predicate every local-content scanner asks.
+    Compared lexically first, so a resolve error can never re-admit HOME.
+    """
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if not roots:
+        return False
+    if os.path.normcase(os.path.abspath(path)) in roots:
+        return True
+    from ..utils.realpath import resolve_path
+
+    try:
+        resolved = os.path.normcase(os.fspath(resolve_path(path)))
+    except (OSError, RuntimeError):
+        return False
+    return resolved in roots.values()
 
 
 def get_deploy_root(scope: InstallScope) -> Path:
@@ -276,7 +330,7 @@ def is_user_scope_root(root: Path) -> bool:
 
     # A classification, never a write decision: answered once per command per
     # (root, APM_HOME) spelling (R-198u; uninstall -g asked it 11 times).
-    memo = invocation_memo("is-user-scope-root")
+    memo = invocation_memo(_IS_USER_SCOPE_ROOT_MEMO)
     key = (os.fspath(root), os.fspath(home))
     if memo is not None and key in memo:
         return memo[key]
@@ -342,15 +396,14 @@ def get_lockfile_dir(scope: InstallScope) -> Path:
 
 
 def ensure_user_dirs() -> Path:
-    """Create the user APM root and its ``apm_modules/`` directory.
+    """Create the user APM root.
 
+    ``apm_modules/`` is created by the first dependency download, as in
+    project scope, so an install that refuses leaves none behind (#6328).
     Returns ``$APM_HOME`` when configured, otherwise ``~/.apm/``.
     """
-    from ..constants import APM_MODULES_DIR
-
     user_root = get_apm_home()
     user_root.mkdir(parents=True, exist_ok=True)
-    (user_root / APM_MODULES_DIR).mkdir(exist_ok=True)
     return user_root
 
 
@@ -391,3 +444,78 @@ def warn_unsupported_user_scope(targets) -> str:
     if not skipped:
         return ""
     return "User scope does not deploy these primitives: " + "; ".join(skipped)
+
+
+# The unfinished-install marker in a workspace's apm_modules (#6383). It is written by
+# install/unfinished_marker.py; every reader asks workspace_marked() (#6649).
+UNFINISHED_MARKER = ".apm-install-unfinished"
+
+
+def apm_modules_linked(workspace: Path) -> bool:
+    """*workspace*'s ``apm_modules`` is a link (a shared store, or a loop): never written
+    through by the marker, and counted as marked (#6649). Raises when it cannot be probed."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    status = status_or_none(Path(os.path.abspath(workspace)) / "apm_modules")
+    return status is not None and is_link_stat(status)
+
+
+def manifest_referent_workspace(folder: Path) -> Path | None:
+    """The folder a linked ``apm.yml`` in *folder* names, else ``None`` (#6649).
+
+    An install run there marks that folder, not *folder*, so a reader through the link
+    checks it too. Cost: one lstat of the apm.yml; a realpath only for a link.
+    """
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    manifest = Path(os.path.abspath(folder)) / "apm.yml"
+    try:
+        status = status_or_none(manifest)
+    except OSError:
+        return None  # an apm.yml no command can read: the command reports it
+    if status is None or not is_link_stat(status):
+        return None
+    referent = Path(os.path.realpath(manifest)).parent
+    return None if referent == Path(os.path.realpath(manifest.parent)) else referent
+
+
+# The parameter names a command's -g/--global flag parses to: the one list of them.
+USER_SCOPE_FLAGS = ("global_", "global", "global_scope")
+
+
+def reads_user_workspace(verb: str | None, params: Mapping[str, Any] | None) -> bool:
+    """Whether an invocation may read the user workspace (#6649), from its parameters as
+    Click parsed them for the invoked command: ``-g``/``--global`` or ``--all``, and the
+    commands that read it without ``-g`` (``list`` outside CI, ``lifecycle``, ``approve``,
+    ``deny``, and ``compile``, whose pre-compile scripts read the user apm.yml). A token
+    after ``--``, an option's value or a group's flag never counts, so ``apm list -- -g``
+    in CI reads no APM home (#6342 review). ``None``: Click cannot parse the arguments
+    and the command reads nothing. A project-only command never probes APM home.
+    """
+    if verb in ("lifecycle", "approve", "deny", "compile"):
+        return True
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return True
+    if params is None:
+        return False
+    return any(params.get(flag) for flag in USER_SCOPE_FLAGS) or bool(params.get("show_all"))
+
+
+def workspace_marked(workspace: Path) -> bool:
+    """Whether an install of *workspace* may have left a journal: the one reader check
+    (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
+    says no, a path that cannot be probed says yes. Cost: one lstat for a workspace with
+    no ``apm_modules``, two with one; no import of the marker or journal owners (#6649)."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    modules = Path(os.path.abspath(workspace)) / "apm_modules"
+    try:
+        status = status_or_none(modules)
+        if status is None:
+            return False  # no apm_modules can hold no marker
+        return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
+    except OSError:
+        return True  # it cannot be ruled out: the reader stops on what it can read

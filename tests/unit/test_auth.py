@@ -15,6 +15,7 @@ import pytest
 from apm_cli.core import azure_cli as _azure_cli_mod
 from apm_cli.core.auth import AuthResolver, HostInfo
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.credential_popen import credential_popen
 
 pytestmark = pytest.mark.unit
 
@@ -31,8 +32,8 @@ def _reset_bearer_singleton():
 class _CredentialChildren:
     """Stand-ins for the ``git credential`` and ``gh auth token`` child processes.
 
-    The real resolver and token manager run down to ``subprocess.run``; only
-    these children are replaced, so tests never read the developer's keychain
+    The real resolver and token manager run down to ``subprocess.run`` and the
+    credential child's ``subprocess.Popen``; only these children are replaced, so tests never read the developer's keychain
     or gh login. ``helper`` maps a ``git credential fill`` request (its fields)
     to a password or ``None``; ``gh_token`` is what ``gh auth token`` prints.
     Every request is recorded in order.
@@ -77,6 +78,7 @@ def credential_children(monkeypatch: pytest.MonkeyPatch) -> _CredentialChildren:
     monkeypatch.setattr("apm_cli.utils.git_env._git_executable", "/stand-in/git")
     monkeypatch.setattr("apm_cli.utils.git_env._gh_executable", "/stand-in/gh")
     monkeypatch.setattr("subprocess.run", children)
+    monkeypatch.setattr("subprocess.Popen", credential_popen(children))
     return children
 
 
@@ -1432,13 +1434,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": "test-token"}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         debug_msgs = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
         assert debug_msgs, (
@@ -1451,13 +1455,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": sentinel}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         full_log = " ".join(r.message for r in caplog.records)
         assert sentinel not in full_log, "Credential values must not appear in debug log output"

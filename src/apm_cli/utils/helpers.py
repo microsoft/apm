@@ -38,6 +38,14 @@ def find_plugin_json(plugin_path: Path, *, include_codex: bool = False) -> Path 
     Returns:
         Optional[Path]: Path to the plugin.json file if found, None otherwise
     """
+    for candidate in plugin_json_candidates(plugin_path, include_codex=include_codex):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def plugin_json_candidates(plugin_path: Path, *, include_codex: bool = False) -> list[Path]:
+    """The plugin.json locations :func:`find_plugin_json` checks, in priority order."""
     candidates = [
         plugin_path / "plugin.json",
         plugin_path / ".github" / "plugin" / "plugin.json",
@@ -48,7 +56,4 @@ def find_plugin_json(plugin_path: Path, *, include_codex: bool = False) -> Path 
         from apm_cli.codex_plugins.manifest import CODEX_COMPAT_MANIFEST
 
         candidates.append(plugin_path / CODEX_COMPAT_MANIFEST)
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    return None
+    return candidates

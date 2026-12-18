@@ -42,7 +42,7 @@ class TestSummarizeCommand:
         summary = HookIntegrator._summarize_command(
             {"command": "python3 .github/hooks/scripts/x.py"}
         )
-        assert summary == "runs .github/hooks/scripts/x.py"
+        assert summary == "runs python3 .github/hooks/scripts/x.py"
 
     def test_no_path_falls_back_to_command(self):
         summary = HookIntegrator._summarize_command({"command": "echo hello"})
@@ -54,7 +54,8 @@ class TestSummarizeCommand:
 
     def test_bash_key_used(self):
         summary = HookIntegrator._summarize_command({"bash": "bash /scripts/run.sh"})
-        assert "run.sh" in summary
+        # The bash key is read; an absolute-path operand is not a plain literal (#6280).
+        assert summary == "runs bash [REDACTED]"
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +103,7 @@ def test_summarize_command_collapses_internal_newlines():
     summary = HookIntegrator._summarize_command({"command": "echo ok\nrm -rf safehouse"})
     assert "\n" not in summary
     assert "\r" not in summary
-    assert summary == "runs echo ok rm -rf safehouse"
+    assert summary == "runs echo [REDACTED]"
 
 
 def test_summarize_command_collapses_tabs_and_runs():

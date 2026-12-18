@@ -144,6 +144,8 @@ def render_and_exit(
                 for surface in surfaces:
                     logger.progress(f"      {surface}")
 
+    _render_hook_retirements(logger, plan.hook_retirements, project_root, scope)
+
     if _dryrun_lock and plan.should_install_mcp and project_root is not None:
         from apm_cli.install.mcp.retired_destinations import preview_retired_mcp_moves
 
@@ -172,8 +174,31 @@ def render_and_exit(
     if selected_apm_dependencies or cleanup_pending:
         logger.dry_run_notice(
             "Stale-file cleanup (renames within a package or in the project's "
-            ".apm/ content) is not previewed -- it requires running "
-            "integration. Run without --dry-run to apply."
+            ".apm/ content) and same-name skill winners are not previewed -- they "
+            "require running integration. Run without --dry-run to apply."
+        )
+
+
+def _render_hook_retirements(logger, preview, project_root: Path | None, scope: object) -> None:
+    """The real install's retired-hook lines, and each package it cannot preview (#5541)."""
+    from pathlib import Path
+
+    from apm_cli.core.remediation import HOOK_RETIREMENTS_NOT_PREVIEWED
+    from apm_cli.install.target_filter import retired_hook_lines
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if preview is None:
+        return
+    root = project_root if project_root is not None else Path.home()
+    for package, entries in preview.retired:
+        logger.hook_entries_retired(package, retired_hook_lines(entries, root, scope))
+    remedy = HOOK_RETIREMENTS_NOT_PREVIEWED
+    if project_root is None:  # user scope: the remedy applies the user-scope install
+        remedy = remedy.with_command("apm install -g")
+    for package, reason in preview.not_previewed:
+        logger.progress(
+            f"Hook retirements for {printable_ascii_text(package)} not previewed: {reason}. "
+            f"{remedy.sentence()}"
         )
 
 
@@ -275,3 +300,40 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
         root, None, targets, user_scope=user, markers=frozenset(markers), predicted=True
     ):
         logger.warning(line)
+
+
+class _ContextView:
+    """The install context as the overlay owner reads it, with the preview's own fields
+    over it: every other attribute (scope, project root, the frozen flag its one reader
+    reads) is the context's, and what the owner records stays on the view."""
+
+    def __init__(self, ctx, **fields) -> None:
+        self.__dict__.update(fields)
+        self._ctx = ctx
+
+    def __getattr__(self, name: str):
+        return getattr(self._ctx, name)
+
+
+def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
+    """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
+    the overlay owner's own selection, read-only under the preview seam (its mode, git,
+    unreadable-record, CI and --frozen rules), then the one emitter. A run with no MCP
+    server to name never enters the seam: its audit hook cannot be removed (#5541)."""
+    if not install_mcp or apm_package is None or not apm_package.get_mcp_dependencies():
+        return
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_withhold import name_personal_mcp
+    from apm_cli.integration import write_seam
+
+    view = _ContextView(
+        ctx,
+        apm_package=apm_package,
+        logger=logger,
+        install_mcp=install_mcp,
+        target_override=ctx.target or ctx.runtime,
+    )
+    with write_seam.previewing():
+        harnesses = select_personal_targets(view, user_scope=ctx.scope is InstallScope.USER)
+    name_personal_mcp(view, harnesses)

@@ -22,9 +22,18 @@ from apm_cli.deps.lockfile_write_authority import (
     remove_lockfile,
     restore_lockfile_bytes,
 )
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
+
+
+def _team_targets(ctx: InstallContext) -> list:
+    """The run's targets minus its personal ones (#6608): a personal target never
+    gets a native plugin or a merged-settings declaration."""
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    return [t for t in ctx.targets or () if not is_personal_target(ctx, t.name)]
 
 
 def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
@@ -42,7 +51,7 @@ def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
     if not plugins or not retained:
         return
     for key in sorted(plugins):
-        native = [t for t in ctx.targets or () if t.name in plugins[key].harnesses]
+        native = [t for t in _team_targets(ctx) if t.name in plugins[key].harnesses]
         if not native:
             continue
         prefixes, schemes = install_governance(native)
@@ -74,6 +83,10 @@ def run(ctx: InstallContext) -> None:
     previous_owned = (
         None if ctx.existing_lockfile is None else native_ownership(ctx.existing_lockfile)
     )
+    if _empty_team_declared(ctx):
+        # targets: [] activates nothing natively: preserved rows only name drift (req-mf-030).
+        _report_preserved_native_drift(ctx, previous_owned)
+        return
     # The lock on disk before this command commits, restored verbatim when the
     # rollback carries no service change (#4685).
     original = (
@@ -97,13 +110,14 @@ def run(ctx: InstallContext) -> None:
             lockfile=committed,
             prepared=ctx.claude_native_plugins,
             deploy_root=ctx.project_root,
-            run_targets=frozenset(target.name for target in ctx.targets or ()),
+            run_targets=frozenset(target.name for target in _team_targets(ctx)),
             logger=ctx.logger,
             dry_run=ctx.dry_run,
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
         )
-    except ClaudeNativePluginError:
+    except (ClaudeNativePluginError, SealedImageChangedError):
+        # A sealed-image refusal rolls the lock back too (#6825 review).
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
         if (
             previous is not None
@@ -120,11 +134,14 @@ def run(ctx: InstallContext) -> None:
         else:
             remove_lockfile(lock_path)
         raise
+    from apm_cli.install.overlay_withhold import name_native_withheld
     from apm_cli.install.service import InstallService
 
+    name_native_withheld(ctx)
     if ctx.dry_run:
         return
     _note_native_route(ctx)
+    _note_claude_marketplace_policy(ctx, declared)
     if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
         return
     stamped = _record_declared(LockFile.read(lock_path), declared)
@@ -153,16 +170,34 @@ def _note_native_route(ctx: InstallContext) -> None:
         ctx.diagnostics.warn(native_route_notice(loose_route=loose_route), package=package_name)
 
 
+def _note_claude_marketplace_policy(ctx: InstallContext, declared) -> None:
+    """Warn when Claude Code's managed policy blocks the marketplace APM declared (#6411)."""
+    if ctx.diagnostics is None or ctx.project_root is None:
+        return
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from apm_cli.native_plugins.layout import plugins_root
+    from apm_cli.native_plugins.scopes import CLAUDE
+
+    plugins = [name for name, harnesses in (declared or {}).items() if CLAUDE in harnesses]
+    for line in marketplace_policy_warnings(
+        plugins_root(ctx.project_root), plugins, user_scope=is_user_scope(ctx.scope)
+    ):
+        ctx.diagnostics.warn(line)
+
+
 def _retired_harnesses(ctx: InstallContext) -> frozenset[str]:
     """Harnesses whose APM enable entries target contraction retires (#4874).
 
     The same rule that retires a plugin every harness of which is dropped
     (#4744): apm.yml declares targets and neither they nor this run name it.
+    A personal harness names nothing here (#6608): what its settings hold is
+    the user's, never recorded as APM's native_declared in the team lock.
     """
     from apm_cli.install.phases.targets import declared_target_profiles
     from apm_cli.install.target_governance import retired_native_harnesses
 
-    return retired_native_harnesses(ctx.targets or (), declared_target_profiles(ctx))
+    return retired_native_harnesses(_team_targets(ctx), declared_target_profiles(ctx))
 
 
 def _planned_declarations(
@@ -185,7 +220,7 @@ def _planned_declarations(
         lockfile=staged,
         prepared=ctx.claude_native_plugins,
         deploy_root=ctx.project_root,
-        run_targets=frozenset(target.name for target in ctx.targets or ()),
+        run_targets=frozenset(target.name for target in _team_targets(ctx)),
         retired_harnesses=retired,
     )
     return _record_declared(staged, planned)
@@ -373,3 +408,25 @@ def _service_records(lock: LockFile) -> str:
             DeploymentLedgerCodec.mcp_native_hashes(lock),
         ]
     )
+
+
+def _empty_team_declared(ctx: InstallContext) -> bool:
+    from apm_cli.install import empty_team
+
+    return empty_team.declared(ctx)
+
+
+def _report_preserved_native_drift(ctx: InstallContext, previous_owned: object) -> None:
+    """Name each preserved native plugin whose root is gone; deploy and activate nothing."""
+    if not previous_owned or ctx.logger is None or ctx.project_root is None:
+        return
+    from apm_cli.native_plugins.layout import plugins_root
+
+    root = plugins_root(ctx.project_root)
+    for own in previous_owned.values():
+        if not (root / own.record.name).exists():
+            ctx.logger.warning(
+                f"Native plugin '{own.record.name}' is recorded in apm.lock.yaml but its root "
+                "is missing; with targets: [] nothing redeploys it. Declare its harness under "
+                "targets: in apm.yml again to restore it."
+            )

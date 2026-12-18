@@ -26,7 +26,7 @@ from apm_cli.deps.git_remote_ops import (
     validate_ls_remote_tag_output,
 )
 from apm_cli.deps.plugin_parser import _map_plugin_artifacts
-from apm_cli.deps.registry.semver import pick_best
+from apm_cli.deps.registry.semver import is_semver_range, pick_best
 from apm_cli.deps.revision_pins import (
     RevisionPinResolutionError,
     RevisionPinResolutionResult,
@@ -78,9 +78,18 @@ from tests.unit.adopt.test_native_skill_collision import (
     test_native_skill_preserves_unowned_directory as _native_skill_collision_contract,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_reselection_lists_tags_once_and_records_a_final_chain as _run_intersection_pick,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_selected_release_must_satisfy_every_declared_range as _run_range_contract,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_conflicting_commit_requirements_fail_with_both_chains as _run_immutable_chain_contract,
 )
 from tests.unit.install.test_dry_run_graph import _preview
+from tests.unit.models.test_repository_case_rule import (
+    test_identity_case_follows_the_host_never_github_host as _run_case_rule_contract,
+)
 from tests.unit.registry.test_resolver import TestHappyPath as _RegistryResolverContract
 from tests.utils.local_package import LocalPackageFactory
 
@@ -125,6 +134,30 @@ def test_immutable_diamond_constraints_reach_install_consumer(
 ) -> None:
     """Fail empty immutable intersections and accept proven equivalent refs."""
     _run_immutable_install_contract(tmp_path, monkeypatch, frozen, True, compatible, True, False)
+
+
+@pytest.mark.req("req-rs-001")
+@pytest.mark.parametrize(
+    ("first", "second", "valid"),
+    [("^1.0.0", "^2.0.0", False), ("v1.5.0", "^2.0.0", False), ("^1.0.0", "^1.2.0", True)],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_unmet_version_ranges_fail_closed_without_first_wins(
+    tmp_path: Path, first: str, second: str, valid: bool, frozen: bool
+) -> None:
+    """Clause 2: a release missing a declared range fails closed naming both chains."""
+    _run_range_contract(tmp_path, first, second, valid, frozen)
+    assert not (tmp_path / "apm.lock.yaml").exists(), "no lock is written on a conflict"
+
+
+@pytest.mark.req("req-rs-001")
+def test_a_diamond_selects_the_highest_release_satisfying_every_range(tmp_path: Path) -> None:
+    """Clause 1 (OpenAPM 0.1.101, #6797): a range found after selection that excludes
+    the selected release re-selects it, at the highest release every range admits,
+    and the lock records the nearest live chain as its constraint."""
+    _run_intersection_pick(tmp_path)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert "name: shared-v1.4.0" in shared.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-rs-010")
@@ -193,7 +226,8 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
     output = " ".join(replay.output.split())
     assert replay.exit_code == 1, replay.output
-    assert "needs network access once" in output
+    # The refusal names the git error that stopped the check (#6015).
+    assert "is reachable from a branch or tag: git failed:" in output
     assert (project / "apm.lock.yaml").read_bytes() == lock
     assert not list((tmp_path / "c2").rglob("verified-v2/*"))
 
@@ -427,32 +461,38 @@ def test_resolver_honours_prerelease_inclusion_rules():
     assert pr, "oracle MUST exercise pre-release / build-metadata cases"
 
 
-# Oracle cases whose range grammar (partial versions, comma AND, `||`
-# OR, X-ranges) the registry parse-time gate `is_semver_range` does not
-# accept yet. Widening that shared gate is outside the #3466 scope.
-_REGISTRY_GRAMMAR_GAPS = frozenset({"tilde-0_x", "comma-and", "or-union"})
+# Oracle cases the registry gate read only once #6702 widened the shared
+# range grammar: a partial version under `~` and the `||` union are
+# node-semver forms. The comma AND is an APM extension node-semver lacks,
+# so its cell lives in tests/unit/registry/test_semver.py, outside this suite.
+_PARTIAL_AND_UNION_CASES = frozenset({"tilde-0_x", "or-union"})
+_COMMA_AND_EXTENSION_CASES = frozenset({"comma-and"})
 
 
-def _registry_oracle_cases(*, grammar_gaps: bool) -> list:
+def _registry_oracle_cases(*, only: frozenset[str] | None = None) -> list:
     oracle = load_json_fixture("resolution", "semver-dialect.json")
+    later = _PARTIAL_AND_UNION_CASES | _COMMA_AND_EXTENSION_CASES
     return [
         pytest.param(case, id=case["id"])
         for case in oracle["cases"]
-        if not case["prerelease_optin"] and (case["id"] in _REGISTRY_GRAMMAR_GAPS) == grammar_gaps
+        if not case["prerelease_optin"]
+        and (case["id"] in only if only is not None else case["id"] not in later)
     ]
 
 
 @pytest.mark.req("req-rs-007")
 @pytest.mark.req("req-rs-014")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=False))
+@pytest.mark.parametrize("case", _registry_oracle_cases())
 def test_registry_picker_matches_semver_dialect_oracle(case):
     """Registry version selection honours section 7.3.1 pre-release opt-in."""
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
-@pytest.mark.xfail(strict=True, reason="#3648 registry range grammar does not accept this form yet")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=True))
-def test_registry_picker_range_grammar_gaps(case):
+@pytest.mark.req("req-rs-007")
+@pytest.mark.parametrize("case", _registry_oracle_cases(only=_PARTIAL_AND_UNION_CASES))
+def test_registry_picker_reads_partial_and_union_ranges_as_node_semver(case):
+    """A partial version under `~` and a `||` union pick the oracle's tag (#6702)."""
+    assert is_semver_range(case["range"]), "the registry gate admits the node-semver form"
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
@@ -865,3 +905,63 @@ def test_producer_should_carry_primitive_descriptions():
 # Note: the active trust-anchor SHA-256 binding test for req-rg-001 lives
 # in test_registry_reqs.py. This stub is retained so the marker count in
 # this file's docstring matches; the registry module owns the assertion.
+
+
+@pytest.mark.req("req-rs-016")
+@pytest.mark.parametrize("github_host", [None, "ghes.corp.test"], ids=["unset", "ghes"])
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("github.com", "org/repo"),
+        ("corp.ghe.com", "org/repo"),
+        ("ghes.corp.test", "Org/Repo"),
+        ("git.corp.test", "Org/Repo"),
+    ],
+)
+def test_documented_case_insensitive_hosts_do_not_depend_on_the_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github_host: str | None,
+    host: str,
+    expected: str,
+) -> None:
+    """Clause 3: only documented hosts fold, and every cache layer applies the same rule."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    _run_case_rule_contract(monkeypatch, github_host, host, expected)
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="Org/Repo", host=host, resolved_commit="a" * 40))
+    lock.write(tmp_path / "apm.lock.yaml")
+    assert f"- repo_url: {expected}\n" in (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.req("req-pr-003")
+def test_equal_depth_transitive_skills_go_to_the_first_in_lockfile_order() -> None:
+    """Transitive deps are appended in lockfile order; at equal depth the first one wins."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.skill_winners import SkillClaim, declaration_order, select_skill_winners
+
+    first = LockedDependency(
+        repo_url="_local/a", depth=2, source="local", local_path="./vendor/z/a"
+    )
+    later = LockedDependency(
+        repo_url="_local/z", depth=2, source="local", local_path="./vendor/a/z"
+    )
+    lock = LockFile()
+    for row in (later, first):
+        lock.dependencies[row.get_unique_key()] = row
+    order = declaration_order([], lockfile=lock)
+    claims = [
+        SkillClaim(
+            row.get_unique_key(),
+            2,
+            row.get_unique_key(),
+            frozenset({"review"}),
+            order[row.get_unique_key()],
+        )
+        for row in (later, first)
+    ]
+
+    assert [row.repo_url for row in lock.get_all_dependencies()] == ["_local/a", "_local/z"]
+    assert select_skill_winners(claims).winner_of("review") == first.get_unique_key()
+    assert_spec_contains("transitive deps appended in lockfile order", "first declared")

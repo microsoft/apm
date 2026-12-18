@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.utils.mcp_owned_baseline import owned_baseline
+
 pytestmark = [
     pytest.mark.component,
     pytest.mark.promise("P-OWN-mcp-passthrough-denylist", "P-OWN-read-only-lockfile-path"),
@@ -95,6 +97,7 @@ class TestRemoveStale:
                 {"stale-server"},
                 project_root=tmp_path,
                 logger=MagicMock(),
+                **owned_baseline("vscode", {"stale-server"}, project_root=tmp_path),
             )
 
         result = json.loads(mcp_json.read_text(encoding="utf-8"))
@@ -119,6 +122,7 @@ class TestRemoveStale:
                 {"stale-srv"},
                 project_root=tmp_path,
                 logger=MagicMock(),
+                **owned_baseline("opencode", {"stale-srv"}, project_root=tmp_path),
             )
 
         result = json.loads(cfg.read_text(encoding="utf-8"))
@@ -143,6 +147,7 @@ class TestRemoveStale:
                 {"stale-gem"},
                 project_root=tmp_path,
                 logger=MagicMock(),
+                **owned_baseline("gemini", {"stale-gem"}, project_root=tmp_path),
             )
 
         result = json.loads(cfg.read_text(encoding="utf-8"))
@@ -202,7 +207,9 @@ class TestRemoveStale:
         calls = [str(c) for c in logger.progress.call_args_list]
         assert any("scope" in c.lower() for c in calls)
 
-    def test_expand_stale_includes_short_name(self, tmp_path):
+    def test_a_full_reference_never_removes_an_unproven_short_name_entry(self, tmp_path):
+        """Removal takes only the keys the ownership check proves (#4792); a short-name
+        entry the VS Code adapter did not write stays, byte for byte."""
         import json
 
         from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -210,7 +217,7 @@ class TestRemoveStale:
         vscode_dir = tmp_path / ".vscode"
         vscode_dir.mkdir()
         mcp_json = vscode_dir / "mcp.json"
-        # Use the short name (last segment) as the config key
+        # A short-name key (last segment) the VS Code adapter never writes
         mcp_json.write_text(
             json.dumps({"servers": {"github-mcp-server": {"cmd": "x"}}}),
             encoding="utf-8",
@@ -222,10 +229,14 @@ class TestRemoveStale:
                 {"io.github.github/github-mcp-server"},
                 project_root=tmp_path,
                 logger=MagicMock(),
+                **owned_baseline(
+                    "vscode", {"io.github.github/github-mcp-server"}, project_root=tmp_path
+                ),
             )
 
-        result = json.loads(mcp_json.read_text(encoding="utf-8"))
-        assert "github-mcp-server" not in result["servers"]
+        assert json.loads(mcp_json.read_text(encoding="utf-8")) == {
+            "servers": {"github-mcp-server": {"cmd": "x"}}
+        }
 
 
 # ---------------------------------------------------------------------------

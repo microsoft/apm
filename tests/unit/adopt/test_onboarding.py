@@ -67,12 +67,49 @@ def test_discovery_is_read_only_and_apply_changes_only_consumer(workspace: Path)
     result = invoke("--apply", "--yes")
     assert result.exit_code == 0, result.output
     assert snapshot(source) == {"SKILL.md": SKILL, "resource.bin": b"\x00\xff\r\nkeep"}
-    assert set(snapshot(workspace)) - set(before) == {"apm.yml"}
+    assert set(snapshot(workspace)) - set(before) == {"apm.yml", "apm.lock.yaml"}
     assert load_yaml(workspace / "apm.yml")["dependencies"]["apm"] == report["additions"]
+    # Pinned in place through local_path (#6550): no deployment, no chosen targets.
+    lock = load_yaml(workspace / "apm.lock.yaml")
+    # The pin is init's fingerprint of the folder: a content hash, no type, no files.
+    from apm_cli.utils.content_hash import compute_package_digests
+
+    fingerprint = compute_package_digests(workspace / ".claude/skills/review", legacy=False)
+    assert lock["dependencies"] == [
+        {
+            "repo_url": "_local/review",
+            "source": "local",
+            "local_path": "./.claude/skills/review",
+            "content_hash": fingerprint.select(framed=True),
+        }
+    ]
+    assert lock.get("deployments") == []
+    # The pin records the targets the apm.yml written next declares: none (auto-detect).
+    assert lock["manifest_targets"] == []
     applied = snapshot(workspace)
     result = invoke("--write", "--yes")
     assert result.exit_code == 0, result.output
     assert snapshot(workspace) == applied
+
+
+def test_apply_under_ci_leaves_an_existing_lockfile_and_manifest_unchanged(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI never writes a frozen lock (HOLD zero-step upgrades): the apply refuses
+    before any write and names the reason once."""
+    from apm_cli.deps.lockfile import LockFile
+
+    skill(workspace)
+    LockFile().write(workspace / "apm.lock.yaml")
+    before = snapshot(workspace)
+    monkeypatch.setenv("CI", "true")
+
+    result = invoke("--apply", "--yes")
+
+    assert result.exit_code == 1, result.output
+    assert result.output.count("CI is set and apm.lock.yaml exists") == 1, result.output
+    assert "No onboarding changes were applied." in result.output
+    assert snapshot(workspace) == before
 
 
 def test_apply_without_consent_has_no_writes(workspace: Path) -> None:
@@ -167,7 +204,15 @@ def test_root_context_guidance_agrees_across_formats_without_adoption(workspace:
         assert result.exit_code == 0, result.output
         assert "PRIVATE-" not in result.output
     report = json.loads(outputs["json"].output)
-    assert set(report) == {"scope", "root", "manifest", "findings", "additions", "applied"}
+    assert set(report) == {
+        "schema_version",
+        "scope",
+        "root",
+        "manifest",
+        "findings",
+        "additions",
+        "applied",
+    }
     findings = {item["path"]: item for item in report["findings"]}
     assert set(findings) == {
         ".claude/CLAUDE.md",
@@ -492,3 +537,41 @@ def test_bounded_source_and_non_regular_paths_are_rejected(workspace: Path) -> N
     assert invoke("--apply", "--yes").exit_code != 0
     assert not (workspace / "apm.yml").exists()
     assert snapshot(source) == before
+
+
+def test_apply_pins_only_offered_skills_and_never_touches_pending_dependencies(
+    workspace: Path,
+) -> None:
+    """A finding the preview did not offer, a package root (not a skill) and pending
+    dependencies already in apm.yml get no lock row; nothing is fetched or deployed."""
+    skill(workspace)
+    package = workspace / ".claude" / "skills" / "kit"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: kit\nversion: 1.0.0\n", encoding="ascii")
+    (package / "SKILL.md").write_bytes(SKILL.replace(b"review", b"kit"))
+    (workspace / ".github").mkdir()
+    (workspace / ".github" / "copilot-instructions.md").write_bytes(b"# Loose native file\n")
+    (workspace / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\n"
+        "dependencies:\n  apm:\n    - octo/pending\n    - path: ./vendor/pending\n",
+        encoding="ascii",
+    )
+    pending = workspace / "vendor" / "pending"
+    pending.mkdir(parents=True)
+    (pending / "apm.yml").write_text("name: pending\nversion: 1.0.0\n", encoding="ascii")
+    before = snapshot(workspace)
+
+    result = invoke("--apply", "--yes", "--format", "json")
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    offered = {
+        finding["path"] for finding in report["findings"] if finding["status"] == "supported"
+    }
+    assert offered == {".claude/skills/kit", ".claude/skills/review"}, report
+    lock = load_yaml(workspace / "apm.lock.yaml")
+    assert [row["local_path"] for row in lock["dependencies"]] == ["./.claude/skills/review"]
+    after = snapshot(workspace)
+    assert set(after) - set(before) == {"apm.lock.yaml"}
+    assert {path for path in before if after[path] != before[path]} == {"apm.yml"}
+    assert not (workspace / "apm_modules").exists()

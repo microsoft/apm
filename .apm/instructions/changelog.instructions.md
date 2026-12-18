@@ -11,17 +11,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) an
 
 Each user-visible change appears exactly once in a version: one line, in one section. Never restate it in a second section.
 
-- Breaking changes and changes users must act on (including deprecations that need action) go ONLY under `### Breaking changes and upgrade notes`, with the migration in the same line. Prefix true breakings with `**BREAKING:**`. Do not repeat them under `Added`, `Changed` or `Deprecated`.
-- Everything else goes under exactly one type section: `Added`, `Changed`, `Deprecated` (no action needed yet), `Removed`, `Fixed`, `Security`.
+- A true breaking change goes ONLY under `### Breaking changes`, starting with `**BREAKING:**` and carrying the migration. Only a minor or major release has this section; a patch never does.
+- A fix that restores documented or promised behaviour goes under `Fixed` (a security fix under `Security`), even when input that used to pass now fails or users have a one-time step such as re-running `apm install`. Put the step in the same line. It is neither a breaking change nor an upgrade note. For a `Security` line, an exposure remedy is a user step and stays in the line, stated neutrally: for example, rotate a credential that an earlier version could have printed or deployed, and name the command that removes what it left behind. Only the history of how the bug happened moves to the PR.
+- A patch release has no Breaking changes or Upgrade notes section, and from 0.41.0 it carries fixes only: no Added or Removed section either; a fix with a user step goes under Fixed or Changed with the step inline. Drop no step. In a minor or major release, `### Upgrade notes` is rare: only a change that is not a fix and that users must act on, such as a deprecation that needs action or a new required setting, with the action in the same line.
+- Do not repeat any of these under `Added`, `Changed` or `Deprecated`. Everything else goes under exactly one type section: `Added`, `Changed`, `Deprecated` (no action needed yet), `Removed`, `Fixed`, `Security`.
 - PRs never write `### Highlights`. `cut-release` adds 2-4 short Highlights pointers when it cuts the release.
 
 ## Structure
 
-- New entries are fragments, not `CHANGELOG.md` edits: each PR adds one file per section, `changelog.d/<pr>.<section>.md`, holding exactly one entry line (format in `changelog.d/README.md`). `<section>` is the lowercase, hyphenated section name, such as `fixed` or `breaking-changes-and-upgrade-notes`. Concurrent PRs then never edit the same lines.
+- New entries are fragments, not `CHANGELOG.md` edits: each PR adds one file per section, `changelog.d/<pr>.<section>.md`, holding exactly one entry line (format in `changelog.d/README.md`). `<section>` is the lowercase, hyphenated section name, such as `fixed`, `upgrade-notes` or `breaking-changes`. Concurrent PRs then never edit the same lines.
 - Do not add lines under `## [Unreleased]`. Bullets already there stay until the next release, and editing one is fine.
-- `python .apm/skills/cut-release/scripts/changelog_fragments.py` checks this: `check` validates fragments, `render` previews the release block, and `check-unreleased --base-ref origin/main` rejects a net-new `[Unreleased]` bullet.
+- `python .apm/skills/cut-release/scripts/changelog_fragments.py` checks this: `check` validates fragments, `render` previews the release block, and `check-unreleased --base-ref origin/main` rejects a net-new `[Unreleased]` bullet. It also rejects a `Breaking changes` line without `**BREAKING:**`, a `**BREAKING:**` line in any other section, a patch release with `Breaking changes` (from 0.41.0 also `Added`, `Removed` or `Upgrade notes`), and a release that removes a `src/apm_cli/core/deprecations.py` entry before it has warned for two minor releases (see [Versions and deprecations](../../docs/src/content/docs/reference/compatibility.md#versions-and-deprecations)).
 - Released versions use `## [X.Y.Z] - YYYY-MM-DD`.
-- Section order: `Highlights` (release only), `Breaking changes and upgrade notes`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Omit empty sections.
+- Section order: `Highlights` (release only), `Breaking changes`, `Upgrade notes`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Omit empty sections.
 
 ## Entry format
 
@@ -45,12 +47,16 @@ Each user-visible change appears exactly once in a version: one line, in one sec
 Good:
 
 - `apm uninstall` keeps a surviving package's `skills:` selection instead of redeploying all its skills. (#3784)
-- `mcp.transport.allow` checks the transport install actually writes; disallowed or unresolvable registry servers are now blocked, so set `transport:` or update the policy. (#3788)
-  -- one line, only under upgrade notes, migration included.
+- GitHub Enterprise Server paths keep their case, so their lockfiles load with or without `GITHUB_HOST`. (#5980)
+  -- a fix with a one-time step for some users: `Fixed`, not `Upgrade notes`.
+- Installs requiring one package through incompatible ranges, such as `^1.0.0` beside `^2.0.0`, now fail; align the ranges. (#5969)
+  -- a fix to promised behaviour: `Fixed`, not `Breaking changes`, even though such installs used to pass.
 
 Bad:
 
 - The same change in three sections: a Highlights line "Org policy `mcp.transport.allow` checks the transport APM actually writes. (#3788)", an upgrade note about newly blocked servers (#3788), and a `Changed` line restating the check (#3788).
-  -- keep only the upgrade-notes line above.
+  -- keep one line, in the section the change belongs to.
+- An `Upgrade notes` section listing fixes, each with "run `apm install` once" or "earlier versions could ..." (v0.40.2 shipped 9 such notes).
+  -- each is a `Fixed` or `Security` line with its step inline; history of the bug belongs in the PR, but an exposure remedy stays in its `Security` line.
 - The MCP retired-shape heal lifecycle test now asserts the 0.37 `mcp.transport.allow` contract. (#3877)
   -- test-only change; no entry.

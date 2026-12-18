@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     import logging as _logging_module
 
     from ..integration.targets import TargetProfile
+    from ..models.manifest_targets import ManifestTargetDeclaration
     from ..primitives.models import Instruction
 
 # Root filename by compile_family.  Targets whose compile_family is not in
@@ -390,6 +391,33 @@ def _special_root_refusals(
             message = special_file_refusal(_user_display(path))
             refused.append(UserRootCompileResult(scoped.name, path, f"error:{message}"))
     return refused
+
+
+def declared_compile_targets(source_root: Path) -> list[str] | None:
+    """The targets ``$APM_HOME/apm.yml`` declares for ``apm compile -g``, as spelled.
+
+    ``None`` means nothing is declared, so every user-scope target is written.
+    Strict, like the compile itself: a broken manifest raises (``OSError``,
+    ``yaml.YAMLError``, ``InvalidManifestError``, ``TargetResolutionError``)
+    instead of reading as "nothing declared".
+    """
+    return compile_target_declaration(source_root)[0]
+
+
+def compile_target_declaration(
+    source_root: Path,
+) -> tuple[list[str] | None, ManifestTargetDeclaration | None]:
+    """:func:`declared_compile_targets` and the declaration that holds them (or ``None``)."""
+    from ..core.scope import manifest_file
+    from ..core.target_detection import reject_user_scope_empty_team
+    from ..models.manifest_targets import read_manifest_target_declaration
+
+    declaration = read_manifest_target_declaration(manifest_file(source_root))
+    if declaration is None or declaration.spelling is None:
+        return None, None
+    restriction = declaration.restriction(strict=True)
+    reject_user_scope_empty_team(restriction)  # [] is never "nothing declared" (#6613)
+    return restriction or None, declaration
 
 
 def _write_pending(

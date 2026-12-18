@@ -616,6 +616,18 @@ class LSPIntegrator:
         return builtins.set(servers)
 
     @staticmethod
+    def project_config_files() -> frozenset[str]:
+        """Project-relative path of every config file APM merges LSP servers into."""
+        return frozenset(
+            "/".join(spec.project_relative_path) for spec in _LSP_TARGET_SPECS.values()
+        )
+
+    @staticmethod
+    def config_path(runtime: str, project_root: Path, *, user_scope: bool) -> Path:
+        """Return the config file *runtime* holds its LSP servers in."""
+        return _LSP_TARGET_SPECS[runtime].path(project_root, user_scope=user_scope)
+
+    @staticmethod
     def matching_entry_names(
         lsp_deps: list, runtime: str, *, project_root: Path, user_scope: bool
     ) -> builtins.set:

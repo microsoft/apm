@@ -14,7 +14,7 @@ rather than duplicate it.  The gate phase adds pipeline-specific wiring
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +45,40 @@ class DenyOnlySubjects:
     """Packages judged with the declared ones against ``dependencies.deny`` alone."""
 
     deps: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class RequireOnlySubjects:
+    """APM dependencies an MCP gate judges against ``dependencies.require`` alone (#5964).
+
+    *graph* builds them on demand, only under a policy that requires something (#6018).
+    """
+
+    graph: Callable[[], Iterable[Any]]
+
+
+@dataclass(frozen=True)
+class RequiredGraphSubjects:
+    """Declared APM dependencies every check judges, plus the resolved graph that
+    ``dependencies.require`` alone is judged against (#5991).
+
+    *graph* builds that graph on demand: the preflight calls it only under an
+    enforced policy that requires something, so other runs read no lock (#6018).
+    """
+
+    deps: tuple[Any, ...]
+    graph: Callable[[], Iterable[Any]]
+    # The identities ``dependencies.allow``/``deny`` judge, when they differ
+    # from *deps*: a marketplace declaration's verified source (#6321).
+    sources: tuple[Any, ...] | None = None
+
+
+def judges_require(policy: Any) -> bool:
+    """Whether *policy* has a check that reads the required graph.
+
+    Without one, no install entry builds the graph: no lock read, no walk (#6018).
+    """
+    return bool(policy.dependencies.effective_require or policy.executables.require)
 
 
 def emit_check_violations(logger, check, *, severity: str, source: str | None) -> None:
@@ -111,7 +145,7 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
 def run_policy_preflight(
     *,
     project_root: Path,
-    apm_deps=None,
+    apm_deps: Iterable | RequireOnlySubjects | RequiredGraphSubjects,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
     no_policy: bool = False,
@@ -130,10 +164,16 @@ def run_policy_preflight(
     project_root:
         Project root directory (for policy discovery via git remote).
     apm_deps:
-        Iterable of ``DependencyReference``, or ``None`` to skip APM
-        dep checks.
+        Iterable of ``DependencyReference``: the APM dependencies the
+        caller declared or resolved. Required: ``dependencies.require``
+        is judged against it, so a caller with nothing declared passes
+        an empty list (#5964). A :class:`RequireOnlySubjects` (an MCP
+        gate) is judged against ``dependencies.require`` alone: the allow,
+        deny and pin checks see no APM packages.
     mcp_deps:
-        Iterable of ``MCPDependency``, or ``None`` to skip MCP checks.
+        Iterable of ``MCPDependency``, or ``None`` to skip MCP checks. A
+        :class:`~apm_cli.policy.mcp_version_pinning.McpPolicySubjects` also
+        carries the root declarations ``mcp.require_pinned_version`` judges.
     mcp_brought_in_by:
         Transitive MCP server name -> direct apm.yml dependency key that
         brings it in (``CurrentMcpConfigView.brought_in_by``), so removal
@@ -143,6 +183,10 @@ def run_policy_preflight(
         selection, for compilation-target policy.
     effective_target_source:
         Where that selection came from, named in violation details.
+    registries:
+        The merged registry name -> URL map. ``None`` resolves the project's
+        effective registries (apm.yml plus ``apm config``) when the policy
+        requires a registry, so no caller is judged against none (#5779).
     fetch_result:
         A discovery the caller already holds, so one install discovers once.
     bundled_deps:
@@ -180,6 +224,9 @@ def run_policy_preflight(
         The caller should abort the install and exit non-zero.
         ``PolicyBlockError`` is a deprecated alias for the same class.
     """
+    from apm_cli.policy.mcp_version_pinning import pin_roots
+
+    root_mcp_deps = pin_roots(mcp_deps)  # refuses a plain list before any escape hatch
     # -- Escape hatches ------------------------------------------------
     from .discovery import policy_disabled_by_env
 
@@ -215,7 +262,21 @@ def run_policy_preflight(
         return fetch_result, False
 
     # -- Enforcement (warn or block) -----------------------------------
-    apm_deps_list = list(apm_deps) if apm_deps is not None else []
+    require_deps = None
+    source_deps = getattr(apm_deps, "sources", None)
+    if isinstance(apm_deps, (RequireOnlySubjects, RequiredGraphSubjects)):
+        apm_deps_list = list(getattr(apm_deps, "deps", ()))
+        if judges_require(policy):
+            require_deps = list(apm_deps.graph())
+    else:
+        apm_deps_list = list(apm_deps)
+    if registries is None and policy.registry_source.require:
+        # A caller without a registry map (the MCP path) is judged against the
+        # registries the package pipeline would resolve, never none (#5779).
+        from ..core.scope import manifest_file
+        from ..deps.registry.config_loader import manifest_effective_registries
+
+        registries = manifest_effective_registries(manifest_file(project_root))
     if isinstance(bundled_deps, DenyOnlySubjects):
         audit_result = run_dependency_deny_check(apm_deps_list, policy, bundled_deps.deps)
     else:
@@ -224,10 +285,13 @@ def run_policy_preflight(
             policy,
             mcp_deps=mcp_deps,
             mcp_brought_in_by=mcp_brought_in_by,
+            root_mcp_deps=root_mcp_deps,
             effective_target=effective_target,
             effective_target_source=effective_target_source,
             registries=registries,
             bundled_deps=bundled_deps,
+            require_deps=require_deps,
+            source_deps=source_deps,
         )
 
     if not dry_run:

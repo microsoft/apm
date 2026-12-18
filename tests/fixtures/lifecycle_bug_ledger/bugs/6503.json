@@ -1,0 +1,24 @@
+{
+  "issue": 6503,
+  "pr": [
+    6531,
+    6546
+  ],
+  "fixed_in": "0.42.0",
+  "summary": "A Git dependency from a SHA-256 repository, as a subdirectory or a whole repository, failed with a misleading clone, mirror or rev-parse error; install now refuses it with one clear message naming the dependency.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "the install oracles never ran a dependency, subdirectory or whole repository, whose repository uses Git's SHA-256 object format",
+  "regression_tests": [
+    "tests/integration/test_sha256_repository_dependency.py::test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing",
+    "tests/integration/test_sha256_repository_dependency.py::test_a_sha1_repository_dependency_still_installs",
+    "tests/integration/test_sha256_repository_dependency.py::test_the_clear_refusal_oracle_rejects_the_mirror_message",
+    "tests/unit/cache/test_commit_reachability_contact.py::test_a_sha256_object_id_is_refused_before_any_fetch"
+  ],
+  "negative_control": "tests/integration/test_sha256_repository_dependency.py::test_the_clear_refusal_oracle_rejects_the_mirror_message"
+}

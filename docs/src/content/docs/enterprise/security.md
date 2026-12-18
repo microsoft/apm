@@ -86,8 +86,10 @@ risk that remains.
 | Substitute a same-named package from another host (dependency confusion) | Host-qualified policy patterns such as `github.com/contoso/**`; `*.ghe.com` marketplaces refuse bare cross-repository sources | You: host-qualify allow patterns |
 | Skip the policy on a laptop | `--no-policy` and `APM_POLICY_DISABLE=1` are local; the required CI check runs anyway | You: branch protection makes the check required |
 | Weaken or spoof the org policy | Inheritance never loosens; cross-host `extends:` rejected; an incomplete chain fails closed; `policy.hash` pin | Owners of the policy repository |
+| Keep a machine on an old policy verdict after a policy file changed | A repeat install replays only while every policy file read for the effective policy, local or remote, at any `extends:` depth, is unchanged; an edited or removed file re-checks. Cost: one content hash per local file in the chain, which the loader already reads; none when no policy is in use. That is one open + full read + SHA-256 per opened LOCAL policy file per run (replays included). Bounded by the extends chain (typically 1-3 files of a few KB), so O(total policy bytes), microseconds. No network. A stat-gated variant was rejected: an mtime-preserving edit would reuse a stale policy. A local policy file over 1 MiB is re-checked on every run | You: remote policy changes apply when the cache refreshes (`cache.ttl`) |
 | Edit deployed agent files outside APM | Drift replay and `content-integrity` in `apm audit --ci`; `--frozen` | You, for files APM did not deploy (see `unmanaged_files` in the [policy schema](../../reference/policy-schema/#unmanaged_files)) |
-| Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file | You: delete kept files by hand once reviewed |
+| Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file; a claim the locked render disproves also leaves the lockfile | You: delete kept files by hand once reviewed |
+| Claim another project's Claude Code marketplace name through a committed `apm.lock.yaml` | `apm install` lists the committed name in Claude Code's registry only when no entry holds it, only at this checkout's own `.agents/plugins`, only in a folder Claude Code trusts; an entry for another checkout is never overwritten, and APM names it with the remedy | You: remove a foreign entry with `claude plugin marketplace remove <name>` |
 
 :::caution[What APM does not do]
 - **No signatures.** APM verifies no package, commit or release signatures.
@@ -95,8 +97,11 @@ risk that remains.
 - **No malware or semantic scanning.** The content scan covers hidden Unicode and nothing else.
 - **Not a sandbox.** Policy decides what gets installed. The harness decides what runs
   and with which permissions; configure it there.
-- **Project installs, not user installs.** Org policy is discovered from the repository's git remote, so
-  user-scope installs (`apm install -g`) are not governed by it.
+- **Project installs, unless you opt user scope in.** Org policy is discovered from the repository's git remote, so
+  when the `policy-source` key is unset, user-scope installs (`apm install -g`) are not governed by it. See
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs). A
+  [machine policy](../apm-policy/#set-a-machine-policy-as-an-administrator) still applies
+  there, with no opt-in.
 :::
 
 ## HTTPS transport trust

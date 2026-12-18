@@ -14,14 +14,36 @@ _ENV_ALLOW_PROTOCOL_FALLBACK = "APM_ALLOW_PROTOCOL_FALLBACK"
 _ENV_GIT_PROTOCOL = "APM_GIT_PROTOCOL"
 _ENV_GITHUB_AUTH_FIRST = "APM_GITHUB_AUTH_FIRST"
 
-CONFIG_DIR = os.fspath(get_apm_home())
-CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 _INSTALL_TARGET_KEY = "install_target"
 _SELF_UPDATE_CHANNEL_KEY = "self_update_channel"
 _SELF_UPDATE_INSTALL_DIR_KEY = "self_update_install_dir"
 _SELF_UPDATE_CHANNELS = {"stable", "prerelease"}
 
-_config_cache: dict | None = None
+_config_cache: dict[str, dict] = {}
+
+
+def get_config_dir() -> str:
+    """Return the resolved APM configuration directory path."""
+    override = globals().get("CONFIG_DIR")
+    if override is not None:
+        return os.fspath(override)
+    return os.fspath(get_apm_home())
+
+
+def get_config_file() -> str:
+    """Return the resolved path to config.json."""
+    override = globals().get("CONFIG_FILE")
+    if override is not None:
+        return os.fspath(override)
+    return os.path.join(get_config_dir(), "config.json")
+
+
+def __getattr__(name: str) -> str:
+    if name == "CONFIG_DIR":
+        return get_config_dir()
+    if name == "CONFIG_FILE":
+        return get_config_file()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def ensure_config_exists():
@@ -32,17 +54,19 @@ def ensure_config_exists():
     shared system from reading persisted tokens or transport preferences.
     Both restrictions are silently ignored on Windows.
     """
-    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
+    config_dir = get_config_dir()
+    config_file = get_config_file()
+    os.makedirs(config_dir, mode=0o700, exist_ok=True)
 
-    if not os.path.exists(CONFIG_FILE):
+    if not os.path.exists(config_file):
         try:
-            fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"default_client": "copilot"}, f)
         except FileExistsError:
             pass
         with contextlib.suppress(NotImplementedError, OSError):
-            os.chmod(CONFIG_FILE, 0o600)
+            os.chmod(config_file, 0o600)
 
 
 _CONFIG_CREATION_SUPPRESSED = False
@@ -84,16 +108,24 @@ def get_config(*, create: bool | None = None):
     return get_config_if_exists()
 
 
+def _get_cache_dict() -> dict[str, dict]:
+    global _config_cache
+    if not isinstance(_config_cache, dict):
+        _config_cache = {}
+    return _config_cache
+
+
 def get_config_if_exists() -> dict:
     """Read the existing configuration without creating a user config file."""
-    global _config_cache
-    if _config_cache is not None:
-        return _config_cache
-    if not os.path.isfile(CONFIG_FILE):
+    config_file = get_config_file()
+    cache = _get_cache_dict()
+    if config_file in cache:
+        return cache[config_file]
+    if not os.path.isfile(config_file):
         return {}
-    with open(CONFIG_FILE, encoding="utf-8") as f:
-        _config_cache = json.load(f)
-    return _config_cache
+    with open(config_file, encoding="utf-8") as f:
+        cache[config_file] = json.load(f)
+    return cache[config_file]
 
 
 def _resolve_create_config(
@@ -112,7 +144,10 @@ def _resolve_create_config(
 def _invalidate_config_cache():
     """Invalidate the config cache (called after writes)."""
     global _config_cache
-    _config_cache = None
+    if isinstance(_config_cache, dict):
+        _config_cache.clear()
+    else:
+        _config_cache = {}
 
 
 def update_config(updates):
@@ -126,7 +161,8 @@ def update_config(updates):
     config = get_config()
     config.update(updates)
 
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+    config_file = get_config_file()
+    with open(config_file, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
     _invalidate_config_cache()
 
@@ -218,9 +254,37 @@ def _unset_config_key(key: str) -> None:
     config = get_config()
     if key in config:
         del config[key]
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        config_file = get_config_file()
+        with open(config_file, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2)
     _invalidate_config_cache()
+
+
+def get_policy_source() -> str | None:
+    """Return the user-scope policy source (``apm config set policy-source``), or None."""
+    value = get_config_if_exists().get("policy_source")
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def set_policy_source(ref: str) -> str:
+    """Store the policy source ``-g`` commands enforce; return the stored ref (#3703).
+
+    Accepts what ``APM_POLICY_SOURCE`` accepts: an ``https://`` URL or a local
+    policy file, stored as an absolute path so it never depends on the cwd.
+
+    Raises:
+        ValueError: If *ref* is neither form.
+    """
+    from apm_cli.policy.selected_source import user_source_ref
+
+    stored = user_source_ref(ref)
+    update_config({"policy_source": stored})
+    return stored
+
+
+def unset_policy_source() -> None:
+    """Remove the user-scope policy source; ``-g`` then loads no org policy, as before."""
+    _unset_config_key("policy_source")
 
 
 def unset_temp_dir() -> None:
@@ -944,6 +1008,10 @@ def get_scanner_options(name: str) -> "tuple[bool | None, tuple[str, ...] | None
 _MCP_REGISTRY_URL_KEY = "mcp_registry_url"
 _MCP_REGISTRY_ALLOWED_SCHEMES = frozenset({"http", "https"})
 _MCP_REGISTRY_URL_MAX_LENGTH = 2048
+_MCP_REGISTRY_RESET_HINT = (
+    "set it again with 'apm config set mcp-registry-url <url>' "
+    "or remove it with 'apm config unset mcp-registry-url'"
+)
 
 
 def _validate_mcp_registry_url(url: str) -> str:
@@ -981,10 +1049,15 @@ def _validate_mcp_registry_url(url: str) -> str:
         )
     if parsed.username is not None:
         raise ValueError("mcp-registry-url: embedded credentials are not supported")
+    from apm_cli.utils.credential_rendering import authority_problem
+
+    problem = authority_problem("mcp-registry-url", normalized)
+    if problem is not None:
+        raise ValueError(problem)
     try:
         _ = parsed.port
-    except ValueError as exc:
-        raise ValueError("mcp-registry-url: URL has an invalid port") from exc
+    except ValueError:
+        raise ValueError("mcp-registry-url: URL has an invalid port") from None
     if not parsed.hostname:
         raise ValueError(
             f"mcp-registry-url: Invalid URL '{safe_url}': expected scheme://host "
@@ -1007,9 +1080,18 @@ def get_mcp_registry_url(*, create_config: bool = False) -> str | None:
     say so. Passing ``create_config=True`` preserves the legacy bootstrapping
     behavior for callers that intentionally materialise user config.
     """
-    if _config_cache is None and not create_config and not os.path.exists(CONFIG_FILE):
+    config_file = get_config_file()
+    cache = _get_cache_dict()
+    if config_file not in cache and not create_config and not os.path.exists(config_file):
         return None
-    return get_config(create=create_config).get(_MCP_REGISTRY_URL_KEY)
+    value = get_config(create=create_config).get(_MCP_REGISTRY_URL_KEY)
+    if isinstance(value, str):
+        from apm_cli.utils.credential_rendering import authority_problem
+
+        problem = authority_problem("mcp-registry-url", value)
+        if problem is not None:
+            raise ValueError(f"{problem}; {_MCP_REGISTRY_RESET_HINT}")
+    return value
 
 
 def set_mcp_registry_url(url: str) -> None:

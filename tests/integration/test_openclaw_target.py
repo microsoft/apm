@@ -27,6 +27,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from tests.utils.config_cache import config_cache_for
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -215,7 +216,9 @@ class TestOpenclawDeployE2E:
         """--target openclaw --global with flag ON deploys to ~/.openclaw/skills/."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"openclaw": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"openclaw": True}})
+        )
 
         # User-scope manifest required for -g install.
         user_apm = fake_home / ".apm"
@@ -256,7 +259,9 @@ class TestOpenclawDeployE2E:
         """--target openclaw (project scope) deploys to .agents/skills/."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"openclaw": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"openclaw": True}})
+        )
 
         bundle = _make_plugin_bundle(tmp_path / "src")
 

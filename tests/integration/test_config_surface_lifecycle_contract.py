@@ -2327,15 +2327,16 @@ def test_saved_copilot_target_projects_to_copilot_for_direct_mcp(
     assert not (isolated.home / ".copilot" / "mcp-config.json").exists()
 
 
-@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize("several_harnesses", [False, True])
 def test_direct_mcp_requires_resolved_target_before_manifest_write(
     tmp_path: Path,
     apm_binary_path: Path,
-    ambiguous: bool,
+    several_harnesses: bool,
 ) -> None:
-    """No-harness and ambiguous-harness failures must be nonzero and atomic."""
+    """No harness fails nonzero and atomic; several root harnesses (#5955 T3) resolve
+    to their union, so one install writes every runtime's MCP config and apm.yml."""
     isolated = IsolatedApmEnvironment.create(
-        tmp_path / f"required-target-{ambiguous}",
+        tmp_path / f"required-target-{several_harnesses}",
         base_env=dict(os.environ),
     )
     project = isolated.work_root / "consumer"
@@ -2343,22 +2344,29 @@ def test_direct_mcp_requires_resolved_target_before_manifest_write(
     manifest = project / "apm.yml"
     original = b"name: required-target\nversion: 0.1.0\n"
     manifest.write_bytes(original)
-    if ambiguous:
+    if several_harnesses:
         (project / ".claude").mkdir()
-        cursor = project / ".cursor"
-        cursor.mkdir()
+        (project / ".cursor").mkdir()
 
     result = _runner(apm_binary_path).run(
         ("install", "--mcp", "required-target-server", "--", "echo", "ready"),
-        scenario_id=f"required-target-{ambiguous}",
+        scenario_id=f"required-target-{several_harnesses}",
         cwd=project,
         env=isolated.subprocess_env(),
     )
 
-    assert result.returncode == 2
     output = result.stdout + result.stderr
-    expected = "Multiple harnesses detected" if ambiguous else "No harness detected"
-    assert expected in output
+    assert "Multiple harnesses detected" not in output
+    if several_harnesses:
+        assert result.returncode == 0, output
+        assert "required-target-server" in manifest.read_text(encoding="utf-8")
+        for config in (project / ".mcp.json", project / ".cursor" / "mcp.json"):
+            servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+            assert "required-target-server" in servers, config
+        assert "Skipping all MCP config writes" not in output
+        return
+    assert result.returncode == 2
+    assert "No harness detected" in output
     assert "Added MCP server" not in output
     assert manifest.read_bytes() == original
     assert not (project / ".mcp.json").exists()
@@ -2874,11 +2882,12 @@ def test_uninstalling_one_shared_root_retains_shared_dependency_ownership(
     )
 
 
-def test_ambiguous_harness_hints_name_every_detected_target_and_converge(
+def test_several_harnesses_install_on_the_first_run_and_converge(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
-    """Both printed remedies for 'Multiple harnesses detected' run and converge."""
+    """#5955 T3: two root harnesses deploy to both, name their markers, and converge
+    with the explicit --target and targets: forms."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "ambiguous", base_env=dict(os.environ))
     package_factory = LocalPackageFactory(isolated.package_root)
     package = package_factory.create("two-harness-kit")
@@ -2897,13 +2906,13 @@ def test_ambiguous_harness_hints_name_every_detected_target_and_converge(
     runner = _runner(apm_binary_path)
     env = isolated.subprocess_env()
 
-    refused = runner.run(("install",), scenario_id="ambiguous", cwd=project, env=env)
-    assert refused.returncode == 2, refused.stdout + refused.stderr
-    hint = refused.stderr
-    assert "Multiple harnesses detected: codex, cursor" in hint
-    assert "Multiple harnesses detected" not in refused.stdout, refused.stdout
-    assert "  apm install --target codex,cursor\n" in hint
-    assert "  targets:\n    - codex\n    - cursor" in hint
+    first = runner.run(("install",), scenario_id="two-harnesses", cwd=project, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "Multiple harnesses detected" not in first.stdout + first.stderr
+    assert (
+        "Targets: codex, cursor  (source: auto-detect from codex (.codex/), cursor (.cursor/))"
+        in first.stdout
+    ), first.stdout
 
     flagged = runner.run(
         ("install", "--target", "codex,cursor"), scenario_id="hint-flag", cwd=project, env=env

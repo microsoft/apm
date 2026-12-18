@@ -986,6 +986,29 @@ class TestMCPIntegratorClaudeStaleCleanup(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _isolate_user_roots(self):
+        """Point every root the JetBrains adapter reads at this test's tmp dir.
+
+        Windows: %LOCALAPPDATA% (``intellij._intellij_config_root``); elsewhere
+        $XDG_CONFIG_HOME, else ~/.config, plus the legacy ~/Library/Application
+        Support (macOS) or $XDG_DATA_HOME / ~/.local/share roots. A config another
+        test left in the session-wide home must not reach a broadcast cleanup.
+        """
+        home = self.root / "user-home"
+        roots = patch.dict(
+            os.environ,
+            {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "LOCALAPPDATA": str(home / "AppData" / "Local"),
+                "APPDATA": str(home / "AppData" / "Roaming"),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+            },
+        )
+        roots.start()
+        self.addCleanup(roots.stop)
+
     def test_remove_stale_claude_project_mcp_json(self):
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -1014,6 +1037,7 @@ class TestMCPIntegratorClaudeStaleCleanup(unittest.TestCase):
         """
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
+        self._isolate_user_roots()
         mcp = self.root / ".mcp.json"
         raw = json.dumps({"mcpServers": {"keep": {"command": "k"}, "stale": {"command": "s"}}})
         mcp.write_text(raw, encoding="utf-8")

@@ -66,10 +66,12 @@ RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
-# The wall-clock ratio runs alone in its job, never beside other work (#5804).
+# The wall-clock ratios run alone in their job, one after another, never beside
+# other work (#5804); the second is the Codex config round-trip (#6595).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
+    "tests/perf/test_codex_config_scaling.py",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
 )
@@ -147,6 +149,8 @@ LIFECYCLE_SMOKE_MARKER = "lifecycle_smoke"
 LIFECYCLE_SMOKE_ROOTS = ("tests/integration", "tests/lifecycle")
 LIFECYCLE_SMOKE_E2E_ENV = "APM_E2E_TESTS"
 LIFECYCLE_SMOKE_E2E_VALUE = "1"
+# The count budgets measure the installed build there; an editable apm fails them (#6346).
+LIFECYCLE_SMOKE_BUDGETS_ENV = "APM_REQUIRE_COUNT_BUDGETS"
 LIFECYCLE_SMOKE_FULL_EXPRESSION = "lifecycle_smoke"
 LIFECYCLE_SMOKE_MERGE_GROUP_MARKER = "lifecycle_merge_group"
 LIFECYCLE_SMOKE_REQUIRED_EXPRESSION = (
@@ -839,6 +843,7 @@ WINDOWS_GATE_SHARD_JOBS = (
     "windows-compat-gate-1",
     "windows-compat-gate-2",
     "windows-compat-gate-3",
+    "windows-compat-gate-4",
 )
 WINDOWS_UNIT_STEP = "Run Windows unit suite"
 WINDOWS_COMPAT_STEP = "Run cross-platform contract family"
@@ -1017,7 +1022,7 @@ def test_pr_windows_unit_drift_fails(
         steps.remove(workflow_step(shard, WINDOWS_UNIT_STEP))
     elif mutation == "unit-shard-count":
         unit = workflow_step(shard, WINDOWS_UNIT_STEP)
-        unit["run"] = unit["run"].replace("--shard-count 3", "--shard-count 2")
+        unit["run"] = unit["run"].replace("--shard-count 4", "--shard-count 2")
     elif mutation == "skip-unit-step":
         workflow_step(shard, WINDOWS_UNIT_STEP)["if"] = "github.event_name != 'pull_request'"
     elif mutation == "tolerate-unit-failure":
@@ -1079,8 +1084,17 @@ def _assert_lifecycle_smoke_command(job: WorkflowNode) -> None:
     )
     command = pytest_commands[0]
     pytest_index = command.index("pytest")
-    assert command[:pytest_index] == ["uv", "run", "--extra", "dev", "python", "-m"], (
-        "lifecycle-smoke must use python -m pytest to load its repository plugin"
+    assert command[:pytest_index] == [
+        "uv",
+        "run",
+        "--no-editable",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+    ], (
+        "lifecycle-smoke must use python -m pytest to load its repository plugin, "
+        "on the non-editable installed build its count budgets are measured on (#6295)"
     )
     tokens = command[pytest_index + 1 :]
     assert "--strict-markers" in tokens, (
@@ -1176,7 +1190,7 @@ def _assert_lifecycle_smoke_hermetic(job: WorkflowNode) -> None:
 
 
 def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
-    """Pin the non-network E2E opt-in to the pytest step only."""
+    """Pin the non-network E2E opt-in and the count-budget requirement to the pytest step."""
     job_env = job.get("env")
     assert not isinstance(job_env, dict) or LIFECYCLE_SMOKE_E2E_ENV not in job_env, (
         f"{LIFECYCLE_SMOKE_E2E_ENV} must not be job-level"
@@ -1185,9 +1199,11 @@ def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
     run_step = workflow_step(job, LIFECYCLE_SMOKE_RUN_STEP)
     assert run_step.get("env") == {
         LIFECYCLE_SMOKE_E2E_ENV: LIFECYCLE_SMOKE_E2E_VALUE,
+        LIFECYCLE_SMOKE_BUDGETS_ENV: "1",
     }, (
         f"{LIFECYCLE_SMOKE_RUN_STEP!r} must bind exactly "
-        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r}"
+        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r} and "
+        f"{LIFECYCLE_SMOKE_BUDGETS_ENV}='1'"
     )
     for step in _run_steps(job):
         if step is run_step:
@@ -2213,13 +2229,19 @@ def test_macos_arm_split_drift_fails(release_workflow: WorkflowNode, mutation: s
 # every selected node exactly once.
 SHARD_SEED_DIR = ".github/ci-durations/"
 # Sharded jobs whose shard count is planned at run time: check the planner's cap.
-PLANNED_SHARD_COUNTS = {"integration-linux-x86": 8, "integration-linux-arm": 6}
+PLANNED_SHARD_COUNTS = {
+    "integration-linux-x86": 8,
+    "integration-linux-arm": 6,
+    "integration-tests-shard": 24,
+}
 SHARD_FILE_LIST_JOBS = (
     ("ci.yml", "windows-compat-gate-1"),
     ("ci.yml", "build-and-test-shard"),
     ("ci.yml", "lifecycle-smoke-shard-1"),
     ("build-release.yml", "integration-linux-x86"),
     ("build-release.yml", "integration-linux-arm"),
+    ("build-release.yml", "integration-macos-arm"),
+    ("ci-integration.yml", "integration-tests-shard"),
 )
 SHARDED_ROOTS = (
     "tests/unit",
@@ -2257,33 +2279,57 @@ def _resolved_index(args: Sequence[str]) -> list[str]:
     return tokens
 
 
-def _resolve_job_tokens(args: Sequence[str], job: WorkflowNode, job_id: str) -> list[str]:
+def _resolve_job_tokens(
+    args: Sequence[str], job: WorkflowNode, job_id: str, workflow: WorkflowNode
+) -> list[str]:
     """Bind the workflow expressions an emitter command uses to checkable values."""
-    env = {key: str(value) for key, value in (job.get("env") or {}).items()}
+    env = {key: str(value) for key, value in effective_env(workflow, job, {}).items()}
     resolved: list[str] = []
     for token in _resolved_index(args):
         for key in sorted(env, key=len, reverse=True):
             token = token.replace("${{env." + key + "}}", env[key]).replace("$" + key, env[key])
-        if token.startswith("${{ needs.integration-plan.outputs."):
+        if token.replace("${{ ", "${{").startswith("${{needs.integration-plan.outputs."):
             token = str(PLANNED_SHARD_COUNTS[job_id])
         # scripts/ci-shard-durations.sh seeds shard-plan/ from the committed seeds.
+        if token == "shard-plan/merge-queue.json":
+            token = "shard-plan/linux-x86_64.json"
         resolved.append(token.replace("shard-plan/", SHARD_SEED_DIR))
     return resolved
 
 
-def _job_shards(workflow: str, job_id: str) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
+def _job_shards(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
     """Every shard's file list for one sharded job, through the canonical emitter."""
-    job = workflow_job(load_workflow(REPO_ROOT / ".github/workflows" / workflow), job_id)
+    args, plan, _durations = _job_plan(workflow, job_id, shard_count)
+    return args, [tuple(shard) for shard in plan.shards]
+
+
+def _job_plan(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, ci_sharding.FilePartition, dict[str, float]]:
+    """One sharded job's plan and the durations it balanced, as the emitter computes them."""
+    workflow_data = load_workflow(REPO_ROOT / ".github/workflows" / workflow)
+    job = workflow_job(workflow_data, job_id)
     raw = shard_file_list_args(workflow_step(job, SHARD_SELECT_STEP))
-    args = ci_sharding._files_parser().parse_args(_resolve_job_tokens(raw, job, job_id))
+    args = ci_sharding._files_parser().parse_args(
+        _resolve_job_tokens(raw, job, job_id, workflow_data)
+    )
+    if shard_count is not None:
+        args.shard_count = shard_count
+    durations = ci_sharding.load_durations(REPO_ROOT / args.shard_durations)
+    if job_id == "integration-tests-shard":
+        durations = ci_sharding.merge_time_durations(
+            durations, ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
+        )
     plan = ci_sharding.shard_test_files(
         args.targets,
         args.marker_expression,
         args.shard_count,
-        ci_sharding.load_durations(REPO_ROOT / args.shard_durations),
+        durations,
         REPO_ROOT,
     )
-    return args, [tuple(shard) for shard in plan.shards]
+    return args, plan, durations
 
 
 def _windows_unit_shards() -> list[tuple[str, ...]]:
@@ -2324,6 +2370,7 @@ def _assert_shard_entries_partition(
     collected: set[str],
     shards: Sequence[Sequence[str]],
     label: str,
+    groups: Mapping[str, str] | None = None,
 ) -> None:
     """Every selected node runs on exactly one shard; every node ID entry exists."""
     owners: dict[str, list[int]] = {}
@@ -2339,6 +2386,7 @@ def _assert_shard_entries_partition(
                 ), f"{label}: shard {index} names {entry}, which pytest does not collect"
     dropped: list[str] = []
     duplicated: list[str] = []
+    group_owners: dict[str, set[int]] = defaultdict(set)
     for node in sorted(selected):
         module, _, rest = node.partition("::")
         top = re.split(r"::|\[", rest, maxsplit=1)[0]
@@ -2347,19 +2395,28 @@ def _assert_shard_entries_partition(
             dropped.append(node)
         elif len(hits) > 1:
             duplicated.append(node)
+        elif groups and node in groups:
+            group_owners[groups[node]].update(hits)
     assert not dropped, (
         f"{label}: shard file lists drop {len(dropped)} selected tests a full collect "
         f"finds, e.g. {dropped[:3]}; add their modules to the selection"
     )
     assert not duplicated, f"{label}: tests run on two shards, e.g. {duplicated[:3]}"
+    split_groups = {
+        group: sorted(owners) for group, owners in group_owners.items() if len(owners) > 1
+    }
+    assert not split_groups, f"{label}: xdist groups span shards: {split_groups}"
 
 
 # A full collect of the suite. Every test that uses it is in xdist group
 # "ci_topology_full_collection", so one worker builds it instead of each worker (#5899).
 @pytest.fixture(scope="module")
-def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
+def full_collection(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[dict[str, list[str]], dict[str, str]]:
     """One full collect of every sharded root on this SHA, with each node's markers."""
     out = tmp_path_factory.mktemp("shard-inventory") / "inventory.json"
+    groups = out.with_name("groups.json")
     result = subprocess.run(
         [
             sys.executable,
@@ -2373,6 +2430,8 @@ def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[
             "scripts.ci_sharding",
             "--shard-inventory-out",
             str(out),
+            "--shard-group-inventory-out",
+            str(groups),
             # Override addopts' -m so every job's own expression is evaluated here.
             "-m",
             "",
@@ -2389,32 +2448,258 @@ def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[
         },
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    return json.loads(out.read_text(encoding="utf-8"))
+    return (
+        json.loads(out.read_text(encoding="utf-8")),
+        json.loads(groups.read_text(encoding="utf-8")),
+    )
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
 @pytest.mark.parametrize(("workflow", "job_id"), SHARD_FILE_LIST_JOBS)
 def test_shard_file_lists_match_full_collection(
-    full_collection: dict[str, list[str]], workflow: str, job_id: str
+    full_collection: tuple[dict[str, list[str]], dict[str, str]], workflow: str, job_id: str
 ) -> None:
+    inventory, groups = full_collection
     args, shards = _job_shards(workflow, job_id)
     _assert_shard_entries_partition(
-        _selected_nodes(full_collection, args.targets, args.marker_expression),
-        set(full_collection),
+        _selected_nodes(inventory, args.targets, args.marker_expression),
+        set(inventory),
         shards,
         f"{workflow}:{job_id}",
+        groups if job_id == "integration-tests-shard" else None,
     )
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
+@pytest.mark.parametrize(
+    "shard_count", range(1, PLANNED_SHARD_COUNTS["integration-tests-shard"] + 1)
+)
+def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
+    full_collection: tuple[dict[str, list[str]], dict[str, str]], shard_count: int
+) -> None:
+    inventory, groups = full_collection
+    args, shards = _job_shards("ci-integration.yml", "integration-tests-shard", shard_count)
+    _assert_shard_entries_partition(
+        _selected_nodes(inventory, args.targets, args.marker_expression),
+        set(inventory),
+        shards,
+        f"ci-integration.yml:integration-tests-shard:{shard_count}",
+        groups,
+    )
+
+
+# Merge-time integration shards (#6505): seconds measured on real shards (--cov, -n 4),
+# the step cap they must finish well inside, and the measured job overhead past the
+# pytest wall (median of 48 measured shards in the runs the measured file records).
+INTEGRATION_MEASURED_DURATIONS = ".github/ci-durations/linux-x86_64-merge-queue.json"
+INTEGRATION_CAP_FRACTION = 0.8
+INTEGRATION_WORKERS = 4
+INTEGRATION_OVERHEAD_SECONDS = 75
+
+
+def _xdist_group(rest: str) -> str | None:
+    """The ``@<group>`` xdist appends to a node ID; an ``@`` inside its parameters is not one."""
+    tail = rest[rest.rfind("]") + 1 :]
+    return tail.rpartition("@")[2] if "@" in tail else None
+
+
+def _entry_measured(entry: str, durations: Mapping[str, float]) -> bool:
+    """Whether any measured node duration belongs to the split selector *entry*."""
+    return any(
+        node == entry or node.startswith((entry + "::", entry + "[", entry + "@"))
+        for node in durations
+    )
+
+
+def _integration_shard_loads(
+    plan: ci_sharding.FilePartition,
+    durations: Mapping[str, float],
+    sources: Mapping[str, str],
+) -> list[tuple[float, float]]:
+    """Each shard's serial seconds as the planner counts them (split-module residuals
+    and nightly-only weights included) and its longest serial unit.
+
+    Measured node durations give one test or the summed tests of one xdist group.
+    A shard entry with no measured node durations keeps the planner's fallback
+    cost: its share of the module weight as one test (a split selector, or a
+    module divided by its top-level tests), or, for a module that names an xdist
+    group, the whole module added to that group's serial sum.
+    """
+    weights = ci_sharding.module_weights(list(sources), durations)
+    entry_totals = ci_sharding.entry_weights(durations)
+    node_measured = {node.partition("::")[0] for node in durations if "::" in node}
+    split = Counter(
+        entry.partition("::")[0] for shard in plan.shards for entry in shard if "::" in entry
+    )
+    split_entries = [entry for shard in plan.shards for entry in shard if "::" in entry]
+    residual = {
+        module: max(
+            weights.get(module, 0.0)
+            - sum(entry_totals.get(e, 0.0) for e in split_entries if e.startswith(module + "::")),
+            0.0,
+        )
+        / count
+        for module, count in split.items()
+    }
+    loads = []
+    for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
+        entries = set(shard)
+        tests: list[float] = []
+        groups: dict[str, float] = defaultdict(float)
+        for node, node_seconds in durations.items():
+            module, _, rest = node.partition("::")
+            top = re.split(r"::|\[|@", rest, maxsplit=1)[0]
+            if not rest or (module not in entries and f"{module}::{top}" not in entries):
+                continue
+            group = _xdist_group(rest)
+            if group:
+                groups[group] += node_seconds
+            else:
+                tests.append(node_seconds)
+        for entry in sorted(entries):
+            module = entry.partition("::")[0]
+            if module in node_measured:
+                if "::" in entry and not _entry_measured(entry, durations):
+                    # An unmeasured selector of a split, partly measured module
+                    # carries the planner's share of the unmeasured remainder.
+                    tests.append(residual[module])
+                continue
+            source = sources.get(module, "")
+            module_seconds = weights.get(module, entry_totals.get(module, 0.0))
+            names = sorted(set(ci_sharding._GROUP_NAME.findall(source)))
+            if names:
+                groups[names[0]] += module_seconds
+            elif "::" in entry:
+                tests.append(module_seconds / split[module])
+            else:
+                tests.append(module_seconds / max(len(ci_sharding.top_level_tests(source)), 1))
+        loads.append((seconds, max([0.0, *tests, *groups.values()])))
+    return loads
+
+
+def _assert_integration_shard_budget(
+    loads: Sequence[tuple[float, float]], timeout_minutes: int
+) -> None:
+    """Every shard's projected wall (pole, then the rest over its workers) fits the cap."""
+    budget = INTEGRATION_CAP_FRACTION * timeout_minutes * 60
+    walls = [
+        ci_sharding.projected_wall(serial, pole, INTEGRATION_WORKERS) + INTEGRATION_OVERHEAD_SECONDS
+        for serial, pole in loads
+    ]
+    worst = max(range(len(walls)), key=walls.__getitem__)
+    assert walls[worst] <= budget, (
+        f"integration shard {worst + 1} is expected to take {walls[worst]:.0f}s, over "
+        f"{budget:.0f}s ({INTEGRATION_CAP_FRACTION:.0%} of {timeout_minutes} minutes); "
+        f"re-measure {INTEGRATION_MEASURED_DURATIONS} or cut its slowest test's cost"
+    )
+
+
+def test_integration_shards_fit_their_timeout() -> None:
+    """#6505: the merge-time plan, weighed by the durations it balanced, fits the step cap."""
+    workflow = load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW)
+    step = workflow_step(
+        workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
+    )
+    args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    sources = ci_sharding.select_test_modules(args.targets, args.marker_expression, REPO_ROOT)
+    _assert_integration_shard_budget(
+        _integration_shard_loads(plan, durations, sources), int(step["timeout-minutes"])
+    )
+
+
+@pytest.mark.parametrize(
+    "loads",
+    [
+        [(3000.0, 100.0)] * 23 + [(5000.0, 200.0)],
+        [(2000.0, 0.0)] * 23 + [(1200.0, 1150.0)],
+    ],
+)
+def test_integration_shard_budget_overrun_fails(loads: list[tuple[float, float]]) -> None:
+    with pytest.raises(AssertionError, match="integration shard 24"):
+        _assert_integration_shard_budget(loads, 25)
+
+
+_TWO_TESTS = "def test_x():\n    pass\n\n\ndef test_y():\n    pass\n"
+_ONE_TEST = "def test_z():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("nightly", "measured"),
+    [
+        # A split module's folded short tests: only its module total carries their cost.
+        (
+            {},
+            {
+                "tests/integration/test_a.py": 12000.0,
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_b.py::test_z": 1.0,
+            },
+        ),
+        # A module the measured seed does not cover keeps its nightly weight.
+        (
+            {"tests/integration/test_b.py::test_z": 6000.0},
+            {
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_a.py::test_y": 1.0,
+            },
+        ),
+    ],
+    ids=["split-module-residual", "nightly-only-module"],
+)
+def test_integration_shard_budget_counts_what_the_planner_counts(
+    nightly: dict[str, float], measured: dict[str, float]
+) -> None:
+    durations = ci_sharding.merge_time_durations(nightly, measured)
+    sources = {"tests/integration/test_a.py": _TWO_TESTS, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+    with pytest.raises(AssertionError, match="integration shard"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+_GROUPED = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="g")\n\n\n'
+    "def test_p():\n    pass\n\n\ndef test_q():\n    pass\n"
+)
+
+
+def test_an_at_sign_in_a_parameter_id_is_not_an_xdist_group() -> None:
+    durations = {
+        "tests/integration/test_a.py::test_x[a@1.1.0]": 700.0,
+        "tests/integration/test_a.py::test_x[b@1.1.0]": 700.0,
+    }
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(1400.0, 700.0)]
+
+
+@pytest.mark.parametrize("measured", [True, False], ids=["module-total", "nightly-only"])
+def test_a_grouped_module_without_group_nodes_keeps_its_serial_pole(measured: bool) -> None:
+    """A grouped module known only by its module total runs serially at that weight,
+    beside a measured module in the same shard."""
+    grouped = {"tests/integration/test_g.py": 3000.0}
+    other = {"tests/integration/test_b.py::test_z": 10.0}
+    durations = ci_sharding.merge_time_durations(
+        {} if measured else grouped, {**other, **grouped} if measured else other
+    )
+    sources = {"tests/integration/test_g.py": _GROUPED, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(3010.0, 3000.0)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
 def test_windows_unit_shard_file_lists_match_full_collection(
-    full_collection: dict[str, list[str]],
+    full_collection: tuple[dict[str, list[str]], dict[str, str]],
 ) -> None:
     from scripts.ci_selections import selection_roots
 
+    inventory, _groups = full_collection
     _assert_shard_entries_partition(
-        _selected_nodes(full_collection, selection_roots("windows-unit"), None),
-        set(full_collection),
+        _selected_nodes(inventory, selection_roots("windows-unit"), None),
+        set(inventory),
         _windows_unit_shards(),
         "ci_selections:windows-unit",
     )
@@ -2473,6 +2758,18 @@ def test_shard_file_list_drift_fails(drift: str) -> None:
         _assert_shard_entries_partition(selected, collected, shards, "drift")
 
 
+def test_integration_shards_cannot_split_a_collected_xdist_group() -> None:
+    selected = {"tests/a.py::test_a", "tests/b.py::test_b", "tests/c.py::test_c"}
+    groups = {"tests/a.py::test_a": "home", "tests/b.py::test_b": "home"}
+    _assert_shard_entries_partition(
+        selected, selected, [["tests/a.py", "tests/b.py"], ["tests/c.py"]], "same", groups
+    )
+    with pytest.raises(AssertionError, match="xdist groups span shards"):
+        _assert_shard_entries_partition(
+            selected, selected, [["tests/a.py"], ["tests/b.py", "tests/c.py"]], "split", groups
+        )
+
+
 # ---------------------------------------------------------------------------
 # Merge-time gate liveness (#4116): merge-gate.yml's merge_group
 # EXPECTED_CHECKS is the merge-time authority. Every name it waits for must
@@ -2495,7 +2792,7 @@ MERGE_TIME_PLAN_STEP = "Plan shards"
 MERGE_TIME_NETWORK_STEP = "Run network-dependent integration tests"
 MERGE_TIME_SHARD_MATRIX = "${{ fromJSON(needs.integration-plan.outputs.shards) }}"
 MERGE_TIME_SHARD_COUNT = "--shard-count ${{ needs.integration-plan.outputs.count }}"
-MERGE_TIME_MAX_SHARDS = "16"
+MERGE_TIME_MAX_SHARDS = "24"
 PLANNER_MARK_ENV = ("HERMETIC_MARK_EXPR", "NETWORK_MARK_EXPR")
 GLOBAL_COVERAGE_CHECK = "Coverage Combine (Linux)"
 GLOBAL_COVERAGE_JOB = "coverage-combine"
@@ -2669,8 +2966,17 @@ def _assert_merge_time_integration_authority(
     shard_step = workflow_step(shard_job, MERGE_GROUP_INTEGRATION_STEP)
     shard_env = effective_env(integration, shard_job, shard_step)
     assert shard_env["PYTEST_MARK_EXPR"] == release["env"]["HERMETIC_MARK_EXPR"]
+    assert shard_env["PYTEST_TARGETS"] == "@shard-files.txt"
     shard_args = " ".join(str(shard_env["PYTEST_EXTRA_ARGS"]).split())
-    for needle in (MERGE_TIME_SHARD_COUNT, "--shard-index ${{ matrix.shard }}", "--cov"):
+    select_args = " ".join(shard_file_list_args(workflow_step(shard_job, SHARD_SELECT_STEP)))
+    for needle in (
+        MERGE_TIME_SHARD_COUNT.replace("${{ ", "${{").replace(" }}", "}}"),
+        "--shard-index ${{matrix.shard}}",
+        "--shard-durations shard-plan/merge-queue.json",
+        "-m $HERMETIC_MARK_EXPR",
+    ):
+        assert needle in select_args, f"merge-time shard selection lost {needle!r}"
+    for needle in ("--cov", "-n 4", "--dist loadgroup"):
         assert needle in shard_args, f"merge-time shard lost {needle!r}"
 
     network_job = workflow_job(integration, MERGE_TIME_NETWORK_JOB)
@@ -3008,6 +3314,29 @@ def test_merge_time_static_shard_matrix_fails(
     job = workflow_job(mutable_workflows["ci-integration.yml"], MERGE_GROUP_INTEGRATION_JOB)
     job["strategy"]["matrix"]["shard"] = [1, 2, 3, 4]
 
+    with pytest.raises(AssertionError):
+        _assert_merge_time_integration_authority(
+            mutable_workflows["ci-integration.yml"], mutable_workflows["build-release.yml"]
+        )
+
+
+@pytest.mark.parametrize("drift", ["target", "durations", "marker", "index"])
+def test_merge_time_file_shard_selection_drift_fails(
+    mutable_workflows: dict[str, WorkflowNode], drift: str
+) -> None:
+    job = workflow_job(mutable_workflows["ci-integration.yml"], MERGE_GROUP_INTEGRATION_JOB)
+    if drift == "target":
+        workflow_step(job, MERGE_GROUP_INTEGRATION_STEP)["env"]["PYTEST_TARGETS"] = (
+            "tests/integration"
+        )
+    else:
+        step = workflow_step(job, SHARD_SELECT_STEP)
+        old = {
+            "durations": "shard-plan/merge-queue.json",
+            "marker": "$HERMETIC_MARK_EXPR",
+            "index": "${{ matrix.shard }}",
+        }[drift]
+        step["run"] = step["run"].replace(old, "wrong")
     with pytest.raises(AssertionError):
         _assert_merge_time_integration_authority(
             mutable_workflows["ci-integration.yml"], mutable_workflows["build-release.yml"]
@@ -4420,6 +4749,19 @@ def test_lint_chain_has_one_owner() -> None:
     _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])
 
 
+def test_the_known_cells_closing_job_reads_closing_issues_in_every_tier() -> None:
+    """H4's closingIssuesReferences query needs ``issues: read``; ci.yml's job asks for it
+    and each tier1 caller of ci.yml (train, main push) grants it (#6777)."""
+    workflows = _train_workflows()
+    job = workflow_job(workflows["ci.yml"], "known-cells-closing")
+
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    for name in (MERGE_TRAIN_WORKFLOW, "main-push-gate.yml"):
+        tier = workflows[name]["jobs"]["tier1"]
+        assert tier["uses"] == "./.github/workflows/ci.yml", name
+        assert tier["permissions"].get("issues") == "read", name
+
+
 @pytest.mark.parametrize("mutation", ["inline-lint", "inline-guard", "drop-action", "base"])
 def test_lint_chain_owner_drift_fails(mutation: str) -> None:
     workflows = _train_workflows()
@@ -4854,6 +5196,30 @@ def _assert_mutation_shards_enforce_every_owner(workflow: WorkflowNode) -> None:
     for job in workflow["jobs"].values():
         for job_step in job.get("steps") or []:
             assert not str(job_step.get("uses", "")).startswith("actions/cache")
+    _assert_mutation_setup_steps_fail_fast(workflow)
+    concurrency = workflow["concurrency"]
+    assert "${{ github.ref }}" in concurrency["group"], "a branch dispatch must not cancel main's"
+    assert concurrency["cancel-in-progress"] is True
+
+
+MUTATION_SETUP_STEPS = {
+    "owners": ("Install uv",),
+    "mutation-pilot": ("Install uv", "Install frozen development dependencies"),
+}
+MUTATION_SETUP_TIMEOUT_MINUTES = 5
+
+
+def _assert_mutation_setup_steps_fail_fast(workflow: WorkflowNode) -> None:
+    """A hung setup download must fail as its own named step, before the job limit (#5789)."""
+    for job_id, step_names in MUTATION_SETUP_STEPS.items():
+        job = workflow_job(workflow, job_id)
+        for name in step_names:
+            step = workflow_step(job, name)
+            timeout = step.get("timeout-minutes")
+            assert isinstance(timeout, int), f"{job_id}: '{name}' has no step timeout"
+            assert timeout <= MUTATION_SETUP_TIMEOUT_MINUTES, (job_id, name, timeout)
+            assert timeout < job["timeout-minutes"], (job_id, name, timeout)
+            assert "continue-on-error" not in step, (job_id, name)
 
 
 def test_mutation_shards_enforce_every_owner_floor() -> None:
@@ -4861,8 +5227,42 @@ def test_mutation_shards_enforce_every_owner_floor() -> None:
 
 
 @pytest.mark.parametrize(
+    ("job_id", "step_name", "drift"),
+    [
+        ("owners", "Install uv", "unbounded"),
+        ("owners", "Install uv", "job-limit-first"),
+        ("mutation-pilot", "Install uv", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "too-long"),
+        ("mutation-pilot", "Install frozen development dependencies", "tolerated"),
+    ],
+)
+def test_mutation_setup_hang_drift_fails(job_id: str, step_name: str, drift: str) -> None:
+    workflow = load_workflow(MUTATION_WORKFLOW)
+    job = workflow_job(workflow, job_id)
+    step = workflow_step(job, step_name)
+    if drift == "unbounded":
+        del step["timeout-minutes"]
+    elif drift == "job-limit-first":
+        job["timeout-minutes"] = step["timeout-minutes"]
+    elif drift == "too-long":
+        step["timeout-minutes"] = MUTATION_SETUP_TIMEOUT_MINUTES + 1
+    else:
+        step["continue-on-error"] = True
+    with pytest.raises(AssertionError):
+        _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+@pytest.mark.parametrize(
     "mutation",
-    ["no-negative-control", "soft-shard", "static-matrix", "no-schedule", "baseline-write"],
+    [
+        "no-negative-control",
+        "soft-shard",
+        "static-matrix",
+        "no-schedule",
+        "baseline-write",
+        "shared-group",
+    ],
 )
 def test_mutation_shard_drift_fails(mutation: str) -> None:
     workflow = load_workflow(MUTATION_WORKFLOW)
@@ -4870,6 +5270,8 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
     step = workflow_step(shard, MUTATION_STEP)
     if mutation == "no-negative-control":
         step["run"] = step["run"].replace("--negative-control", "")
+    elif mutation == "shared-group":
+        workflow["concurrency"]["group"] = "mutation-testing-pilot"
     elif mutation == "soft-shard":
         shard["continue-on-error"] = True
     elif mutation == "static-matrix":
@@ -4880,3 +5282,46 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
         step["run"] += " --update-baseline"
     with pytest.raises(AssertionError):
         _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+_HOME_ENV = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="home_env")\n\n\n'
+    "def test_h():\n    pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("sources", "durations", "pole"),
+    [
+        (
+            {"tests/integration/test_a.py": _ONE_TEST},
+            {"tests/integration/test_a.py": 2000.0},
+            2000.0,
+        ),
+        (
+            {"tests/integration/test_g1.py": _HOME_ENV, "tests/integration/test_g2.py": _HOME_ENV},
+            {"tests/integration/test_g1.py": 800.0, "tests/integration/test_g2.py": 800.0},
+            1600.0,
+        ),
+    ],
+    ids=["unmeasured-one-test-module", "unmeasured-modules-sharing-a-group"],
+)
+def test_unmeasured_work_keeps_its_serial_cost(
+    sources: dict[str, str], durations: dict[str, float], pole: float
+) -> None:
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(pole, pole)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+def test_an_unmeasured_selector_of_a_partly_measured_split_module_keeps_its_pole() -> None:
+    """A 4000s folded module total with only test_x measured: test_y holds ~2000s alone."""
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    durations = {"tests/integration/test_a.py": 4000.0, "tests/integration/test_a.py::test_x": 1.0}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    (load,) = _integration_shard_loads(plan, durations, sources)
+
+    assert load[1] >= 2000.0, load

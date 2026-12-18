@@ -79,6 +79,8 @@ class ResolutionStagingSession:
         self._staging_lock_path = self._staging_root.with_suffix(".lock")
         self._staging_lock: FileLock | None = None
         self._backups: dict[Path, Path | None] = {}
+        # Destinations a re-selection pass may replace once more (#6797, F1').
+        self._reselected: set[Path] = set()
         self._replacement_by_destination: dict[Path, Path] = {}
         self._destination_by_replacement: dict[Path, Path] = {}
         self._relocations: list[tuple[Path, Path]] = []
@@ -103,6 +105,15 @@ class ResolutionStagingSession:
                 resolved.replace(backup)
             self._backups[resolved] = backup
 
+    def prior_copy(self, path: Path) -> Path | None:
+        """Where the copy *path* held before resolution is kept until commit or rollback."""
+        try:
+            resolved = ensure_path_within(path, self._modules_dir)
+        except Exception:
+            return None
+        with self._lock:
+            return self._backups.get(resolved)
+
     def owns_path(self, path: Path) -> bool:
         """Return whether this session already replaced, or is replacing, *path*.
 
@@ -120,12 +131,15 @@ class ResolutionStagingSession:
             return resolved in self._backups or resolved in self._replacement_by_destination
 
     def prepare_replacement(self, path: Path) -> Path:
-        """Return an isolated download path without disturbing *path*."""
+        """Return an isolated download path without disturbing *path*.
+
+        A path :meth:`reselect` marked may replace this run's earlier copy (#6797).
+        """
         resolved = ensure_path_within(path, self._modules_dir)
         replacement = self._isolated_staging_path("replacements", resolved)
         replacement = ensure_path_within(replacement, self._staging_root)
         with self._lock:
-            if resolved in self._backups:
+            if resolved in self._backups and resolved not in self._reselected:
                 raise RuntimeError(f"Path is already staged for replacement: {resolved}")
             if resolved in self._replacement_by_destination:
                 raise RuntimeError(f"Path already has a replacement in progress: {resolved}")
@@ -135,6 +149,9 @@ class ResolutionStagingSession:
             replacement.parent.mkdir(parents=True, exist_ok=True)
             self._replacement_by_destination[resolved] = replacement
             self._destination_by_replacement[replacement] = resolved
+        from apm_cli.integration.skill_discovery import alias_package_root
+
+        alias_package_root(replacement, resolved)  # its locked skills follow it (#5990)
         return replacement
 
     def publish_replacement(self, replacement: Path, *, clobber: bool = True) -> Path:
@@ -144,13 +161,18 @@ class ResolutionStagingSession:
         replaced: the publish is atomic no-replace (:func:`_publish_no_clobber`)
         and fails with :class:`FileExistsError` instead.
         """
+        from apm_cli.integration.skill_discovery import forget_walk
+
         staged = ensure_path_within(replacement, self._staging_root)
         with self._lock:
             resolved = self._destination_by_replacement.get(staged)
             if resolved is None:
                 raise RuntimeError(f"Replacement path is not reserved by this session: {staged}")
+            forget_walk()  # no walk outlives a publish; touches no file
             if resolved in self._backups:
-                raise RuntimeError(f"Path is already staged for replacement: {resolved}")
+                if resolved not in self._reselected:
+                    raise RuntimeError(f"Path is already staged for replacement: {resolved}")
+                return self._publish_reselection(staged, resolved)
             if not staged.exists():
                 raise FileNotFoundError(f"Replacement path was not materialized: {staged}")
             if not clobber:
@@ -192,6 +214,36 @@ class ResolutionStagingSession:
             self._replacement_by_destination.pop(resolved)
             self._destination_by_replacement.pop(staged)
             return resolved
+
+    def reselect(self, path: Path) -> None:
+        """Let a re-selection pass replace *path* once more (#6797, F1').
+
+        Only a destination this session already published: its backup still holds
+        the pre-install original, so a rollback restores that, never this pass's copy.
+        """
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
+
+        resolved = ensure_path_within(path, self._modules_dir)
+        with self._lock:
+            if resolved in self._backups:
+                self._reselected.add(resolved)
+        # The lower release rewrites apm.yml at both paths within this run.
+        for root in (resolved, self._isolated_staging_path("replacements", resolved)):
+            invalidate_apm_yml_cache_entry(manifest_file(root))
+
+    def _publish_reselection(self, staged: Path, resolved: Path) -> Path:
+        """Swap this session's earlier copy at *resolved* for *staged* (lock held)."""
+        if not staged.exists():
+            raise FileNotFoundError(f"Replacement path was not materialized: {staged}")
+        if resolved.exists():
+            safe_rmtree(resolved, self._modules_dir)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        robust_replace(staged, resolved)
+        self._reselected.discard(resolved)
+        self._replacement_by_destination.pop(resolved)
+        self._destination_by_replacement.pop(staged)
+        return resolved
 
     def discard_replacement(self, replacement: Path) -> None:
         """Discard a failed prepared replacement without touching the live path."""
@@ -275,6 +327,9 @@ class ResolutionStagingSession:
 
     def rollback(self) -> list[tuple[Path, str]]:
         """Remove session-created paths and restore every replaced path."""
+        from apm_cli.integration.skill_discovery import forget_walk
+
+        forget_walk()  # restored trees are walked again
         cleanup_issues: list[tuple[Path, str]] = []
         blocked_paths: set[Path] = set()
         blocked_ancestors: set[Path] = set()

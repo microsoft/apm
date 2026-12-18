@@ -34,7 +34,7 @@ from tests.lifecycle.world.fixtures import (  # noqa: F401
     lifecycle_template,
     lifecycle_world,
 )
-from tests.lifecycle.world.packages import _skill_package
+from tests.lifecycle.world.packages import INERT_COMMAND, _skill_package
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import policy_org
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -353,6 +353,37 @@ def test_unmanaged_files_deny_judges_custom_directories_for_an_mcp_install(
         world, _UNMANAGED, "--mcp", "srv", "--url", "https://mcp.example.com/mcp"
     )
     assert "governed/hand-written.md" in text, text
+
+
+def test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entry(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#5507: ``.kiro/settings`` links to ``tools/kiro-settings``; the install would
+    write ``tools/kiro-settings/mcp.json`` through it, so the gate refuses first."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-kiro")
+    _seed(world)
+    _team_declares(world, "kiro")
+    target = world.project / "tools" / "kiro-settings"
+    target.mkdir(parents=True)
+    try:
+        (world.project / ".kiro").mkdir(exist_ok=True)
+        (world.project / ".kiro" / "settings").symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    text = _assert_refused(
+        world,
+        _UNMANAGED,
+        "--mcp",
+        "srv",
+        "--url",
+        "https://mcp.example.com/mcp",
+        "--target",
+        "kiro",
+    )
+    assert "tools/kiro-settings/mcp.json" in text, text
+    assert not (target / "mcp.json").exists()
 
 
 @pytest.mark.parametrize("source", ["bundle", "local-content"])
@@ -842,14 +873,31 @@ _CONFIG_ENTRIES = ["pipeline", "mcp", "bundle"]
 
 
 def _kiro_workspace(world: World, variant: str) -> None:
-    """A policy-governed project that opted into Kiro and already holds a lockfile."""
+    """A policy-governed project whose team opted into Kiro and already holds a lockfile.
+
+    The team declares kiro (#6608, rule (e) QL named): the MCP and LSP configs these
+    cells judge are the team's; a personal kiro is refused, see
+    test_team_overlay_mcp.py::test_an_mcp_server_for_a_personal_harness_is_refused.
+    """
     use_policy(world, variant)
     _seed(world)
+    _team_declares(world, "kiro")
     (world.project / ".kiro").mkdir(exist_ok=True)
 
 
-def _park_and_approve_exec_bundle(world: World, target: str) -> str:
-    bundle = world.packages["p-exec:bundle"].spec
+def _team_declares(world: World, target: str) -> None:
+    """The team declares *target* (#6608 T1/T13, rule (e) QL named): the config an
+    unmanaged_files cell judges is the team's. Idempotent; called after any seed."""
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    declared = list(data.get("targets") or ())
+    if target not in declared:
+        data["targets"] = [*declared, target]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _park_and_approve_exec_bundle(world: World, target: str, package: str = "p-exec") -> str:
+    bundle = world.packages[f"{package}:bundle"].spec
     parked = _assert_ok(world, "install", "--target", target, bundle)
     key = re.search(r"apm approve '([^']+)'", _text(parked))
     assert key is not None, _evidence(parked)
@@ -1106,3 +1154,335 @@ def test_bundle_preview_leaves_the_provenance_store_unchanged(
     after = _state(world, None, keep_git_cache=False)
     assert after == before
     assert not [key for key, data in after.items() if b"apm-bundle-hook-preview" in data]
+
+
+# #4956: LSP server config files are written through server ownership as well.
+_COPILOT_LSP = ".github/lsp.json"
+_LSP_CONFIGS = {
+    "copilot": _COPILOT_LSP,
+    "claude": ".claude/skills/apm-lsp/.claude-plugin/plugin.json",
+    "opencode": "opencode.json",
+}
+_LSP_CELLS = [(entry, target) for entry in ("pipeline", "bundle") for target in _LSP_CONFIGS]
+
+
+def _lsp_entry_args(world: World, entry: str, target: str) -> tuple[str, ...]:
+    """The install arguments of one LSP entry; the bundle is approved first."""
+    if entry == "bundle":
+        return ("--target", target, _park_and_approve_exec_bundle(world, target, "p-lsp"))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["lsp"] = [
+        {
+            "name": "root-lsp",
+            "command": INERT_COMMAND,
+            "args": ["--stdio"],
+            "extensionToLanguage": {".fixture": "fixture"},
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return ("--target", target)
+
+
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
+def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
+    lifecycle_world: World,  # noqa: F811
+    entry: str,
+    target: str,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _team_declares(world, target)
+    args = _lsp_entry_args(world, entry, target)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert _LSP_CONFIGS[target] in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert not (world.project / _LSP_CONFIGS[target]).exists()
+
+
+@pytest.mark.parametrize("target", ["claude", "opencode"])
+def test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    # #6608 item 5: an undeclared --target is personal and the LSP write serves the
+    # team (copilot), so the deny names the file the install would create, never the
+    # personal harness's LSP file it never writes.
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _team_declares(world, "copilot")
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert _COPILOT_LSP in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert _LSP_CONFIGS[target] not in text, text
+    assert not (world.project / _LSP_CONFIGS[target]).exists()
+    assert not (world.project / _COPILOT_LSP).exists()
+
+
+def _audit_unmanaged_details(world: World) -> str:
+    """The unmanaged-files details ``apm audit --ci`` reports, from its JSON."""
+    result = _apm(world, "audit", "--ci", "--format", "json")
+    start = result.stdout.find("{")
+    assert start >= 0, _evidence(result)
+    report, _end = json.JSONDecoder().raw_decode(result.stdout, start)
+    (check,) = [check for check in report["checks"] if check["name"] == "unmanaged-files"]
+    return " ".join(check["details"])
+
+
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
+def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
+    lifecycle_world: World,  # noqa: F811
+    entry: str,
+    target: str,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-warn-lsp")
+    _seed(world)
+    _team_declares(world, target)
+    args = _lsp_entry_args(world, entry, target)
+
+    text = _text(_assert_ok(world, "install", *args))
+    audit = _audit_unmanaged_details(world)
+
+    assert "policy warning" in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert _LSP_CONFIGS[target] in text, text
+    assert (world.project / _LSP_CONFIGS[target]).is_file()
+    assert _LSP_CONFIGS[target] in audit, audit
+
+
+@pytest.mark.parametrize("target", list(_LSP_CONFIGS))
+def test_unmanaged_files_install_refusal_and_audit_agree_on_the_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    """req-pl-015: install refuses the LSP config audit would report, and each remedy converges.
+
+    Before #4956 the install wrote the file (exit 0) and ``apm audit --ci``
+    then failed naming it; the evidence of both is kept in the first assertion.
+    """
+    world = lifecycle_world
+    config = _LSP_CONFIGS[target]
+    use_policy(world, "unmanaged-deny-lsp")
+    _team_declares(world, target)  # before the seed: its install deploys for the team
+    _seed(world)
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    install = _apm(world, "install", *args)
+    audit = _apm(world, "audit", "--ci")
+    evidence = f"{_evidence(install)}\n{_evidence(audit)}"
+    assert (install.returncode, audit.returncode) == (1, 0), evidence
+    assert config in _text(install), evidence
+    assert not (world.project / config).exists()
+
+    use_policy(world, "unmanaged-warn-lsp")
+    _assert_ok(world, "install", *args)
+    assert (world.project / config).is_file()
+    use_policy(world, "unmanaged-deny-lsp")
+    denied = _apm(world, "audit", "--ci")
+    assert denied.returncode == 1, _evidence(denied)
+    assert config in _audit_unmanaged_details(world)
+
+    use_policy(world, "unmanaged-deny-lsp-excluded")
+    _assert_ok(world, "audit", "--ci")
+    _assert_ok(world, "install", *args)
+
+
+def test_unmanaged_files_deny_leaves_an_install_without_lsp_unchanged(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+
+    for target in _LSP_CONFIGS:
+        _assert_ok(world, "install", "--target", target)
+
+    assert [rel for rel in _LSP_CONFIGS.values() if (world.project / rel).exists()] == []
+
+
+def test_unmanaged_files_deny_refuses_an_install_that_edits_an_existing_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    config = world.project / _COPILOT_LSP
+    config.parent.mkdir(exist_ok=True)
+    user_server = {"command": "user-ls", "fileExtensions": {".u": "u"}}
+    config.write_text(json.dumps({"lspServers": {"user-ls": user_server}}) + "\n")
+
+    text = _assert_refused(world, _UNMANAGED, *_lsp_entry_args(world, "pipeline", "copilot"))
+
+    assert _COPILOT_LSP in text, text
+
+
+def test_unmanaged_files_deny_counts_no_lsp_config_for_an_mcp_install(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """``--mcp`` writes no LSP config, so a declared LSP server is not projected."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _lsp_entry_args(world, "pipeline", "copilot")
+
+    result = _apm(world, "install", *_MCP_ENTRY, "--target", "copilot")
+
+    assert _COPILOT_LSP not in _text(result), _evidence(result)
+    assert not (world.project / _COPILOT_LSP).exists()
+
+
+@pytest.mark.parametrize("make", [_symlink_config, _fifo_config], ids=["symlink", "fifo"])
+def test_unmanaged_files_deny_refuses_an_lsp_config_that_is_a_link_or_a_fifo(
+    lifecycle_world: World,  # noqa: F811
+    make: object,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    config = world.project / _COPILOT_LSP
+    config.parent.mkdir(exist_ok=True)
+    outside = make(world, config)
+    before = outside.read_bytes() if outside is not None else None
+
+    text = _assert_refused(world, _UNMANAGED, *_lsp_entry_args(world, "pipeline", "copilot"))
+
+    assert _COPILOT_LSP in text, text
+    assert config.is_symlink() == (outside is not None)
+    assert outside is None or outside.read_bytes() == before
+
+
+# #4956: an install with no package work skips the pipeline; its service writes are judged
+# too. Preconditions of every cell below: block enforcement, an existing governed target
+# root (.kiro/ or .github/) and an unclaimed config path; a refusal names that path.
+_SERVICE_ONLY = {
+    "mcp": ("kiro", _KIRO_MCP, "unmanaged-deny", "fields-warn"),
+    "lsp": ("copilot", _COPILOT_LSP, "unmanaged-deny-lsp", "unmanaged-warn-lsp"),
+}
+
+
+def _service_only_args(world: World, kind: str) -> tuple[str, ...]:
+    """Declare one MCP or LSP server in a manifest with no package work."""
+    target = _SERVICE_ONLY[kind][0]
+    (world.project / ".github").mkdir(exist_ok=True)
+    if kind == "lsp":
+        return _lsp_entry_args(world, "pipeline", target)
+    (world.project / ".kiro").mkdir(exist_ok=True)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["mcp"] = [
+        {
+            "name": "srv",
+            "registry": False,
+            "transport": "http",
+            "url": "https://mcp.example.com/mcp",
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return ("--target", target)
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_deny_refuses_a_service_only_install(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    world = lifecycle_world
+    target, config, deny, _warn = _SERVICE_ONLY[kind]
+    use_policy(world, deny)
+    _team_declares(world, target)
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    args = _service_only_args(world, kind)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert config in text, text
+    assert not (world.project / config).exists()
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_dry_run_and_real_run_agree_on_a_service_only_refusal(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    """The gated preview never skips a judgement the real run makes."""
+    world = lifecycle_world
+    target, config, deny, _warn = _SERVICE_ONLY[kind]
+    use_policy(world, deny)
+    _team_declares(world, target)
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    args = _service_only_args(world, kind)
+
+    preview = _text(_assert_ok(world, "install", "--dry-run", *args))
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert "Would be blocked by policy" in preview, preview
+    assert config in preview, preview
+    assert config in text, text
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_warn_reports_a_service_only_install(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    world = lifecycle_world
+    target, config, _deny, warn = _SERVICE_ONLY[kind]
+    use_policy(world, warn)
+    _team_declares(world, target)
+    args = _service_only_args(world, kind)
+
+    text = _text(_assert_ok(world, "install", *args))
+
+    assert "unmanaged_files.exclude" in text, text
+    assert config in text, text
+    assert (world.project / config).is_file()
+
+
+def _mixed_service_only(world: World) -> Path:
+    """An allow-listed Kiro MCP config that needs an edit, beside an absent denied LSP config."""
+    use_policy(world, "unmanaged-deny-mcp-excluded")
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    _service_only_args(world, "mcp")
+    _lsp_entry_args(world, "pipeline", "copilot")
+    config = world.project / _KIRO_MCP
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+    return config
+
+
+def test_unmanaged_files_deny_stops_every_service_writer_of_a_mixed_install(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """One projection judges the MCP edit and the LSP create; neither writer runs."""
+    world = lifecycle_world
+    config = _mixed_service_only(world)
+
+    text = _assert_refused(world, _UNMANAGED, "--target", "kiro,copilot")
+
+    assert _COPILOT_LSP in text, text
+    assert _KIRO_MCP not in text, text
+    assert config.read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
+    assert not (world.project / _COPILOT_LSP).exists()
+
+
+def test_unmanaged_files_dry_run_names_the_refused_service_write(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    _mixed_service_only(world)
+    before = _state(world, None, keep_git_cache=False)
+
+    preview = _assert_ok(world, "install", "--dry-run", "--target", "kiro,copilot")
+
+    text = _text(preview)
+    assert "Would be blocked by policy" in text, text
+    assert _COPILOT_LSP in text, text
+    assert _state(world, None, keep_git_cache=False) == before

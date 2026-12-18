@@ -89,7 +89,11 @@ It lands in `.github/agents/security-review.agent.md` for Copilot,
 
 **Gotcha:** optional fields such as `model` and `tools` do not translate to every
 harness. Codex, for example, drops a field it cannot represent, and install
-prints a warning naming the agent. Read the warnings after `apm install`.
+prints a warning naming the agent. Gemini CLI skips the whole agent instead
+when a value would not load or a restriction would be lost: a Claude-style
+agent with `tools: [Read]` or `model: sonnet` is not deployed to Gemini at all.
+See the [Gemini target](../../reference/targets-matrix/#gemini) for the rules.
+Read the warnings after `apm install`.
 
 ## Prompts
 
@@ -152,8 +156,11 @@ so a bare-string entry fails its install with `Invalid hook descriptor <file>`; 
 entry as an object. Claude Code gets only the events its
 [hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
-punctuation) fails the install before anything is written.
+punctuation) fails the install before anything is written. Every other hook harness likewise
+gets only the events its docs list: an unknown event is skipped for that harness with one
+warning, never written as a hook it would not run.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
+APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. A relative Windows path (`hooks\check.py`) prints like its `/` spelling; a drive or UNC path is absolute and prints as `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.

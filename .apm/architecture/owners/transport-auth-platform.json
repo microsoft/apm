@@ -45,11 +45,12 @@
     {
       "id": "windows-held-directory-release",
       "decision": "Held directory release before APM directory mutations on Windows: only package activation registers a held root, and APM releases the holds under a path before it renames or deletes a directory there",
-      "owner": "utils/realpath_win.py (register_held_root, release_held); deps/apm_resolver.py (APMDependencyResolver._activate_validated_package is the only registrar); consumers release through utils/file_ops.py (robust_rmtree, robust_replace, _retry_on_lock) or call release_held directly in a frozen, reviewed module inventory",
+      "owner": "utils/realpath_win.py (register_held_root, release_held); deps/apm_resolver.py (APMDependencyResolver._activate_validated_package is the only registrar); consumers release through utils/file_ops.py (robust_rmtree, robust_replace, _retry_on_lock) or call release_held directly in a frozen, reviewed module inventory; a tree copy that recreates links releases its destination first (file_ops.robust_copytree before its first link)",
       "selectors": ["src/apm_cli/utils/realpath_win.py"],
       "guards": [
         "transport-platform-held-directory-release",
-        "transport-platform-held-root-registration"
+        "transport-platform-held-root-registration",
+        "transport-platform-link-copy-release"
       ]
     },
     {
@@ -103,13 +104,17 @@
     {
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
-      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310)",
+      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310)",
       "selectors": [
         "src/apm_cli/utils/path_security.py",
         "src/apm_cli/utils/realpath.py",
         "src/apm_cli/utils/user_link_policy.py"
       ],
-      "guards": ["transport-platform-url-path-security"]
+      "guards": [
+        "transport-platform-url-path-security",
+        "install-deployment-link-creation-sites",
+        "install-deployment-user-link-roots-from-catalog"
+      ]
     },
     {
       "id": "windows-stable-executable-path",
@@ -149,8 +154,8 @@
     {
       "id": "git-child-repository-isolation",
       "decision": "Git child-process repository location and URL rewrite safety",
-      "owner": "utils/git_env.py (network execution config, URL rewrite validation and its per-invocation effective-config probe memo in utils/git_config_memo.py, the strict GIT_CONFIG_PARAMETERS parser in utils/git_config_parameters.py, Git auth-channel scrubbing, the dependency core.symlinks and line-ending pins, and trusted_executable: every helper program APM launches or probes resolves on PATH outside the project, never the working directory)",
-      "selectors": ["src/apm_cli/utils/git_env.py", "src/apm_cli/utils/git_env_support.py", "src/apm_cli/utils/git_config_memo.py", "src/apm_cli/utils/git_config_parameters.py", "src/apm_cli/utils/git_config_once.py", "src/apm_cli/utils/executable_exclusion.py"],
+      "owner": "utils/git_env.py (network execution config, URL rewrite validation and its per-invocation effective-config probe memo in utils/git_config_memo.py, the strict GIT_CONFIG_PARAMETERS parser in utils/git_config_parameters.py, exact ref-to-commit resolution in utils/git_exact_ref.py, Git auth-channel scrubbing, the dependency core.symlinks and line-ending pins, and trusted_executable: every helper program APM launches or probes resolves on PATH outside the project, never the working directory)",
+      "selectors": ["src/apm_cli/utils/git_env.py", "src/apm_cli/utils/git_env_support.py", "src/apm_cli/utils/git_askpass_scope.py", "src/apm_cli/utils/git_config_memo.py", "src/apm_cli/utils/git_config_parameters.py", "src/apm_cli/utils/git_config_once.py", "src/apm_cli/utils/executable_exclusion.py", "src/apm_cli/utils/git_exact_ref.py"],
       "guards": [
         "transport-platform-external-executable-owner",
         "transport-platform-git-child-environment",
@@ -229,8 +234,8 @@
     {
       "id": "ls-remote-tag-commits",
       "decision": "Which commit a git ls-remote tag record names: an annotated or signed tag resolves to its peeled ^{} commit, for dependency refs and marketplace source pins alike; a dependency ref resolves only to an exact origin branch or tag, and a pinned commit only when an origin branch or tag reaches it",
-      "owner": "deps/git_remote_ops.py (tag_commit_shas, exact_branch_or_tag_sha, refuse_non_branch_ref); cache/commit_reachability.py (require_reachable_commit, once per origin and commit); consumers: parse_ls_remote_output, cache/git_cache.py (_ls_remote_resolve, get_checkout) and marketplace/ref_resolver.py",
-      "selectors": ["src/apm_cli/deps/git_remote_ops.py", "src/apm_cli/marketplace/ref_resolver.py", "src/apm_cli/cache/commit_reachability.py"],
+      "owner": "deps/git_remote_ops.py (tag_commit_shas, exact_branch_or_tag_sha, refuse_non_branch_ref); cache/commit_reachability.py (require_reachable_commit, once per origin and commit); utils/object_format.py (refuse_unsupported_object_id, the one SHA-256 refusal); consumers: parse_ls_remote_output, cache/git_cache.py (_ls_remote_resolve, get_checkout) and marketplace/ref_resolver.py",
+      "selectors": ["src/apm_cli/deps/git_remote_ops.py", "src/apm_cli/marketplace/ref_resolver.py", "src/apm_cli/cache/commit_reachability.py", "src/apm_cli/utils/object_format.py"],
       "guards": ["transport-platform-ls-remote-tag-commits"]
     },
     {
@@ -266,7 +271,7 @@
     },
     {
       "id": "git-credential-origin",
-      "decision": "A git command that carries an APM-managed credential talks only to the dependency's host: git never follows a redirect with it (http.followRedirects=false), a move on the same scheme, host and port is retried once with the same credential, and a move to another host fails naming both hosts",
+      "decision": "A git network command talks only to the dependency's host, with or without an APM-managed credential (#6024 D1): git never follows a redirect (http.followRedirects=false on every HTTP(S) network env), a move on the same scheme, host and port is retried once with the same credential (or none), and a move to another host fails naming both hosts",
       "owner": "utils/git_credential_origin.py (moved_on_credential_origin, run_moved_once, run_origin_moved_once, git_remote_refs); utils/git_env.py (_materialize_git_config_snapshot, _NO_REDIRECTS); consumers: deps/clone_engine.py, deps/git_file_transport.py, deps/github_downloader.py, deps/github_downloader_validation.py, cache/git_cache.py, cache/commit_reachability.py, marketplace/ref_resolver.py",
       "selectors": ["src/apm_cli/utils/git_credential_origin.py"],
       "guards": ["transport-platform-git-credential-origin", "transport-platform-git-credential-origin-routing"]
@@ -298,12 +303,18 @@
     {
       "id": "credential-value-rendering",
       "decision": "How credential values render in command output: stored secrets show a fixed mask with presence reported, other config values drop URL userinfo, mask URL query values and redact labelled secrets and credential flag values, every apm config output call renders values through the owner, and free-text diagnostics, debug logs, script logs and SBOM export redact through one pattern and one URL userinfo stripper",
-      "owner": "utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values); consumers: commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py",
+      "owner": "utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values; strip_url_userinfo_for_storage, the storage parse that strips only RFC 3986 userinfo and never the display heuristic); consumers: personal/store.py (strip_userinfo, persisted and compared sources), commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py; hook commands print only through hook_contract.display_hook_command (closed world of hook command readers)",
       "selectors": [
         "src/apm_cli/utils/credential_rendering.py",
         "src/apm_cli/commands/config.py"
       ],
-      "guards": ["transport-platform-credential-value-rendering"]
+      "guards": [
+        "transport-platform-credential-value-rendering",
+        "transport-platform-hook-command-display",
+        "transport-platform-resolved-ref-display",
+        "transport-platform-userinfo-redaction-owner",
+        "transport-platform-gitlab-token-mask-owner"
+      ]
     },
     {
       "id": "archive-extraction-limits",

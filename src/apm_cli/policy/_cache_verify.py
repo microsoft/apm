@@ -217,6 +217,7 @@ def _cache_only_policy_result(
         return PolicyFetchResult(source=source_label, outcome="absent")
     return PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=cache_entry.source,
         cached=True,
         cache_stale=True,
@@ -257,6 +258,7 @@ def _stale_fallback_or_error(
     if cache_entry is not None:
         return PolicyFetchResult(
             policy=cache_entry.policy,
+            rule_origins=cache_entry.rule_origins,
             source=cache_entry.source,
             cached=True,
             cache_stale=True,

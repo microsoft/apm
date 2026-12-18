@@ -110,7 +110,7 @@ certify `outcome: passed`:
 
 | Obligation class (surfaces) | Required evidence | Floor `tier` |
 |---|---|---|
-| Lifecycle behavior and invariants (install pipeline, lockfile determinism, durable state across phases, ownership boundary, dry-run no-write, uninstall/cleanup) | installed CLI (packaged binary or `python -m apm_cli.cli`) driving real state, plus a before/after snapshot | `lifecycle-state-machine` |
+| Lifecycle behavior and invariants (install pipeline, lockfile determinism, durable state across phases, ownership boundary, dry-run no-write, uninstall/cleanup) | installed CLI (packaged binary or the environment's `apm` console script) driving real state, plus a before/after snapshot | `lifecycle-state-machine` |
 | Auth, transport, and egress (auth resolution, marketplace download + integrity, proxy routing, credential scoping) | component test with real credential and transport fixtures; egress log or header capture from a scripted proxy (mocked sessions prove nothing); plus one E2E per family | `integration-with-fixtures`, plus one `e2e` per family |
 | Owner decisions (canonical durable-fact owners) | table-driven test at the owner symbol (never patch the owner under test), plus one E2E through a consumer path | `integration-with-fixtures`, plus one `e2e` |
 | Spec requirements | a test that exercises the implementation; reading spec text or checking schema shape earns only `static` | `integration-with-fixtures` |

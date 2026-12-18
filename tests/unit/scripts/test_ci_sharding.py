@@ -167,6 +167,23 @@ def test_load_durations_ignores_missing_and_malformed_files(tmp_path: Path) -> N
     assert ci_sharding.load_durations(None) == {}
 
 
+def test_merge_time_durations_replace_whole_measured_modules() -> None:
+    nightly = {
+        "tests/integration/test_a.py::t1": 1.0,
+        "tests/integration/test_a.py::t2": 2.0,
+        "tests/integration/test_architecture_x.py::t": 4.0,
+        "tests/integration/test_b.py": 5.0,
+    }
+    measured = {"tests/integration/test_a.py::t1": 9.0, "tests/integration/test_c.py::t": 3.0}
+
+    assert ci_sharding.merge_time_durations(nightly, measured) == {
+        "tests/integration/test_a.py::t1": 9.0,
+        "tests/integration/test_architecture_x.py::t": 12.0,
+        "tests/integration/test_b.py": 5.0,
+        "tests/integration/test_c.py::t": 3.0,
+    }
+
+
 def _config(**options: object) -> MagicMock:
     config = MagicMock(
         spec=pytest.Config,
@@ -203,6 +220,19 @@ def test_hook_writes_a_plan_without_deselecting(tmp_path: Path) -> None:
     assert json.loads(out.read_text(encoding="utf-8"))["shard_count"] == 4
     assert _ids(items) == list("abcd")
     config.hook.pytest_deselected.assert_not_called()
+
+
+def test_hook_writes_collected_xdist_groups(tmp_path: Path) -> None:
+    out = tmp_path / "groups.json"
+    items = [
+        _item("grouped", pytest.mark.xdist_group("home"), pytest.mark.xdist_group(name="env")),
+        _item("plain"),
+    ]
+
+    ci_sharding.pytest_collection_modifyitems(_config(shard_group_inventory_out=str(out)), items)
+
+    assert json.loads(out.read_text(encoding="utf-8")) == {"grouped": "env_home"}
+    assert _ids(items) == ["grouped", "plain"]
 
 
 def test_hook_is_inert_without_shard_options() -> None:
@@ -484,3 +514,48 @@ def test_an_unmeasured_split_test_keeps_its_whole_weight_as_its_pole(tmp_path: P
 
     assert "tests/test_new.py::test_a" in plan.shards[0] + plan.shards[1]
     assert max(plan.poles) == 500.0
+
+
+def test_the_full_run_linter_group_never_shares_a_shard_with_an_architecture_suite() -> None:
+    """#6505: the full-run group's subprocess timed out beside other architecture work."""
+    entrypoint = "tests/integration/test_architecture_linter_entrypoint.py"
+    group = 'pytestmark = pytest.mark.xdist_group(name="architecture_linter_full_run")\n'
+    sources = {
+        entrypoint: f"import pytest\n\n{group}def test_run():\n    pass\n",
+        "tests/integration/test_architecture_owner_rule_mutations.py": "def test_m():\n    pass\n",
+        "tests/integration/test_install.py": "def test_i():\n    pass\n",
+        "tests/integration/test_update.py": "def test_u():\n    pass\n",
+    }
+    durations = {
+        entrypoint: 100.0,
+        "tests/integration/test_architecture_owner_rule_mutations.py": 100.0,
+        "tests/integration/test_install.py": 300.0,
+        "tests/integration/test_update.py": 120.0,
+    }
+
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+
+    full_run = next(shard for shard in plan.shards if entrypoint in shard)
+    assert [m for m in full_run if m.startswith("tests/integration/test_architecture")] == [
+        entrypoint
+    ]
+
+
+def test_the_full_run_linter_group_keeps_a_shard_when_architecture_suites_are_heavier() -> None:
+    """Two heavier architecture suites share a shard rather than join the full-run group."""
+    entrypoint = "tests/integration/test_architecture_linter_entrypoint.py"
+    group = 'pytestmark = pytest.mark.xdist_group(name="architecture_linter_full_run")\n'
+    sources = {
+        entrypoint: f"import pytest\n\n{group}def test_run():\n    pass\n",
+        "tests/integration/test_architecture_a.py": "def test_a():\n    pass\n",
+        "tests/integration/test_architecture_b.py": "def test_b():\n    pass\n",
+    }
+    durations = {
+        entrypoint: 100.0,
+        "tests/integration/test_architecture_a.py": 300.0,
+        "tests/integration/test_architecture_b.py": 300.0,
+    }
+
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+
+    assert (entrypoint,) in plan.shards

@@ -1,0 +1,6 @@
+{
+  "id": "links.loop_fails_closed",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A symlink loop at any path APM resolves fails closed on every supported Python: containment refuses it, audit reports it as a finding, and no command stops on an uncaught loop error."
+}

@@ -144,6 +144,7 @@ class DetectionReport:
     hook_json: HookJsonFormatEvidence | None = None
     agent_plugin: AgentPluginFormatEvidence | None = None
     claude_plugin: ClaudePluginFormatEvidence | None = None
+    package_path: Path | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -404,12 +405,22 @@ class PackageFormatRegistry:
             hook_json=hook_json_ev,
             agent_plugin=agent_plugin_ev,
             claude_plugin=claude_plugin_ev,
+            package_path=package_path,
         )
 
 
 # ---------------------------------------------------------------------------
 # NormalizationPlanner
 # ---------------------------------------------------------------------------
+
+
+def _walk_finds_skills(report: DetectionReport) -> bool:
+    """Whether the skill discovery owner finds a skill in the reported package."""
+    if report.package_path is None:
+        return False
+    from apm_cli.integration.skill_discovery import finds_skills
+
+    return finds_skills(report.package_path)
 
 
 class NormalizationPlanner:
@@ -429,7 +440,8 @@ class NormalizationPlanner:
     4. ``HYBRID`` -- root ``SKILL.md`` AND ``apm.yml`` (eligible or
        metadata-only).
     5. ``CLAUDE_SKILL`` -- root ``SKILL.md`` only (no ``apm.yml``).
-    6. ``SKILL_BUNDLE`` -- nested ``skills/<name>/SKILL.md`` found.
+    6. ``SKILL_BUNDLE`` -- nested ``skills/<name>/SKILL.md`` found, or, with
+       no ``apm.yml`` and no hooks, ``skill_discovery`` finds a skill.
     7. ``HOOK_PACKAGE`` -- hooks JSON found, nothing else.
     8. ``INVALID`` -- no recognisable signals.
 
@@ -481,8 +493,9 @@ class NormalizationPlanner:
         if has_root_skill_md:
             return PackageType.CLAUDE_SKILL, None
 
-        # Nested skills/<name>/SKILL.md -> SKILL_BUNDLE (apm.yml optional)
-        if has_nested_skills:
+        # Nested skills/<name>/SKILL.md -> SKILL_BUNDLE (apm.yml optional); with
+        # no apm.yml and no hooks, skills where `npx skills add` finds them (#5990).
+        if has_nested_skills or (ay is None and hj is None and _walk_finds_skills(report)):
             return PackageType.SKILL_BUNDLE, None
 
         # Metadata-only apm.yml without another package signal is invalid.

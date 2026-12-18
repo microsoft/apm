@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from apm_cli.lens import render
-from apm_cli.lens.ci_scope import is_ci
+from apm_cli.lens.ci_scope import CI_ENV_VARS, is_ci
 from apm_cli.lens.model import CoverageCell, Evidence, Inventory, Item
 
 from ._list_fixtures import (
@@ -313,6 +313,7 @@ def test_json_envelope_summary_and_nondisclosure():
         "copies": {
             "total": 12,
             "locked": 8,
+            "personal": 0,
             "modified": 0,
             "missing": 0,
             "orphaned": 0,
@@ -326,6 +327,13 @@ def test_json_envelope_summary_and_nondisclosure():
     assert summary["items"] == sum(summary["apm"].values()) + summary["not_apm"]
     datadog = next(i for i in doc["items"] if i["name"] == "datadog")
     assert datadog["mcp"] == {"transport": "stdio", "arg_count": 1, "env_keys": ["DD_KEY"]}
+    profile = next(i for i in doc["items"] if i["name"] == "review-checklist")
+    assert profile["source"] == {
+        "layer": "apm-profile",
+        "owner": "you",
+        "tier": "knows",
+        "profile": "personal:review",
+    }
     assert doc["duplicates"] == [{"kind": "skill", "name": "pr-review", "count": 2}]
     assert doc["context"]["target"] is None
     assert set(doc["context"]) == {
@@ -507,6 +515,12 @@ def test_hostile_names_render_as_printable_ascii():
 )
 def test_is_ci(env, expected):
     assert is_ci(env) is expected
+
+
+@pytest.mark.parametrize("name", CI_ENV_VARS)
+def test_every_ci_env_var_makes_is_ci_true(name):
+    """is_ci reads exactly the variables CI_ENV_VARS names (one source)."""
+    assert is_ci({name: "true"}) is True
 
 
 def test_recorded_rows_apm_cannot_list_get_one_line_each_without_the_raw_path():

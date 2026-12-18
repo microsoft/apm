@@ -27,22 +27,24 @@ Design notes
 * Frozen dataclasses (``PlanEntry``, ``UpdatePlan``) so callers can
   freely pass them across phase boundaries without aliasing risk.
 * The ``deployed_files`` shown in a plan entry are taken from the
-  EXISTING lockfile (i.e. what is currently on disk).  We do not yet
-  know the post-update file list at the plan checkpoint, since
-  integration has not run.  Showing the "files at risk" surface is
-  honest enough for P0; a richer post-download diff is a P1+
-  enhancement.
+  EXISTING lockfile (i.e. what is currently on disk); ``--verbose``
+  previews them.
+* ``primitive_changes`` lists the primitives a moved dependency adds,
+  removes and changes (#6331). :func:`diff_primitives` compares two
+  package indexes that ``install/helpers/plan_inputs.py`` reads; this
+  module only compares and renders them.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from apm_cli.utils.console import STATUS_SYMBOLS
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.apm_package import APMPackage
@@ -127,6 +129,55 @@ def _short_sha(commit: str | None, length: int = 7) -> str:
 
 
 @dataclass(frozen=True)
+class PrimitiveChanges:
+    """Primitives one moved dependency adds, removes and changes, as ``(kind, name)``.
+
+    ``compared`` is False when the old copy is missing or differs from the
+    hash the lock records: the old names then come from the lockfile rows.
+    """
+
+    added: tuple[tuple[str, str], ...] = ()
+    removed: tuple[tuple[str, str], ...] = ()
+    changed: tuple[tuple[str, str], ...] = ()
+    compared: bool = True
+    # Kinds present but not comparable by name in a by-name listing.
+    uncompared: tuple[str, ...] = ()
+
+
+# Kinds a lockfile row cannot name as the package index does: a deployed hook
+# file is named by its target (Copilot's ``<package>-<stem>.json``,
+# integration/copilot_hook_paths.copilot_hook_target), and an MCP server is a
+# config entry, never a deployed file row.
+_NOT_NAMED_BY_ROWS = frozenset({"hook", "mcp"})
+
+
+def diff_primitives(
+    old_index: Mapping[tuple[str, str], str] | None,
+    new_index: Mapping[tuple[str, str], str],
+    old_names: Iterable[tuple[str, str]] = (),
+) -> PrimitiveChanges:
+    """Compare a dependency's old and new primitive indexes (pure)."""
+    if old_index is None:
+        named = frozenset(old_names)
+        present = {kind for kind, _ in (*named, *new_index)}
+        recorded = {key for key in named if key[0] not in _NOT_NAMED_BY_ROWS}
+        new_keys = {key for key in new_index if key[0] not in _NOT_NAMED_BY_ROWS}
+        uncompared = present & _NOT_NAMED_BY_ROWS
+        return PrimitiveChanges(
+            added=tuple(sorted(new_keys - recorded)),
+            removed=tuple(sorted(recorded - set(new_index))),
+            compared=False,
+            uncompared=tuple(sorted(uncompared)),
+        )
+    old_keys, new_keys = set(old_index), set(new_index)
+    return PrimitiveChanges(
+        added=tuple(sorted(new_keys - old_keys)),
+        removed=tuple(sorted(old_keys - new_keys)),
+        changed=tuple(sorted(k for k in old_keys & new_keys if old_index[k] != new_index[k])),
+    )
+
+
+@dataclass(frozen=True)
 class PlanEntry:
     """One dependency's before/after state in an :class:`UpdatePlan`.
 
@@ -151,6 +202,7 @@ class PlanEntry:
     new_content_hash: str | None = None
 
     deployed_files: tuple[str, ...] = ()
+    primitive_changes: PrimitiveChanges | None = None
 
     @property
     def has_changes(self) -> bool:
@@ -170,6 +222,14 @@ class UpdatePlan:
     """Structured diff between current lockfile and a fresh resolution."""
 
     entries: tuple[PlanEntry, ...] = ()
+    # The verified source each ``(marketplace, package)`` declaration resolved
+    # to: what policy judges when the update changes nothing (#6321).
+    verified_sources: Mapping[tuple[str, str], DependencyReference] = field(
+        default_factory=dict, compare=False
+    )
+    # The lock keys this run installs: install's effective selection (a named
+    # update's resolved subtree), so a report claims only what was restored.
+    selected_keys: frozenset[str] = field(default_factory=frozenset, compare=False)
 
     @property
     def has_changes(self) -> bool:
@@ -179,10 +239,20 @@ class UpdatePlan:
     def changed_entries(self) -> tuple[PlanEntry, ...]:
         return tuple(e for e in self.entries if e.has_changes)
 
+    def with_primitive_changes(self, changes: Mapping[str, PrimitiveChanges]) -> UpdatePlan:
+        """Return the plan with each entry's primitive changes attached by dependency key."""
+        return replace(
+            self,
+            entries=tuple(
+                replace(e, primitive_changes=changes[e.dep_key]) if e.dep_key in changes else e
+                for e in self.entries
+            ),
+        )
+
     def excluding(self, dep_keys: Iterable[str]) -> UpdatePlan:
         """Return the plan without *dep_keys* (shown elsewhere, e.g. as pin rewrites)."""
         skip = frozenset(dep_keys)
-        return UpdatePlan(entries=tuple(e for e in self.entries if e.dep_key not in skip))
+        return replace(self, entries=tuple(e for e in self.entries if e.dep_key not in skip))
 
     @property
     def summary_counts(self) -> dict[str, int]:
@@ -218,6 +288,7 @@ def build_update_plan(
     *,
     complete_resolved_dep_keys: Iterable[str] | None = None,
     resolved_content_hashes: dict[str, str] | None = None,
+    verified_sources: Mapping[tuple[str, str], DependencyReference] | None = None,
 ) -> UpdatePlan:
     """Compare an existing lockfile against freshly-resolved deps.
 
@@ -233,6 +304,8 @@ def build_update_plan(
             When present, locked entries missing from ``resolved_deps`` but
             still present in this set are retained as unchanged instead of
             being reported as removals.
+        verified_sources: The verified source each ``(marketplace, package)``
+            declaration resolved to, carried for the no-change policy pass.
 
     Returns:
         A frozen :class:`UpdatePlan` summarising the diff.
@@ -372,7 +445,11 @@ def build_update_plan(
         )
 
     plan_entries.sort(key=lambda e: (_ACTION_ORDER.get(e.action, 99), e.display_name or e.dep_key))
-    return UpdatePlan(entries=tuple(plan_entries))
+    return UpdatePlan(
+        entries=tuple(plan_entries),
+        verified_sources=dict(verified_sources or {}),
+        selected_keys=frozenset(seen_keys),
+    )
 
 
 _ACTION_ORDER = {
@@ -391,12 +468,11 @@ def _recorded_ref(
     A git dependency declared without a ref follows the remote default
     branch. The resolver names that branch, but the lockfile records the
     declared (absent) ref, so the plan compares absent with absent; a moved
-    branch still differs by commit (#4166).
+    branch still differs by commit (#4166). A new dependency has no row yet
+    and is recorded the same way, so its planned ref is absent too.
     """
     if (
         new_ref is not None
-        and old is not None
-        and old.resolved_ref is None
         and getattr(dep, "reference", None) is None
         and getattr(dep, "source", None) != "registry"
     ):
@@ -442,15 +518,15 @@ def _format_ref_change(entry: PlanEntry) -> str:
             f"local content ({(entry.old_content_hash or '-')[:8]} -> {entry.new_content_hash[:8]})"
         )
     if entry.action == _ACTION_ADD:
-        ref = entry.new_resolved_ref or "-"
+        ref = display_ref(entry.new_resolved_ref) or "-"
         commit = entry.short_new_commit
         return f"{ref} ({commit}, new)"
     if entry.action == _ACTION_REMOVE:
-        ref = entry.old_resolved_ref or "-"
+        ref = display_ref(entry.old_resolved_ref) or "-"
         commit = entry.short_old_commit
         return f"{ref} ({commit}, removed)"
-    old_ref = entry.old_resolved_ref or "-"
-    new_ref = entry.new_resolved_ref or old_ref
+    old_ref = display_ref(entry.old_resolved_ref) or "-"
+    new_ref = display_ref(entry.new_resolved_ref) or old_ref
     ref_part = old_ref if old_ref == new_ref else f"{old_ref} -> {new_ref}"
     old_c = entry.short_old_commit
     new_c = entry.short_new_commit
@@ -484,7 +560,9 @@ def render_plan_text(plan: UpdatePlan, *, verbose: bool = False) -> str:
         symbol = _ACTION_SYMBOLS.get(entry.action, "[?]")
         lines.append(f"  {symbol} {entry.display_name}")
         lines.append(f"      ref: {_format_ref_change(entry)}")
-        if entry.deployed_files:
+        if entry.primitive_changes is not None:
+            lines.extend(_primitive_change_lines(entry.primitive_changes))
+        if entry.deployed_files and (verbose or entry.primitive_changes is None):
             preview = ", ".join(entry.deployed_files[:3])
             if len(entry.deployed_files) > 3:
                 preview += f", +{len(entry.deployed_files) - 3} more"
@@ -516,6 +594,42 @@ def render_plan_text(plan: UpdatePlan, *, verbose: bool = False) -> str:
             lines.append("  " + "  ".join(legend_bits))
 
     return "\n".join(lines).rstrip()
+
+
+def primitive_change_details(plan: UpdatePlan) -> dict[str, list[str]]:
+    """Each moved dependency's primitive lines by key, for a renderer that lists it elsewhere.
+
+    ``apm update`` lists a moved revision pin in its own section (#4208); the
+    pin's primitives travel with it there, so each package is listed once.
+    """
+    return {
+        e.dep_key: _primitive_change_lines(e.primitive_changes)
+        for e in plan.entries
+        if e.primitive_changes is not None
+    }
+
+
+def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
+    """One line per kind: ``+`` added, ``-`` removed, ``~`` changed, in list order."""
+    from apm_cli.install.primitive_index import KIND_LABELS
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    marks: dict[str, list[str]] = {}
+    for symbol, items in (("+", changes.added), ("-", changes.removed), ("~", changes.changed)):
+        for kind, name in items:
+            marks.setdefault(kind, []).append(symbol + printable_ascii_text(name))
+    lines = [
+        f"      {label}: {'  '.join(marks[kind])}"
+        for kind, label in KIND_LABELS.items()
+        if kind in marks
+    ]
+    if not changes.compared:
+        lines.append("      local copy differs from apm.lock.yaml; listing by name")
+        for kind in changes.uncompared:
+            lines.append(f"      {KIND_LABELS[kind]}: not compared (no lockfile name to match)")
+    elif not lines:
+        lines.append("      no primitive changes")
+    return lines
 
 
 _ACTION_SYMBOLS = {
@@ -575,6 +689,13 @@ def lockfile_satisfies_manifest(
             reasons.append(f"  - {display} is declared in apm.yml but missing from apm.lock.yaml")
             continue
         if getattr(dep, "is_local", False):
+            from apm_cli.deps.lockfile_pins import is_init_pin
+
+            if is_init_pin(locked_dep, lockfile):  # its hash is init's fingerprint, not an install
+                reasons.append(
+                    f"  - local dependency {key!r} is a pin init --discover --apply wrote, not installed"
+                )
+                continue
             if (
                 not locked_dep.is_local_source
                 or not locked_dep.matches_replacement(dep)

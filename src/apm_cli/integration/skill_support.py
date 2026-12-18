@@ -159,6 +159,17 @@ class SkillIntegrationResult:
         if self.target_paths is None:
             self.target_paths = []
 
+    @classmethod
+    def skipped(cls) -> "SkillIntegrationResult":
+        """A package whose skill routes deploy nothing (plugin bins may still merge in)."""
+        return cls(
+            skill_created=False,
+            skill_updated=False,
+            skill_skipped=True,
+            skill_path=None,
+            references_copied=0,
+        )
+
 
 def skills_integrated(result: SkillIntegrationResult) -> int:
     """Skills one package integrated: changed skills plus adopted ones.
@@ -214,3 +225,12 @@ def skill_line_label(result: SkillIntegrationResult, skill_count: int) -> str:
         return "Skill integrated"
     phrase = f"{integrated} skill(s) integrated"
     return f"{phrase} ({adopted} adopted)" if adopted else phrase
+
+
+def skill_root_target_names(targets, skills_root) -> dict[Path, tuple[str, ...]]:
+    """Group skill-capable target names by the resolved skills root they share."""
+    grouped: dict[Path, list[str]] = {}
+    for target in targets:
+        if target.supports("skills"):
+            grouped.setdefault(skills_root(target).resolve(), []).append(target.name)
+    return {root: tuple(names) for root, names in grouped.items()}

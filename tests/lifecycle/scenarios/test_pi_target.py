@@ -26,6 +26,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -103,6 +105,7 @@ WRITE_SET = {
         "project:apm.lock.yaml",
         "project:apm_modules",
         "project:.gitignore",
+        "project:.gitattributes",
         "project:.apm-local",
         "home:.apm/deployment-receipts",
         "home:.apm-local",
@@ -124,6 +127,7 @@ BOOKKEEPING = (
     "project:apm.lock.yaml",
     "project:apm_modules",
     "project:.gitignore",
+    "project:.gitattributes",
     "project:.apm-local",
     # The local package source the cell edits for the update step.
     "project:vendor",
@@ -352,9 +356,50 @@ def _recorded_files(snapshots: ArtifactSnapshotSet, root_id: str, deployed: list
     }
 
 
+def _overlay_receipt(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if git_dir and path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
+def _personal_or_parent(path: str, personal: tuple[str, ...]) -> bool:
+    """``<root>:<path>`` is a personal file, a folder holding one, or git's own state."""
+    return _under(path, personal) or any(p.startswith(path + "/") for p in personal)
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, scope: str) -> None:
+    """#6608 (rule (e)): use_policy makes the project a git checkout, so the seeded
+    untracked harness roots get the package as personal files: only in the clone's
+    overlay receipt, never in the lock, and uninstall removes them. Pi's own team
+    outputs and lock rows hold exactly as before."""
+    scene = _pi_standard_dirs(lifecycle_world, scope, personal=scope == "project")
+
+    assert scene.settings_path.read_text(encoding="utf-8") == USER_SETTINGS
+
+
+def test_pi_install_update_uninstall_outside_git(lifecycle_world: World) -> None:
+    """Control (#6608 rule (e)): outside git a project is legacy, so the old project row
+    holds verbatim (no personal state)."""
+    scene = _pi_standard_dirs(lifecycle_world, "project", personal=False, outside_git=True)
+
+    assert not (lifecycle_world.project / ".git").exists()
+    assert scene.settings_path.read_text(encoding="utf-8") == USER_SETTINGS
+
+
+def _pi_standard_dirs(
+    lifecycle_world: World, scope: str, *, personal: bool, outside_git: bool = False
+) -> PiWorld:
     scene = _scene(lifecycle_world, scope)
+    if outside_git:
+        shutil.rmtree(lifecycle_world.project / ".git")
     foreign = _seed_foreign_roots(scene)
     rid = _deploy_root_id(scope)
     deployed = (scene.layout.skill, scene.layout.prompt)
@@ -363,7 +408,16 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     install = scene.apm("install", scene.spec)
     installed = scene.snapshot()
     _assert_installed(scene, "v1")
-    outside = _outside_write_set(scope, changed_paths(seeded, installed))
+    mine = tuple(sorted(_overlay_receipt(lifecycle_world))) if personal else ()
+    skip = (*(f"{rid}:{path}" for path in mine), f"{rid}:.git") if personal else ()
+    lock_text = (scene.manifest_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not [p for p in mine if p in lock_text], f"I1: a personal file is locked: {mine}"
+    assert all(p.split("/")[0] in foreign for p in mine), f"personal outside seeded roots: {mine}"
+    kept = tuple(f"{root}/{FOREIGN_SENTINEL}" for root in foreign) if personal else foreign
+    changed = frozenset(
+        p for p in changed_paths(seeded, installed) if not _personal_or_parent(p, skip)
+    )
+    outside = _outside_write_set(scope, changed)
     assert not outside, f"I5: writes outside the declared write set: {outside}"
     _receipt(
         "HC-DEPLOY-01.skills",
@@ -379,7 +433,7 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
         seeded,
         installed,
         install,
-        Evidence(exit=0, present={rid: deployed}, unchanged={rid: foreign}),
+        Evidence(exit=0, present={rid: deployed}, unchanged={rid: kept}),
     )
     if scope == "project":
         hints = trust_hints(f"{install.stdout}\n{install.stderr}")
@@ -444,7 +498,7 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     removed = {
         path
         for path in _files(updated, rid) - _files(removed_all, rid)
-        if not _under(f"{rid}:{path}", BOOKKEEPING)
+        if not _under(f"{rid}:{path}", BOOKKEEPING) and path not in mine
     }
     _receipt(
         "HC-UNINSTALL-01",
@@ -455,13 +509,17 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
         Evidence(
             exit=0,
             absent={rid: tuple(sorted(recorded))},
-            unchanged={rid: (*foreign, scene.layout.settings)},
+            unchanged={rid: (*kept, scene.layout.settings)},
             expected=sorted(recorded),
             observed=sorted(removed),
         ),
     )
-    residue = sorted(p for p in changed_paths(seeded, removed_all) if not _under(p, BOOKKEEPING))
-    assert not residue, f"residue after uninstall: {residue}"
+    git_state = (f"{rid}:.git",) if personal else ()
+    residue = sorted(
+        p for p in changed_paths(seeded, removed_all) if not _under(p, (*BOOKKEEPING, *git_state))
+    )
+    assert not residue, f"residue after uninstall (personal files included): {residue}"
+    return scene
 
 
 def _other_target_roots() -> set[str]:
@@ -620,8 +678,28 @@ def _seed(config: Path, text: str = USER_MCP_TEXT) -> None:
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: str) -> None:
-    """M1, M2, M3, M5 (user file kept), M6, I5 at both scopes."""
+    """M1, M2, M3, M5 (user file kept), M6, I5 at both scopes. #6608 (rule (e)): inside
+    use_policy's git checkout the world's untracked harness roots get personal files only
+    (the overlay receipt, never the lock); uninstall removes them."""
+    config = _pi_mcp_round_trip(lifecycle_world, scope, personal=scope == "project")
+
+    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP
+
+
+def test_pi_mcp_server_round_trip_outside_git(lifecycle_world: World) -> None:
+    """Control (#6608 rule (e)): outside git a project is legacy; the old row verbatim."""
+    config = _pi_mcp_round_trip(lifecycle_world, "project", personal=False, outside_git=True)
+
+    assert not (lifecycle_world.project / ".git").exists()
+    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP
+
+
+def _pi_mcp_round_trip(
+    lifecycle_world: World, scope: str, *, personal: bool, outside_git: bool = False
+) -> Path:
     scene, roots = _mcp_scene(lifecycle_world, scope)
+    if outside_git:
+        shutil.rmtree(lifecycle_world.project / ".git")
     config = _mcp_path(roots, scope)
     _seed(config)
     seeded = _all_files(roots)
@@ -630,8 +708,17 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
     assert _servers(config).get(MCP_SERVER, {}).get("command") == INERT, config.read_text()
     _assert_user_kept(config, "install")
     installed = _all_files(roots)
+    mine = (
+        tuple(f"project:{p}" for p in sorted(_overlay_receipt(lifecycle_world))) if personal else ()
+    )
+    lock_text = (scene.manifest_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not [p for p in mine if p.split(":", 1)[1] in lock_text], f"I1: personal locked: {mine}"
     changed = {k for k in installed.keys() | seeded.keys() if installed.get(k) != seeded.get(k)}
-    outside = sorted(p for p in changed if not _under(p, (*_mcp_write_set(scope), "apm-home:")))
+    outside = sorted(
+        p
+        for p in changed
+        if not _under(p, (*_mcp_write_set(scope), "apm-home:")) and not _under(p, mine)
+    )
     assert not outside, f"I5: writes outside the declared write set: {outside}"
     if scope == "user":
         assert not (lifecycle_world.home / ".pi").exists(), "PI_CODING_AGENT_DIR must replace ~/.pi"
@@ -663,6 +750,9 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
         uninstalled,
         Evidence(exit=0, present={root: (rel,)}, expected=USER_MCP, observed=document),
     )
+    left = sorted(p for p in mine if (lifecycle_world.project / p.split(":", 1)[1]).exists())
+    assert not left, f"uninstall kept personal files: {left}"
+    return config
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
@@ -1136,14 +1226,24 @@ def _write_agent_plugin(plugin: Path) -> None:
     )
 
 
+# A developer with harnesses at home (they are personal targets, #6608) and one
+# without (no personal target): the Agent Plugins refusal holds for both.
+_HOMES = (
+    pytest.param(True, marks=pytest.mark.home_harnesses, id="home-harnesses"),
+    pytest.param(False, id="no-home-harness"),
+)
+
+
+@pytest.mark.parametrize("home", _HOMES)
 def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
-    lifecycle_world: World,
+    lifecycle_world: World, home: bool
 ) -> None:
     """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
     naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
     run as printed, installs the skill (skill Step 9: execute every printed hint).
     """
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     use_policy(world, "allow")
     _write_agent_plugin(world.project / "vendor" / AGENT_PLUGIN)
     data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
@@ -1234,12 +1334,16 @@ def _plugin_writes(before: dict, after: dict) -> list[str]:
     )
 
 
-def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("home", _HOMES)
+def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(
+    lifecycle_world: World, home: bool
+) -> None:
     """HC-PLUGIN-01.refuse (req-tg-011, dependency-scoped skip): in one install with an
     Agent Plugins v1 dep and an ordinary skill dep, Pi skips only the plugin with one
     [!] line naming it, and the ordinary skill still deploys. Exit 0, as for any other
     non-host target."""
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     _mixed_batch(world)
     roots = {"project": world.project, "home": world.home}
     before, pre = _all_files(roots), ArtifactSnapshotSet.capture(roots)

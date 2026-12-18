@@ -96,8 +96,8 @@ def _is_mcp_entry_hash(value: object) -> bool:
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
 LOCAL_STATE_DIR = ".apm-local"
 """Per-deployment-root directory for local, never-shared APM state."""
-# Linux (btrfs subvolumes) and macOS can report a new st_dev for the same root
-# after a reboot or remount. Windows root identity is intentionally unchanged.
+# Linux (btrfs) and macOS can report a new st_dev for the same root after a remount;
+# this gates that rebind and birth time only (a new inode is proven on every OS, #6332).
 _ROOT_DEVICE_REBIND_SUPPORTED = sys.platform != "win32"
 # Receipts examined per command; collection is incremental across commands.
 _RECEIPT_COLLECTION_LIMIT = 256
@@ -202,6 +202,13 @@ def materialization_evidence_paths(project_root: Path, scope: InstallScope) -> t
     return state_path, root / LOCAL_STATE_DIR / "installation"
 
 
+def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> DeploymentRecord:
+    """*record* with its owners and active owner renamed: the one owner-rename step."""
+    owners = tuple(renames.get(owner, owner) for owner in record.owners)
+    active = renames.get(record.active_owner, record.active_owner)
+    return replace(record, owners=owners, active_owner=active)
+
+
 class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
@@ -212,7 +219,7 @@ class DeploymentMaterializationSession:
     """
 
     def __init__(self, project_root: Path, scope: InstallScope, lockfile: LockFile | None) -> None:
-        self.root = project_root.resolve()
+        self.root = resolve_path(Path(project_root))  # a loop raises on every Python (#6472)
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
@@ -228,6 +235,9 @@ class DeploymentMaterializationSession:
         self._kept: set[str] = set()
         self._dirty = False
         self._claims: dict[str, list[DeploymentRecord]] = {}
+        # Receipts a proven owner rename carries, trusted for this run only.
+        self._aliases: dict[str, tuple[DeploymentRecord, list[str]]] = {}
+        self._proven_renames = dict(getattr(lockfile, "proven_identity_renames", None) or {})
         if lockfile is not None:
             for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
                 self._claims.setdefault(
@@ -425,6 +435,10 @@ class DeploymentMaterializationSession:
             and (owner is None or owner in self._records[key].owners)
         }
 
+    def receipt_records(self) -> dict[str, DeploymentRecord]:
+        """Map each receipted physical path to its record: owners and locator (#3188)."""
+        return {path: self._records[key] for path, key in self._physical_keys.items()}
+
     def receipt_held(self, path: Path) -> bool:
         """Return whether *path* still holds the bytes this installation receipted there."""
         record = self._records.get(self._physical_keys.get(resolve_path(path).as_posix(), ""))
@@ -538,7 +552,10 @@ class DeploymentMaterializationSession:
         if locator is None:
             return None
         key = self._physical_keys.get(resolve_path(path).as_posix())
-        record = self._records.get(key)
+        record, binding = self._aliases.get(key) or (
+            self._records.get(key),
+            self._bindings.get(key),
+        )
         if record is None:
             return None
         from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -567,7 +584,7 @@ class DeploymentMaterializationSession:
         if (
             not self._claims.get(value)
             or record.active_owner not in self._valid_owners
-            or self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]
+            or binding != [record.active_owner, self._claim_signature(value)]
         ):
             return None
         claimed = {claim.content_hash for claim in self._claims[value]} - {None}
@@ -619,6 +636,7 @@ class DeploymentMaterializationSession:
         evidence_only: bool = False,
     ) -> None:
         """Accumulate rendered writes (or, *evidence_only*, earlier ones) for one flush."""
+        from apm_cli.core.deployment_reanchor import move_to_root_explicit_key
         from apm_cli.install.deployed_paths import deployed_path_entry
 
         if not written:
@@ -639,6 +657,7 @@ class DeploymentMaterializationSession:
             )
         for record, physical, value in prepared:
             key = record.locator.key
+            move_to_root_explicit_key(self, key, physical)  # another user root's receipt
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
@@ -679,6 +698,27 @@ class DeploymentMaterializationSession:
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
+
+    def admit_proven_renames(self, renames: Mapping[str, str] | None = None) -> None:
+        """Trust, for this run only, receipts an owner rename the caller proved carries.
+
+        The install proves every renamed owner's receipts on the lock under its
+        old keys (``reanchor_receipt_problems``) and carries them after the lock
+        commits; until then each is read as renamed, never persisted so.
+        """
+        if self.verify_only:
+            return  # a frozen replay verifies; it never borrows trust
+        renames = self._proven_renames if renames is None else renames
+        new_owners = set(renames.values())
+        for key, record in self._records.items():
+            value = DeploymentLedgerCodec.legacy_value(record.locator)
+            if record.active_owner in renames and any(
+                owner in new_owners
+                for claim in self._claims.get(value, ())
+                for owner in claim.owners
+            ):
+                renamed = renamed_record(record, renames)
+                self._aliases[key] = (renamed, [renamed.active_owner, self._claim_signature(value)])
 
     def flush(self) -> None:
         """Publish successful writes once, including those preceding another package's failure."""
@@ -1947,24 +1987,22 @@ class DeploymentLedgerCodec(RowProjection):
     def _resolve_target_relative(ledger: DeploymentLedger, absolute: set[str]) -> dict[str, str]:
         """Map each user target-relative row key to its absolute compatibility value.
 
-        Per target: the path under the target's resolved user root wins, then
-        the one candidate not already taken by another row, then the root path.
-        """
+        Per target: its user-root path, then the one candidate, then the root path;
+        a path another row records absolutely is never a candidate (#5928)."""
         pending = {
             key: record.locator
             for key, record in ledger.records.items()
             if record.locator.scope == "user" and record.locator.kind == LocatorKind.TARGET_RELATIVE
         }
+        kind = LocatorKind.PROJECT_RELATIVE
+        claimed = {r.locator.value for r in ledger.records.values() if r.locator.kind == kind}
         roots = {key: DeploymentLedgerCodec._user_root(loc.target) for key, loc in pending.items()}
-        resolved = {
-            key: f"{roots[key]}/{loc.value}"
-            for key, loc in pending.items()
-            if roots[key] and f"{roots[key]}/{loc.value}" in absolute
-        }
+        preferred = {k: f"{roots[k]}/{loc.value}" for k, loc in pending.items() if roots[k]}
+        resolved = {k: v for k, v in preferred.items() if v in absolute and v not in claimed}
         for key, loc in sorted(pending.items()):
             if key in resolved:
                 continue
-            taken = set(resolved.values())
+            taken = set(resolved.values()) | claimed
             matches = [v for v in absolute if v.endswith(f"/{loc.value}") and v not in taken]
             if len(matches) == 1:
                 resolved[key] = matches[0]

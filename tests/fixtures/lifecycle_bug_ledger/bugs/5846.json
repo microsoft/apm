@@ -1,0 +1,16 @@
+{
+  "issue": 5846,
+  "fixed_in": "Unreleased",
+  "summary": "A long-running process that ran apm install more than once reused the apm.yml parsed by an earlier install, so a newly added dependency was not deployed and a local plugin's new version did not reach the lock.",
+  "failure_modes": [
+    "cache"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_install_reads_current_manifest_in_process.py::test_a_dependency_added_between_two_installs_in_one_process_deploys",
+    "tests/unit/install/test_install_reads_current_manifest_in_process.py::test_a_local_plugins_new_version_reaches_the_lock_in_one_process",
+    "tests/unit/install/test_install_reads_current_manifest_in_process.py::test_a_same_size_edit_in_the_same_second_is_read"
+  ]
+}

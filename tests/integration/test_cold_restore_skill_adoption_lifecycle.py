@@ -108,11 +108,12 @@ def _committed_restore(tmp_path: Path, apm_binary_path: Path, kind: str) -> _Res
     )
     _write(project / ".gitignore", "apm_modules/\n")
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    # A git repository first, so the committed state carries its .gitattributes block (#3207).
+    _git(project, env, "init", "--initial-branch=main")
     first = runner.run(("install", "--no-policy"), cwd=project, env=env)
     assert first.returncode == 0, first.stdout + first.stderr
     lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert f"package_type: {kind}" in lock, lock
-    _git(project, env, "init", "--initial-branch=main")
     _git(project, env, "config", "user.email", "test@example.com")
     _git(project, env, "config", "user.name", "APM Test")
     _git(project, env, "add", "--all")

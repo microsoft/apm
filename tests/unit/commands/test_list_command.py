@@ -15,7 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
-from apm_cli.lens.model import CoverageCell, Inventory
+from apm_cli.lens.model import CoverageCell, Evidence, Inventory, Item, Location, Source
 
 from ..lens._list_fixtures import _s1
 
@@ -84,6 +84,38 @@ def test_exit_codes(project):
         {"code": "unknown-target", "message": "Unknown target: no-such-harness (see 'apm targets')"}
     ]
     assert _invoke("-f", "yaml").exit_code == 2
+
+
+def test_existing_relative_folder_with_slashes_filters_the_inventory(project, monkeypatch):
+    folder = project / "docs" / "reference"
+    folder.mkdir(parents=True)
+    item = Item(
+        "skill",
+        "demo",
+        "project",
+        Source("unrecorded", "none", "reads"),
+        "found",
+        (Location(str(folder / "demo"), None, (), (), Evidence()),),
+    )
+    monkeypatch.setattr(
+        _BUILD, lambda ctx: Inventory(context={"roots": {"project": str(project)}}, items=(item,))
+    )
+
+    result = _invoke("docs/reference", "-f", "json")
+
+    assert result.exit_code == 0
+    document = json.loads(result.stdout)
+    assert document["context"]["name"] is None
+    assert [entry["name"] for entry in document["items"]] == ["demo"]
+
+
+def test_slash_containing_package_name_stays_a_name_when_not_a_folder(project):
+    result = _invoke("acme-eng/review-kit", "-f", "json")
+
+    assert result.exit_code == 0
+    document = json.loads(result.stdout)
+    assert document["context"]["name"] == "acme-eng/review-kit"
+    assert document["items"]
 
 
 def test_internal_error_keeps_the_json_envelope(project, monkeypatch):

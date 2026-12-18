@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from apm_cli.marketplace.semver import SemVer, parse_semver, satisfies_range  # noqa: F401
+from apm_cli.marketplace.semver import (  # noqa: F401
+    SemVer,
+    parse_semver,
+    prerelease_allowed,
+    satisfies_range,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -324,3 +329,27 @@ class TestSatisfiesRange:
         sv = parse_semver("1.0.0")
         assert sv is not None
         assert not satisfies_range(sv, "garbage")
+
+
+# -- pre-release eligibility, OpenAPM section 7.3.1 (#5982) ---------------------
+
+
+@pytest.mark.parametrize(
+    ("version", "range_spec", "allowed"),
+    [
+        ("1.2.3", ">=1.0.0", True),
+        ("4.0.1-b9ba1bf9fe7d0.1", "4.0.1-b9ba1bf9fe7d0.1", True),
+        ("4.0.1-b9ba1bf9fe7d0.1", "=4.0.1-b9ba1bf9fe7d0.1", True),
+        ("1.1.0-beta", ">=1.1.0-alpha <1.2.0", True),
+        ("1.3.0-alpha", ">=1.2.0-alpha <1.3.0", False),
+        ("2.0.0-beta.1", ">=1.0.0", False),
+        ("2.0.0-beta.1", "^2.0.0", False),
+        ("1.2.1-rc.1", "1.2.x", False),
+    ],
+)
+def test_prerelease_allowed_follows_the_same_tuple_rule(
+    version: str, range_spec: str, allowed: bool
+) -> None:
+    parsed = parse_semver(version)
+    assert parsed is not None
+    assert prerelease_allowed(parsed, range_spec) is allowed

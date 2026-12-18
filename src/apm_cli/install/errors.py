@@ -27,7 +27,9 @@ external callers keep working.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
     from apm_cli.core.command_logger import InstallLogger
@@ -46,12 +48,265 @@ class DirectDependencyError(RuntimeError):
     """
 
 
+class NoEnabledTargetRequested(SystemExit):
+    """Every ``--target`` is a disabled experimental target; hints are printed.
+
+    ``install`` exits 0 without writing anything (#6328). A ``SystemExit`` so
+    the install teardown treats it as an early exit and discards a ``--root``
+    it created.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+
+def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:
+    """Refuse two root local directories on one ``_local/<name>`` slot (#6544).
+
+    The resolver's slot claim refuses them too, but only after scripts,
+    marketplace resolution and positional validation. *refs* are in manifest
+    order, production first; like the resolver's root queue, only the first
+    declaration of a resolution key is selected and claims a slot.
+    """
+    from collections import Counter
+
+    from apm_cli.models.dependency.materialization import MaterializationSlots
+
+    selected: dict[str, Any] = {}
+    for ref in refs:
+        selected.setdefault(ref.get_resolution_key(), ref)
+    local = [ref for ref in selected.values() if ref.is_local]
+    # Only locals whose slot names match can collide; the claim resolves paths,
+    # so it runs for those alone (count budgets, #5838).
+    names = Counter(_local_slot_name(ref) for ref in local)
+    slots = MaterializationSlots(Path("apm_modules"), source_root)
+    for ref in local:
+        if names[_local_slot_name(ref)] > 1 and (collision := slots.claim(ref)) is not None:
+            raise DirectDependencyError(collision)
+
+
+def _local_slot_name(ref: Any) -> str:
+    """The ``_local`` directory name a root local lands in, before any path checks."""
+    alias = ref.alias.strip() if isinstance(ref.alias, str) else ""
+    return (alias or PurePath(ref.local_path or "").name).casefold()
+
+
+def _reject_duplicate_local_refs(refs: list[Any], source_root: Path | None) -> None:
+    from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+    duplicates = find_duplicate_local_declarations(refs)
+    if duplicates:
+        details = "; ".join(f"{first!r} and {second!r}" for first, second in duplicates)
+        raise DirectDependencyError(
+            f"apm.yml declares the same local dependency directory twice: {details}. "
+            "Remove the duplicate entry and re-run."
+        )
+    _reject_shared_local_slots(refs, source_root)
+
+
+def reject_duplicate_local_declarations(apm_package: Any) -> None:
+    """Refuse a manifest that names one local dependency directory twice (#5455)."""
+    _reject_duplicate_local_refs(
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()],
+        getattr(apm_package, "source_path", None) or getattr(apm_package, "package_path", None),
+    )
+
+
+def _plain_local(ref: Any) -> bool:
+    """Whether *ref* is owned at ``apm_modules/_local/<name>`` (a local source, no alias)."""
+    owner = ref.ownership_reference
+    return bool(owner.is_local and owner.local_path and not owner.alias)
+
+
+def _nesting_candidates(roots: list[Any]) -> list[Any]:
+    """*roots* whose directories can nest, judged on canonical ownership paths.
+
+    A plain local root lands at ``apm_modules/_local/<name>``, beside every
+    other root, so it is dropped (sparing its path resolution) unless another
+    root's directory starts with ``_local`` (an alias or a repository owner
+    spelled so). A local replacement of a Git root keeps its Git ownership path.
+    """
+    others = [ref for ref in roots if not _plain_local(ref)]
+    shares_local = any(
+        str(ref.ownership_reference.alias or ref.ownership_reference.repo_url or "")
+        .split("/", 1)[0]
+        .casefold()
+        == "_local"
+        for ref in others
+    )
+    return roots if shares_local else others
+
+
+def reject_nested_root_declarations(apm_package: Any) -> None:
+    """Refuse a repository declared beside its own subdirectory package (#3699).
+
+    Decided from apm.yml alone (root declarations through ``replace:``), so it
+    refuses before any hook, script or lock write (#6448). Marketplace
+    declarations resolve later; the resolver judges those with the same wording.
+    """
+    from apm_cli.deps.root_declarations import dev_root_kept
+    from apm_cli.models.dependency.materialization import (
+        nested_materialization_pairs,
+        nested_root_declaration_message,
+    )
+    from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+    try:
+        production = project_manifest_dependencies(apm_package, include_dev=False)
+        refs = project_manifest_dependencies(apm_package)
+    except (ValueError, TypeError):
+        return  # an unbindable or rootless replace table is the resolver's to report
+    # The resolver's own root selection: a dev root production already selects is skipped.
+    selected = {ref.get_resolution_key() for ref in production}
+    kept = production + [ref for ref in refs[len(production) :] if dev_root_kept(ref, selected)]
+    roots = _nesting_candidates([ref for ref in kept if not ref.is_marketplace])
+    nested = nested_materialization_pairs(roots, Path("apm_modules"))
+    if nested:
+        raise DirectDependencyError(
+            "\n".join(nested_root_declaration_message(outer, inner) for outer, inner in nested)
+        )
+
+
+def reject_manifest_before_write(
+    apm_package: Any,
+    logger: Any,
+    *,
+    cli_target: str | list[str] | None = None,
+    create_config: bool = True,
+    preview: bool = False,
+    scope: Any = None,
+) -> None:
+    """Refuse a manifest install cannot honour, before the command writes anything.
+
+    The one pre-write manifest check of ``install`` and ``update``, called
+    before any hook, script, marketplace or lock write. An undeployable manifest
+    target exits 2 (``phases.targets``); one local dependency directory declared
+    twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
+    disabled experimental targets prints the enable hints and raises
+    :class:`NoEnabledTargetRequested` (#6328). A repository declared beside its
+    own subdirectory package raises :class:`DirectDependencyError` (#6448),
+    except in a *preview*, which reports it as incomplete. A ``--target`` outside apm.yml's
+    declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+
+    if scope is InstallScope.USER:  # req-mf-030 (g): refuse before any script (FSjWe)
+        from apm_cli.core.target_detection import reject_user_scope_empty_team
+        from apm_cli.models.apm_package import package_target_selection
+
+        reject_user_scope_empty_team(package_target_selection(apm_package))
+    reject_undeployable_manifest_targets(apm_package, logger)
+    reject_duplicate_local_declarations(apm_package)
+    if not preview:
+        reject_nested_root_declarations(apm_package)
+    if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
+        raise NoEnabledTargetRequested
+
+
+def _declared_local_refs(data: Any) -> list[Any]:
+    """The ``apm`` entries of both dependency sections that parse; others are skipped."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    refs: list[Any] = []
+    for section in ("dependencies", "devDependencies"):
+        block = data.get(section) if isinstance(data, dict) else None
+        entries = block.get("apm") if isinstance(block, dict) else None
+        for entry in entries if isinstance(entries, list) else ():
+            # The normal flow reports an entry that does not parse.
+            with contextlib.suppress(Exception):
+                if isinstance(entry, str):
+                    refs.append(DependencyReference.parse(entry))
+                elif isinstance(entry, dict):
+                    refs.append(DependencyReference.parse_from_dict(entry))
+    return refs
+
+
+def reject_disabled_targets_before_entry(
+    manifest_path: Path, cli_target: Any, logger: Any, *, packages: bool = False
+) -> None:
+    """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
+
+    Runs at install entry, before policy discovery, marketplace reconcile and
+    positional package probes, so the refusal needs no network and the
+    manifest checks keep their precedence (#6328). With no manifest, an
+    install naming *packages* refuses too (#6447); a bare install keeps its
+    missing-manifest error. Any other ``--target`` costs no manifest read.
+    """
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if not only_disabled_experimental_targets(cli_target, None):
+        return
+    if not manifest_path.exists():
+        if packages:
+            only_disabled_experimental_targets(cli_target, logger)
+            raise NoEnabledTargetRequested
+        return  # a bare install keeps its missing-manifest error
+    try:
+        # An invalid manifest raises its exit-2 UsageError here, before any probe (#5815).
+        apm_package = APMPackage.from_apm_yml(manifest_path)
+    except (ValueError, OSError):  # the normal flow reports an unreadable manifest, named
+        return
+    reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
+
+
+def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
+    """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
+
+    Runs once, at install entry: before the scripts gate discovers policy and
+    before ``apm install -g`` reconciles marketplaces, so the manifest's
+    dependency entries are checked before any network access, positional
+    validation, fetch or write (#6544). It reads the raw entries in either
+    *scope*, so it never prints the manifest's own warnings a second time. The
+    read is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one manifest read.
+    """
+    from apm_cli.utils.yaml_io import load_yaml
+
+    del scope  # both scopes read the same raw entries
+    try:
+        data = load_yaml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unreadable manifest
+        return
+    try:
+        _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
+    except DirectDependencyError:
+        # An invalid manifest keeps its own error first, as v0.40.2 reported it;
+        # parsing only on this path keeps the manifest's warnings to one print.
+        from apm_cli.models.apm_package import APMPackage
+
+        try:
+            APMPackage.from_apm_yml(manifest_path, create_config=False)
+        except Exception:
+            return
+        raise
+
+
 class PreviewIncomplete(Exception):
     """``--dry-run`` stops where install would refuse; errors are on the context."""
 
 
 class InstallFailureAlreadyRendered(RuntimeError):
     """Signal a failed install whose user-facing diagnostics are complete."""
+
+
+class NonRegularPackageFileError(RuntimeError):
+    """A package copy holds a FIFO, socket or device; install never reads it (#6397).
+
+    Raised by the pre-deploy source scan (``install/noop_diff.py``) with the
+    file's project-relative path; the install refuses by that name.
+    """
+
+    def __init__(self, shown: str) -> None:
+        from apm_cli.core.remediation import PACKAGE_FILE_NOT_REGULAR
+
+        self.shown = shown
+        super().__init__(
+            "Refusing to read a package file that is not a regular file: "
+            f"{shown}. {PACKAGE_FILE_NOT_REGULAR.sentence()}"
+        )
 
 
 class DependencyResolutionError(RuntimeError):

@@ -249,3 +249,33 @@ def _semantic_rule(rule_id: str, description: str, check) -> Rule:
         description=description,
         check=check,
     )
+
+
+def _required_then_banned(
+    provider: FactsProvider,
+    rule_id: str,
+    required: Sequence[tuple[str, tuple[str, ...], str]],
+    *,
+    banned_paths: Sequence[str],
+    pattern: re.Pattern[str],
+    message: str,
+) -> tuple[Violation, ...]:
+    """Every *required* needle in its owner file, then *pattern* banned across *banned_paths*."""
+    findings: list[Violation] = []
+    for path, needles, why in required:
+        lines, failures = _configured(provider, path, rule_id)
+        findings.extend(failures)
+        if not failures:
+            findings.extend(_require_all(rule_id, path, lines, needles, why))
+    findings.extend(
+        _banned(
+            provider,
+            rule_id=rule_id,
+            paths=banned_paths,
+            pattern=pattern,
+            message=message,
+            configured=False,
+            respect_exempt=True,
+        )
+    )
+    return tuple(findings)

@@ -41,11 +41,148 @@ _after: Callable[[Path], None] | None = None
 # The listening journal's token, so the config file records can name it (#5051).
 _journal: str | None = None
 _planning = False
+_previewing = False
+_preview_violation: str | None = None
+_audit_installed = False
 _guard = threading.Lock()
 
 
 class PlannedWriteError(RuntimeError):
     """A deploy write reached the seam while install computed its write plan (#4381)."""
+
+
+class UnseamedPreviewWriteError(BaseException):
+    """A dry run reached a filesystem write outside this seam: a bug, never a write (#5541).
+
+    A ``BaseException`` so no integrator's broad ``except Exception`` can swallow it.
+    """
+
+
+@contextmanager
+def previewing() -> Iterator[None]:
+    """Run integrators to preview what install would change, writing nothing (#5541).
+
+    Every seam writer returns without touching disk. Any other filesystem
+    mutation in the block raises :class:`UnseamedPreviewWriteError` before it
+    happens (an audit hook), so a dry run fails loud instead of writing.
+    """
+    global _previewing, _preview_violation
+    _install_preview_audit()
+    with _guard:
+        _previewing, _preview_violation = True, None
+    try:
+        yield
+    finally:
+        with _guard:
+            _previewing, violation, _preview_violation = False, _preview_violation, None
+    if violation is not None:  # raised and swallowed inside the block: still loud
+        raise UnseamedPreviewWriteError(violation)
+
+
+def is_previewing() -> bool:
+    """True inside :func:`previewing`; an owner with its own lock skips taking it."""
+    return _previewing
+
+
+_PREVIEW_MUTATIONS = frozenset(
+    {
+        "os.remove",
+        "os.rename",
+        "os.mkdir",
+        "os.rmdir",
+        "os.chmod",
+        "os.chown",
+        "os.symlink",
+        "os.link",
+        "os.truncate",
+        "os.utime",
+        "shutil.copyfile",
+        "shutil.copytree",
+        "shutil.move",
+        "shutil.rmtree",
+        "os.chflags",
+        "os.setxattr",
+        "os.removexattr",
+    }
+)
+# Metadata changes work through a descriptor opened read-only (fchmod, fchown,
+# futimes, fchflags): opening it raised no write event, so the descriptor is the write.
+_PREVIEW_FD_MUTATIONS = frozenset({"os.chmod", "os.chown", "os.utime", "os.chflags"})
+# A child process's writes raise no audit event here, and a preview never needs one.
+_PREVIEW_SPAWNS = frozenset(
+    {
+        "subprocess.Popen",
+        "os.system",
+        "os.posix_spawn",
+        "os.exec",
+        "os.spawn",
+        "os.fork",
+        "os.forkpty",
+        "os.startfile",
+    }
+)
+_OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+def _preview_exempt(path: object) -> bool:
+    """Writes Python itself makes while code runs: bytecode caches and the null device."""
+    if isinstance(path, int):
+        return True  # an already-open descriptor; opening it was checked
+    text = os.fsdecode(path) if isinstance(path, (str, bytes, os.PathLike)) else ""
+    return text == os.devnull or "__pycache__" in Path(text).parts
+
+
+def _preview_audit(event: str, args: tuple) -> None:
+    global _preview_violation
+    if not _previewing:
+        return
+    if event in _PREVIEW_SPAWNS:
+        shown = os.fsdecode(args[0]) if args and isinstance(args[0], (str, bytes)) else event
+        message = f"a process spawn ({shown})"
+    else:
+        path = next(
+            (p for p in _preview_written_paths(event, args) if not _preview_exempt(p)), None
+        )
+        if path is None:
+            return
+        message = f"a write to {os.fsdecode(path)}"
+    _preview_violation = (
+        f"BUG: a dry run reached {message} outside the integrator write seam; nothing was "
+        "written. Report this to the APM maintainers."
+    )
+    raise UnseamedPreviewWriteError(_preview_violation)
+
+
+def _preview_written_paths(event: str, args: tuple) -> tuple[object, ...]:
+    """The paths *event* would write, or ``()`` for a read."""
+    if event == "open":
+        path, mode, flags = (*args, None, None, None)[:3]
+        writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
+            mode is None and isinstance(flags, int) and flags & _OPEN_WRITE_FLAGS
+        )
+        return (path,) if writing else ()
+    if event == "sqlite3.connect":
+        # Its journal and WAL files open below Python's audit events; only an
+        # in-memory database is safe (the event does not say whether a
+        # "file:...?mode=ro" string is a URI or a file name to create).
+        database = args[0] if args else None
+        return () if database == ":memory:" else (database,)
+    if event in _PREVIEW_FD_MUTATIONS and args and isinstance(args[0], int):
+        return (f"<descriptor {args[0]}>",)
+    if event in _PREVIEW_MUTATIONS:
+        return tuple(a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike)))
+    return ()
+
+
+def _install_preview_audit() -> None:
+    """Install the preview guard once per process; it is inert outside :func:`previewing`."""
+    import sys
+
+    global _audit_installed
+    with _guard:
+        if not _audit_installed:
+            sys.addaudithook(_preview_audit)
+            _audit_installed = True
 
 
 @contextmanager
@@ -156,6 +293,9 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
     *follow* reports a symlink's destination too, as :func:`record_before_write` does.
     """
+    from apm_cli.utils.path_security import forget_named
+
+    forget_named(path)
     after = _after
     if after is not None:
         after(Path(path))
@@ -179,6 +319,8 @@ def mkdir(path: Path, *, parents: bool = False, exist_ok: bool = False, mode: in
     its whole tree, once per caller, though every write below it seals its own
     entry.
     """
+    if _previewing:
+        return
     if _planning:
         return
     if exist_ok and _is_real_dir(path):
@@ -197,6 +339,8 @@ def _is_real_dir(path: Path) -> bool:
 
 def write_text_lf(path: Path, data: str) -> None:
     """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam."""
+    if _previewing:
+        return
     record_before_write(path, expected=_text_hash(data, lf=True), size=_text_size(data, lf=True))
     atomic_io.write_text_lf(path, data)
     record_after_write(path)
@@ -204,6 +348,8 @@ def write_text_lf(path: Path, data: str) -> None:
 
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     """:func:`apm_cli.utils.atomic_io.atomic_write_text` through the seam."""
+    if _previewing:
+        return
     lf = kwargs.get("normalize_line_endings", True)
     # A -g write through a user's link changes the target's bytes: journal them too.
     follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
@@ -222,6 +368,8 @@ def write_text(
     path: Path, data: str, *, encoding: str = "utf-8", newline: str | None = None
 ) -> None:
     """``Path.write_text`` through the seam (``newline=""`` keeps *data*'s line endings)."""
+    if _previewing:
+        return
     expected = _text_hash(data, encoding=encoding, newline=newline)
     record_before_write(path, follow=True, expected=expected)
     path.write_text(data, encoding=encoding, newline=newline)
@@ -230,6 +378,8 @@ def write_text(
 
 def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     """:func:`apm_cli.utils.json_config.write_json_config` through the seam."""
+    if _previewing:
+        return True
     from apm_cli.utils.json_config import json_config_text
     from apm_cli.utils.json_config import write_json_config as _write
 
@@ -251,6 +401,8 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
 
 def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
     """``open(path, mode)`` for writing, through the seam."""
+    if _previewing:
+        return open(os.devnull, mode, **kwargs)
     record_before_write(path, follow=True)
     return _SealOnClose(open(path, mode, **kwargs), path)
 
@@ -260,14 +412,13 @@ def copy2(source: Path, destination: Path) -> Path:
 
     A member of a sealed image (#5838) is copied only from its verified bytes.
     """
-    from apm_cli.utils.sealed_files import member_digest, sealed
+    if _previewing:
+        return destination
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    digest = member_digest(source)
-    if digest is not None:
-        synthesized = sealed(source)
-        if synthesized is not None:  # a verified synthesized file: its sealed bytes
-            return _copy2_bytes(source, destination, synthesized)
-        return _copy2_verified(source, destination, digest)
+    verified = verified_bytes(source)
+    if verified is not None:  # deploy only the bytes that were verified
+        return _copy2_bytes(source, destination, verified)
     record_before_write(
         destination,
         follow=True,
@@ -280,33 +431,9 @@ def copy2(source: Path, destination: Path) -> Path:
     return copied
 
 
-def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
-    """``copy2`` of a sealed image member: deploy only the bytes that were verified (#5838).
-
-    The member is read once; those bytes are hashed against *digest* and are
-    the bytes written, so a swap after verification is either refused here or
-    never read. The destination is never hashed. Raises
-    :class:`~apm_cli.utils.sealed_files.SealedImageChangedError` on a mismatch,
-    before anything is written.
-    """
-    import hashlib
-
-    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
-    from apm_cli.utils.sealed_files import SealedImageChangedError, sealed_owner
-
-    owner = sealed_owner(source)
-
-    data = Path(source).read_bytes()
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise SealedImageChangedError(
-            f"The cached copy of {owner} changed while it was being installed; "
-            f"nothing was recorded. {SEALED_IMAGE_CHANGED.sentence()}"
-        )
-    return _copy2_bytes(source, destination, data)
-
-
-def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
-    """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
+def _copy2_bytes(source: Path, destination: Path, data: bytes, *, metadata: bool = True) -> Path:
+    """``copy2`` that writes *data* (*source*'s verified content), with *source*'s
+    metadata unless *metadata* is False (``copyfile``)."""
     from apm_cli.utils.content_hash import exact_hash_of_bytes
 
     record_before_write(
@@ -316,13 +443,23 @@ def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
         size=len(data),
         walked_at_publish=True,
     )
-    copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
+    copied = atomic_io.atomic_copy(source, destination, metadata=metadata, data=data)
     record_after_write(destination, follow=True)
     return copied
 
 
 def copyfile(source: Path, destination: Path) -> Path:
-    """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691)."""
+    """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691).
+
+    A member of a sealed image (#5838) is copied only from its verified bytes.
+    """
+    if _previewing:
+        return destination
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    verified = verified_bytes(source)
+    if verified is not None:
+        return _copy2_bytes(source, destination, verified, metadata=False)
     record_before_write(
         destination,
         follow=True,
@@ -337,6 +474,8 @@ def copyfile(source: Path, destination: Path) -> Path:
 
 def rename(source: Path, destination: Path) -> None:
     """``os.rename`` through the seam: both paths change."""
+    if _previewing:
+        return
     record_before_write(source, expected=_ABSENT)
     record_before_write(destination, expected=_file_hash(source))
     release_held(source)
@@ -348,6 +487,8 @@ def rename(source: Path, destination: Path) -> None:
 
 def chmod(path: Path, mode: int) -> None:
     """``os.chmod`` through the seam: the mode is part of what the journal seals (#4863)."""
+    if _previewing:
+        return
     record_before_write(path, expected=_file_hash(path))
     os.chmod(path, mode)
     record_after_write(path)
@@ -405,6 +546,8 @@ def _pinned_parent(path: Path) -> tuple[int, str] | None:
 
 def unlink(path: Path, *, missing_ok: bool = False) -> None:
     """``Path.unlink`` through the seam."""
+    if _previewing:
+        return
     pinned = _pinned_parent(path)
     record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
     if pinned is None:
@@ -420,6 +563,8 @@ def unlink(path: Path, *, missing_ok: bool = False) -> None:
 
 def rmdir(path: Path) -> None:
     """``Path.rmdir`` through the seam."""
+    if _previewing:
+        return
     pinned = _pinned_parent(path)
     record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
     release_held(path)
@@ -432,6 +577,8 @@ def rmdir(path: Path) -> None:
 
 def rmtree(path: Path, **kwargs: Any) -> None:
     """``shutil.rmtree`` through the seam."""
+    if _previewing:
+        return
     record_before_write(path, expected=_ABSENT)
     release_held(path)
     shutil.rmtree(path, **kwargs)

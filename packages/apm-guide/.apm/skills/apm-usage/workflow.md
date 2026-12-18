@@ -22,6 +22,7 @@ apm compile
 
 # 5. Commit and share
 git add apm.yml apm.lock.yaml .gitignore     # add .apm/ if you author primitives
+# also git add each deployed path `git status` lists (.github/, .claude/, .agents/, AGENTS.md, ...)
 git commit -m "Add APM dependencies"
 ```
 
@@ -101,8 +102,11 @@ manifest rejects it as an unknown target.
 | `apm.yml` | Yes | Manifest -- declares dependencies |
 | `apm.lock.yaml` | Yes | Lockfile -- pins exact commits for reproducibility |
 | `.gitignore` | Yes | `apm install` adds `apm_modules/` to it |
+| `.gitattributes` | Yes | APM keeps a block at the top marking deployed files `linguist-generated`, so pull request diffs collapse them |
 | `.apm/` | Yes, if present | Local primitives you author (instructions, agents, etc.) |
-| Deployed files: `.github/`, `.claude/`, `.agents/`, `.grok/`, root `.mcp.json`, `AGENTS.md`, `CLAUDE.md` (imports `AGENTS.md`) | Optional | Any clone rebuilds them from the lockfile (`apm install --frozen`). Commit them when something reads the repo without running APM, such as a cloud coding agent |
+| Native plugins and settings: `.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`, `.mcp.json` | Yes | Harnesses load them from the repository without running APM |
+| Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Yes | Harnesses and cloud agents read them as checked out |
+| Deployed skills, agents, instructions, prompts, hooks (`.github/`, `.claude/`, `.agents/`, `.grok/`) | Yes, by default | Committed like `go generate` output so reviews show changes and `apm audit` catches drift. Gitignoring them works but loses that coverage and needs `apm install --frozen` in CI and every cloud agent (`.github/workflows/copilot-setup-steps.yml` for Copilot) |
 | `apm_modules/` | **No** | Installed dependencies -- gitignored automatically; restored by `apm install` |
 
 ## Team member setup

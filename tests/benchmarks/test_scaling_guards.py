@@ -4,7 +4,7 @@ These tests run in the NORMAL test suite (no ``@pytest.mark.benchmark``).
 They compare execution time at two input sizes and assert the ratio stays
 below a threshold, catching O(n^2) regressions without full benchmarking.
 Guards whose timings are too small to survive shared-runner noise count
-the work done instead of timing it (#4753, #4857).
+the work done instead of timing it (#4753, #4857, manifest union).
 
 Threshold rationale
 -------------------
@@ -21,10 +21,12 @@ import statistics
 import subprocess
 import sys
 import tempfile  # noqa: F401
+import threading
 import time
+import types
 from dataclasses import dataclass, field  # noqa: F401
 from pathlib import Path
-from typing import Dict, List, Optional  # noqa: F401, UP035
+from typing import ClassVar, Dict, List, Optional  # noqa: F401, UP035
 from unittest.mock import patch
 
 import pytest
@@ -56,44 +58,94 @@ def _median_time(fn, *, repeats=5):
     return statistics.median(times)
 
 
+class _SeededQuadraticReplacementIndex(ReplacementIndex):
+    """The owner's lookup, then the hit re-found by a scan of every rule."""
+
+    def lookup(self, dep: DependencyReference) -> ReplacementRule | None:
+        hit = super().lookup(dep)
+        for rule in self._rules:
+            if rule is hit:
+                return rule
+        return hit
+
+
+def _replacement_inputs(n: int) -> tuple[list[ReplacementRule], list[DependencyReference]]:
+    """*n* rules and *2n* edges: half the edges hit a rule, half miss."""
+    rules = parse_replace_block(
+        [
+            {
+                "for": {"git": f"https://github.com/scaling/package-{i}"},
+                "with": {"git": f"https://github.com/forks/package-{i}", "ref": "main"},
+            }
+            for i in range(n)
+        ]
+    )
+    edges = [
+        DependencyReference.parse(f"https://github.com/scaling/package-{i}") for i in range(2 * n)
+    ]
+    return rules, edges
+
+
+def _replacement_operation_counts(index_cls) -> dict[int, int]:
+    """Count the Python lines building *index_cls* and matching every edge runs.
+
+    Every frame is traced, so a rule scan per edge shows up whether it lives
+    in the index or a helper. The count does not depend on the runner's
+    speed, unlike the wall-clock ratio this replaced (#6391).
+    """
+    counts = {}
+    for n in (50, 500):
+        rules, edges = _replacement_inputs(n)
+
+        def _match(rules=rules, edges=edges) -> int:
+            index = index_cls(rules)
+            return sum(index.lookup(dep) is not None for dep in edges)
+
+        # The first call also runs one-time imports and caches; keep them out of the count.
+        assert _match() == n
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            matched = _match()
+        finally:
+            sys.settrace(previous)
+        assert matched == n
+        counts[n] = lines[0]
+    assert counts[50] > 0
+    return counts
+
+
+def _growth(counts: dict[int, int]) -> float:
+    """Work at the largest size over work at the smallest."""
+    return counts[max(counts)] / counts[min(counts)]
+
+
 class TestReplacementIndexScaling:
-    """Keep O(R+E) matching, with initial 50% headroom over 10x linear growth."""
+    """ReplacementIndex must stay O(R+E), counted rather than timed (#6391).
 
-    @staticmethod
-    def _inputs(n: int) -> tuple[list[ReplacementRule], list[DependencyReference]]:
-        rules = parse_replace_block(
-            [
-                {
-                    "for": {"git": f"https://github.com/scaling/package-{i}"},
-                    "with": {"git": f"https://github.com/forks/package-{i}", "ref": "main"},
-                }
-                for i in range(n)
-            ]
+    Limit: 25x growth for 10x rules and edges, the geometric midpoint of the
+    owner's 9.98x (a per-edge dict lookup) and the seeded rule scan's 65.5x:
+    sqrt(9.98 * 65.5) ~= 25.6. The owner must also stay at or below half the
+    limit, so headroom drift fails with its own message instead of a flake.
+    """
+
+    LIMIT = 25.0
+
+    def test_operation_count_grows_linearly(self) -> None:
+        counts = _replacement_operation_counts(ReplacementIndex)
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
+            f"Replacement matching ran {counts[500]} lines for 500 rules and "
+            f"{counts[50]} for 50 ({growth:.2f}x), an O(R*E) regression"
         )
-        edges = [
-            DependencyReference.parse(f"https://github.com/scaling/package-{i}")
-            for i in range(2 * n)
-        ] * 5
-        return rules, edges
-
-    @staticmethod
-    def _match(rules: list[ReplacementRule], edges: list[DependencyReference]) -> int:
-        index = ReplacementIndex(rules)
-        return sum(index.lookup(dep) is not None for dep in edges)
-
-    def test_scaling_ratio(self) -> None:
-        small = self._inputs(50)
-        large = self._inputs(500)
-        assert self._match(*small) == 250
-        assert self._match(*large) == 2500
-        t_small = _median_time(lambda: self._match(*small))
-        t_large = _median_time(lambda: self._match(*large))
-        assert t_small > 0
-        ratio = t_large / t_small
-        assert ratio < 15, (
-            f"Replacement matching ratio {ratio:.1f}x for 10x rules and edges "
-            f"suggests O(R*E) regression (t_small={t_small:.6f}s, t_large={t_large:.6f}s)"
+        assert growth <= self.LIMIT / 2, (
+            f"Replacement matching grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
+        # Negative control: the same lookup with a rule scan per edge fails the guard.
+        seeded = _replacement_operation_counts(_SeededQuadraticReplacementIndex)
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
@@ -166,8 +218,10 @@ def _children_index_operation_counts(build) -> dict[int, int]:
 
 
 def _grows_linearly(counts: dict[int, int]) -> bool:
-    # Linear work gives exactly 10x for 10x input; quadratic gives ~100x.
-    return counts[500] <= 10 * counts[50]
+    # Linear work grows at most as fast as the input (10x for 50 -> 500);
+    # quadratic work grows with its square (~100x).
+    small, large = min(counts), max(counts)
+    return counts[large] * small <= counts[small] * large
 
 
 def _seeded_quadratic_children_index(lockfile):
@@ -343,29 +397,76 @@ def _populate_hash_dir(base: Path, file_count: int) -> None:
         (subdir / f"file-{i}.dat").write_bytes(os.urandom(1024))
 
 
-class TestComputePackageHashScaling:
-    """compute_package_hash must stay O(n) in file count."""
+def _counting_lines(source_root: str, lines: list[int]):
+    """A tracer counting the lines run in files under *source_root* ("" for all)."""
 
-    def test_scaling_ratio(self, tmp_path):
+    def _local(frame, event, _arg):
+        if event == "line":
+            lines[0] += 1
+        return _local
+
+    def _global(frame, _event, _arg):
+        return _local if frame.f_code.co_filename.startswith(source_root) else None
+
+    return _global
+
+
+def _package_hash_operation_counts(hash_tree, tmp_path: Path) -> dict[int, int]:
+    """Count the Python lines *hash_tree* runs over 50 and 500 files.
+
+    Every frame is traced, the standard library's included, so pathlib's
+    path comparisons count too: a list scan per file shows up as well as a
+    nested loop. The count does not depend on the runner's speed or disk,
+    unlike the wall-clock ratio this replaced (#5983).
+    """
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    trees = {}
+    for n in (50, 500):
+        trees[n] = tmp_path / f"files-{n}"
+        _populate_hash_dir(trees[n], n)
+
+    def _count(n: int) -> int:
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            digest = hash_tree(trees[n])
+        finally:
+            sys.settrace(previous)
+        assert digest == compute_package_hash(trees[n])
+        return lines[0]
+
+    # The first call also runs one-time imports and caches; keep them out of the count.
+    hash_tree(trees[50])
+    counts = {n: _count(n) for n in (50, 500)}
+    assert counts[50] > 0
+    return counts
+
+
+def _seeded_quadratic_package_hash(package_path: Path) -> str:
+    """The owner's hash after rechecking every file against the list of all files."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    files = sorted(package_path.rglob("*.dat"))
+    assert all(path in files for path in files)
+    return compute_package_hash(package_path)
+
+
+class TestComputePackageHashScaling:
+    """compute_package_hash must stay O(n) in file count, counted rather than timed."""
+
+    def test_operation_count_grows_linearly(self, tmp_path):
         from apm_cli.utils.content_hash import compute_package_hash
 
-        small_dir = tmp_path / "small"
-        large_dir = tmp_path / "large"
-        _populate_hash_dir(small_dir, 50)
-        _populate_hash_dir(large_dir, 500)
-
-        t_small = _median_time(lambda: compute_package_hash(small_dir))
-        t_large = _median_time(lambda: compute_package_hash(large_dir))
-
-        if t_small < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_large / t_small
-        assert ratio < 16, (
-            f"Scaling ratio {ratio:.1f}x for 10x input suggests "
-            f"O(n^2) regression (t_small={t_small:.6f}s, "
-            f"t_large={t_large:.6f}s)"
+        counts = _package_hash_operation_counts(compute_package_hash, tmp_path / "owner")
+        assert _grows_linearly(counts), (
+            f"compute_package_hash ran {counts[500]} lines for 500 files and "
+            f"{counts[50]} for 50, an O(n^2) regression"
         )
+        # Negative control: the same hash with a list scan per file fails the guard.
+        seeded = _package_hash_operation_counts(_seeded_quadratic_package_hash, tmp_path / "seeded")
+        assert not _grows_linearly(seeded), seeded
 
 
 # ---------------------------------------------------------------------------
@@ -423,38 +524,90 @@ class TestSemanticEquivalenceScaling:
 # ---------------------------------------------------------------------------
 
 
-def _reconcile_manifest_size(n: int) -> None:
+_PATH_TESTS = [0]
+
+
+class _CountedPath(str):
+    """A deployed path that counts every equality test made on it.
+
+    Set and dict lookups find these paths by identity, so a linear reconcile
+    tests none; a list scan per path tests every element and is counted.
+    """
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        _PATH_TESTS[0] += 1
+        return str.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        _PATH_TESTS[0] += 1
+        return str.__ne__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def _reconcile_operation_counts(reconcile) -> dict[int, int]:
+    """Count the work *reconcile* does at 50 and 500 paths, checking its output.
+
+    Work is every line apm_cli executes plus every equality test on a path, so
+    a Python loop and a C-level list scan both show up. The count does not
+    depend on the runner's speed, unlike the wall-clock ratio this replaced,
+    whose 6 ms small side let shared-runner noise cross the limit (run 48560061631).
+    """
+    import apm_cli
+
+    source_root = str(Path(apm_cli.__file__).parent)
+
+    def _count(n: int) -> int:
+        current = [_CountedPath(f"custom/current-{i}.json") for i in range(n // 2)]
+        prior = [*current, *(_CountedPath(f"custom/prior-{i}.json") for i in range(n // 2))]
+        hashes = {path: f"sha256:{'ab' * 32}" for path in prior}
+        lines = [0]
+        _PATH_TESTS[0] = 0
+        previous = sys.gettrace()
+        with patch("apm_cli.integration.targets.KNOWN_TARGETS", {}):
+            sys.settrace(_counting_lines(source_root, lines))
+            try:
+                files, _hashes = reconcile(
+                    current, {path: hashes[path] for path in current}, prior, hashes
+                )
+            finally:
+                sys.settrace(previous)
+        assert sorted(files) == sorted(prior)
+        return lines[0] + _PATH_TESTS[0]
+
+    # The first call also runs one-time imports and caches; keep them out of the count.
+    _count(50)
+    counts = {n: _count(n) for n in (50, 500)}
+    assert counts[50] > 0
+    return counts
+
+
+def _reconcile(current, current_hashes, prior, prior_hashes):
     from apm_cli.install.manifest_reconcile import union_preserving
 
-    current = [f"custom/current-{i}.json" for i in range(n // 2)]
-    prior = [*current, *(f"custom/prior-{i}.json" for i in range(n // 2))]
-    hashes = {path: f"sha256:{'ab' * 32}" for path in prior}
-    with patch("apm_cli.integration.targets.KNOWN_TARGETS", {}):
-        union_preserving(
-            current,
-            {path: hashes[path] for path in current},
-            prior,
-            hashes,
-            targets=[],
-        )
+    return union_preserving(current, current_hashes, prior, prior_hashes, targets=[])
+
+
+def _seeded_quadratic_reconcile(current, current_hashes, prior, prior_hashes):
+    """The owner's union, then the preserved paths rechecked by a list scan each."""
+    files, hashes = _reconcile(current, current_hashes, prior, prior_hashes)
+    return [path for path in files if path in prior], hashes
 
 
 class TestDeploymentManifestReconcileScaling:
-    """Manifest union must stay linear in the number of deployed paths."""
+    """Manifest union must stay linear in deployed paths, counted rather than timed."""
 
-    def test_scaling_ratio(self):
-        t_small = _median_time(lambda: _reconcile_manifest_size(1000), repeats=3)
-        t_large = _median_time(lambda: _reconcile_manifest_size(10000), repeats=3)
-
-        if t_small < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_large / t_small
-        assert ratio < 25, (
-            f"Scaling ratio {ratio:.1f}x for 10x input suggests "
-            f"O(n^2) regression (t_small={t_small:.6f}s, "
-            f"t_large={t_large:.6f}s)"
+    def test_operation_count_grows_linearly(self):
+        counts = _reconcile_operation_counts(_reconcile)
+        assert _grows_linearly(counts), (
+            f"union_preserving did {counts[500]} operations for 500 paths and "
+            f"{counts[50]} for 50, an O(n^2) regression"
         )
+        # Negative control: the same union with a list scan per path fails the guard.
+        seeded = _reconcile_operation_counts(_seeded_quadratic_reconcile)
+        assert not _grows_linearly(seeded), seeded
 
 
 # ---------------------------------------------------------------------------
@@ -477,41 +630,77 @@ def _make_test_tree(base: Path, depth: int) -> Path:
     return file_path
 
 
+def _should_exclude_operation_counts(exclude_fn, tmp_path: Path) -> dict[int, int]:
+    """Count the Python lines *exclude_fn* runs at path depth 5 and 50.
+
+    Every frame is traced, pathlib and fnmatch included, so the count does
+    not depend on the runner's speed or disk, unlike the wall-clock ratio
+    this replaced, whose microsecond timings let noise cross the limit (#6391).
+    """
+    from apm_cli.utils.exclude import validate_exclude_patterns
+
+    pattern = validate_exclude_patterns(["**/a/**/b/*.py"])
+    counts = {}
+    for depth in (5, 50):
+        base = tmp_path / f"depth-{depth}"
+        file_path = _make_test_tree(base, depth)
+        # The first call also fills fnmatch's pattern cache; keep it out of the count.
+        assert exclude_fn(file_path, base, pattern) is False
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            excluded = exclude_fn(file_path, base, pattern)
+        finally:
+            sys.settrace(previous)
+        assert excluded is False
+        counts[depth] = lines[0]
+    assert counts[5] > 0
+    return counts
+
+
+def _seeded_quadratic_should_exclude(file_path: Path, base_dir: Path, patterns: list[str]) -> bool:
+    """The owner's answer after rematching every prefix of the path."""
+    from apm_cli.utils.exclude import matches_glob, should_exclude
+
+    parts = file_path.relative_to(base_dir).parts
+    for end in range(1, len(parts)):
+        for pattern in patterns:
+            matches_glob("/".join(parts[:end]), pattern)
+    return should_exclude(file_path, base_dir, patterns)
+
+
 class TestShouldExcludeScaling:
-    """should_exclude() with ** patterns must stay sub-quadratic in path depth.
+    """should_exclude() with ** patterns must stay linear in path depth, counted not timed.
 
     Both test paths are designed to NOT match the pattern, exercising the full
     backtracking path before rejection -- the worst case for recursive matchers.
+    Limit: 12x growth for 10x depth, the geometric midpoint of the owner's
+    5.3x (path resolution adds a fixed cost) and the seeded prefix rematch's
+    25.8x: sqrt(5.3 * 25.8) ~= 11.7. The owner must also stay at or below half
+    the limit, so headroom drift fails with its own message instead of a flake.
     """
 
-    def test_scaling_ratio(self, tmp_path):
-        """Depth 5 vs depth 15 with a 2-segment ** pattern.
+    LIMIT = 12.0
 
-        For a 3x depth increase, the ratio should stay < 2x (sub-quadratic).
-        A quadratic algorithm would give ~9x just from depth; < 2x confirms
-        the matcher scales well below that.
-        """
-        from apm_cli.utils.exclude import should_exclude, validate_exclude_patterns
+    def test_operation_count_grows_linearly(self, tmp_path):
+        from apm_cli.utils.exclude import should_exclude
 
-        pattern = validate_exclude_patterns(["**/a/**/b/*.py"])
-
-        shallow_file = _make_test_tree(tmp_path / "shallow", 5)
-        deep_file = _make_test_tree(tmp_path / "deep", 15)
-
-        t_shallow = _median_time(
-            lambda: should_exclude(shallow_file, tmp_path / "shallow", pattern)
+        counts = _should_exclude_operation_counts(should_exclude, tmp_path / "owner")
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
+            f"should_exclude ran {counts[50]} lines at depth 50 and "
+            f"{counts[5]} at depth 5 ({growth:.2f}x), a super-linear regression"
         )
-        t_deep = _median_time(lambda: should_exclude(deep_file, tmp_path / "deep", pattern))
-
-        if t_shallow < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_deep / t_shallow
-        assert ratio < 2, (
-            f"Scaling ratio {ratio:.1f}x for 3x depth increase suggests "
-            f"super-quadratic regression (t_shallow={t_shallow:.6f}s, "
-            f"t_deep={t_deep:.6f}s)"
+        assert growth <= self.LIMIT / 2, (
+            f"should_exclude grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
+        # Negative control: the same answer after rematching every prefix fails the guard.
+        seeded = _should_exclude_operation_counts(
+            _seeded_quadratic_should_exclude, tmp_path / "seeded"
+        )
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
@@ -1069,7 +1258,9 @@ def test_bench_paired_ratio_cancels_a_slower_runner(tmp_path: Path, capsys) -> N
 
     assert _bench_report(tmp_path, shards=2, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
-    assert "| 0.500 | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in capsys.readouterr().out
+    assert "| 0.500 (n=4, no CI) | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in (
+        capsys.readouterr().out
+    )
     assert row["paired_new_over_base"] == 0.5
 
 
@@ -1093,7 +1284,7 @@ def test_bench_pairs_a_single_runs_directory(tmp_path: Path, capsys) -> None:
     _write_bench_record(tmp_path, 1, "new", 0, 1.5, nested="runs")
 
     assert _bench_report(tmp_path / "perf-bench-shard-1" / "runs", shards=1, pairs=1) == 0
-    assert "| 2.00x | +50.0% | 0.500 |" in capsys.readouterr().out
+    assert "| 2.00x | +50.0% | 0.500 (n=1, no CI) |" in capsys.readouterr().out
 
 
 def test_bench_report_pairs_modeled_rtt_wall_and_round_trips(tmp_path: Path, capsys) -> None:
@@ -1108,8 +1299,10 @@ def test_bench_report_pairs_modeled_rtt_wall_and_round_trips(tmp_path: Path, cap
     assert _bench_report(tmp_path, shards=1, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
     out = capsys.readouterr().out
-    assert "| 1.000 | 2.000->1.000 | 0.500 | 10->10 | 20->10 | 10->1 |" in out
+    assert "| 1.000 (n=2, no CI) | 2.000->1.000 | 0.500 (n=2, no CI) | 10->10 |" in out
     assert row["paired_wall_new_over_base"] == 0.5
+    assert row["paired_wall_band"] is None
+    assert row["paired_wall_n"] == 2
 
 
 def test_bench_report_fails_on_a_failed_sample(tmp_path: Path, capsys) -> None:
@@ -1129,6 +1322,7 @@ def test_bench_report_fails_when_a_shard_is_missing(tmp_path: Path, capsys) -> N
     assert "| 1/1 | 0/0 |" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX wait4 path")
 def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
     marker = tmp_path / "still-running"
     script = f"import time, pathlib; time.sleep(30); pathlib.Path({str(marker)!r}).touch()"
@@ -1138,6 +1332,159 @@ def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
         journeys._wait4_with_deadline(proc, 0.2)
     assert proc.poll() is not None
     assert not marker.exists()
+
+
+class _FakeChildWorld:
+    """Fake children on a virtual clock that only the fake waits and sleeps advance.
+
+    Each child exits *duration_ns* after its spawn. ``kqueue`` (macOS) or ``waitid``
+    (Linux) is the non-reaping exit wait; ``calls`` logs every kill and reap.
+    """
+
+    class _Usage:
+        ru_utime = 0.0
+        ru_stime = 0.0
+
+    def __init__(self, monkeypatch, wait: str, duration_ns: int) -> None:
+        self.clock = 0
+        self.duration_ns = duration_ns
+        self.children: list = []
+        self.calls: list[tuple[str, int]] = []
+        self.os = types.SimpleNamespace(
+            wait4=self.wait4,
+            kill=self.kill,
+            waitstatus_to_exitcode=lambda status: status,
+            P_PID=1,
+            WEXITED=4,
+            WNOWAIT=0x1000000,
+            WNOHANG=1,
+        )
+        self.select = types.SimpleNamespace()
+        if wait == "waitid":
+            self.os.waitid = lambda _idtype, _pid, _options: self.block_until_exit()
+        else:
+            self.select = types.SimpleNamespace(
+                kqueue=lambda: self,
+                kevent=lambda *_args, **_kwargs: None,
+                KQ_FILTER_PROC=-5,
+                KQ_EV_ADD=1,
+                KQ_EV_ONESHOT=16,
+                KQ_NOTE_EXIT=0x80000000,
+            )
+        fake_time = types.SimpleNamespace(
+            perf_counter_ns=lambda: self.clock,
+            monotonic=lambda: self.clock / 1e9,
+            sleep=lambda seconds: self.advance(int(seconds * 1e9)),
+        )
+        fake_subprocess = types.SimpleNamespace(
+            Popen=self.popen, TimeoutExpired=subprocess.TimeoutExpired
+        )
+        monkeypatch.setattr(journeys, "os", self.os)
+        monkeypatch.setattr(journeys, "select", self.select, raising=False)
+        # Windows has no SIGKILL: the fake world runs on every OS.
+        monkeypatch.setattr(journeys, "signal", types.SimpleNamespace(SIGKILL=9))
+        monkeypatch.setattr(journeys, "time", fake_time)
+        monkeypatch.setattr(journeys, "subprocess", fake_subprocess)
+
+    def advance(self, ns: int) -> None:
+        self.clock += ns
+
+    def popen(self, argv, **_kwargs):
+        child = types.SimpleNamespace(
+            pid=4242 + len(self.children),
+            args=argv,
+            returncode=None,
+            exit_at=self.clock + self.duration_ns,
+        )
+        self.children.append(child)
+        return child
+
+    def block_until_exit(self) -> None:
+        self.clock = max(self.clock, self.children[-1].exit_at)
+
+    def kill(self, pid, _signal) -> None:
+        self.calls.append(("kill", pid))
+        child = self.children[-1]
+        child.exit_at = min(child.exit_at, self.clock)
+
+    # The kqueue: exit or timeout, whichever comes first on the virtual clock.
+    def control(self, _changes, _max_events, timeout_s):
+        deadline = self.clock + int(timeout_s * 1e9)
+        if self.children[-1].exit_at <= deadline:
+            self.block_until_exit()
+            return [object()]
+        self.clock = deadline
+        return []
+
+    def close(self) -> None:
+        pass
+
+    def wait4(self, pid, options):
+        if options & self.os.WNOHANG and self.clock < self.children[-1].exit_at:
+            return 0, 0, None
+        self.block_until_exit()
+        self.calls.append(("reap", pid))
+        return pid, 0, self._Usage()
+
+
+@pytest.mark.parametrize("wait", ["waitid", "kqueue"])
+def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch, wait: str) -> None:
+    # The old WNOHANG poll slept 5, 10, 20, 40 ms between checks and reported 75 ms.
+    world = _FakeChildWorld(monkeypatch, wait, duration_ns=37_000_000)
+
+    errors_ms = sorted(
+        abs(journeys._run_measured(["fake"], 30.0, platform="linux")[2] / 1e6 - 37.0)
+        for _ in range(20)
+    )
+
+    assert [child.returncode for child in world.children] == [0] * 20
+    assert statistics.median(errors_ms) <= 1.0, errors_ms
+    assert errors_ms[-1] <= 20.0, errors_ms
+
+
+def test_bench_no_waitid_exit_at_the_deadline_is_not_killed_after_its_reap(monkeypatch) -> None:
+    # macOS before Python 3.13 has no waitid. The deadline fires right after the reap
+    # (the PID is free again); nothing may kill that PID or report a timeout.
+    world = _FakeChildWorld(monkeypatch, "kqueue", duration_ns=1_000_000)
+    deadline_callbacks: list = []
+
+    class _Timer:
+        def __init__(self, _interval, callback) -> None:
+            deadline_callbacks.append(callback)
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            pass
+
+    def reap_then_deadline(pid, options):
+        reaped = _FakeChildWorld.wait4(world, pid, options)
+        for callback in deadline_callbacks:
+            callback()
+        return reaped
+
+    world.os.wait4 = reap_then_deadline
+    monkeypatch.setattr(
+        journeys,
+        "threading",
+        types.SimpleNamespace(Timer=_Timer, Event=threading.Event, Lock=threading.Lock),
+    )
+
+    code, _cpu, _wall_ns = journeys._run_measured(["fake"], 30.0, platform="linux")
+
+    assert world.children[0].returncode == code == 0
+    assert world.calls == [("reap", 4242)]
+
+
+def test_bench_kqueue_deadline_kills_the_child_before_reaping_it(monkeypatch) -> None:
+    world = _FakeChildWorld(monkeypatch, "kqueue", duration_ns=60_000_000_000)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        journeys._run_measured(["fake"], 0.2, platform="linux")
+
+    assert world.calls == [("kill", 4242), ("reap", 4242)]
+    assert world.clock == 200_000_000
 
 
 def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch) -> None:
@@ -1165,9 +1512,10 @@ def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch
     monkeypatch.setattr(journeys, "_job_wait_with_deadline", fake_wait)
     monkeypatch.setattr(journeys, "_wait4_with_deadline", no_wait4)
 
-    result = journeys._run_measured(["apm", "install"], 9.0, platform="win32", cwd="x")
+    code, cpu, wall_ns = journeys._run_measured(["apm", "install"], 9.0, platform="win32", cwd="x")
 
-    assert result == (proc.returncode, 1.25)
+    assert (code, cpu) == (proc.returncode, 1.25)
+    assert wall_ns >= 0
     assert calls == [("popen", ["apm", "install"], {"cwd": "x"}), ("wait", proc, 42, 9.0)]
 
 
@@ -1183,8 +1531,78 @@ def test_bench_run_measured_counts_a_grandchild(tmp_path: Path) -> None:
     log = tmp_path / "child.out"
 
     with log.open("w") as out:
-        code, cpu = journeys._run_measured([sys.executable, "-c", parent], 30.0, stdout=out)
+        code, cpu, _wall_ns = journeys._run_measured(
+            [sys.executable, "-c", parent], 30.0, stdout=out
+        )
 
     assert log.read_text() == "burned\n"
     assert code == 5
     assert cpu >= 0.3
+
+
+class _ComparedPath(str):
+    """A deployed path that counts every equality check made against it."""
+
+    compared: ClassVar[list[int]] = [0]
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        _ComparedPath.compared[0] += 1
+        return str.__eq__(self, other)
+
+
+class TestLinkedLegacyRetentionScaling:
+    """Keeping -g stale paths in a linked legacy skills root is O(N) (#6848).
+
+    cost: one ``_legacy_folder`` key and one dict lookup per stale path, and one
+    set built from the deployed list; no stale path is compared with every
+    linked folder or every deployed path. Limit: 12x growth for 10x paths, linear
+    with headroom for fixed overhead (observed 9.63x: {50: 365, 500: 3515};
+    quadratic was 92x).
+    """
+
+    def test_retaining_paths_in_a_linked_root_grows_linearly(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from apm_cli.core.invocation_memo import invocation_scope
+        from apm_cli.install.phases import cleanup
+        from apm_cli.install.phases.cleanup import _keep_linked_user_legacy
+
+        counts: dict[int, int] = {}
+        for n in (50, 500):
+            home = tmp_path / f"home-{n}"
+            outside = tmp_path / f"dotfiles-{n}"
+            outside.mkdir()
+            (home / ".config" / "opencode").mkdir(parents=True)
+            # The whole legacy skills root is a link: every skill folder in it is linked.
+            (home / ".config" / "opencode" / "skills").symlink_to(outside)
+            stale = {f".config/opencode/skills/s{i}/SKILL.md" for i in range(n)}
+            for path in stale:
+                (outside / path.split("/")[3]).mkdir()
+            prev = SimpleNamespace(deployed_file_hashes=dict.fromkeys(stale, "sha256:aa"))
+
+            def keep(deployed: list[str], stale=stale, prev=prev, home=home) -> set[str]:
+                ctx = SimpleNamespace(project_root=home, package_cleanup_retained={})
+                with invocation_scope():
+                    return _keep_linked_user_legacy(ctx, stale, deployed, prev, "demo")
+
+            # The first call also runs one-time imports and caches; keep them out of the count.
+            keep([])
+            deployed = [_ComparedPath(f".claude/skills/s{i}/SKILL.md") for i in range(n)]
+            # Retention's own work: lines run in cleanup.py and comparisons with deployed
+            # paths (the link verdicts it asks for are memoized elsewhere and linear).
+            lines = [0]
+            _ComparedPath.compared[0] = 0
+            previous = sys.gettrace()
+            sys.settrace(_counting_lines(cleanup.__file__, lines))
+            try:
+                kept = keep(deployed)
+            finally:
+                sys.settrace(previous)
+            assert kept == stale
+            assert len(deployed) == 2 * n
+            # Retention removes nothing: every linked skill folder is still on disk.
+            assert all((outside / f"s{i}").exists() for i in range(n))
+            counts[n] = lines[0] + _ComparedPath.compared[0]
+        assert counts[50] > 0
+        assert counts[500] / counts[50] <= 12, counts

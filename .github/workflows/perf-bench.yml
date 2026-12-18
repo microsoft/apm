@@ -16,11 +16,17 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Base commit SHA.
+        description: Base commit SHA (install=sha) or release version (install=pypi|binary, e.g. 0.40.2).
         required: true
       new:
-        description: New commit SHA.
+        description: New commit SHA (install=sha) or release version (install=pypi|binary).
         required: true
+      install:
+        description: "How base and new are installed: sha (build the commit), pypi (the published wheel) or binary (the release bundle); pypi and binary verify the publisher's sha256 (#6279)."
+        default: sha
+      release:
+        description: 1 judges the release cells' entrypoint proof (#6279) and traces the fresh journeys.
+        default: '0'
       fixtures:
         description: Comma list of fixtures.
         default: tree-10
@@ -39,6 +45,12 @@ on:
       profile:
         description: 1 adds one cProfile run per cell on the new side.
         default: '0'
+      control:
+        description: Negative-control journey (one of journeys); its paired p50 is the instrument's resolution (S91).
+        default: ''
+      window:
+        description: lo,hi window for the control's paired p50; outside it the run is VOID.
+        default: '0.98,1.02'
 
 permissions:
   contents: read
@@ -59,11 +71,15 @@ jobs:
       new: ${{ steps.req.outputs.new }}
       fixtures: ${{ steps.req.outputs.fixtures }}
       journeys: ${{ steps.req.outputs.journeys }}
+      control: ${{ steps.req.outputs.control }}
+      window: ${{ steps.req.outputs.window }}
       rtt: ${{ steps.req.outputs.rtt }}
       pairs: ${{ steps.req.outputs.pairs }}
       runner: ${{ steps.req.outputs.runner }}
       venv_apm: ${{ steps.req.outputs.venv_apm }}
       profile: ${{ steps.req.outputs.profile }}
+      install: ${{ steps.req.outputs.install }}
+      release: ${{ steps.req.outputs.release }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -78,12 +94,17 @@ jobs:
         IN_PAIRS: ${{ inputs.pairs }}
         IN_OS: ${{ inputs.os }}
         IN_PROFILE: ${{ inputs.profile }}
+        IN_CONTROL: ${{ inputs.control }}
+        IN_WINDOW: ${{ inputs.window }}
+        IN_INSTALL: ${{ inputs.install }}
+        IN_RELEASE: ${{ inputs.release }}
       run: |
         set -euo pipefail
         BASE="$IN_BASE"; NEW="$IN_NEW"; FIXTURES="${IN_FIXTURES:-tree-10}"
         JOURNEYS="${IN_JOURNEYS:-install-noop,install-locked-warm,install-warm,install-frozen-warm}"
         RTT="${IN_RTT:-30}"; PAIRS="${IN_PAIRS:-3}"; OS="${IN_OS:-linux}"
-        PROFILE="${IN_PROFILE:-0}"
+        PROFILE="${IN_PROFILE:-0}"; CONTROL="${IN_CONTROL:-}"; WINDOW="${IN_WINDOW:-0.98,1.02}"
+        INSTALL="${IN_INSTALL:-sha}"; RELEASE="${IN_RELEASE:-0}"
         if [ "${GITHUB_EVENT_NAME}" = push ]; then
           # KEY=VALUE lines only; never sourced, so the file cannot run code.
           while IFS='=' read -r key value; do
@@ -91,11 +112,23 @@ jobs:
               BASE) BASE="$value" ;; NEW) NEW="$value" ;; FIXTURES) FIXTURES="$value" ;;
               JOURNEYS) JOURNEYS="$value" ;; RTT) RTT="$value" ;; PAIRS) PAIRS="$value" ;;
               OS) OS="$value" ;; PROFILE) PROFILE="$value" ;;
+              CONTROL) CONTROL="$value" ;; WINDOW) WINDOW="$value" ;;
+              INSTALL) INSTALL="$value" ;; RELEASE) RELEASE="$value" ;;
             esac
           done < <(grep -E '^[A-Z]+=' bench-request.env)
         fi
-        [[ "$BASE" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::bad BASE '$BASE'"; exit 1; }
-        [[ "$NEW" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::bad NEW '$NEW'"; exit 1; }
+        case "$INSTALL" in
+          sha) REF_RE='^[0-9a-f]{7,40}$' ;;
+          pypi|binary) REF_RE='^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?$' ;;
+          *) echo "::error::INSTALL must be sha, pypi or binary"; exit 1 ;;
+        esac
+        [[ "$BASE" =~ $REF_RE ]] || { echo "::error::bad BASE '$BASE' for install=$INSTALL"; exit 1; }
+        [[ "$NEW" =~ $REF_RE ]] || { echo "::error::bad NEW '$NEW' for install=$INSTALL"; exit 1; }
+        [[ "$RELEASE" =~ ^[01]$ ]] || { echo "::error::RELEASE must be 0 or 1"; exit 1; }
+        # Real-network cells get the job token; never beside PyPI-resolved dependencies.
+        if [ "$INSTALL" != sha ] && [[ "$FIXTURES" == *real* ]]; then
+          echo "::error::real-network fixtures need install=sha"; exit 1
+        fi
         [[ "$FIXTURES" =~ ^[a-z0-9,-]+$ ]] || { echo "::error::bad FIXTURES"; exit 1; }
         [[ "$JOURNEYS" =~ ^[a-z0-9,-]+$ ]] || { echo "::error::bad JOURNEYS"; exit 1; }
         [[ "$RTT" =~ ^[0-9]{1,4}(,[0-9]{1,4}){0,3}$ ]] || { echo "::error::bad RTT (comma list of up to 4)"; exit 1; }
@@ -104,6 +137,11 @@ jobs:
         [ "$DISTINCT" -eq "$(tr ',' '\n' <<< "$RTT" | wc -l)" ] || { echo "::error::RTT values must be distinct"; exit 1; }
         [[ "$PAIRS" =~ ^[1-9]$ ]] || { echo "::error::PAIRS must be 1-9"; exit 1; }
         [[ "$PROFILE" =~ ^[01]$ ]] || { echo "::error::PROFILE must be 0 or 1"; exit 1; }
+        [[ "$CONTROL" =~ ^[a-z0-9-]*$ ]] || { echo "::error::bad CONTROL"; exit 1; }
+        if [ -n "$CONTROL" ] && ! tr ',' '\n' <<< "$JOURNEYS" | grep -qx -- "$CONTROL"; then
+          echo "::error::CONTROL must be one of JOURNEYS"; exit 1
+        fi
+        [[ "$WINDOW" =~ ^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$ ]] || { echo "::error::bad WINDOW (lo,hi)"; exit 1; }
         case "$OS" in
           linux) RUNNER=ubuntu-24.04 ;;
           macos) RUNNER=macos-15 ;;
@@ -112,6 +150,7 @@ jobs:
         esac
         # cProfile needs the Python console script; the Windows venv has a PE launcher.
         if [ "$OS" = windows ] && [ "$PROFILE" = 1 ]; then echo "::error::PROFILE=1 is not supported on windows"; exit 1; fi
+        if [ "$INSTALL" = binary ] && [ "$PROFILE" = 1 ]; then echo "::error::PROFILE=1 needs a Python console script, not a binary"; exit 1; fi
         # The venv console script, relative to a side's worktree.
         if [ "$OS" = windows ]; then VENV_APM=.venv/Scripts/apm.exe; else VENV_APM=.venv/bin/apm; fi
         {
@@ -119,6 +158,8 @@ jobs:
           echo "journeys=$JOURNEYS"; echo "rtt=$RTT"; echo "pairs=$PAIRS"; echo "runner=$RUNNER"
           echo "venv_apm=$VENV_APM"
           echo "profile=$PROFILE"
+          echo "control=$CONTROL"; echo "window=$WINDOW"
+          echo "install=$INSTALL"; echo "release=$RELEASE"
         } >> "$GITHUB_OUTPUT"
 
   bench:
@@ -138,6 +179,7 @@ jobs:
       BASE: ${{ needs.request.outputs.base }}
       NEW: ${{ needs.request.outputs.new }}
       VENV_APM: ${{ needs.request.outputs.venv_apm }}
+      INSTALL: ${{ needs.request.outputs.install }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -153,11 +195,21 @@ jobs:
       run: |
         set -euo pipefail
         for side in base new; do
-          sha=$([ "$side" = base ] && echo "$BASE" || echo "$NEW")
-          git -C harness fetch --quiet --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$sha"
-          git -C harness worktree add --quiet --detach "../$side" FETCH_HEAD
-          (cd "$side" && uv sync --frozen --no-editable --quiet)
-          echo "$side: $(git -C "$side" rev-parse HEAD) $("$side/$VENV_APM" --version)"
+          ref=$([ "$side" = base ] && echo "$BASE" || echo "$NEW")
+          if [ "$INSTALL" = sha ]; then
+            git -C harness fetch --quiet --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$ref"
+            git -C harness worktree add --quiet --detach "../$side" FETCH_HEAD
+            (cd "$side" && uv sync --frozen --no-editable --quiet)
+            apm="$GITHUB_WORKSPACE/$side/$VENV_APM"
+            echo "$side: $(git -C "$side" rev-parse HEAD) $("$apm" --version)"
+          else
+            # The published artifact, checked against the publisher's sha256; a missing
+            # digest or a mismatch fails here, before any timed sample (#6279). The
+            # helper prints CRLF on Windows: strip the CR or the path is invalid.
+            apm=$(python harness/scripts/perf/fetch_release_apm.py "$INSTALL" "$ref" --dest "$GITHUB_WORKSPACE/$side" | tail -n 1 | tr -d '\r')
+            echo "$side: $INSTALL $ref $apm $("$apm" --version)"
+          fi
+          if [ "$side" = base ]; then echo "BASE_APM=$apm" >> "$GITHUB_ENV"; else echo "NEW_APM=$apm" >> "$GITHUB_ENV"; fi
         done
     - name: Install harness
       working-directory: harness
@@ -171,15 +223,20 @@ jobs:
         RTT: ${{ needs.request.outputs.rtt }}
         SHARD: ${{ matrix.shard }}
         PROFILE: ${{ needs.request.outputs.profile }}
+        RELEASE: ${{ needs.request.outputs.release }}
         # Real github.com cells only: the job's read-only token (contents: read,
         # public packages) for the authenticated journeys; never the anonymous ones.
         APM_BENCH_REAL_TOKEN: ${{ contains(needs.request.outputs.fixtures, 'real') && secrets.GITHUB_TOKEN || '' }}
       run: |
         PROFILE_FLAG=()
         if [ "$PROFILE" = 1 ] && [ "$SHARD" = 1 ]; then PROFILE_FLAG=(--profile); fi
-        uv run --frozen python -m tests.benchmarks.ci_bench abab "${PROFILE_FLAG[@]}" \
-          --base-apm "$GITHUB_WORKSPACE/base/$VENV_APM" \
-          --new-apm "$GITHUB_WORKSPACE/new/$VENV_APM" \
+        # Release cells only: install=sha with RELEASE=0 passes exactly the old flags.
+        RELEASE_FLAG=()
+        if [ "$INSTALL" != sha ]; then RELEASE_FLAG+=(--population "$INSTALL"); fi
+        if [ "$RELEASE" = 1 ]; then RELEASE_FLAG+=(--trace-fresh); fi
+        uv run --frozen python -m tests.benchmarks.ci_bench abab "${PROFILE_FLAG[@]}" "${RELEASE_FLAG[@]}" \
+          --base-apm "$BASE_APM" \
+          --new-apm "$NEW_APM" \
           --pairs "$PAIRS" --fixtures "$FIXTURES" --journeys "$JOURNEYS" --rtt "$RTT" \
           --out "$GITHUB_WORKSPACE/out/shard-$SHARD"
     - if: always()
@@ -219,11 +276,19 @@ jobs:
         BASE: ${{ needs.request.outputs.base }}
         NEW: ${{ needs.request.outputs.new }}
         PAIRS: ${{ needs.request.outputs.pairs }}
+        CONTROL: ${{ needs.request.outputs.control }}
+        WINDOW: ${{ needs.request.outputs.window }}
+        INSTALL: ${{ needs.request.outputs.install }}
+        RELEASE: ${{ needs.request.outputs.release }}
       run: |
         uv sync --frozen --extra dev --quiet
+        CONTROL_FLAG=()
+        if [ -n "$CONTROL" ]; then CONTROL_FLAG=(--control "$CONTROL"); fi
+        if [ "$RELEASE" = 1 ]; then CONTROL_FLAG+=(--release --population "$INSTALL"); fi
         set +e
         uv run --frozen python -m tests.benchmarks.ci_bench report shards --json perf-bench-result.json \
-          --base "$BASE" --new "$NEW" --shards 3 --pairs "$PAIRS" > summary.md
+          --base "$BASE" --new "$NEW" --shards 3 --pairs "$PAIRS" \
+          "${CONTROL_FLAG[@]}" --control-window "$WINDOW" > summary.md
         status=$?
         cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
         exit $status

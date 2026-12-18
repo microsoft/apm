@@ -197,8 +197,15 @@ as `/tfs/` is not supported.
 export GITLAB_APM_PAT=glpat-...
 ```
 
-Use a token with `read_repository` scope. `gitlab.com` is recognized
-automatically. Register a self-managed host with `GITLAB_HOST` (one host) or
+Token scopes:
+
+- Fine-grained token: **Code: Download**, **Repository: Read** and **Commit:
+  Read** on the projects or group you install from. Add **User: Read** only if
+  you run `apm auth gitlab.com --check`.
+- Classic token: `read_repository`, plus `read_api` for commit lookups and
+  `apm auth --check`.
+
+`gitlab.com` is recognized automatically. Register a self-managed host with `GITLAB_HOST` (one host) or
 `APM_GITLAB_HOSTS` (comma-separated) so it gets GitLab tokens and API calls.
 For a single dependency on an unrecognized host, `type: gitlab` on its
 object-form entry selects GitLab's API without sending it your tokens.
@@ -237,6 +244,11 @@ never your git, registry or `.netrc` credentials:
 
 `<NAME>` is the `--name` you registered, normalized like registry names
 (`corp-main` -> `CORP_MAIN`). Bearer wins when both are set.
+
+APM masks the values of its credential variables in command output. The
+`*_USER_<NAME>` variables hold a username, not a secret, so they are not
+masked: put a token used as a username in the `*_TOKEN_<NAME>` or
+`*_PASS_<NAME>` variable instead.
 
 ```bash frame="terminal"
 export APM_MARKETPLACE_TOKEN_CORP=your_token
@@ -343,7 +355,8 @@ source each host used, for example `token from ADO_APM_PAT`.
   `APM_GITHUB_AUTH_FIRST=1`; see
   [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
-  default 60, maximum 180).
+  default 60, maximum 180). On a timeout APM stops git, the helper and any
+  process the helper started.
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.
 - **More:** [Install failures](../../troubleshooting/install-failures/).
 

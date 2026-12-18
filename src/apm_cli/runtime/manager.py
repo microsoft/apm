@@ -4,6 +4,7 @@ Handles installation, configuration, and management of AI runtimes.
 """
 
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,10 @@ from ..utils import executable_exclusion as _exclusion
 from ..utils import git_env
 from ..utils.subprocess_env import external_process_env
 from .registry import get_runtime_descriptor, runtime_descriptors
+
+# A runtime version is a value (1.0.122, latest, rust-v0.5.0), never a script
+# option: it must start with a letter or digit, so ``--vanilla`` cannot be forwarded.
+_RUNTIME_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +227,16 @@ class RuntimeManager:
             )
             click.echo(
                 f"{Fore.BLUE}[i]  Supported runtimes: {', '.join(self.supported_runtimes.keys())}{Style.RESET_ALL}"
+            )
+            return False
+
+        if version is not None and not _RUNTIME_VERSION.fullmatch(version):
+            from ..utils.diagnostics import printable_ascii_text
+
+            click.echo(
+                f"{Fore.RED}[x] Invalid runtime version '{printable_ascii_text(version)}': use a version such as "
+                f"1.0.122 or a tag such as latest{Style.RESET_ALL}",
+                err=True,
             )
             return False
 

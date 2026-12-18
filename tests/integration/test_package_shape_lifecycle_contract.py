@@ -222,6 +222,7 @@ def _assert_clean_audit(project: Path) -> None:
         "total": len(report["checks"]),
         "passed": len(report["checks"]),
         "failed": 0,
+        "warned": 0,
     }
 
 

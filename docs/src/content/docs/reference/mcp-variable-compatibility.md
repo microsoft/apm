@@ -71,7 +71,10 @@ These existed before #3252 and are recorded here rather than changed by it:
 - **Targets that resolve at install time** (Antigravity, Hermes Agent,
   Windsurf) resolve `env` and `headers`
   but copy references in `command`, `args` and `url` unchanged, including
-  spellings such as `${env:VAR}` that the harness may not read.
+  spellings such as `${env:VAR}` that the harness may not read. Exception:
+  Antigravity at user scope also resolves `${VAR}`, `${env:VAR}` and `<VAR>`
+  in `args`; if the variable is not set, install fails for Antigravity and
+  names the variable.
 - **Cursor and OpenCode** copy references in `url` (and Cursor in `command`)
   unchanged.
 - **Copilot CLI user scope, Kiro and JetBrains Copilot** replace static `env` values and
@@ -103,6 +106,31 @@ An MCP server that a dependency (not your own `apm.yml`) declares with an
 harness: some harnesses run such a value as a command. `apm install` names the
 server and field once. The same value in your own `apm.yml` is written as
 before.
+
+## Registry argument variables
+
+A registry server's argument variable (`{FOO}` in `packageArguments` or
+`runtimeArguments`) that is marked secret, or whose value `apm install` reads
+from the environment variable of the same name, is written at project scope as
+the harness's reference (`${FOO}`, `${env:FOO}` or `{env:FOO}`), never as the
+value. Codex CLI and Pi expand no reference in a project file's `args`, so the
+server is skipped for them with one warning that names the config file (an
+entry an earlier release wrote there is removed). Declare the server in
+`apm.yml` with `registry: false` and the argument as a literal, or follow the
+warning's user-scope step as printed: it names the variable to set, then prints
+`apm install -g --mcp <server> --target <harness>` (with the declaration's
+`registry:`, `transport:` and `version:` as flags) on its own line. A
+declaration with any other setting, such as `package:`, is copied into the
+user manifest first, and the command is `apm install -g --target <harness>`. Only the launcher the harness uses counts: an unused
+package alternative never skips the server. On other harnesses, an entry an
+earlier release wrote with the value is rewritten to the reference on the next
+install, whatever the variable holds now. A required variable that is not set
+is written as the reference too (Gemini CLI writes it empty, as before);
+references resolve when the harness launches. One `[!]` line per server names
+the config file and any variable to set. At every scope, a server's arguments
+use only the variables that server declares, never a value collected for
+another server. Otherwise user scope, Hermes Agent and Windsurf write the value
+as before.
 
 ## How this was checked
 

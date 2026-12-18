@@ -23,6 +23,9 @@ class PrimitiveMix:
     hook_every: int = 3
     # One stdio MCP server on every ``mcp_every``-th package (0: none).
     mcp_every: int = 8
+    # The hook group's matcher. History: 'Write' until #6061; match-all since, so the
+    # Copilot target (which takes no matcher) still renders every pinned tree's hooks.
+    hook_matcher: str = "*"
 
     def per_package(self) -> int:
         return self.instructions + self.agents + self.skills + self.prompts
@@ -97,6 +100,11 @@ _BASE_TREES = (
 )
 
 TREE_RECIPES: dict[str, TreeRecipe] = {
+    # Copilot skips a hook group whose matcher it cannot translate (#6061, #6530).
+    "tree-10-matcher": replace(
+        _BASE_TREES[0], name="tree-10-matcher", primitives=PrimitiveMix(hook_matcher="Notebook.*")
+    ),
+} | {
     recipe.name: recipe
     for base in _BASE_TREES
     for recipe in (

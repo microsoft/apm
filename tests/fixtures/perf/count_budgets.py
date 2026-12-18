@@ -3,10 +3,11 @@
 A journey's counters (git spawns by verb, HTTP requests and connects, hashing,
 files written, path calls, lockfile reads) come from
 :func:`tests.fixtures.perf.counters.run_counted` and the offline world's
-traffic. They are counts, so they are the same on every runner and can gate a
-required check. ``tests/perf/count_budgets.json`` holds one row per journey and
-counter: ``{"budget", "measured", "reason", "pr"}``, with
-``budget = measured + slack(measured)``. Any counter over its budget fails, and
+traffic. They are counts, so they can gate a required check; four path and
+read counters still move by a few calls between two runs of one build
+(``AA_JITTER``, #5838). ``tests/perf/count_budgets.json`` holds one row per
+journey and counter: ``{"budget", "measured", "reason", "pr"}``, with
+``budget <= measured + counter_slack(counter, measured)``. Any counter over its budget fails, and
 so does a counter with no row (an unbudgeted cost). A counter that drops below
 its measured count by more than the slack yields a "tighten" note, so budgets ratchet
 down in an explicit PR.
@@ -17,7 +18,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 BUDGETS_PATH = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
@@ -47,8 +48,49 @@ SKILL_JOURNEYS = (
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
 # apm list over the 50 skills deployed for two targets: 50 same-name copy pairs,
 # compared by content (size first, then raw bytes) -- open_reads and hashed_bytes.
-LIST_JOURNEYS = ("list-50-skills-2-targets",)
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS
+LIST_JOURNEYS = ("list-50-skills-2-targets", "list-50-skills-retained-journal")
+# A converged claude project re-installing one local package (local packages
+# re-integrate on every install): without hooks, and with a hook merged into
+# .claude/settings.json (an apm-hooks.json sidecar exists) (#6263).
+CLAUDE_JOURNEYS = (
+    "install-local-claude-hookfree",
+    "install-local-claude-hooked",
+    "install-local-claude-dropped",
+    "install-local-claude-dropped-full",
+)
+# The install journals' success path, counted write by write (#6383): a first install
+# of one local package (the deploy journal), then adding a second (the manifest record).
+JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journaled")
+# A converged project whose lock records one Claude-format git plugin that no
+# target loads natively (opencode): it deploys loose; a repeat is the attested
+# no-op users get, and after the user adds a note of their own it replays (#6332, #6578).
+LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin", "install-noop-loose-plugin-replay")
+# The same plugin on claude + copilot: the lock records it as a native plugin, and
+# the no-op replay serves it once the native phases are settled (#6361).
+NATIVE_JOURNEYS = ("install-noop-native-plugin", "install-noop-native-plugin-record-write")
+# The same loose-plugin project through the console script of a built wheel: the
+# entrypoint's verified-state record writes on the first no-op and serves the next
+# (tests/integration/test_perf_entrypoint_noop.py, #6578).
+ENTRYPOINT_JOURNEYS = (
+    "install-noop-loose-plugin-entrypoint-record",
+    "install-noop-loose-plugin-entrypoint-hit",
+)
+# The tree-10 project whose team declares copilot while this clone's saved personal
+# choice adds cursor: the repeat install replays the overlay, proving each receipted
+# personal file live (#6616).
+OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
+JOURNEYS = (
+    TREE_JOURNEYS
+    + SKILL_JOURNEYS
+    + PLUGIN_JOURNEYS
+    + LIST_JOURNEYS
+    + CLAUDE_JOURNEYS
+    + JOURNAL_JOURNEYS
+    + LOOSE_PLUGIN_JOURNEYS
+    + NATIVE_JOURNEYS
+    + ENTRYPOINT_JOURNEYS
+    + OVERLAY_JOURNEYS
+)
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",
@@ -61,15 +103,60 @@ _FS_COUNTERS = (
     "hashed_bytes",
 )
 _HTTP_COUNTERS = ("requests", "connects")
+# Who read apm.lock.yaml, ``lockfile_read_by.<module>:<function>``: attribution that an
+# over-budget ``fs.lockfile_reads`` line names, never a budgeted counter (rule (b), Smoke 4).
+_READ_BY = "lockfile_read_by."
+
+
+class FlatCounts(dict):
+    """The budgeted counters (its keys, nothing else) and, apart from them, ``readers``:
+    who read apm.lock.yaml, as (count, ``module:function``) pairs, most first, and
+    ``self_record_bytes``: apm's own dist-info RECORD bytes the build identity hashed."""
+
+    readers: tuple[tuple[int, str], ...] = ()
+    self_record_bytes: int = 0
+
+
+def readers(counts: Mapping[str, object]) -> tuple[tuple[int, str], ...]:
+    """The apm_cli readers of apm.lock.yaml in *counts*, most reads first."""
+    fs = counts.get("fs") or {}
+    named = [(int(n), k.removeprefix(_READ_BY)) for k, n in fs.items() if k.startswith(_READ_BY)]
+    return tuple(sorted(named, key=_most_first))
+
+
+def _most_first(item: tuple[int, str]) -> tuple[int, str]:
+    return (-item[0], item[1])
+
+
 _PR = re.compile(r"#[1-9]\d*")
 
 
-def slack(measured: int) -> int:
-    """The headroom a budget gives its measured count: max(1, 5%)."""
-    return max(1, math.ceil(measured * 0.05))
+# The largest move of each jittering counter between two runs of one build on one
+# runner: v0.40.2 Linux A/A, perf-bench run 49122724995 (regent 16:34, step 3).
+# Every other work counter was exact there and keeps the standard slack; hashed_bytes
+# also moved, but with the length of the checkout path, not with the work done.
+AA_JITTER: dict[str, int] = {
+    "fs.stat_calls": 5,
+    "fs.open_reads": 3,
+    "fs.lstat_calls": 3,
+    "fs.scandir_calls": 3,
+}
 
 
-def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[str, int]:
+def slack(measured: int, jitter: int = 0) -> int:
+    """The headroom a budget gives its measured count: max(1, 5%, jitter + 1).
+
+    *jitter* is the counter's ``AA_JITTER`` entry (0 for an exact counter).
+    """
+    return max(1, math.ceil(measured * 0.05), jitter + 1 if jitter else 0)
+
+
+def counter_slack(counter: str, measured: int) -> int:
+    """*counter*'s headroom over *measured*: :func:`slack` with its ``AA_JITTER`` entry."""
+    return slack(measured, AA_JITTER.get(counter, 0))
+
+
+def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> FlatCounts:
     """``git.<verb>``, ``http.<counter>`` and ``fs.<counter>`` from one command's counters."""
     flat = {f"git.{verb}": int(n) for verb, n in (counts.get("git_verbs") or {}).items()}
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
@@ -78,33 +165,71 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[st
     # Engine invariants, present only when a journey counts them (#5838).
     calls = counts.get("calls") or {}
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
-    return dict(sorted(flat.items()))
+    observed = FlatCounts(sorted(flat.items()))
+    observed.readers = readers(counts)
+    # apm's own dist-info RECORD bytes the build identity hashes: reported, not budgeted.
+    observed.self_record_bytes = int((counts.get("self") or {}).get("self_record_bytes", 0))
+    return observed
 
 
 def load_budgets(path: Path = BUDGETS_PATH) -> dict[str, dict[str, dict]]:
     return json.loads(path.read_text(encoding="utf-8"))["journeys"]
 
 
+# Keep-alive connections the parallel ref listings and fetches open: how many
+# overlap in time is thread scheduling, not work (#6849, CI 68725bbf gave 3 or 2
+# across identical runs). Judged on a band, never on an exact count.
+POOLED_CONNECTS = "http.connects"
+
+
+def _pooled_connects(journey: str, value: int, budget: int, requests: int) -> list[str]:
+    """1 <= connects <= min(requests, budget) when the command sent any request."""
+    ceiling = min(requests, budget) if requests else budget
+    floor = 1 if requests else 0
+    if floor <= value <= ceiling:
+        return []
+    return [
+        f"{journey} {POOLED_CONNECTS}: observed {value}, outside [{floor}, {ceiling}] "
+        f"(min of {requests} requests and budget {budget}); pooled connections vary only "
+        "with scheduling inside that band, so this is a regression or a missing reuse"
+    ]
+
+
 def compare(
-    journey: str, observed: Mapping[str, int], rows: Mapping[str, Mapping[str, object]]
+    journey: str,
+    observed: Mapping[str, int],
+    rows: Mapping[str, Mapping[str, object]],
+    *,
+    readers: Iterable[tuple[int, str]] = (),
 ) -> tuple[list[str], list[str]]:
-    """(over-budget lines, tighten notes) for *journey*'s *observed* counters."""
+    """(over-budget lines, tighten notes) for *journey*'s *observed* counters.
+
+    *readers* (see :func:`readers`) names who read apm.lock.yaml on an
+    ``fs.lockfile_reads`` overage; it is attribution, never a budgeted counter.
+    """
     over, tighten = [], []
+    readers = tuple(readers)
     for counter in sorted(set(observed) | set(rows)):
         value = observed.get(counter, 0)
         row = rows.get(counter)
         budget = int(row["budget"]) if row else 0
+        if counter == POOLED_CONNECTS and row is not None:
+            over += _pooled_connects(journey, value, budget, observed.get("http.requests", 0))
+            continue  # never a tighten note: a lucky schedule is not a smaller budget
         if value > budget:
             label = "unbudgeted" if row is None else f"budget {budget}"
-            over.append(
+            line = (
                 f"{journey} {counter}: {label}, observed {value} (+{value - budget}); "
                 "a regression, or a justified change that needs a budget row with reason and pr"
             )
-        elif row and value < int(row["measured"]) - slack(int(row["measured"])):
+            if counter == "fs.lockfile_reads" and readers:
+                line += "; read by: " + ", ".join(f"{n}x {who}" for n, who in readers)
+            over.append(line)
+        elif row and value < int(row["measured"]) - counter_slack(counter, int(row["measured"])):
             # Below the measured baseline by more than its slack: a real drop, not jitter.
             tighten.append(
                 f"{journey} {counter}: observed {value}, budget {budget}: tighten to "
-                f"{value + slack(value)} in a PR"
+                f"{value + counter_slack(counter, value)} in a PR"
             )
     return over, tighten
 
@@ -122,14 +247,16 @@ def row_problems(journeys: Mapping[str, Mapping[str, Mapping[str, object]]]) -> 
                 problems.append(f"{where}: no reason")
             if not _PR.fullmatch(str(row.get("pr") or "")):
                 problems.append(f"{where}: pr must be '#<number>', got {row.get('pr')!r}")
+            if "jitter" in row:
+                problems.append(f"{where}: jitter is not a row field; AA_JITTER holds it")
             budget, measured = row.get("budget"), row.get("measured")
             if not isinstance(budget, int) or not isinstance(measured, int) or measured < 0:
                 problems.append(f"{where}: budget and measured must be non-negative integers")
             elif budget < measured:
                 problems.append(f"{where}: budget {budget} is below measured {measured}")
-            elif budget > measured + slack(measured):
+            elif budget > measured + counter_slack(counter, measured):
                 problems.append(
                     f"{where}: budget {budget} exceeds measured {measured} + slack "
-                    f"{slack(measured)}; budgets only grow with a re-measured row"
+                    f"{counter_slack(counter, measured)}; budgets only grow with a re-measured row"
                 )
     return problems

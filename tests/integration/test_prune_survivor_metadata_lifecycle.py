@@ -207,14 +207,15 @@ def test_prune_keeps_the_chain_when_the_new_parent_identity_is_ambiguous(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain(
+def test_prune_reparents_a_dev_only_survivor_once_the_alias_chain_is_rekeyed(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """An alias chain is kept fail-closed while u is removed: s keeps its parent chain.
+    """s lost its production edge from p and is now reached only through dev q -> r -> s.
 
-    s lost its production edge from p and is now reached only through dev
-    q -> r -> s. While prune keeps the chain it re-parents nothing, but it
-    records s as dev-only (#5776).
+    Prune re-keys f's alias row under a -> z (#5435), so d and e are orphans and
+    go with u, and no chain is held fail-closed. s is then re-parented under r as
+    install records it (#4989) and marked dev-only (#5776). Before #5435 prune
+    kept the alias chain and re-parented nothing.
     """
     world = _alias_chain_world(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -225,18 +226,23 @@ def test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain(
 
     pruned = " ".join(world.apm("prune").stdout.split())
 
-    assert "Retained _local/e:" in pruned, pruned
-    assert "_local/u" in pruned, pruned
-    # Only the dev flag changes: no other lockfile field of s (#5776 scope).
-    assert _row(world, "s") == {**before, "is_dev": True}
+    assert "Retained _local/" not in pruned, pruned
+    for gone in ("_local/d", "_local/u"):
+        assert f"Removed {gone}" in pruned, pruned
+    survivor = _row(world, "s")
+    assert (survivor["resolved_by"], survivor["depth"], survivor["is_dev"]) == ("_local/r", 3, True)
+    assert _row(world, "f")["repo_url"] == "_local/f-link"
     assert (world.project / ".claude/skills/s-skill/SKILL.md").is_file()
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_pack_right_after_prune_leaves_out_a_survivor_now_reached_only_through_dev(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5776: production declarations go, the alias chain is kept fail-closed.
+    """#5776: production declarations go; f's alias row is re-keyed (#5435), not held.
 
     Every survivor is now reached only through dev declarations (a moves to
     devDependencies). Prune records each as dev-only, so ``apm pack`` right
@@ -248,7 +254,8 @@ def test_pack_right_after_prune_leaves_out_a_survivor_now_reached_only_through_d
     assert not before["s"].get("is_dev"), before["s"]
 
     pruned = " ".join(world.apm("prune").stdout.split())
-    assert "Retained _local/e:" in pruned, pruned
+    assert "Retained _local/" not in pruned, pruned
+    assert _row(world, "f")["repo_url"] == "_local/f-link"
 
     world.apm("pack", "-o", "dist")
     packed = sorted(p.parent.name for p in (world.project / "dist").rglob("SKILL.md"))

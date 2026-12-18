@@ -54,3 +54,50 @@ def emit_disabled_experimental_target_hint(
             symbol="info",
         )
     return True
+
+
+def _requested_target_names(requested: str | Iterable[str] | None) -> list[str]:
+    """Split a ``--target`` value (comma string or list) into target names."""
+    if not requested:
+        return []
+    values = [requested] if isinstance(requested, str) else list(requested)
+    return [name.strip() for value in values for name in str(value).split(",") if name.strip()]
+
+
+def only_disabled_experimental_targets(
+    requested: str | Iterable[str] | None,
+    logger: _LoggerLike | None,
+    *,
+    create_config: bool = True,
+) -> bool:
+    """Emit the enable hints and return True when every ``--target`` is a disabled experimental one.
+
+    A request naming any other target emits nothing and returns False (#6328).
+    """
+    names = _requested_target_names(requested)
+    if not names or not all(
+        emit_disabled_experimental_target_hint(name, (), None, create_config=create_config)
+        for name in names
+    ):
+        return False
+    for name in names:
+        emit_disabled_experimental_target_hint(name, (), logger, create_config=create_config)
+    return True
+
+
+def gate_personal_targets(ctx, requested: str | Iterable[str] | None) -> None:
+    """Drop each personal harness whose experimental flag is off: the same enabled gate
+    a team target passes (#6612 review, #6608 security). A harness the user did not name
+    in ``--target`` (a saved default or a detected choice) gets the canonical enable hint
+    here; one named in ``--target`` was already hinted by the targets phase."""
+    named = set(_requested_target_names(requested))
+    create_config = getattr(ctx, "create_config", True)
+    kept = []
+    for name in getattr(ctx, "personal_targets", ()) or ():
+        if not emit_disabled_experimental_target_hint(name, (), None, create_config=create_config):
+            kept.append(name)
+        elif name not in named:
+            emit_disabled_experimental_target_hint(
+                name, (), getattr(ctx, "logger", None), create_config=create_config
+            )
+    ctx.personal_targets = tuple(kept)

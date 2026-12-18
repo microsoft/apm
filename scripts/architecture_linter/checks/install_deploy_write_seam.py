@@ -101,6 +101,8 @@ _SEAM_CONTROL = frozenset(
         "stop_listening",
         "active_journal",
         "planning",
+        "previewing",
+        "is_previewing",
         "private_scratch",
         "pinned_deletes",
         "pinning_deletes",
@@ -155,6 +157,14 @@ _BUNDLE_JOURNALED = (
 _SEAM_MODES = {
     "planning": frozenset({("src/apm_cli/install/commit_gate.py", "_planned_keeps")}),
     "private_scratch": frozenset({("src/apm_cli/integration/cleanup.py", "_render_locked")}),
+    # apm install --dry-run's hook retirement preview (#5541) and its personal MCP
+    # notice, which asks the overlay owner's read-only selection (#6926).
+    "previewing": frozenset(
+        {
+            ("src/apm_cli/install/hook_retirement_preview.py", "preview_hook_retirements"),
+            ("src/apm_cli/install/presentation/dry_run.py", "preview_personal_mcp"),
+        }
+    ),
 }
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -22,7 +22,7 @@ from apm_cli.integration.skill_adoption import (
     is_skill_dir_identical_to_source,
     skill_tree_baselines,
 )
-from apm_cli.integration.skill_support import skill_dir_has_content
+from apm_cli.integration.skill_support import skill_dir_has_content, skill_root_target_names
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 from apm_cli.utils.paths import relative_to, resolve_path
@@ -46,6 +46,7 @@ class SkillSourceSelection:
 
 def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     """Resolve the one source route consumed by deployment and preflight."""
+    from apm_cli.integration.skill_discovery import walks_package
     from apm_cli.integration.skill_integrator import SkillIntegrator, should_install_skill
     from apm_cli.models.apm_package import PackageType
     from apm_cli.utils.realpath import resolve_path
@@ -54,9 +55,21 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     subskills = root / ".apm" / "skills"
 
     def local_children() -> dict[str, Path]:
-        return {
+        from apm_cli.deps.plugin_parser import deployable_skill_dirs
+
+        # .apm/skills children, then a normalized plugin's receipt sources: a
+        # raw-hashed local install maps them with no .apm/skills copy (#5838).
+        found = {
             name: subskills / name for name in SkillIntegrator._skill_names_in_directory(subskills)
         }
+        if package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
+            return found  # only a normalized plugin has a receipt: no extra I/O
+        # The receipt's source wins over a same-name legacy mirror: deploy reads the
+        # bytes the executable disclosure scans, never an edited mirror.
+        for name, source in deployable_skill_dirs(root).items():
+            if (source / "SKILL.md").is_file():
+                found[name] = source
+        return found
 
     if not should_install_skill(package_info):
         return SkillSourceSelection("subskills", None, local_children())
@@ -65,9 +78,12 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
         return SkillSourceSelection("none", None, {})
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
-    children = SkillIntegrator.skill_source_paths(root, package_info.package_type)
-    if package_info.package_type is PackageType.MARKETPLACE_PLUGIN or (
-        children and all(source.parent == root / "skills" for source in children.values())
+    children = SkillIntegrator.skill_source_paths(root, package_info.package_type, package_info)
+    # A walked bundle stays a bundle with an empty implicit set: `--skill <path>` picks.
+    if (
+        package_info.package_type is PackageType.MARKETPLACE_PLUGIN
+        or (children and all(source.parent == root / "skills" for source in children.values()))
+        or (package_info.package_type is PackageType.SKILL_BUNDLE and walks_package(root))
     ):
         return SkillSourceSelection("bundle", None, children)
     return SkillSourceSelection("subskills", None, local_children())
@@ -147,8 +163,7 @@ def _plan_skill_files(
         return {}
 
     def root_of(profile: TargetProfile) -> Path:
-        if selection.route == "bundle":
-            return project_root / profile.skills_rel_root
+        # The root both promotion routes write (Cowork's configured folder too).
         return SkillIntegrator._target_skills_root(profile, project_root)
 
     skills_root = root_of(target)
@@ -156,7 +171,7 @@ def _plan_skill_files(
     if skill_pairing is not None and skill_targets:
         # Group targets by shared skills root, as skill deployment does. Only a
         # per-target pairing differs across them, so skip the resolves otherwise.
-        sharing = SkillIntegrator._skill_root_target_names(skill_targets, root_of).get(
+        sharing = skill_root_target_names(skill_targets, root_of).get(
             skills_root.resolve(), sharing
         )
     # The effective pairing deployment receives, not the raw dependency one.
@@ -233,15 +248,20 @@ def preflight_skill_selection(
     source_plan: DeployableSourcePlan | None,
     diagnostics: DiagnosticCollector | None = None,
     logger=None,
+    source_selection: SkillSourceSelection | None = None,
 ) -> bool:
     """Report an unmatched skill selection before any primitive of the package writes.
 
     Uses the same route and availability that skill deployment consumes, so a
     selection refused here is exactly one deployment would also refuse (#3373).
     """
+    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
-    selection = selected_skill_sources(package_info)
+    # The listing this run's same-name decision made, when there is one (#5832).
+    selection = (
+        source_selection if source_selection is not None else selected_skill_sources(package_info)
+    )
     if selection.route not in ("bundle", "subskills"):
         return True
     name_filter = (
@@ -249,7 +269,11 @@ def preflight_skill_selection(
         if source_plan is not None
         else skill_subset_filter_tokens(skill_subset)
     )
-    available = frozenset(selection.children)
+    children = selection.children
+    if skill_subset and walks_bundle(package_info):
+        # A selection may name one member of a same-name conflict by its path (#5990).
+        children = resolved_skill_paths(Path(package_info.install_path), skill_subset, package_info)
+    available = frozenset(children)
     dependency = package_info.dependency_ref
     package_key = (
         dependency.get_unique_key() if dependency is not None else package_info.install_path.name
@@ -300,9 +324,14 @@ class SkillConflict:
     untrusted: bool = False
     directory: str | None = None
     user_scope: bool = False
+    reason: str | None = None  # a refusal an owner already worded (policy, #6608)
+    # The bytes this run's deploy would write at *path*, read only when asked (#6608 8eW4).
+    planned: Callable[[], bytes] | None = field(default=None, compare=False, repr=False)
 
     def message(self) -> str:
         """Name the source, local file and affected targets in ordinary output."""
+        if self.reason:
+            return printable_ascii_text(self.reason)
         if self.untrusted:
             return printable_ascii_text(
                 untrusted_baseline_message(self.path, self.directory, user_scope=self.user_scope)
@@ -315,21 +344,30 @@ class SkillConflict:
 
 
 def format_skill_conflicts(conflicts: Sequence[SkillConflict]) -> str:
-    """Group conflict facts with one nondestructive remedy."""
-    return "\n".join(
-        [
-            *(conflict.message() for conflict in conflicts),
-            SKILL_CONFLICT_UNMANAGED.sentence(),
-        ]
-    )
+    """Group conflict facts with one nondestructive remedy, for the scope that refused."""
+    remedy = SKILL_CONFLICT_UNMANAGED
+    if any(conflict.user_scope for conflict in conflicts):
+        remedy = remedy.with_command("apm install -g")
+    return "\n".join([*(conflict.message() for conflict in conflicts), remedy.sentence()])
 
 
 def _matches_deployed_file(
     integrator: SkillIntegrator, source: Path, target: Path, source_root: Path
 ) -> bool:
-    """Compare the same bytes as copy plus optional Markdown link rewriting."""
+    """Compare the same bytes as copy plus optional Markdown link rewriting.
+
+    A sealed image member is compared in its verified bytes (#5838).
+    """
+
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    verified = verified_bytes(source)  # a sealed member's verified bytes, else None
     if source.suffix == ".md":
-        content = source.read_text(encoding="utf-8")
+        content = (
+            source.read_text(encoding="utf-8")
+            if verified is None
+            else verified.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        )
         resolved, count = integrator.resolve_links(
             content, source, target, preserved_source_root=source_root
         )
@@ -337,7 +375,30 @@ def _matches_deployed_file(
             return BaseIntegrator.is_content_identical_to_text(
                 target, resolved, lf_normalized_deploy=True
             )
+    if verified is not None:
+        try:
+            return not target.is_symlink() and target.is_file() and target.read_bytes() == verified
+        except OSError:
+            return False
     return BaseIntegrator.is_content_identical_to_source(target, source)
+
+
+def _planned_bytes(
+    integrator: SkillIntegrator, resolver: tuple, source: Path, target: Path, source_root: Path
+) -> bytes:
+    """The bytes deployment writes at *target* for *source*: the copy plus optional
+    Markdown link rewriting, as :func:`_matches_deployed_file` compares them."""
+    from apm_cli.utils.sealed_probe import read_package_bytes, read_package_text
+
+    if source.suffix == ".md":
+        content = read_package_text(source)  # a sealed member's verified bytes, else the file
+        integrator.link_resolver, integrator._link_scope = resolver
+        resolved, count = integrator.resolve_links(
+            content, source, target, preserved_source_root=source_root
+        )
+        if count:
+            return resolved.encode("utf-8")
+    return read_package_bytes(source)
 
 
 def find_unmanaged_conflicts(
@@ -371,6 +432,8 @@ def find_unmanaged_conflicts(
         *selection.children.values(),
     ]
     resolvers: dict[Path, tuple] = {}
+    from apm_cli.install.empty_team import preserved_refusal
+
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -466,6 +529,8 @@ def find_unmanaged_conflicts(
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )
+                    if preserved_refusal(relative_target) is not None:
+                        continue  # the empty team's record keeps it; the deploy names it
                     unmanaged = BaseIntegrator.check_collision(
                         path, relative_target, managed, False, diagnostics=collision_diagnostics
                     )
@@ -530,6 +595,14 @@ def find_unmanaged_conflicts(
                                 user_scope=user_scope,
                             ),
                             user_scope=user_scope,
+                            planned=partial(
+                                _planned_bytes,
+                                integrator,
+                                resolvers[destination.parent],
+                                source,
+                                path,
+                                source_root,
+                            ),
                         )
                     )
     return tuple(conflicts)

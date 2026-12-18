@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -72,7 +73,10 @@ def test_only_the_paths_an_install_writes_are_copied(tmp_path: Path, apm_home: P
     write_seam.write_text_lf(agents / "touched.md", "v3\n")
 
     [store] = (apm_home / "install-snapshots").iterdir()
-    copies = [p.read_bytes() for p in store.iterdir() if p.name != "journal.jsonl"]
+    # The journal and its owner lock (held, so unreadable on Windows) are not copies.
+    copies = [
+        p.read_bytes() for p in store.iterdir() if p.name not in ("journal.jsonl", "journal.owner")
+    ]
     assert copies == [b"v1\n"]
     transaction.rollback()
     assert (agents / "touched.md").read_bytes() == b"v1\n"
@@ -151,6 +155,29 @@ def test_the_journal_settles_only_when_the_staged_lockfile_reaches_disk(
     assert lock.exists() is lock_commits
     assert deployed.exists() is lock_commits
     assert not (apm_home / "install-snapshots").exists()
+
+
+def test_a_sigterm_dropped_before_a_frozen_commit_restores_the_deploys(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """--frozen writes no lockfile, so nothing settled the journal: a dropped SIGTERM rolls
+    the deploys back instead of settling them (#6457)."""
+    from apm_cli.core.termination import request_termination
+    from apm_cli.models.results import InstallResult
+
+    project = tmp_path / "project"
+    deployed = project / "a.md"
+    transaction = _transaction(project)
+    transaction.journal_deploy_writes()
+    write_seam.write_text_lf(deployed, "a\n")
+    with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+        request_termination()
+
+    with pytest.raises(KeyboardInterrupt):
+        transaction.commit(InstallResult())
+
+    assert not deployed.exists()
+    assert not transaction.committed
 
 
 class _no_error:
@@ -387,6 +414,14 @@ def _killed_journal(apm_home: Path, project: Path, path: Path, *, seal: bool = T
         journal.after_write(path)
     assert journal.store is not None
     return journal.store
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
+    return {
+        entry.relative_to(root).as_posix(): None if entry.is_dir() else entry.read_bytes()
+        for entry in sorted(root.rglob("*"))
+    }
 
 
 def test_shared_config_the_ledger_does_not_claim_keeps_the_journal(
@@ -3110,7 +3145,7 @@ def test_an_unreplayable_link_keeps_the_journal_named_and_restores_no_sibling(
 
     sibling = tmp_path / "home" / ".claude" / "rules.md"
     project, link, real = _killed_write_through_user_link(tmp_path, apm_home, sibling)
-    (project / "apm_modules").mkdir()
+    (project / "apm_modules").mkdir(exist_ok=True)  # the killed install's marker made it
     other = tmp_path / "other.json"
     other.write_bytes(b"{}\n")
     link.unlink()
@@ -3466,3 +3501,245 @@ def test_retained_install_keeps_committed_state_if_receipt_binding_fails(
     assert lock.read_bytes() == b"lockfile_version: '1'\n"
     assert manifest.read_bytes() == b"name: patched\n"
     assert deployed.read_bytes() == b"patched\n"
+
+
+def _cut(journal: bytes, shape: str) -> bytes:
+    """*journal* as a kill (torn) or corruption leaves it (QL #6649 split)."""
+    header, rest = journal.split(b"\n", 1)
+    return {
+        "empty": b"",
+        "tail": journal.rstrip(b"\n")[:-5],  # the last line cut short, the rest intact
+        "header-prefix": header[:18],  # a kill inside the header's first write
+        "first-line": b"{not json\n" + rest,
+        "middle-line": header + b"\nnot json\n" + rest,
+        "undecodable": b"\xff\xfe{\n" + rest,
+    }[shape]
+
+
+@pytest.mark.parametrize("shape", ["empty", "tail", "header-prefix"])
+def test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on(
+    tmp_path: Path, apm_home: Path, shape: str
+) -> None:
+    """#6649 (b), QL: a kill can only cut the last line short (the journal is write-ahead),
+    so only that is a torn write. Replay keeps the store, byte for byte, names it once and
+    lets the install go on, so the remedy a reader prints (``apm install``) resolves it."""
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    torn = _cut(journal.read_bytes(), shape)
+    journal.write_bytes(torn)
+    before = _tree(project)
+
+    outcome = _replay(apm_home, project)
+
+    assert _tree(project) == before, "a set-aside journal restores nothing"
+    (kept,) = outcome.retained
+    assert (kept / "journal.jsonl").read_bytes() == torn
+    assert [path for path, _ in outcome.kept] == [str(kept)]
+    assert (project / "a.md").read_bytes() == b"killed\n"
+    assert _replay(apm_home, project).retained == (), "a set-aside store replays again"
+
+
+def test_a_seal_cut_short_keeps_the_users_prior_bytes(tmp_path: Path, apm_home: Path) -> None:
+    """#6649, QL (TORN safety): only the after-write seal of an overwrite can be cut short
+    after the write; its before-record and the copy of the user's bytes are already whole,
+    so the set-aside store keeps them byte for byte and names itself, and replay goes on."""
+    project = tmp_path / "project"
+    edited = project / "a.md"
+    edited.parent.mkdir(parents=True)
+    prior = b"the user's own edit\n"
+    edited.write_bytes(prior)
+    store = _killed_journal(apm_home, project, edited)
+    journal = store / "journal.jsonl"
+    *complete, sealed = journal.read_bytes().rstrip(b"\n").split(b"\n")
+    assert b'"sealed"' in sealed
+    journal.write_bytes(b"\n".join(complete) + b"\n" + sealed[: len(sealed) // 2])
+    before = _tree(project)
+
+    outcome = _replay(apm_home, project)
+
+    # The ledger never vouches the user's bytes and is not asked: nothing is restored.
+    assert _tree(project) == before, "a set-aside journal restores nothing"
+    (kept,) = outcome.retained
+    copies = [entry for entry in kept.iterdir() if entry.is_file() and entry.name.isdigit()]
+    assert [entry.read_bytes() for entry in copies] == [prior]
+    assert [path for path, _ in outcome.kept] == [str(kept)]
+    assert edited.read_bytes() == b"killed\n"  # not applied: the next install converges it
+    assert _replay(apm_home, project).retained == ()
+
+
+@pytest.mark.parametrize("shape", ["first-line", "middle-line", "undecodable"])
+def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, shape: str) -> None:
+    """#6649, QL: a complete line that does not parse is no kill signature. The store is
+    kept and the install refused, never continued over an unrolled-back deploy."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    journal.write_bytes(_cut(journal.read_bytes(), shape))
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "corrupt" in " ".join(reason for _path, reason in kept.value.issues)
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
+def test_a_torn_tail_never_forgives_a_malformed_write_event_before_it(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (journal_modes.py:523): a torn last line is set aside only once every
+    complete line before it is a write event replay would apply. A seal escaping the
+    unit (``sub: "../escape"``) ahead of a torn tail is refused and kept, never set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    escape = b'{"sealed": 0, "sub": "../escape", "state": {"kind": "absent"}}'
+    journal.write_bytes(journal.read_bytes().rstrip(b"\n") + b"\n" + escape + b'\n{"pending":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "malformed write event" in " ".join(reason for _path, reason in kept.value.issues)
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
+@pytest.mark.parametrize(
+    ("unit", "reason"),
+    [
+        (b'{"base": "root", "kind": "absent", "path": "../escape"}', "escapes the deploy root"),
+        (b"42", "malformed unit"),
+    ],
+    ids=["unit-escaping-the-root", "unit-that-is-no-object"],
+)
+def test_a_torn_tail_never_forgives_a_unit_replay_would_refuse_before_it(
+    tmp_path: Path, apm_home: Path, unit: bytes, reason: str
+) -> None:
+    """#6649 review (deploy_snapshot.py:470): a torn last line is set aside only once every
+    complete unit before it passes replay's own unit checks. A unit escaping the deploy
+    root (``path: "../escape"``) or one that is no object (``42``) ahead of a torn tail
+    is refused and kept, never set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    journal.write_bytes(journal.read_bytes().rstrip(b"\n") + b"\n" + unit + b'\n{"pending":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert reason in " ".join(why for _path, why in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
+def test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (journal_modes.py:523; red at 46f373e5: set aside as torn): a header
+    with this APM's format and version but no deploy root or workspace is refused on its
+    own, so a cut-short line appended after it never makes it safe to set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    header = json.loads(journal.read_bytes().split(b"\n", 1)[0])
+    del header["root"]
+    journal.write_bytes(json.dumps(header, sort_keys=True).encode() + b'\n{"path":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "names no deploy root" in " ".join(r for _p, r in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
+def test_a_journal_a_newer_apm_wrote_is_refused_however_its_last_line_ends(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (deploy_snapshot.py:442; red at c46b883c: set aside as torn): a
+    complete header naming a version this APM cannot read, followed by a cut-short last
+    line, is still a journal this APM must not interpret. The store is kept and the
+    install refused, never continued over its deploy."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    header, _rest = journal.read_bytes().split(b"\n", 1)
+    newer = json.loads(header)
+    newer["version"] = 999
+    journal.write_bytes(json.dumps(newer, sort_keys=True).encode() + b'\n{"path":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "unknown format or version" in " ".join(r for _p, r in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owner and mode bits")
+def test_a_journal_found_not_private_as_it_is_read_stays_a_refusal(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (b), L1: only a torn write is set aside. A journal that passed the store
+    checks but is found writable by others once opened (swapped in between) is refused
+    as before, and nothing is restored."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    config, ledger = _private_config(project)
+    _killed_journal(apm_home, project, config)
+    journal_fds: set[int] = set()
+    real_open, real_fstat = os.open, os.fstat
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if str(path).endswith("journal.jsonl"):
+            journal_fds.add(fd)
+        return fd
+
+    def swapped_fstat(fd):
+        st = real_fstat(fd)
+        if fd not in journal_fds:
+            return st
+        fields = list(st)
+        fields[0] = st.st_mode | 0o002
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fstat", swapped_fstat)
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project, lambda: ledger)
+
+    assert [reason for _path, reason in kept.value.issues] == [_NOT_PRIVATE]
+    assert config.read_bytes() == b"killed\n"
+
+
+def test_a_fast_apply_journal_writes_no_owner_lock(tmp_path: Path, apm_home: Path) -> None:
+    """#6649 (QL, PGM; red at 7ecbc0ae: every no-op install wrote deploy-X/journal.owner):
+    a fast apply journals in memory, so no reader asks its store's owner. It keeps the
+    lockfile's pre-write copy for its own rollback and leaves no owner lock and no store."""
+    from apm_cli.install.transaction import journaled_apply
+
+    project = tmp_path / "project"
+    project.mkdir()
+    lock = project / "apm.lock.yaml"
+    lock.write_bytes(b"lockfile_version: '1'\n")
+    with journaled_apply(project) as journal:
+        journal.record(lock)  # what diff_apply records before the services phase
+        store = journal.store
+        assert store is not None
+        names = sorted(p.name for p in store.iterdir())
+    assert "journal.owner" not in names, names
+    assert names, "the lockfile's pre-write copy is kept for the apply's own rollback"
+    assert not store.exists()
+    assert lock.read_bytes() == b"lockfile_version: '1'\n"

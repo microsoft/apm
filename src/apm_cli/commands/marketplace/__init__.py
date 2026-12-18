@@ -25,6 +25,7 @@ from apm_cli.core.remediation import (
     MARKETPLACE_SEARCH_FORMAT,
     MARKETPLACES_NONE_REGISTERED,
 )
+from apm_cli.utils import interactive
 
 from ...core.command_logger import CommandLogger
 from ...install.locking import serialized_lifecycle
@@ -433,6 +434,7 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         fragment_ref = parsed.fragment_ref
         effective_ref = parsed.ref
         is_direct_url = parsed.is_direct_url
+        _note_git_routed_json(logger, parsed.git_routed_json)
         # Without a #ref fragment the source is the argument itself.
         source_arg = source.strip()
         _confirm_alias_replacement(logger, name, url, yes)
@@ -631,6 +633,16 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         sys.exit(1)
 
 
+def _note_git_routed_json(logger: CommandLogger, git_routed_json: bool) -> None:
+    """Say which URLs are hosted catalogs when a ``.json`` URL routes as git (#5950)."""
+    if git_routed_json:
+        logger.progress(
+            "Only HTTPS URLs whose file name ends in 'marketplace.json' are fetched "
+            "as hosted catalogs; this URL is treated as a git repository.",
+            symbol="info",
+        )
+
+
 def _should_warn_unpinned_git_url(
     source: str,
     kind: str,
@@ -671,7 +683,7 @@ def _confirm_alias_replacement(
     if yes:
         logger.warning(f"Replacing marketplace '{existing.name}' ({where}).", symbol="warning")
         return
-    if sys.stdin.isatty() and click.confirm(
+    if sys.stdin.isatty() and interactive.confirm(
         f"Marketplace '{existing.name}' is registered to {where}. Replace it?", default=False
     ):
         return
@@ -977,7 +989,7 @@ def remove(name, yes, verbose):
                     symbol="error",
                 )
                 sys.exit(1)
-            confirmed = click.confirm(
+            confirmed = interactive.confirm(
                 f"Remove marketplace '{source.name}' ({source.display_source})?",
                 default=False,
             )

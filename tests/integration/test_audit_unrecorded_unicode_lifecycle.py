@@ -17,6 +17,7 @@ from apm_cli.core.deployment_state import (
 )
 from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.path_security import strip_extended_prefix_text
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -389,8 +390,9 @@ def test_symlinked_deploy_root_never_scans_outside_project(
         scenario_id="symlinked-deploy-root-contained",
     )
     assert _UNRECORDED not in audit.stdout
+    target = strip_extended_prefix_text(os.readlink(deploy_root))
     assert audit.stderr == (
-        "Error: Refusing deployment through a symlinked path component: .claude. "
+        f"Error: Refusing deployment through a symlinked path component: .claude -> {target}. "
         "Replace the symlink with a regular directory or remove it, then retry.\n"
     )
     assert payload.read_bytes() == _BIDI_BYTES

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -35,6 +35,7 @@ from apm_cli.core.scope import manifest_file
 
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_info, _rich_success, _rich_warning
+from ..utils.credential_rendering import gitlab_token_pattern, mask_text_userinfo
 from ..utils.path_security import ensure_path_within
 from .remediation import PLUGIN_MCP_OWNERSHIP_UNKNOWN
 
@@ -147,7 +148,6 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
-_URL_USERINFO_RE = re.compile(r"\b([a-zA-Z][\w+.-]*://)([^/?#\s@]+)@")
 _INLINE_SECRET_ARG_RE = re.compile(
     r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)(\S+)",
     re.IGNORECASE,
@@ -184,7 +184,7 @@ _KNOWN_SECRET_TOKEN_RE = re.compile(
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|A(?:KIA|SIA)[A-Z0-9]{12,}"
     r"|AIza[A-Za-z0-9_-]{30,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}"
+    r"|" + gitlab_token_pattern() + r""
     r"|npm_[A-Za-z0-9]{20,}"
     r"|pypi-[A-Za-z0-9_-]{20,}"
     r"|hf_[A-Za-z0-9]{20,}"
@@ -213,7 +213,7 @@ def _is_sensitive_mcp_key(key: str) -> bool:
 
 def _redact_secret_values(text: str) -> tuple[str, bool]:
     """Return (*scrubbed text*, *changed?*) with embedded secrets redacted."""
-    scrubbed = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}@", text)
+    scrubbed = mask_text_userinfo(text, _REDACTED)
     scrubbed = _INLINE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
     scrubbed = _SPACE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
     scrubbed = _ENV_ASSIGN_SECRET_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
@@ -466,11 +466,115 @@ def _sanitize_mcp_servers(servers: dict, *, logger: Any = None) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def project_manifest_ecosystems(targets: Iterable[str], bundle_format: Any) -> list[str]:
+    """The ecosystems whose ``plugin.json`` ``apm pack`` writes into the project.
+
+    One per output path, in *targets* order. The Claude manifest is written
+    only for the Claude plugin bundle format.
+    """
+    from ..bundle.formats import BundleFormat, coerce_bundle_format
+
+    claude = coerce_bundle_format(bundle_format) is BundleFormat.CLAUDE_PLUGIN
+    seen: set[str] = set()
+    ecosystems: list[str] = []
+    for target in targets:
+        path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")
+        if target not in PLUGIN_MANIFEST_ECOSYSTEMS or not path or path in seen:
+            continue
+        if target == "claude" and not claude:
+            continue
+        seen.add(path)
+        ecosystems.append(target)
+    return ecosystems
+
+
+def pack_written_manifests(
+    project_root: Path, apm_yml_path: Path, bundle_format: Any
+) -> dict[Path, str]:
+    """``{path: ecosystem}`` for each project manifest this pack writes (#5737).
+
+    A bundle build never reads these back as input: they are this pack's
+    output, so the bundle manifest comes from ``apm.yml`` or a root
+    ``plugin.json`` instead.
+    """
+    import yaml
+
+    from ..models.manifest_targets import manifest_target_restriction
+    from ..utils.yaml_io import load_yaml
+
+    try:
+        data = load_yaml(apm_yml_path)
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    targets = manifest_target_restriction(data, apm_yml_path)
+    return {
+        project_root / PLUGIN_ECOSYSTEM_PATHS[ecosystem]: ecosystem
+        for ecosystem in project_manifest_ecosystems(targets, bundle_format)
+    }
+
+
+def bundle_manifest_source(project_root: Path, written: Mapping[Path, str]) -> Path | None:
+    """The on-disk ``plugin.json`` a bundle build reads: the first one this pack does not write."""
+    from ..utils.helpers import plugin_json_candidates
+
+    for candidate in plugin_json_candidates(project_root):
+        if candidate.exists() and candidate not in written:
+            return candidate
+    return None
+
+
+def _note_unread_manifests(
+    project_root: Path,
+    apm_yml_path: Path,
+    written: Mapping[Path, str],
+    source: Path | None,
+    logger: Any,
+) -> None:
+    """Name each existing manifest this pack writes that differs from ``apm.yml`` (#5737).
+
+    Only one the bundle would have read before *source* is named, together with
+    where the bundle manifest now comes from: *source*, else ``apm.yml``.
+    """
+    from ..utils.helpers import plugin_json_candidates
+    from ..utils.paths import portable_relpath
+
+    for candidate in plugin_json_candidates(project_root):
+        if candidate == source:
+            return
+        ecosystem = written.get(candidate)
+        if ecosystem is None or not candidate.exists():
+            continue
+        expected = json.loads(
+            json.dumps(build_plugin_manifest(project_root, apm_yml_path, ecosystem, logger=logger))
+        )
+        try:
+            current = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            current = None
+        if current != expected:
+            rel = PLUGIN_ECOSYSTEM_PATHS[ecosystem]
+            if source is None:
+                _info_msg = (
+                    f"{rel} differs from apm.yml; the bundle manifest comes from apm.yml. "
+                    "Move custom fields to a root plugin.json to keep them."
+                )
+            else:
+                # An authored manifest at a path this pack does not write wins.
+                _info_msg = (
+                    f"{rel} differs from apm.yml; the bundle manifest comes from "
+                    f"{portable_relpath(source, project_root)}."
+                )
+            _emit("info", _info_msg, logger, "info")
+
+
 def find_or_synthesize_plugin_json(
     project_root: Path,
     apm_yml_path: Path,
     *,
     suppress_missing_warning: bool = False,
+    written: Mapping[Path, str] | None = None,
     logger: Any = None,
 ) -> dict:
     """Locate an existing ``plugin.json`` or synthesise one from ``apm.yml``.
@@ -489,11 +593,15 @@ def find_or_synthesize_plugin_json(
     a marketplace-publishing run that also has a ``dependencies:`` block for
     local development.  Genuine parse errors on an existing file are always
     surfaced.
+
+    *written* names the manifests this pack writes into the project; they are
+    never read back (#5737).
     """
     from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
-    from ..utils.helpers import find_plugin_json
 
-    plugin_json_path = find_plugin_json(project_root)
+    written = written or {}
+    plugin_json_path = bundle_manifest_source(project_root, written)
+    _note_unread_manifests(project_root, apm_yml_path, written, plugin_json_path, logger)
     if plugin_json_path is not None:
         try:
             return json.loads(plugin_json_path.read_text(encoding="utf-8"))

@@ -171,13 +171,18 @@ jobs:
           tests/quality/test_list_oracle.py \
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
+          tests/quality/test_journey_gate.py \
+          tests/quality/test_twin_layout.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
           tests/quality/test_oracle_compile_record.py \
           tests/quality/test_oracle_user_writes.py \
           tests/quality/test_scenario_refusal_credit.py \
-          tests/quality/test_cli_command_literals.py
+          tests/quality/test_cli_command_literals.py \
+          tests/quality/test_kill_point_ceiling.py \
+          tests/quality/test_upgrade_allowed_deltas.py \
+          tests/quality/test_remedy_inventory.py
 
     # The tests/quality modules the contracts step does not run.
     - name: Run remaining quality tests
@@ -192,6 +197,7 @@ jobs:
     if: github.event.deleted != true && needs.scope.outputs.scope == 'full'
     permissions:
       contents: read
+      issues: read
       pull-requests: read
     uses: ./.github/workflows/ci.yml
     with:

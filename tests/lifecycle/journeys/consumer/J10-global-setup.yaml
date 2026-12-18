@@ -1,5 +1,7 @@
 # J10 Global (-g) setup: a marketplace plugin and an MCP server at user scope,
 # then list, frozen replay and uninstall; the project is never touched (#4110).
+# Steps 6-9 add a hidden-Unicode user package and run its printed hints (#6462, #6572).
+# Steps 18-23 refresh a user-scope Copilot hook an older apm rendered (#6449).
 # Schema: test_journeys.py. <pkg> is the world's p-skill plugin, listed by the
 # world marketplace registered in setup (docs form: <plugin>@<marketplace>).
 schema: 1
@@ -8,6 +10,7 @@ persona: consumer
 title: Global (-g) setup
 docs: [consumer/installing-from-marketplaces.md, consumer/install-mcp-servers.md, reference/environment-variables.md]
 world:
+  home_harnesses: [copilot, claude, codex]  # -g steps deploy to these user roots
   setup:
     - apm marketplace add lifecycle/marketplace#v1.0.0 --name lifecycle-market
 steps:
@@ -54,6 +57,310 @@ steps:
     key_lines:
       - "[+] p-skill@lifecycle-market - found in apm.yml (as lifecycle/p-skill)"
       - "[i] Cleaned 1 stale deployed path for lifecycle/p-skill"
+  # Steps 6-9 (#6462, #6572, #6277 lane 3): a user package whose global
+  # instruction holds a zero-width space (U+200B, a warning, not critical),
+  # kept in ~/zw-pkg (a user-scope local path must be absolute or ~/), so the
+  # project stays untouched. The user manifest declares copilot only, and
+  # 'apm compile -g' writes only declared targets, so step 6's hint names the
+  # declaration first (core/remediation.py USER_ROOT_CONTEXT_DECLARE).
+  - n: 6
+    edit:
+      - {append: $HOME/zw-pkg/apm.yml, text: "name: zw-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/zw-pkg/.apm/instructions/zw.instructions.md
+        text: "---\ndescription: Indentation\n---\nUse tabs\u200b always.\n"
+    run: ["apm install -g ~/zw-pkg --target codex"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[+] ~/zw-pkg (local)"
+      - "Add codex to targets: in ~/.apm/apm.yml, then run 'apm compile -g' to update root context files for codex."
+    forbidden_lines: ["[x]", "Applicable instructions are available. Run 'apm compile -g'"]
+  # Step 7 follows step 6's hint as printed: it adds codex to targets: (the
+  # manual step), then runs the printed 'apm compile -g', which writes
+  # ~/.codex/AGENTS.md and prints "run 'apm audit --file <path>' to inspect"
+  # (compilation/user_root_context.py::_write_pending).
+  - n: 7
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "  - copilot\n", new: "  - copilot\n  - codex\n"}
+    hint:
+      from: 6
+      advice: apm compile -g
+      outcome: {has: {$HOME/.codex/AGENTS.md: ["Use tabs\u200b always."]}}
+    run: [apm compile -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "user_root_context: <HOME>/.codex/AGENTS.md contains 1 hidden character(s)"
+      - "[+] codex: wrote ~/.codex/AGENTS.md"
+    forbidden_lines: ["[x]"]
+  # Step 8: compiling again converges; nothing is rewritten.
+  - n: 8
+    run: [apm compile -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[i] No user-scope root context files changed."]
+    forbidden_lines: ["[x]", "wrote ~/.codex/AGENTS.md"]
+  # Step 9 runs step 7's printed hint as printed: the slot takes the absolute
+  # path the CLI printed. The audit only inspects: it names the U+200B and
+  # leaves the file as it was (exit 2: warning-only findings).
+  - n: 9
+    hint:
+      from: 7
+      advice: apm audit --file <path>
+      values: {<path>: ~/.codex/AGENTS.md}
+      outcome: {has: {$HOME/.codex/AGENTS.md: ["Use tabs\u200b always."]}}
+    run: [apm audit --file ~/.codex/AGENTS.md]
+    exit: 2
+    files: []
+    key_lines:
+      - "| WARNING    | AGENTS.md | 4:9      | U+200B     | Zero-width space |"
+      - "[!] 1 warning(s) in 1 file(s) -- hidden characters detected"
+    forbidden_lines: ["[x]"]
+  # Steps 10-11 (#6571): the user-scope released-source record turns unreadable (its
+  # roots list kept) on a machine with no deployment receipts. Uninstall refuses: it
+  # cannot prove the skill APM's, keeps it and names the record with the scope's own
+  # rebuild, 'apm install -g', which runs as printed and deletes nothing. The rebuild
+  # is conservative: the unproven skill stays recorded, so the uninstall keeps
+  # refusing until its own move-aside advice is followed.
+  - n: 10
+    run: [apm install -g p-skill@lifecycle-market --target claude]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 11
+    edit:
+      - {released_record: user, text: "{not json"}
+      - {drop_receipts: true}
+    run: [apm uninstall -g p-skill@lifecycle-market]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
+      - "[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them."
+    remediate:
+      - advice: apm install -g
+        outcome:
+          has: {$HOME/.claude/skills/p-skill/SKILL.md: [p-skill], $RELEASED_RECORD/user: ['"released"']}
+          lacks: {$RELEASED_RECORD/user: ["{not json"]}
+    rerun: [apm install -g]
+  # Steps 12-15 (#6635): the user lock's mirror is edited while the files are
+  # unchanged. An audit run from APM_HOME names the user-scope rewrite,
+  # 'apm install --global', which runs as printed; under CI it names
+  # 'apm install --global --no-frozen' (the user lock is not committed).
+  - n: 12
+    edit:
+      - lockfile: $APM_HOME/apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.claude/skills/p-skill/SKILL.md: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+    run: [apm audit --ci]
+    scope: apm-home
+    exit: 1
+    files: []
+    key_lines:
+      - "lockfile-mirror-consistent"
+      - "Run 'apm install --global' to rewrite the lockfile mirror."
+  - n: 13
+    hint:
+      from: 12
+      advice: apm install --global
+      values: {}
+      outcome:
+        lacks: {$APM_HOME/apm.lock.yaml: ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]}
+    run: [apm install --global, apm audit --ci]
+    scope: apm-home
+    exit: 0
+    files: []
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
+  - n: 14
+    edit:
+      - lockfile: $APM_HOME/apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.claude/skills/p-skill/SKILL.md: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}}
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    scope: apm-home
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install --global --no-frozen' to rewrite the lockfile mirror."
+  - n: 15
+    hint:
+      from: 14
+      advice: apm install --global --no-frozen
+      values: {}
+      outcome:
+        lacks: {$APM_HOME/apm.lock.yaml: ["sha256:1111111111111111111111111111111111111111111111111111111111111111"]}
+    env: {CI: "true"}
+    run: [apm install --global --no-frozen, apm audit --ci]
+    scope: apm-home
+    exit: 0
+    files: []
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
+  # Steps 16-17 (#3703): APM_POLICY_SOURCE governs project commands only; a -g
+  # command names the user-scope key instead, and step 17 runs that advice.
+  - n: 16
+    edit:
+      - append: $HOME/org-policy.yml
+        text: "name: org-user-policy\nversion: 1.0.0\nenforcement: warn\n"
+    env: {APM_POLICY_SOURCE: ./no-such-policy.yml}
+    run: [apm install -g --dry-run --target codex]
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run 'apm config set policy-source <file-or-https-url>' to enforce an org policy on user-scope (-g) commands."
+  - n: 17
+    hint:
+      from: 16
+      advice: apm config set policy-source <file-or-https-url>
+      values: {<file-or-https-url>: ~/org-policy.yml}
+      outcome: {has: {$APM_HOME/config.json: ['"policy_source"', org-policy.yml]}}
+    run: [apm config set policy-source ~/org-policy.yml]
+    exit: 0
+    files: []
+    key_lines: ["User-scope (-g) installs, updates and uninstalls now enforce it."]
+  # Step 18 (#6912 review, #6277 lane 3): Copilot Cowork deploys at user scope only,
+  # so 'targets add --local' refuses it (before any clone state is read) and prints
+  # the user-scope install, which runs as printed. The Cowork skills folder is
+  # APM_COPILOT_COWORK_SKILLS_DIR under HOME (no OneDrive); the project is untouched.
+  - n: 18
+    env: {APM_COPILOT_COWORK_SKILLS_DIR: ~/cowork-skills}
+    run: [apm experimental enable copilot-cowork, apm targets add copilot-cowork --local]
+    exit: [0, 2]
+    files: []
+    key_lines:
+      - "The 'copilot-cowork' target requires --global (user scope)"
+      - "Run 'apm install --target copilot-cowork --global --only=apm' to deploy its skills to Copilot Cowork at user scope."
+    remediate:
+      - advice: apm install --target copilot-cowork --global --only=apm
+        outcome: {has: {$HOME/cowork-skills/p-skill/SKILL.md: [p-skill]}}
+    rerun: [apm install --target copilot-cowork --global --only=apm]
+  # Step 19 (#6912 review): step 18's refusal also prints the package form, for a
+  # package the user manifest does not hold yet; it runs as printed for a local skill
+  # package kept in ~/cw-pkg, which lands in the Cowork folder.
+  - n: 19
+    env: {APM_COPILOT_COWORK_SKILLS_DIR: ~/cowork-skills}
+    edit:
+      - {append: $HOME/cw-pkg/apm.yml, text: "name: cw-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/cw-pkg/.apm/skills/cw-skill/SKILL.md
+        text: "---\nname: cw-skill\ndescription: A Cowork skill\n---\nCowork skill body.\n"
+    hint:
+      from: 18
+      advice: apm install <package> --target copilot-cowork --global --only=apm
+      values: {<package>: ~/cw-pkg}
+      outcome: {has: {$HOME/cowork-skills/cw-skill/SKILL.md: [Cowork skill body.]}}
+    run: ["apm install ~/cw-pkg --target copilot-cowork --global --only=apm"]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  # Steps 20-25 (#6449, #6277 lane 3): a user package's Copilot hook, approved
+  # and deployed (20-22), that an older apm then leaves in a shape this release
+  # retired. Audit, run from the user-scope workspace (cwd), names it stale, not
+  # drift, with the -g remedy (install/retired_renders.py::_refresh) (23);
+  # step 24 runs that remedy as printed and re-renders the current shape byte
+  # for byte; step 25 audits clean.
+  - n: 20
+    edit:
+      - {append: $HOME/hook-pkg/apm.yml, text: "name: hook-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/hook-pkg/.apm/hooks/events.json
+        text: |
+          {
+            "hooks": {
+              "SessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+    run: ["apm install -g ~/hook-pkg --target copilot"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[+] ~/hook-pkg (local)"]
+    forbidden_lines: ["[x]"]
+  - n: 21
+    run: ["apm approve -g ~/hook-pkg"]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 22
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 23
+    edit:
+      - rendered_by: 0.39.2
+        path: $HOME/.copilot/hooks/hook-pkg-events.json
+        text: |
+          {
+            "hooks": {
+              "sessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            },
+            "version": 1
+          }
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    drift: true
+    key_lines:
+      - "rendered by an older apm; run 'apm install -g' to render it in the current shape"
+    forbidden_lines: ["[x]"]
+  - n: 24
+    hint:
+      from: 21
+      advice: apm install -g
+      # The current shape, byte for byte: flat handlers, no nested groups.
+      outcome:
+        lacks: {$HOME/.copilot/hooks/hook-pkg-events.json: ['"hooks": [']}
+        has:
+          $HOME/.copilot/hooks/hook-pkg-events.json:
+            - |
+              {
+                "hooks": {
+                  "sessionStart": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                },
+                "version": 1
+              }
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 25
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]", "[!]", "rendered by an older apm"]
 harness_variants:
   targets: [pi]
   replace:
@@ -70,3 +377,10 @@ harness_variants:
       key_lines:
         - "[+] lifecycle/p-skill #v1.0.0 @<SHA8> (cached)"
         - "[i] Deployed files verified against apm.lock.yaml."
+    # The kept skill sits under the harness's own user skills folder.
+    11:
+      remediate:
+        - advice: apm install -g
+          outcome:
+            has: {$HOME/.pi/agent/skills/p-skill/SKILL.md: [p-skill], $RELEASED_RECORD/user: ['"released"']}
+            lacks: {$RELEASED_RECORD/user: ["{not json"]}

@@ -250,8 +250,9 @@ def _assert_bot_result(
     else:
         assert VENDOR_FIELD not in lock and DEP_FIELD not in rows[kept]
     changed = world.changed_paths(repo, actor)
-    # The bot writes only its declared set (I5): manifest, lockfile, deployed files.
-    allowed = {"apm.yml", "apm.lock.yaml"} | _deployed_paths(lock)
+    # The bot writes only its declared set (I5): manifest, lockfile, deployed files
+    # and the generated-marking block over them (#3207).
+    allowed = {"apm.yml", "apm.lock.yaml", ".gitattributes"} | _deployed_paths(lock)
     assert changed <= allowed, sorted(changed - allowed)
     assert "apm.lock.yaml" in changed
     moved_files = {path for path in changed if moved.split("/")[1] in path}

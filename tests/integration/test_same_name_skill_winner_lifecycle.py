@@ -1,0 +1,460 @@
+"""APMLifecycle: the shallowest declaration wins a same-name skill in every folder (#5832).
+
+PROMISE: P-OWN-skill-layout, P-INV-I1, P-INV-I2 -- when two packages ship a skill with
+the same name at different depths, the one declared shallower is deployed in every
+skill folder, the lockfile never records the other package as deploying those files,
+one warning names both packages and the winner, and a re-install writes nothing; at
+equal depth the first declared package wins (#6300, req-pr-003; source: issue #5832
+record 7692520500, issue #6300 record 7713333865; reference/cli/install.md, shared
+skill assets).
+CELL: OP=install,install,uninstall SRC=git PRIM=skills SCOPE=project TGT=claude+copilot|claude|grok-bot
+SELECT=walked-bundle|standalone|targeted-parent|paired|native (issue #5832 record 7698521033)
+DEPTH=declared-vs-transitive|equal-depth|equal-depth+deeper ORDER=declared-first|declared-last
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.integration._marketplace_pack_kit import (
+    HOST,
+    MarketplacePackWorld,
+    lock_dep,
+    output,
+    remote_url,
+    skill_md,
+    tree_bytes,
+    write,
+)
+from tests.lifecycle import driver, oracles
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-OWN-skill-layout", "P-INV-I1", "P-INV-I2"),
+]
+
+_TARGETS = ("claude", "copilot")
+
+
+def _publish(world: MarketplacePackWorld, name: str, *, skill: bool, deps=()) -> str:
+    root = world.isolated.package_root / name
+    lines = [f"name: {name}", "version: 1.0.0", f"description: {name}"]
+    if deps:
+        lines.append("dependencies:\n  apm:")
+        lines += [f"    - git: {remote_url(dep)}\n      ref: {sha}" for dep, sha in deps]
+    write(root / "apm.yml", "\n".join(lines) + "\n")
+    if skill:
+        write(root / ".apm" / "skills" / "review" / "SKILL.md", skill_md("review", f"from {name}"))
+    else:
+        write(root / ".apm" / "instructions" / f"{name}.instructions.md", f"# {name}\n")
+    _, commit = world.publish(name, root)
+    return commit.sha
+
+
+def _review_copies(consumer: Path) -> dict[str, str]:
+    return {
+        path.parent.relative_to(consumer).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(consumer.glob("**/skills/review/SKILL.md"))
+        if "apm_modules" not in path.parts
+    }
+
+
+@pytest.mark.parametrize("declared_first", [True, False], ids=["tools-first", "suite-first"])
+def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
+    tmp_path: Path, apm_binary_path: Path, declared_first: bool
+) -> None:
+    """The #5832 report: tools (declared) and suite -> extras (depth 2) both ship review."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    extras = _publish(world, "extras", skill=True)
+    suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
+    tools = _publish(world, "tools", skill=True)
+    deps = (
+        {"git": remote_url("tools"), "ref": tools},
+        {"git": remote_url("suite"), "ref": suite},
+    )
+    consumer = world.consumer(
+        "consumer", targets=_TARGETS, deps=deps if declared_first else deps[::-1]
+    )
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    text = output(installed)
+    copies = _review_copies(consumer)
+    assert copies, text
+    assert all("from tools" in body for body in copies.values()), (copies, text)
+    lock = world.lock(consumer)
+    tools_files = set(lock_dep(lock, "acme/tools")["deployed_files"])
+    extras_files = set(lock_dep(lock, "acme/extras").get("deployed_files") or ())
+    for folder in copies:
+        assert folder in tools_files, (folder, tools_files)
+        assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
+    warning = [line for line in installed.stdout.splitlines() if "review" in line and "[!]" in line]
+    assert len(warning) == 1, text
+    assert "acme/tools" in warning[0] and "acme/extras" in warning[0], warning
+
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install", "--no-policy")
+    assert tree_bytes(consumer) == settled, output(again)
+
+    # The verbose detail agrees with the warning: tools wins, extras deploys nothing.
+    verbose = world.apm(consumer, "install", "--no-policy", "--verbose")
+    detail = output(verbose)
+    assert verbose.returncode == 0, detail
+    assert tree_bytes(consumer) == settled, detail
+    lines = (verbose.stdout + verbose.stderr).splitlines()
+    shadowed = [line for line in lines if "Skill 'review' not deployed" in line]
+    assert len(shadowed) == 1, detail
+    assert "acme/extras" in shadowed[0] and "acme/tools" in shadowed[0], shadowed
+    for line in lines:
+        if "acme/extras" in line and "review" in line and line not in shadowed:
+            assert "not deployed" in line or "skipped" in line, (line, detail)
+
+
+@pytest.mark.parametrize(
+    ("target", "selected", "standalone"),
+    [
+        pytest.param("claude", True, False, id="selected-walked-bundle"),
+        pytest.param("grok-bot", False, False, id="retained-workflow"),
+        pytest.param("claude", True, True, id="selected-apm-subskills"),
+    ],
+)
+def test_direct_skill_survives_bundle_selection_and_targeted_install(
+    tmp_path: Path, apm_binary_path: Path, target: str, selected: bool, standalone: bool
+) -> None:
+    """A selected child or a reinstall of just its parent cannot displace a direct skill."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    extras = world.isolated.package_root / "extras"
+    if standalone:
+        write(extras / "apm.yml", "name: extras\nversion: 1.0.0\n")
+    source = extras / ".apm" if standalone else extras
+    write(source / "skills/review/SKILL.md", skill_md("review", "from extras"))
+    child = world.publish("extras", extras)[1].sha
+    suite = world.isolated.package_root / "suite"
+    write(
+        suite / "apm.yml",
+        "name: suite\nversion: 1.0.0\ndescription: suite\ndependencies:\n  apm:\n"
+        f"    - git: {remote_url('extras')}\n      ref: {child}\n"
+        + ("      skills: [review]\n" if selected else ""),
+    )
+    write(suite / ".apm/skills/unique/SKILL.md", skill_md("unique", "from suite"))
+    parent = world.publish("suite", suite)[1].sha
+    tools = _publish(world, "tools", skill=True)
+    project = world.consumer(
+        "consumer",
+        targets=(target,),
+        deps=(
+            {"git": remote_url("tools"), "ref": tools},
+            {"git": remote_url("suite"), "ref": parent},
+        ),
+    )
+    env = dict(world.env, COLUMNS="240")
+    if driver.selected_driver() == "engine":
+        env["PYTHONPATH"] += os.pathsep + str(Path(__file__).resolve().parents[2] / "src")
+    lane = SimpleNamespace(project=project, env=env)
+    folder = KNOWN_TARGETS[target].skills_rel_root + "/review"
+    path = folder + "/SKILL.md"
+    owner = f"{HOST}/acme/tools"
+    content = skill_md("review", "from tools").encode()
+    digest = "sha256:" + hashlib.sha256(content).hexdigest()
+    repeat = ("install",) if selected else ("install", f"{remote_url('suite')}#{parent}")
+    for first, args in ((True, ("install",)), (False, repeat)):
+        before = LifecycleStateSnapshot.capture(project, targets=(target,))
+        result = driver.run(lane, args)
+        after = LifecycleStateSnapshot.capture(project, targets=(target,))
+        assert result.returncode == 0, output(result)
+        oracles.check_output(result, oracles.operation_for(args))
+        lock = world.lock(project)
+        direct, deeper = lock_dep(lock, "acme/tools"), lock_dep(lock, "acme/extras")
+        assert direct.get("depth", 1) == 1 and deeper["depth"] == 2
+        assert (deeper.get("skill_subset") or []) == (["review"] if selected else [])
+        assert (project / path).read_bytes() == content, output(result)
+        assert set(direct["deployed_files"]) == {folder, path}
+        assert direct["deployed_file_hashes"] == {path: digest}
+        assert not deeper.get("deployed_files") and not deeper.get("deployed_file_hashes")
+        rows = [row for row in lock["deployments"] if row["value"] in (folder, path)]
+        assert sorted(row["value"] for row in rows) == [folder, path]
+        assert all(row["owners"] == [owner] and row["active_owner"] == owner for row in rows)
+        assert {row["value"]: row["content_hash"] for row in rows} == {folder: None, path: digest}
+        if first or not selected:
+            warnings = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
+            assert len(warnings) == 1 and all(
+                s in warnings[0] for s in ("acme/extras", owner, "wins")
+            )
+        if not first:
+            assert after == before
+
+    uninstall = ("uninstall", remote_url("tools"))
+    removed = driver.run(lane, uninstall)
+    assert removed.returncode == 0, output(removed)
+    oracles.check_output(removed, oracles.operation_for(uninstall))
+    restored = LifecycleStateSnapshot.capture(project, targets=(target,))
+    assert restored.lockfile_bytes != after.lockfile_bytes
+    assert (project / path).read_bytes() == skill_md("review", "from extras").encode()
+    lock = world.lock(project)
+    assert set(lock_dep(lock, "acme/extras")["deployed_files"]) == {folder, path}
+    assert {row["repo_url"] for row in lock["dependencies"]} == {"acme/suite", "acme/extras"}
+    assert {
+        row["value"]: row["owners"] for row in lock["deployments"] if row["value"] in (folder, path)
+    } == {folder: [f"{HOST}/acme/extras"], path: [f"{HOST}/acme/extras"]}
+
+
+def _skill_lane(world: MarketplacePackWorld, project: Path) -> SimpleNamespace:
+    env = dict(world.env, COLUMNS="240")
+    if driver.selected_driver() == "engine":
+        env["PYTHONPATH"] += os.pathsep + str(Path(__file__).resolve().parents[2] / "src")
+    return SimpleNamespace(project=project, env=env)
+
+
+def _assert_skill_owner(project: Path, lock: dict, target: str, name: str, package: str) -> None:
+    folder = KNOWN_TARGETS[target].skills_rel_root + "/" + name
+    path = folder + "/SKILL.md"
+    content = skill_md(name, f"from {package}").encode()
+    digest = "sha256:" + hashlib.sha256(content).hexdigest()
+    assert (project / path).read_bytes() == content
+    owner = f"{HOST}/acme/{package}"
+    rows = [row for row in lock["deployments"] if row["value"] in (folder, path)]
+    assert len(rows) == 2 and all(
+        r["owners"] == [owner] and r["active_owner"] == owner for r in rows
+    )
+    assert {r["value"]: r["content_hash"] for r in rows} == {folder: None, path: digest}
+    for dep in lock["dependencies"]:
+        expected = dep["repo_url"] == f"acme/{package}"
+        assert set(dep.get("deployed_files") or ()) & {folder, path} == (
+            {folder, path} if expected else set()
+        )
+        assert (dep.get("deployed_file_hashes") or {}).get(path) == (digest if expected else None)
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["empty-projection", "inactive-pairing"])
+def test_only_an_eligible_skill_source_can_shadow_a_deeper_provider(
+    tmp_path: Path, apm_binary_path: Path, paired: bool
+) -> None:
+    """Tools selects review only for inactive Copilot. Only extras can deploy it to Claude."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    tools = world.isolated.package_root / "tools"
+    write(tools / ".apm/skills/lint/SKILL.md", skill_md("lint", "from tools"))
+    direct = _publish(world, "tools", skill=True)
+    extras = _publish(world, "extras", skill=True)
+    suite = world.isolated.package_root / "suite"
+    manifest = (
+        "name: suite\nversion: 1.0.0\ndependencies:\n  apm:\n"
+        f"    - git: {remote_url('extras')}\n      ref: {extras}\n"
+    )
+    if paired:
+        manifest += (
+            f"    - git: {remote_url('tools')}\n      ref: {direct}\n"
+            "      skills: [lint]\n      targets: [claude]\n"
+        )
+    write(suite / "apm.yml", manifest)
+    write(suite / ".apm/skills/unique/SKILL.md", skill_md("unique", "from suite"))
+    parent = world.publish("suite", suite)[1].sha
+    other = _publish(world, "other", skill=False)
+    project = world.consumer(
+        "consumer",
+        targets=("claude",),
+        deps=(
+            {
+                "git": remote_url("tools"),
+                "ref": direct,
+                "skills": ["review"],
+                "targets": ["copilot"],
+            },
+            {"git": remote_url("suite"), "ref": parent},
+            {"git": remote_url("other"), "ref": other},
+        ),
+    )
+    lane = _skill_lane(world, project)
+    for args in (
+        ("install",),
+        ("audit", "--ci"),
+        ("audit", "--ci"),
+        ("uninstall", remote_url("other")),
+        ("install",),
+    ):
+        before = LifecycleStateSnapshot.capture(project, targets=("claude",))
+        result = driver.run(lane, args)
+        assert result.returncode == 0, output(result)
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(project, targets=("claude",))
+        lock = world.lock(project)
+        assert lock_dep(lock, "acme/extras")["depth"] == 2
+        assert bool(lock_dep(lock, "acme/tools").get("subset_pairings")) is paired
+        assert "Skill 'review' not deployed" not in output(result), output(result)
+        _assert_skill_owner(project, lock, "claude", "review", "extras")
+        if paired:
+            _assert_skill_owner(project, lock, "claude", "lint", "tools")
+        if args[0] == "audit":
+            assert "No drift detected" in output(result)
+            assert after == before
+        elif args[0] == "uninstall":
+            assert "acme/other" not in {dep["repo_url"] for dep in lock["dependencies"]}
+        elif before.lockfile_bytes is not None:
+            assert after == before
+
+
+@pytest.mark.parametrize(
+    ("removed", "owner"),
+    [
+        pytest.param("suite", "tools", id="deeper-leaves"),
+        pytest.param("tools", "extras", id="winner-leaves"),
+    ],
+)
+def test_removing_a_same_name_provider_leaves_the_skill_install_would_deploy(
+    tmp_path: Path, apm_binary_path: Path, removed: str, owner: str
+) -> None:
+    """tools (declared) and suite -> extras (depth 2) both ship review. Removing the deeper
+    provider keeps tools' copy untouched; removing the winner hands review to extras, as a
+    fresh install of what remains would. Either way a re-install writes nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    extras = _publish(world, "extras", skill=True)
+    suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
+    tools = _publish(world, "tools", skill=True)
+    project = world.consumer(
+        "consumer",
+        targets=_TARGETS,
+        deps=(
+            {"git": remote_url("tools"), "ref": tools},
+            {"git": remote_url("suite"), "ref": suite},
+        ),
+    )
+    lane = _skill_lane(world, project)
+    for args in (("install",), ("uninstall", remote_url(removed)), ("install",), ("audit", "--ci")):
+        before = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        result = driver.run(lane, args)
+        assert result.returncode == 0, output(result)
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        lock = world.lock(project)
+        if args[0] == "install" and before.lockfile_bytes is None:
+            for target in _TARGETS:
+                _assert_skill_owner(project, lock, target, "review", "tools")
+            continue
+        repos = {dep["repo_url"] for dep in lock["dependencies"]}
+        assert f"acme/{removed}" not in repos
+        assert ("acme/extras" in repos) is (removed != "suite")
+        for target in _TARGETS:
+            _assert_skill_owner(project, lock, target, "review", owner)
+        if args[0] != "uninstall":
+            assert after == before
+
+
+def test_shadowed_native_root_keeps_uncontested_children(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    root = world.isolated.package_root / "review"
+    write(root / "SKILL.md", skill_md("review", "from review"))
+    write(root / ".apm/skills/lint/SKILL.md", skill_md("lint", "from review"))
+    child = world.publish("review", root)[1].sha
+    suite = _publish(world, "suite", skill=False, deps=(("review", child),))
+    tools = _publish(world, "tools", skill=True)
+    project = world.consumer(
+        "consumer",
+        targets=_TARGETS,
+        deps=(
+            {"git": remote_url("tools"), "ref": tools},
+            {"git": remote_url("suite"), "ref": suite},
+        ),
+    )
+    lane = _skill_lane(world, project)
+    for args in (("install",), ("install",), ("audit", "--ci")):
+        before = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        result = driver.run(lane, args)
+        assert result.returncode == 0, output(result)
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        lock = world.lock(project)
+        assert lock_dep(lock, "acme/review")["depth"] == 2
+        for target in _TARGETS:
+            _assert_skill_owner(project, lock, target, "review", "tools")
+            _assert_skill_owner(project, lock, target, "lint", "review")
+        if before.lockfile_bytes is not None:
+            assert after == before
+
+
+def _equal_depth_world(tmp_path: Path, apm_binary_path: Path, *, deeper: bool, order: str):
+    """alpha and beta (both declared) ship review; with *deeper*, suite -> extras ships it too."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    alpha = _publish(world, "alpha", skill=True)
+    beta = _publish(world, "beta", skill=True)
+    deps = [
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    ]
+    if deeper:
+        extras = _publish(world, "extras", skill=True)
+        suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
+        deps.insert(
+            0 if order == "deeper-first" else len(deps), {"git": remote_url("suite"), "ref": suite}
+        )
+    if order == "beta-first":
+        deps.reverse()
+    return world, world.consumer("consumer", targets=_TARGETS, deps=tuple(deps))
+
+
+@pytest.mark.parametrize(
+    ("order", "winner", "loser"),
+    [("alpha-first", "alpha", "beta"), ("beta-first", "beta", "alpha")],
+)
+def test_an_equal_depth_collision_goes_to_the_first_declared_package(
+    tmp_path: Path, apm_binary_path: Path, order: str, winner: str, loser: str
+) -> None:
+    """Equal depth follows req-pr-003 (#6300): the first declared package writes the skill.
+
+    No copy is replaced and nothing is announced on a first install; the loser's
+    folder is never written.
+    """
+    world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=False, order=order)
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    text = output(installed)
+    assert installed.returncode == 0, text
+    assert "replaced by a different package" not in installed.stdout, text
+    assert "see #6300" not in text, text
+    copies = _review_copies(consumer)
+    assert copies, text
+    assert all(f"from {winner}" in body for body in copies.values()), (copies, text)
+    lock = world.lock(consumer)
+    winner_files = set(lock_dep(lock, f"acme/{winner}")["deployed_files"])
+    loser_files = set(lock_dep(lock, f"acme/{loser}").get("deployed_files") or ())
+    for folder in copies:
+        assert folder in winner_files, (folder, winner_files)
+        assert not any(path.startswith(folder) for path in loser_files), (folder, loser_files)
+
+
+@pytest.mark.parametrize("order", ["deeper-first", "deeper-last"])
+def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """A transitive copy never wins, even against a tie; the tie goes to the first declared."""
+    world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=True, order=order)
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    text = output(installed)
+    copies = _review_copies(consumer)
+    assert copies, text
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
+    lock = world.lock(consumer)
+    extras_files = set(lock_dep(lock, "acme/extras").get("deployed_files") or ())
+    alpha_files = set(lock_dep(lock, "acme/alpha")["deployed_files"])
+    for folder in copies:
+        assert folder in alpha_files, (folder, alpha_files)
+        assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
+    shadowed = [line for line in installed.stdout.splitlines() if "not deployed" in line]
+    assert len(shadowed) == 1, text
+    assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha")), shadowed
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install", "--no-policy")
+    assert tree_bytes(consumer) == settled, output(again)

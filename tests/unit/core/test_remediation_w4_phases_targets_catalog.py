@@ -20,7 +20,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 phases-targets --\n(?P<body>.*?)# -- end W4 phases-targets --",
     re.S,
@@ -52,6 +59,9 @@ _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older
 COMPONENT_ONLY: dict[str, str] = {
     "retained-patch-approval": "interactive retained image approval is exercised by the "
     "in-process CLI lifecycle in test_export_patch_e2e.py",
+    "package-file-not-regular": "executed as printed by "
+    "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
+    "apm install)",
     "native-plugin-update-held": "needs a native plugin whose locked version changed while "
     "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "
@@ -62,11 +72,19 @@ COMPONENT_ONLY: dict[str, str] = {
     "codex-native-loose-files": _CODEX,
     "root-context-compile": _HINT,
     "user-root-context-compile": _HINT,
+    "user-root-context-declare": "executed as printed by journey J10 step 7 (#6572): add the "
+    "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
+    "cowork-personal-package": "executed as printed by journey J10 step 19 (#6912): a local "
+    "skill package the user manifest does not hold deploys to the Cowork folder",
+    "cowork-personal-user-scope": "executed as printed by journey J10 step 18 (#6912): the "
+    "--local refusal's user-scope install of APM packages deploys the skill to Cowork",
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,
+    "agent-source-not-utf8": "executed by tests/lifecycle/scenarios/test_uncarried_agent_read.py::"
+    "test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it",
     "casing-migration-source-missing": _FAULT,
     "claude-native-switch-loose-hooks": "needs a real Claude native plugin switch over "
     "deployed loose hooks",
@@ -94,7 +112,7 @@ COMPONENT_ONLY: dict[str, str] = {
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 phases-targets block markers missing from core/remediation.py"
+    assert match, "W4 phases-targets block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

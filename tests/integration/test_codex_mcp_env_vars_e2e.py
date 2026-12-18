@@ -47,7 +47,9 @@ def _declaration(env: dict[str, str] | None = None, **extra: object) -> dict:
         "registry": False,
         "transport": "stdio",
         "command": "npx",
-        "args": ["-y", "example-mcp", "--region", "<E2E_REGION>"],
+        # A literal arg: an environment reference in a Codex project arg skips the
+        # server (#5881); this module covers env forwarding only.
+        "args": ["-y", "example-mcp", "--region", "eu-west-1"],
         "cwd": "./tools",
         "env": ENV_BLOCK if env is None else env,
     }
@@ -141,8 +143,7 @@ def test_references_are_forwarded_for_set_and_unset_variables(
     ]
     # Static values stay as authored.
     assert server["env"] == {"STATIC_VALUE": "static-value"}
-    # An args placeholder is left exactly as declared.
-    assert server["args"] == ["-y", "example-mcp", "--region", "<E2E_REGION>"]
+    assert server["args"] == ["-y", "example-mcp", "--region", "eu-west-1"]
     assert server["cwd"] == "./tools"
     assert toml.load(project / ".codex" / "config.toml")["mcp_servers"]["other"] == {
         "command": "other-cmd",
@@ -240,7 +241,7 @@ def _hand_write_legacy_install(project: Path, secret: str) -> None:
     (project / ".codex" / "config.toml").write_text(
         "[mcp_servers.env-demo]\n"
         'command = "npx"\n'
-        'args = ["-y", "example-mcp", "--region", "<E2E_REGION>"]\n'
+        'args = ["-y", "example-mcp", "--region", "eu-west-1"]\n'
         'cwd = "./tools"\n\n'
         "[mcp_servers.env-demo.env]\n"
         f'E2E_SET = "{secret}"\n'

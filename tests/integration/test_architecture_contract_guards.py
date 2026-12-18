@@ -304,7 +304,7 @@ _PORTABLE_MATCHER = ("fs_write|str_replace", "fs_write|str_replace")
         ("codex", "hooks", "PreToolUse", 10, _PORTABLE_MATCHER),
         ("gemini", "hooks", "BeforeTool", 10000, _PORTABLE_MATCHER),
         # Antigravity translates only documented tool names and rejects the rest (#5551).
-        ("antigravity", "apm", "PreToolUse", 10, ("Write", "write_to_file")),
+        ("antigravity", "apm", "PreToolUse", 10, ("Write", "write_file")),
     ],
 )
 def test_integrator_writes_nested_hook_metadata_to_native_json(
@@ -580,6 +580,9 @@ def test_unknown_manifest_schema_identity_fails_closed(tmp_path: Path) -> None:
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.schema.json"),
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.41.schema.json"),
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.48.schema.json"),
+        # Amendment 0.1.89: targets: [] declares no team harness (req-mf-030).
+        ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.89.schema.json"),
+        ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json"),
         (
             "https",
             "microsoft.github.io",

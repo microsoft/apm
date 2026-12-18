@@ -114,9 +114,11 @@ def _run(work: Path, apm: list[str], shape: str) -> tuple:
         )
         raw = {plugin.name: compute_package_digests(plugin, legacy=True) for plugin in plugins.new}
         home = isolated.home
+        # #5831: user-scope OpenCode skills deploy to the shared ~/.agents/skills.
+        skills = home / ".agents" / "skills"
         deployed = {
-            path.relative_to(home / ".config" / "opencode" / "skills").as_posix(): path.read_bytes()
-            for path in sorted((home / ".config" / "opencode" / "skills").rglob("*"))
+            path.relative_to(skills).as_posix(): path.read_bytes()
+            for path in sorted(skills.rglob("*"))
             if path.is_file()
         }
         lock = load_yaml(isolated.config_root / "apm.lock.yaml")
@@ -148,13 +150,17 @@ def _receipts(home: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> None:
-    """#5838: 14 new plugins cost 14 normalizations, not 28, and copy each skill tree once."""
-    result, counts, *_ = plugin_runs[shape]
+    """#5838: 14 new plugins cost 14 normalizations, not 28, and copy each skill file once."""
+    result, counts, sources, *_ = plugin_runs[shape]
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     calls = counts["calls"]
     assert calls.get("normalize_plugin_directory") == 14, calls
-    # One tree copy per plugin; main copies 28.
-    assert calls.get("copytree") == 14, calls
+    # No scratch tree copy into .apm/skills (main copies 28 trees, then 14).
+    assert calls.get("copytree", 0) == 0, calls
+    # One copy per skill file, from its source to the deploy root; one plugin.json
+    # copy per plugin into its staged manifest; one journal backup for the commit.
+    skill_files = sum(len(files) for files in sources.values())
+    assert calls.get("copyfile", 0) == skill_files + 14 + 1, (skill_files, calls)
 
 
 def test_link_resolver_inits_only_for_primitives_with_files(plugin_runs) -> None:
@@ -205,7 +211,7 @@ def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plug
     assert receipted, receipts
     for physical, recorded in receipts.items():
         path = Path(physical)
-        if path.is_file() and ".config/opencode/skills/" in path.as_posix():
+        if path.is_file() and ".agents/skills/" in path.as_posix():
             assert compute_file_hash(path) == recorded, physical
     rows = {
         Path(str(row.get("local_path") or row.get("repo_url"))).name: row
@@ -245,7 +251,7 @@ def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(
             fs=False,
             calls=True,
         )
-        skills = isolated.home / ".config" / "opencode" / "skills"
+        skills = isolated.home / ".agents" / "skills"
         deployed = sorted(p.name for p in skills.iterdir()) if skills.is_dir() else []
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
@@ -275,7 +281,7 @@ def test_a_root_declared_skill_is_never_named_after_a_staging_slot(
         if scope == "user":
             (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
             cwd, argv = isolated.home, ["install", "-g", *_TARGET, str(plugin)]
-            skills = isolated.home / ".config" / "opencode" / "skills"
+            skills = isolated.home / ".agents" / "skills"
         else:
             cwd = isolated.home / "project"
             (cwd / ".opencode").mkdir(parents=True)

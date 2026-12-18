@@ -57,20 +57,49 @@ def local_rows_need_reconciling(
     target: str | list[str] | None,
     scope: object,
     target_decision: EffectiveTargetDecision | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Return whether *lockfile*'s retained project rows give an install work.
 
     Rows outlive their deleted ``.apm/`` sources until stale cleanup runs;
     imperative bundle rows are not install-owned. *target* is the CLI
-    selection the pipeline receives. When no single target set resolves
-    (none detected, or several), the install stays a no-op instead of
-    failing target resolution (#3179). Targets recalled from apm.lock.yaml
+    selection the pipeline receives. When no target set resolves (no harness
+    detected), the install stays a no-op instead of failing target resolution
+    (#3179); several root harnesses resolve to their union (#5955 T3). Targets recalled from apm.lock.yaml
     itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
+    A receipted leftover waiting for cleanup is work too (#3188), and so is a
+    merged hook entry no lock row accounts for (#6260).
     """
     from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.receipt_orphans import receipt_cleanup_pending
     from apm_cli.core.scope import is_user_scope
     from apm_cli.core.target_detection import resolve_package_target_decision
+    from apm_cli.install.overlay_pull_risk import personal_retirement_pending
 
+    if (
+        not is_user_scope(scope)
+        and _lists_no_dependency(lockfile)
+        and (
+            receipt_cleanup_pending(
+                project_root, lockfile, target=target, changes_only=changes_only
+            )
+            or personal_retirement_pending(project_root)
+        )
+    ):
+        # A receipted file no lock entry claims after the last dependency left (#3188),
+        # or a personal copy a denied cleanup kept (#6913); with any dependency row the
+        # pipeline runs anyway and cleans up last.
+        return True
+    if (
+        not is_user_scope(scope)
+        and _lists_no_dependency(lockfile)
+        and unlocked_hook_work(
+            project_root, lockfile, getattr(target_decision, "canonical_targets", None)
+        )
+    ):
+        # A merged entry no lock row accounts for after the last dependency left
+        # (#6260); with any dependency row the pipeline runs anyway and retires it.
+        return True
     if not _has_authored_rows(lockfile):
         return False
     if target_decision is not None:
@@ -88,6 +117,21 @@ def local_rows_need_reconciling(
     return _decides_targets(decision)
 
 
+def _lists_no_dependency(lockfile: LockFile | None) -> bool:
+    from apm_cli.deps.lockfile import _SELF_KEY
+
+    return lockfile is not None and all(key == _SELF_KEY for key in lockfile.dependencies)
+
+
+def unlocked_hook_work(
+    project_root: Path, lockfile: LockFile | None, target_names: Collection[str] | None = None
+) -> bool:
+    """Whether a merged hook entry here waits for retirement by a full install (#6260)."""
+    from apm_cli.install import unlocked_hook_entries
+
+    return unlocked_hook_entries.pending(project_root, lockfile, target_names)
+
+
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:
     """Whether *decision* names targets from intent, not from the lockfile's own record."""
     from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE
@@ -100,15 +144,45 @@ def retained_local_work(
 ) -> bool:
     """Pipeline view of :func:`local_rows_need_reconciling`, reusing the run's target decision.
 
-    ``apm lock`` never cleans up.
+    A receipted leftover is work too (#3188). ``apm lock`` never cleans up.
     """
+    from apm_cli.core.receipt_orphans import receipt_cleanup_pending
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.overlay_pull_risk import personal_retirement_pending
+
     decision = ctx.target_decision
-    return (
-        not lockfile_only
-        and decision is not None
-        and decision.value is not None
-        and _has_authored_rows(lockfile)
+    return not lockfile_only and (
+        (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
+        # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
+        or receipt_cleanup_pending(
+            ctx.project_root, lockfile, target=getattr(ctx, "target_override", None)
+        )
+        or (
+            getattr(ctx, "project_root", None) is not None
+            and not is_user_scope(getattr(ctx, "scope", None))
+            and _lists_no_dependency(lockfile)
+            and (
+                unlocked_hook_work(
+                    ctx.project_root, lockfile, getattr(decision, "canonical_targets", None)
+                )
+                # A personal copy a denied cleanup kept: the retry retires it (#6913).
+                or personal_retirement_pending(ctx.project_root)
+            )
+        )
     )
+
+
+def settle_dependency_free(project_root: Path, scope: object, package, logger) -> None:
+    """apm.yml declares no APM dependency: release undeclared marketplaces (#5258) and
+    name receipted leftovers no lockfile proves APM owns, never deleting them (#3188)."""
+    from apm_cli.core.receipt_orphans import report_lockless_leftovers
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+
+    logger.verbose_detail("No APM dependencies found in apm.yml")
+    release_undeclared_marketplaces(project_root, scope, logger)
+    if not is_user_scope(scope):
+        report_lockless_leftovers(project_root, package, logger)
 
 
 def is_no_work_install(

@@ -16,6 +16,11 @@ where APM needs a directory or the reverse), an org policy, the env seam, or a
 signal. SIGTERM is delivered by a one-shot ``git`` shim on PATH that signals
 its parent (the running ``apm``) when install looks up the project's origin
 remote for policy discovery, after apm.yml already holds the new package.
+The ``sigterm-swallowed`` row (#6457, engine driver) sends SIGTERM from inside
+a ``__del__`` finalizer right after the integrate phase deployed, so Python
+drops the handler's interrupt ("Exception ignored in"), as when the signal
+lands in a weakref callback during garbage collection; one SIGTERM must still
+roll the install back.
 
 Each row: GIVEN a converged world; WHEN the fault is armed and the command
 runs; THEN exit 1, the exact durable change set (I5), the announcement (I7),
@@ -36,6 +41,7 @@ import pytest
 import yaml
 
 from tests.integration._fault_injection_kit import remove
+from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import Known, Scenario, assert_changes
 from tests.lifecycle.world import use_policy
 
@@ -154,6 +160,81 @@ def _heal_sigterm(scenario: Scenario) -> None:
     world.env["PATH"] = world.env["PATH"].split(os.pathsep, 1)[1]
 
 
+# Python runs only the first sitecustomize on its path: run the next one (the
+# isolated environment's network guard) first. The hook fires once.
+_SWALLOW_SITECUSTOMIZE = """\
+import os
+import runpy
+import signal
+import sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+for _entry in sys.path:
+    _next = os.path.join(_entry or os.curdir, "sitecustomize.py")
+    if os.path.abspath(_entry or os.curdir) != _here and os.path.isfile(_next):
+        runpy.run_path(_next, run_name="sitecustomize")
+        break
+
+from apm_cli.install import pipeline
+
+_integrate = pipeline._run_integration_phase
+_default_hook = sys.unraisablehook
+
+
+def _record_swallowed(unraisable):
+    # Python drops the interrupt either way; record it instead of printing it.
+    if isinstance(unraisable.exc_value, KeyboardInterrupt):
+        open({swallowed!r}, "w").close()
+        return
+    _default_hook(unraisable)
+
+
+class _Finalizer:
+    def __del__(self):
+        signal.raise_signal(signal.SIGTERM)
+        for _ in range(1000):
+            pass
+
+
+def _integrate_then_swallow(ctx):
+    session = _integrate(ctx)
+    try:
+        os.rename({armed!r}, {armed!r} + ".fired")
+    except OSError:
+        return session
+    sys.unraisablehook = _record_swallowed
+    _Finalizer()
+    return session
+
+
+pipeline._run_integration_phase = _integrate_then_swallow
+"""
+
+
+def _arm_swallowed_sigterm(scenario: Scenario) -> None:
+    """Deliver SIGTERM inside a finalizer once, right after the integrate phase deployed."""
+    world = scenario.world
+    hook = world.root / "sigterm-swallow"
+    hook.mkdir()
+    armed = hook / "armed"
+    armed.write_text("", encoding="ascii")
+    (hook / "sitecustomize.py").write_text(
+        _SWALLOW_SITECUSTOMIZE.format(armed=str(armed), swallowed=str(hook / "swallowed")),
+        encoding="ascii",
+    )
+    world.env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(hook), world.env.get("PYTHONPATH", "")) if part
+    )
+
+
+def _heal_swallowed_sigterm(scenario: Scenario) -> None:
+    world = scenario.world
+    hook = world.root / "sigterm-swallow"
+    assert (hook / "armed.fired").exists(), "SIGTERM was never sent"
+    assert (hook / "swallowed").exists(), "the finalizer did not swallow the interrupt"
+    world.env["PYTHONPATH"] = world.env["PYTHONPATH"].split(os.pathsep, 1)[1]
+
+
 _INSTALL_CHILD = "install p-child"
 ROWS = (
     FaultRow(
@@ -223,7 +304,15 @@ ROWS = (
         _heal_sigterm,
         announce="Install interrupted",
     ),
+    FaultRow(
+        "sigterm-swallowed",
+        _INSTALL_CHILD,
+        _arm_swallowed_sigterm,
+        _heal_swallowed_sigterm,
+        announce="Install interrupted",
+    ),
 )
+_ENGINE_ONLY = {"sigterm-swallowed"}  # a PYTHONPATH hook; the frozen binary ignores it
 
 
 def _given(scenario: Scenario, row: FaultRow) -> None:
@@ -233,7 +322,20 @@ def _given(scenario: Scenario, row: FaultRow) -> None:
         scenario.run(["approve", scenario.specs["p-exec"]])
 
 
-@pytest.mark.parametrize("row", ROWS, ids=[row.id for row in ROWS])
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(
+            row,
+            id=row.id,
+            marks=pytest.mark.skipif(
+                row.id in _ENGINE_ONLY and driver.selected_driver() == "binary",
+                reason="engine-only fault hook",
+            ),
+        )
+        for row in ROWS
+    ],
+)
 def test_failed_install_preserves_state_and_recovers(lifecycle_world, row: FaultRow) -> None:
     scenario = Scenario(lifecycle_world, ["p-skill", "p-child", "p-exec"])
     _given(scenario, row)

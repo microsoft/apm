@@ -31,6 +31,7 @@ from apm_cli.models.apm_package import (
     ResolvedReference,
 )
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = pytest.mark.component
 
@@ -366,13 +367,17 @@ class TestGeminiHookIntegration:
         pkg = self.root / "apm_modules" / name
         hooks_dir = pkg / ".apm" / "hooks"
         hooks_dir.mkdir(parents=True, exist_ok=True)
+        # preToolUse runs as Gemini's BeforeTool; preCommit is no Gemini CLI event, so
+        # it is skipped with one notice, never written as a dead hook (#6644).
+        hook = [{"type": "command", "command": "echo lint"}]
         (hooks_dir / "hooks.json").write_text(
-            json.dumps({"hooks": {"preCommit": [{"type": "command", "command": "echo lint"}]}})
+            json.dumps({"hooks": {"preToolUse": hook, "preCommit": hook}})
         )
         return _make_package_info(pkg, name)
 
-    def test_hooks_merge_into_settings_json(self):
-        """Hooks use Gemini fields while ownership stays in the APM sidecar."""
+    def test_hooks_merge_into_settings_json(self, capsys):
+        """Hooks use Gemini fields while ownership stays in the APM sidecar; an event
+        Gemini CLI does not run is skipped with one notice (#6644)."""
         from apm_cli.integration.hook_integrator import HookIntegrator
 
         info = self._setup_hook_package()
@@ -383,11 +388,13 @@ class TestGeminiHookIntegration:
 
         assert result.files_integrated == 1
         settings = json.loads((self.root / ".gemini" / "settings.json").read_text())
-        assert "hooks" in settings
-        assert "preCommit" in settings["hooks"]
-        assert "_apm_source" not in settings["hooks"]["preCommit"][0]
+        assert sorted(settings["hooks"]) == ["BeforeTool"]
+        assert "_apm_source" not in settings["hooks"]["BeforeTool"][0]
         sidecar = json.loads((self.root / ".gemini" / "apm-hooks.json").read_text())
-        assert sidecar["preCommit"][0]["_apm_source"] == "test-hooks"
+        assert sorted(sidecar) == ["BeforeTool"]
+        assert sidecar["BeforeTool"][0]["_apm_source"] == "test-hooks"
+        out = " ".join(capsys.readouterr().out.split())
+        assert out.count("event 'preCommit' is not a Gemini CLI hook event") == 1, out
 
     def test_hooks_preserve_existing_mcp_servers(self):
         """Hook merge must not clobber existing mcpServers in settings.json."""
@@ -412,8 +419,7 @@ class TestGeminiHookIntegration:
         settings = json.loads(settings_path.read_text())
         assert settings["mcpServers"]["my-server"]["command"] == "npx"
         assert settings["theme"] == "dark"
-        assert "hooks" in settings
-        assert "preCommit" in settings["hooks"]
+        assert sorted(settings["hooks"]) == ["BeforeTool"]
 
     def test_sync_removes_hook_entries_preserves_mcp(self):
         """Sync removes APM-managed hook entries but preserves mcpServers."""
@@ -575,6 +581,7 @@ class TestRemoveStaleGeminiUsesProjectRoot:
                 {"stale-srv"},
                 runtime="gemini",
                 project_root=self.root,
+                **owned_baseline("gemini", {"stale-srv"}, project_root=self.root),
             )
         finally:
             shutil.rmtree(other_cwd, ignore_errors=True)

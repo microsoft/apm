@@ -178,7 +178,10 @@ def _normalize_url_prefix(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if ":" in host:
         host = f"[{host}]"
-    explicit_port = parsed.port
+    try:
+        explicit_port = parsed.port
+    except ValueError:
+        raise ValueError("a configured registry URL has an invalid authority") from None
     default_port = {"http": 80, "https": 443}.get(scheme)
     port = (
         f":{explicit_port}" if explicit_port is not None and explicit_port != default_port else ""

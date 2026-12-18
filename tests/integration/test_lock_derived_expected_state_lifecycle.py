@@ -119,17 +119,47 @@ def test_stale_module_copy_keeps_locked_skill_subset_on_first_frozen_install(
         (project / name).write_bytes((upstream / name).read_bytes())
 
     # #3964: audit derives expected state from the lock, as install does, and
-    # never reads (or repairs) the stale copy.
+    # never reads (or repairs) the stale copy. The pull dropped beta from the
+    # lock while this machine's receipt still lists it, so audit reports it
+    # orphaned, read-only (#3188); nothing else fails.
     audit = runner.run(("audit", "--ci", "--no-policy"), cwd=project, env=env)
-    assert audit.returncode == 0, output(audit)
+    assert audit.returncode == 1, output(audit)
+    assert "orphaned: .agents/skills/beta/SKILL.md" in output(audit)
+    assert "1 of " in output(audit) and "check(s) failed" in output(audit)
+    assert (project / ".agents/skills/beta/SKILL.md").is_file()
     assert "skills" not in stale_copy.read_text(encoding="utf-8")
 
+    # #3188 (I3, R-RC-PARITY-BOTH-WAYS): --frozen refuses on the leftover audit
+    # reports, through the same predicate and remedy. It refuses after the
+    # selection check (the stale copy is read as locked, #3884) and writes nothing.
+    def target_bytes() -> dict[str, bytes]:
+        return {
+            path.relative_to(project).as_posix(): path.read_bytes()
+            for path in sorted(project.rglob("*"))
+            if path.is_file() and "apm_modules" not in path.relative_to(project).parts
+        }
+
+    deployed_before = target_bytes()
+    frozen = runner.run((*install, "--frozen"), cwd=project, env=env)
+    assert frozen.returncode == 1, output(frozen)
+    assert "orphaned: .agents/skills/beta/SKILL.md" in output(frozen)
+    remedy = "Run 'apm install' to re-sync deployed files with the lockfile."
+    assert remedy in " ".join(output(frozen).split()), output(frozen)
+    assert "selections differ" not in output(frozen)
+    assert target_bytes() == deployed_before
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+    assert "skills" not in stale_copy.read_text(encoding="utf-8")
+
+    # The printed remedy converges; both gates then agree on rc0.
+    remedied = runner.run(install, cwd=project, env=env)
+    assert remedied.returncode == 0, output(remedied)
+    assert not (project / ".agents/skills/beta/SKILL.md").exists()
+    assert (project / ".agents/skills/alpha/SKILL.md").is_file()
+    assert load_yaml(stale_copy)["dependencies"]["apm"][0]["skills"] == ["alpha"]
     frozen = runner.run((*install, "--frozen"), cwd=project, env=env)
     assert frozen.returncode == 0, output(frozen)
-    assert "selections differ" not in output(frozen)
-    assert (project / "apm.lock.yaml").read_bytes() == lock
-    assert load_yaml(stale_copy)["dependencies"]["apm"][0]["skills"] == ["alpha"]
-    assert (project / ".agents/skills/alpha/SKILL.md").is_file()
+    audit = runner.run(("audit", "--ci", "--no-policy"), cwd=project, env=env)
+    assert audit.returncode == 0, output(audit)
 
 
 _ROOTS = (".agents/skills", ".claude/skills")
@@ -257,7 +287,13 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
         assert "Now use [tools](../beta/references/x.md)" in alpha
         assert "](../../docs/tools.md)" not in alpha
     changed = {line[3:] for line in _git(clone, bumped.env, "status", "--porcelain").splitlines()}
-    assert changed == {"apm.yml", "apm.lock.yaml", *(f"{r}/alpha/SKILL.md" for r in _ROOTS)}
+    # A locked clone with no block and no opt-in is never marked unasked (#6621).
+    assert ".gitattributes" not in changed
+    assert changed == {
+        "apm.yml",
+        "apm.lock.yaml",
+        *(f"{r}/alpha/SKILL.md" for r in _ROOTS),
+    }
 
     edited = edited_clone / ".claude/skills/alpha/SKILL.md"
     edited.write_text("Local edits.\n", encoding="ascii")

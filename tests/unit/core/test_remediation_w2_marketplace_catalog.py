@@ -72,11 +72,19 @@ COMPONENT_ONLY: dict[str, str] = {
     "marketplace-ref-swap-accept": "test_marketplace_ref_swap_lifecycle asserts the printed next step; full sentence in test_remediation_gate9_call_sites",
     "marketplace-ref-swap-accept-install": "installed-CLI remedy executed by "
     "test_a_different_commit_is_refused_and_the_printed_install_accepts_it (#5526)",
+    "marketplace-shared-source": "installed-CLI remedy executed by "
+    "test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaration (#6406) "
+    "and, in its -g form, test_update_g_names_the_user_scope_recovery_and_its_printed_steps_converge "
+    "(#6483)",
     "marketplace-stale-root": "installed-CLI remedy executed by "
     "test_plain_install_names_a_stale_root_once and test_update_migration_is_a_fixed_point (#5669)",
     "marketplace-root-switch": "needs a catalog that moves the plugin to another repository; "
     "the printed sentence is asserted by "
     "test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy (#5669)",
+    "pack-lock-commit-relock": "needs a remote Git host to re-resolve the edited "
+    "dependency; the printed sentence is asserted by test_pack_lock_commit_check (#5763)",
+    "pack-lock-commit-unverified": "needs a remote Git host to lock the declared "
+    "dependency; the printed sentence is asserted by test_pack_lock_commit_check (#5763)",
     "marketplace-invalid-subdir": "the catalog's fault, not project state; the refusal "
     "sentence is asserted by test_an_invalid_catalog_subdir_is_refused_before_any_write "
     "(#5669)",

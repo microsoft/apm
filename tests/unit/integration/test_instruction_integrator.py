@@ -699,6 +699,42 @@ class TestConvertToCursorRules:
         result = InstructionIntegrator._convert_to_cursor_rules(content)
         assert "description: Always use descriptive names" in result
 
+    @pytest.mark.parametrize(
+        ("first_line", "description"),
+        [
+            ("# Rules for package.json files", "Rules for package.json files"),
+            ("Target Python 3.12 or later. Use type hints.", "Target Python 3.12 or later"),
+            ("Use v1.2 of the API.", "Use v1.2 of the API"),
+        ],
+    )
+    def test_derived_description_keeps_dots_inside_the_first_sentence(
+        self, first_line, description
+    ):
+        """A dot inside a word or number does not end the sentence."""
+        content = f"---\napplyTo: '**/*.py'\n---\n\n{first_line}\n\nMore text."
+        result = InstructionIntegrator._convert_to_cursor_rules(content)
+        assert f"description: {description}\n" in result
+
+    @pytest.mark.parametrize(
+        ("body", "description"),
+        [
+            ("<!-- markdownlint-disable MD041 -->\n# Testing conventions\n", "Testing conventions"),
+            (
+                "```sql\nSELECT * FROM t WHERE id = ?\n```\nAlways parameterize SQL queries.\n",
+                "Always parameterize SQL queries",
+            ),
+            ("# 1. Python style\n\nUse type hints.\n", "1. Python style"),
+        ],
+        ids=["html-comment", "code-fence", "numbered-heading"],
+    )
+    def test_derived_description_skips_comments_fences_and_keeps_headings_whole(
+        self, body, description
+    ):
+        """An HTML comment or code block is not the description; a heading is not cut."""
+        content = f"---\napplyTo: '**/*.py'\n---\n\n{body}"
+        result = InstructionIntegrator._convert_to_cursor_rules(content)
+        assert result.splitlines()[1] == f"description: {description}"
+
     def test_no_frontmatter(self):
         content = "# Simple rules\n\nJust some guidelines."
         result = InstructionIntegrator._convert_to_cursor_rules(content)

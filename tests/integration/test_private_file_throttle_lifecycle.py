@@ -60,7 +60,8 @@ def quota_response(self, request, **kwargs):
         }) + "\\n")
     return response
 
-if os.environ.get("APM_TEST_HTTP_LOG") and sys.argv[0] == "-m":
+# Only the shipped apm child (#6295), not git helpers that inherit this file.
+if os.environ.get("APM_TEST_HTTP_LOG") and Path(sys.argv[0]).name in ("apm", "apm.exe"):
     import requests
     requests.sessions.Session.send = quota_response
 """

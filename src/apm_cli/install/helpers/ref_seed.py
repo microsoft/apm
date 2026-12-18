@@ -41,8 +41,10 @@ def seed_ref_resolver_from_lockfile(ctx: InstallContext) -> None:
     are shared repository-wide.
     """
     from apm_cli.deps.tiered_ref_resolver import ref_freshness_policy_for_install
+    from apm_cli.install.locked_skill_set import register_locked_roots
     from apm_cli.models.dependency.replacement import build_replacement_index
 
+    register_locked_roots(ctx)  # recorded skill folders replay without a walk (#5990)
     freshness_policy = ref_freshness_policy_for_install(ctx)
     if not freshness_policy.allows_lock_seed:
         return

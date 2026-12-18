@@ -15,6 +15,12 @@ names:
   (``"<id>": "<rule or ruling, with its issue>"``), for ids no generator
   rule can express (journey oracles, for example).
 
+It also holds the baseline ceiling (#5510): a lane's ceiling in
+``obligation_baseline_ceiling.json`` may rise above the base ref's only when
+the same change adds a ``bumps`` row for that lane, whose ``to`` equals the new
+ceiling and whose ``reason`` cites an issue. A file absent at the base ref is
+being introduced and has nothing to ratchet against.
+
 Usage: ``python scripts/check_obligation_status_ratchet.py --base-ref <sha>``
 """
 
@@ -22,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -34,6 +41,8 @@ LIFECYCLE = QUALITY / "lifecycle_obligations.json"
 GENERATED = QUALITY / "generated_obligations.json"
 SECURITY = QUALITY / "security_obligations.json"
 REMOVALS = QUALITY / "obligation_removals.json"
+CEILING = QUALITY / "obligation_baseline_ceiling.json"
+_ISSUE = re.compile(r"#[1-9]\d*")
 
 
 def _at_head(root: Path, path: Path) -> dict:
@@ -85,6 +94,7 @@ def _load(root: Path, ref: str | None) -> dict[str, dict]:
         "generated": GENERATED,
         "security": SECURITY,
         "removals": REMOVALS,
+        "ceiling": CEILING,
     }
     if ref is None:
         return {name: _at_head(root, path) for name, path in paths.items()}
@@ -99,9 +109,33 @@ def demoted_between(base: Mapping[str, Mapping], head: Mapping[str, Mapping]) ->
     return sorted(lost - ruled_ids(base, head))
 
 
-def demoted(root: Path, ref: str) -> list[str]:
-    """Ids required at *ref* that the working tree neither keeps nor rules out."""
-    return demoted_between(_load(root, ref), _load(root, None))
+def _ceilings(ceiling: Mapping) -> dict[str, int]:
+    return {lane: int(row["ceiling"]) for lane, row in ceiling.get("lanes", {}).items()}
+
+
+def _bump_key(row: Mapping) -> tuple:
+    return (row.get("lane"), row.get("from"), row.get("to"), row.get("reason"))
+
+
+def unreviewed_bumps(base: Mapping, head: Mapping) -> list[str]:
+    """Lanes whose ceiling rose from *base* to *head* with no new reviewed bump row."""
+    if not base:
+        return []
+    before, after = _ceilings(base), _ceilings(head)
+    known = {_bump_key(row) for row in base.get("bumps", ())}
+    added = [row for row in head.get("bumps", ()) if _bump_key(row) not in known]
+    grown = []
+    for lane, ceiling in sorted(after.items()):
+        if ceiling <= before.get(lane, 0):
+            continue
+        if not any(
+            row.get("lane") == lane
+            and row.get("to") == ceiling
+            and _ISSUE.search(str(row.get("reason", "")))
+            for row in added
+        ):
+            grown.append(f"{lane}: {before.get(lane, 0)} -> {ceiling}")
+    return grown
 
 
 def _report(ids: Iterable[str], ref: str) -> None:
@@ -121,12 +155,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        lost = demoted(args.root, args.base_ref)
+        base, head = _load(args.root, args.base_ref), _load(args.root, None)
+        lost = demoted_between(base, head)
+        grown = unreviewed_bumps(base.get("ceiling", {}), head.get("ceiling", {}))
     except BaselineError as error:
         print(f"[x] {error}")
         return 2
     if lost:
         _report(lost, args.base_ref)
+    if grown:
+        print(f"[x] {len(grown)} baseline ceiling(s) rose above {args.base_ref} unreviewed:")
+        for line in grown:
+            print(f"    - {line}")
+        print(
+            f"[i] Add a bumps row to {CEILING.as_posix()} per lane: "
+            '{"lane", "from", "to": <new ceiling>, "reason": "<why, with #issue>"}.'
+        )
+    if lost or grown:
         return 1
     print(f"[+] obligation status ratchet clean against {args.base_ref}")
     return 0

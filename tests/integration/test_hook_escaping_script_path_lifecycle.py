@@ -46,6 +46,8 @@ _HOOK_TARGETS = sorted(name for name, t in KNOWN_TARGETS.items() if "hooks" in t
 _SINGLE_QUOTE_TARGETS = frozenset({"copilot", "cursor", "gemini", "windsurf"})
 _PARENT = "${CLAUDE_PLUGIN_ROOT}/../escape.py"
 _OK = "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"
+# Match-all, so every hook target renders the group; Copilot entries take no matcher (#6061).
+_ANY = "*"
 
 
 def _hook(command: str) -> dict:
@@ -55,7 +57,7 @@ def _hook(command: str) -> dict:
 def _package(root: Path, events: dict[str, list[dict]]) -> None:
     write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
     write(root / "hooks" / "ok.py", "print('ok')\n")
-    hooks = {event: [{"matcher": "Bash", "hooks": entries}] for event, entries in events.items()}
+    hooks = {event: [{"matcher": _ANY, "hooks": entries}] for event, entries in events.items()}
     write(root / "hooks" / "hooks.json", json.dumps({"hooks": hooks}, indent=2))
 
 
@@ -176,7 +178,7 @@ def test_install_refuses_every_escaping_script_shape(
     write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
     write(package / "hooks" / "ok.py", "print('ok')\n")
     groups = [
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        {"matcher": _ANY, "hooks": [{"type": "command", "command": command}]}
         for command in _SHAPES.values()
     ]
     write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
@@ -316,7 +318,7 @@ def test_a_project_hook_linked_out_of_the_project_reaches_the_owner(
     entries = [_hook("./linked.py"), _hook("./ok.py")]
     write(
         hooks / "hooks.json",
-        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": entries}]}}),
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": _ANY, "hooks": entries}]}}),
     )
     dump_yaml({"name": "proj", "version": "1.0.0", "targets": [target]}, world.project / "apm.yml")
     (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)

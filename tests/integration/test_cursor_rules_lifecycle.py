@@ -18,6 +18,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -197,4 +198,4 @@ def test_cursor_rules_installed_lifecycle(
         "personal.mdc",
         "saved-edit.mdc",
     ]
-    assert not (state_root / "apm.lock.yaml").exists()
+    assert is_empty_lock(state_root / "apm.lock.yaml")

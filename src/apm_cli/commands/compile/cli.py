@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +38,7 @@ from ...core.target_catalog import (
 )
 from ...core.target_detection import TargetParamType, should_compile_agents_md
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from ...install.locking import serialized_lifecycle_unless
+from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
 from ...primitives.discovery import clear_discovery_cache, discover_primitives
 from ...utils import perf_stats
 from ...utils.console import (
@@ -45,6 +46,7 @@ from ...utils.console import (
     _rich_error,
     _rich_info,
     _rich_panel,
+    _rich_warning,
 )
 from .._helpers import (
     _check_orphaned_packages,
@@ -363,7 +365,16 @@ def _resolve_effective_target(
             config_target = config_target[0]
 
     compile_target = _resolve_compile_target(target)
-    compile_config_target = _resolve_compile_target(config_target)
+    if config_target == []:
+        # targets: [] declares no team harness (req-mf-030): only --target selects one.
+        if compile_target is None:
+            raise click.UsageError(
+                "apm.yml declares targets: [] (the team commits no harness files). "
+                "Pass --target <harness> to compile for your own harness."
+            )
+        compile_config_target = None
+    else:
+        compile_config_target = _resolve_compile_target(config_target)
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target
@@ -397,15 +408,12 @@ def _global_compile_targets(source_root: Path) -> tuple[list[TargetProfile], lis
     manifest fails closed instead of widening to every harness, and singular
     ``target: all`` expands to every target like ``apm install -g`` does.
     """
+    from ...compilation.user_root_context import declared_compile_targets
     from ...core.target_catalog import normalize_target_name
     from ...integration.targets import KNOWN_TARGETS
-    from ...models.manifest_targets import read_manifest_target_declaration
 
-    declaration = read_manifest_target_declaration(manifest_file(source_root))
-    if declaration is None or declaration.spelling is None:
-        return list(KNOWN_TARGETS.values()), None
-    declared = declaration.restriction(strict=True)
-    if not declared:
+    declared = declared_compile_targets(source_root)
+    if declared is None:
         return list(KNOWN_TARGETS.values()), None
     canonical = dict.fromkeys(normalize_target_name(name) for name in declared)
     profiles = (KNOWN_TARGETS.get(name) for name in canonical)
@@ -1038,6 +1046,72 @@ def _report_target_without_compile_output(
         symbol="info",
     )
     return True
+
+
+def _manifest_target(root: Path):
+    """apm.yml's team target selection, or ``None`` without a manifest."""
+    from ...models.apm_package import APMPackage, package_target_selection
+
+    manifest = manifest_file(root)
+    return (
+        package_target_selection(APMPackage.from_apm_yml(manifest)) if manifest.exists() else None
+    )
+
+
+def _team_compile_target(target, root: Path) -> tuple[object, bool]:
+    """``(target for the shared compiler, personal only)``: where compile has personal
+    harnesses, a ``--target`` beyond the team's ``targets:`` is deployed for you only,
+    so it never reaches the team files."""
+    from ...compilation.personal_instructions import compile_team_split, personal_compile_applies
+
+    if not personal_compile_applies(root):
+        return target, False
+    split = compile_team_split(root, target)
+    if split is None or split.mode == "legacy" or not split.outside:
+        return target, False
+    if not split.team:
+        return target, True
+    return list(split.team), False
+
+
+@serialized_lifecycle_unless("dry_run")
+def _compile_personal_instructions(
+    target,
+    dry_run: bool,
+    source_root: Path | None,
+    *,
+    redirected: bool,
+    local_only: bool,
+    no_links: bool = False,
+    with_constitution: bool = True,
+    prepare=None,
+) -> None:
+    """The team's instructions for your personal harnesses, after the team compile (#6672).
+
+    *prepare* runs first under the same lock: the pre-compile scripts and project
+    check, when no team compile ran them (a personal-only ``--target``).
+    """
+    from ...compilation.personal_instructions import compile_personal_instructions
+
+    if prepare is not None:
+        prepare()
+    root = (source_root or Path(".")).resolve()
+    if not manifest_file(root).exists():
+        return
+    config = CompilationConfig.from_apm_yml(root)
+    compile_personal_instructions(
+        root,
+        _manifest_target(root),
+        target,
+        dry_run=dry_run,
+        info=lambda message: _rich_info(message, symbol="info"),
+        warn=lambda message: _rich_warning(message, symbol="warning"),
+        redirected=redirected,
+        local_only=local_only,
+        exclude=config.exclude or (),
+        resolve_links=config.resolve_links and not no_links,
+        with_constitution=with_constitution,
+    )
 
 
 @serialized_lifecycle_unless("dry_run")
@@ -1721,6 +1795,11 @@ def compile(  # noqa: PLR0913 -- Click handler
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
 
         if watch:
+            if _team_compile_target(target, source_root) != (target, False):
+                raise click.UsageError(
+                    "--watch compiles the team's targets only: --target names a harness "
+                    "outside 'targets:' in apm.yml, whose personal file watch does not write"
+                )
             _run_watch_mode(
                 logger,
                 target,
@@ -1734,22 +1813,43 @@ def compile(  # noqa: PLR0913 -- Click handler
             )
             return
 
-        _run_compilation(
-            logger,
-            target,
-            output,
-            dry_run,
-            no_links,
-            chatmode,
-            with_constitution,
-            single_agents,
-            verbose,
-            local_only,
-            clean,
-            no_dedup,
-            source_root=source_root,
-            run_scripts=run_scripts,
-        )
+        # One lifecycle lock spans the split and both phases (the inner phases
+        # re-enter it), so a concurrent `targets` change cannot land between them.
+        with nullcontext() if dry_run else lifecycle_operation():
+            team_target, personal_only = _team_compile_target(target, source_root)
+            if not personal_only:
+                _run_compilation(
+                    logger,
+                    team_target,
+                    output,
+                    dry_run,
+                    no_links,
+                    chatmode,
+                    with_constitution,
+                    single_agents,
+                    verbose,
+                    local_only,
+                    clean,
+                    no_dedup,
+                    source_root=source_root,
+                    run_scripts=run_scripts,
+                )
+            prepare = None
+            if personal_only and run_scripts:
+
+                def prepare() -> None:
+                    _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
+
+            _compile_personal_instructions(
+                target,
+                dry_run,
+                source_root,
+                redirected=bool(root),
+                local_only=local_only,
+                no_links=no_links,
+                with_constitution=with_constitution,
+                prepare=prepare,
+            )
 
     except ImportError as e:
         logger.error(f"Compilation module not available: {e}")

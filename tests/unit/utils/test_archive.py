@@ -9,6 +9,7 @@ import tarfile
 import threading
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -561,3 +562,165 @@ def test_device_and_stream_names_are_refused_on_windows(tmp_path: Path, name: st
     assert isinstance(outcome["error"], ArchiveError), outcome["error"]
     assert not (dest / "a.md").exists()
     assert not os.path.exists(f"{dest / 'a.md'}:x")
+
+
+def test_staged_directory_replaces_the_target_only_on_success(tmp_path: Path) -> None:
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "old.md").write_bytes(b"old\n")
+
+    with pytest.raises(ArchiveError), staged_directory(target) as payload:
+        (payload / "new.md").write_bytes(b"new\n")
+        raise ArchiveError("refused")
+    assert [p.name for p in target.iterdir()] == ["old.md"]
+
+    with staged_directory(target) as payload:
+        (payload / "new.md").write_bytes(b"new\n")
+    assert [p.name for p in target.iterdir()] == ["new.md"]
+    assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+
+
+def test_staged_directory_restores_the_target_when_promotion_fails(tmp_path: Path) -> None:
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "old.md").write_bytes(b"old\n")
+    real_replace = os.replace
+
+    def refuse_payload(src: object, dst: object) -> None:
+        if Path(str(src)).name == ".payload":
+            raise PermissionError("directory in use")
+        real_replace(src, dst)
+
+    with (
+        patch("os.replace", side_effect=refuse_payload),
+        pytest.raises(PermissionError) as refused,
+    ):
+        with staged_directory(target) as payload:
+            (payload / "new.md").write_bytes(b"new\n")
+
+    # The original error reaches the caller with no staging or cleanup advice.
+    assert str(refused.value) == "directory in use"
+    assert [p.name for p in target.iterdir()] == ["old.md"]
+    assert (target / "old.md").read_bytes() == b"old\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+
+
+def test_a_staging_container_left_by_a_hard_kill_is_not_an_installed_package(
+    tmp_path: Path,
+) -> None:
+    """A proxy download killed mid-promote leaves no phantom package (#3110)."""
+    from apm_cli.commands.deps._utils import _scan_installed_packages
+
+    modules = tmp_path / "apm_modules"
+    package = modules / "acme" / "skills"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: skills\n")
+    container = modules / "acme" / ".apm-stage-x1"
+    for leftover in (".payload", ".previous"):
+        (container / leftover / "skills" / "one").mkdir(parents=True)
+        (container / leftover / "skills" / "one" / "SKILL.md").write_text("# one\n")
+    (container / ".payload" / "apm.yml").write_text("name: skills\n")
+
+    installed = _scan_installed_packages(modules)
+
+    # The .previous copy has no root manifest: its skill must not surface either.
+    assert installed == ["acme/skills"]
+    assert (container / ".previous" / "skills" / "one" / "SKILL.md").exists()
+
+
+def test_a_failed_restore_says_when_its_staging_folder_may_be_deleted(tmp_path: Path) -> None:
+    """The recovery steps name this attempt's paths in order, deletion last (#3110)."""
+    import errno
+    import shutil
+
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "apm.yml").write_bytes(b"name: installed\n")
+    neighbor = tmp_path / "other"
+    neighbor.mkdir()
+    (neighbor / "apm.yml").write_bytes(b"name: other\n")
+    real_replace = os.replace
+
+    def refuse_into_target(src: object, dst: object) -> None:
+        if Path(str(dst)) == target:
+            raise OSError(errno.EXDEV, "cross-device link", str(dst))
+        real_replace(src, dst)
+
+    with (
+        patch("os.replace", side_effect=refuse_into_target),
+        pytest.raises(RuntimeError) as failed,
+    ):
+        with staged_directory(target) as payload:
+            (payload / "apm.yml").write_bytes(b"name: new\n")
+
+    (container,) = [p for p in tmp_path.iterdir() if p.name not in ("pkg", "other")]
+    previous = container / ".previous"
+    assert not os.path.lexists(target)
+    assert (previous / "apm.yml").read_bytes() == b"name: installed\n"
+    assert (container / ".payload" / "apm.yml").read_bytes() == b"name: new\n"
+    assert str(failed.value) == (
+        f"Could not restore {target}: the previous copy is kept at {previous}; "
+        f"move it back to {target}. Confirm the previous copy is back at {target}. "
+        f"Only then delete the staging folder {container} and its contents. "
+        "If you cannot confirm the restore, keep the folder."
+    )
+
+    # Follow the printed steps in order: move back, confirm, then delete the named folder.
+    os.replace(previous, target)
+    assert (target / "apm.yml").read_bytes() == b"name: installed\n"
+    shutil.rmtree(container)
+
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
+        "other",
+        "other/apm.yml",
+        "pkg",
+        "pkg/apm.yml",
+    ]
+    assert (neighbor / "apm.yml").read_bytes() == b"name: other\n"
+
+
+def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> None:
+    """Promotion and restore both fail: the old install survives where the error says (#3110)."""
+    import errno
+
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "apm.yml").write_bytes(b"name: installed\n")
+    real_replace = os.replace
+
+    def refuse_into_target(src: object, dst: object) -> None:
+        if Path(str(dst)) == target:
+            raise OSError(errno.EXDEV, "cross-device link", str(dst))
+        real_replace(src, dst)
+
+    with (
+        patch("os.replace", side_effect=refuse_into_target),
+        pytest.raises(RuntimeError) as failed,
+    ):
+        with staged_directory(target) as payload:
+            (payload / "apm.yml").write_bytes(b"name: new\n")
+
+    kept = [p for p in tmp_path.rglob("apm.yml") if p.read_bytes() == b"name: installed\n"]
+    assert len(kept) == 1, sorted(str(p) for p in tmp_path.rglob("*"))
+    assert str(kept[0].parent) in str(failed.value)
+    assert f"move it back to {target}" in str(failed.value)
+
+    # The printed remedy, executed, restores the install.
+    os.replace(kept[0].parent, target)
+    assert (target / "apm.yml").read_bytes() == b"name: installed\n"
+    # What stays behind holds only the refused download and is never a package.
+    from apm_cli.commands.deps._utils import _scan_installed_packages
+
+    leftover = [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()]
+    assert sorted(leftover) == sorted(
+        ["pkg/apm.yml", f"{kept[0].parent.parent.name}/.payload/apm.yml"]
+    )
+    assert _scan_installed_packages(tmp_path) == ["pkg"]

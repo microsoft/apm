@@ -1,0 +1,18 @@
+{
+  "issue": 6351,
+  "pr": 6351,
+  "fixed_in": "0.41.0",
+  "summary": "The context-file deprecation announced removal before the migration kept relative links working.",
+  "why_missed": "No cell ran the documented migration and followed the links afterwards.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_deprecation_lifecycle.py::test_compile_never_calls_context_files_deprecated",
+    "tests/integration/test_context_deprecation_lifecycle.py::test_install_never_calls_context_files_deprecated"
+  ],
+  "negative_control": "mutation: restore the primitive-context deprecation (src/apm_cli/core/deprecations.py entry and src/apm_cli/primitives/context_deprecation.py at 6710c8e8) -> test_compile_never_calls_context_files_deprecated and test_install_never_calls_context_files_deprecated fail (4 of 6 cells; the none cells pass). #6035 ended the deprecation (#6652), so the premature-removal announcement cannot recur."
+}

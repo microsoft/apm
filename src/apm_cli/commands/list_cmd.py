@@ -91,11 +91,13 @@ def _context_defaults(ctx: dict, cwd: Path, targets: list[str]) -> dict:
     }
 
 
-def _is_folder_arg(name: str | None) -> bool:
-    """``apm list FOLDER``: a path spelled as one (``~``, ``.``, ``/`` or a separator)."""
+def _is_folder_arg(name: str | None, cwd: Path) -> bool:
+    """Recognize explicit path spellings and existing relative directories."""
     if not name:
         return False
-    return name.startswith(("~", ".", "/", os.sep)) or os.path.isabs(name)
+    if name.startswith(("~", ".", "/", os.sep)) or os.path.isabs(name):
+        return True
+    return ("/" in name or os.sep in name) and (cwd / name).is_dir()
 
 
 def _folder_path(name: str, cwd: Path) -> str:
@@ -165,16 +167,42 @@ def scripts_moved_notice(count: int) -> str:
     return f"[i] Scripts moved: 'apm run --list' shows the {count} {noun} in apm.yml."
 
 
-def _collect(ctx: dict):
-    """Run the producer with every cache and lockfile write suppressed."""
+def _read_only(produce):
+    """Run *produce* with every cache and lockfile write suppressed."""
     from ..cache.paths import read_only_caches
     from ..deps.lockfile import suppress_lockfile_writes
-    from ..lens import inventory
 
     with ExitStack() as stack:
         stack.enter_context(read_only_caches())
         stack.enter_context(suppress_lockfile_writes())
-        return inventory.build(ctx)
+        return produce()
+
+
+def _collect(ctx: dict):
+    """Run the producer with every cache and lockfile write suppressed."""
+    from ..lens import inventory
+
+    return _read_only(lambda: inventory.build(ctx))
+
+
+def _plugin_roots(inv, opts, targets: list[str]) -> tuple:
+    """NAME / FOLDER text only: the native plugin roots note (never changes the exit)."""
+    from ..lens import plugin_roots, render
+
+    try:
+        if opts.folder:
+            # No shown rows still selects roots under the folder (a native-only root).
+            _, shown, _ = render.folder_copies(inv, opts)
+            return _read_only(
+                lambda: plugin_roots.for_folder(inv, shown, opts.folder, harnesses=targets)
+            )
+        if opts.name:
+            # Lock records are matched apart from the copies: a native-only
+            # record with no settings entry and no cache still gets its note.
+            return _read_only(lambda: plugin_roots.for_name(inv, opts.name, harnesses=targets))
+    except Exception:
+        return ()  # the note is detail; it never turns a rendered list into an error
+    return ()
 
 
 def _with_defaults(inv, ctx: dict, cwd: Path, targets: list[str]):
@@ -225,7 +253,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     raw_home = os.path.expanduser("~")
     home = Path(os.path.realpath(raw_home))
     ci = is_ci()
-    folder = _folder_path(name, cwd) if _is_folder_arg(name) else None
+    folder = _folder_path(name, cwd) if _is_folder_arg(name, cwd) else None
     name = None if folder else name
     # Text -t filters every copy by folder; JSON -t keeps the schema-1 reader selection.
     read_targets = targets if as_json else []
@@ -272,6 +300,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     if folder:
         _, shown, _ = render.folder_copies(inv, opts)
         status = EXIT_RENDERED if shown else EXIT_NO_MATCH
+    opts = replace(opts, plugin_roots=_plugin_roots(inv, opts, targets))
     _emit_text(render.lines(inv, opts))
     return status
 

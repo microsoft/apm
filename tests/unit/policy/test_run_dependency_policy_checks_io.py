@@ -12,6 +12,7 @@ from apm_cli.policy.schema import (
     ApmPolicy,
     RegistrySourcePolicy,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = [
     pytest.mark.component,
@@ -126,15 +127,17 @@ class TestRegistrySourcePolicyWiring:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {
-                "experimental": {"registries": True},
-                "registries": {
-                    "corp-main": {
-                        "url": "https://registry.corp.example.com",
-                        "default": True,
-                    }
-                },
-            },
+            config_cache_for(
+                {
+                    "experimental": {"registries": True},
+                    "registries": {
+                        "corp-main": {
+                            "url": "https://registry.corp.example.com",
+                            "default": True,
+                        }
+                    },
+                }
+            ),
         )
         clear_apm_yml_cache()
         p = tmp_path / "apm.yml"

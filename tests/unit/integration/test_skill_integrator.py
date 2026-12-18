@@ -917,6 +917,73 @@ class TestNormalizeSkillName:
         result = normalize_skill_name(long_name)
         assert len(result) == 64
 
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("a" * 64, "a" * 64),
+            ("a" * 63 + "-b", "a" * 63),
+            ("a" * 63 + "--b", "a" * 63),
+            ("_" + "a" * 63 + "b", "a" * 63 + "b"),
+            ("_" + "a" * 64 + "b", "a" * 64),
+            ("-" + "a" * 64 + "b", "a" * 64),
+            ("." + "a" * 64 + "b", "a" * 64),
+            (" " + "a" * 64 + "b", "a" * 64),
+            ("a" * 63 + "_b", "a" * 63),
+            ("a" * 60 + "-xyz-", "a" * 60 + "-xyz"),
+            ("a" * 63 + "\u00e9-b", "a" * 63),
+        ],
+        ids=[
+            "exactly-64",
+            "hyphen-at-cut",
+            "double-hyphen-at-cut",
+            "leading-hyphen-keeps-budget",
+            "leading-underscore-over-limit",
+            "leading-hyphen-over-limit",
+            "leading-dot-over-limit",
+            "leading-space-over-limit",
+            "underscore-at-cut",
+            "trailing-hyphen-within-limit",
+            "non-ascii-before-cut",
+        ],
+    )
+    def test_the_cut_never_leaves_a_trailing_hyphen(self, raw, expected):
+        """Truncate to 64, then strip: a hyphen at the cut point is dropped (#6006)."""
+        result = normalize_skill_name(raw)
+        assert result == expected
+        assert validate_skill_name(result) == (True, "")
+
+    def test_names_valid_at_v0_40_1_keep_their_name(self):
+        """Seeded differential: every name the old rule normalized validly is unchanged.
+
+        The old rule stripped both ends and then cut, so only a hyphen at the cut
+        could leave it invalid; that class alone may change (#6006).
+        """
+        import random
+        import re
+
+        def v0_40_1(name: str) -> str:
+            name = name.split("/")[-1]
+            result = name.replace("_", "-").replace(" ", "-")
+            result = re.sub(r"([a-z])([A-Z])", r"\1-\2", result)
+            result = re.sub(r"[^a-z0-9-]", "", result.lower())
+            return re.sub(r"-+", "-", result).strip("-")[:64]
+
+        rng = random.Random(6006)  # noqa: S311 - seeded test data, not crypto
+        alphabet = "abcXYZ019-_ .\u00e9"
+        changed, kept = 0, 0
+        for _ in range(20000):
+            name = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 80)))
+            old, new = v0_40_1(name), normalize_skill_name(name)
+            if new:
+                assert validate_skill_name(new) == (True, ""), (name, new)
+            if old and validate_skill_name(old)[0]:
+                kept += 1
+                assert new == old, (name, old, new)
+            elif old != new:
+                changed += 1
+                assert old.endswith("-") and new == old.rstrip("-"), (name, old, new)
+        assert kept > 10000 and changed > 0
+
     def test_normalize_truncation_preserves_content(self):
         """Test truncation preserves the start of the name."""
         long_name = "abcdefghij" * 10  # 100 chars
@@ -3645,6 +3712,60 @@ class TestPromoteSubSkillsCowork:
 
         assert count == 1
         assert (cowork_root / "my-sub" / "assets" / "guide.txt").exists()
+
+    def test_promote_sub_skills_deploys_source_paths_without_a_mirror(self, tmp_path: Path) -> None:
+        """#6828 FY0sb: a shadowed plugin root routes its uncontested children here with
+        receipt-backed source_paths and no .apm/skills mirror; they still deploy."""
+        cowork_root = tmp_path / "cowork-skills"
+        cowork_root.mkdir()
+        pkg_dir = tmp_path / "src" / "parent-pkg"
+        child = pkg_dir / "skills" / "child"
+        child.mkdir(parents=True)
+        (child / "SKILL.md").write_text("# Child Skill")
+        assert not (pkg_dir / ".apm" / "skills").exists()
+
+        pkg_info = _make_package_info(pkg_dir)
+        pkg_info.package_type = PackageType.APM_PACKAGE
+        project_root = tmp_path / "project"
+        project_root.mkdir()
+
+        count, deployed = SkillIntegrator()._promote_sub_skills_standalone(
+            pkg_info,
+            project_root,
+            targets=[_make_resolved_cowork_target(cowork_root)],
+            source_paths={"child": child},
+        )
+
+        assert count == 1
+        deployed_skill = cowork_root / "child" / "SKILL.md"
+        assert deployed_skill.read_bytes() == (child / "SKILL.md").read_bytes()
+        target = cowork_root / "child"
+        assert any(p == target or target in p.parents for p in deployed), deployed
+
+    def test_promote_sub_skills_without_a_mirror_or_source_paths_deploys_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """Negative control for FY0sb: with no source_paths, a missing mirror still yields
+        (0, []), so the guard narrows rather than disappears."""
+        cowork_root = tmp_path / "cowork-skills"
+        cowork_root.mkdir()
+        pkg_dir = tmp_path / "src" / "parent-pkg"
+        (pkg_dir / "skills" / "child").mkdir(parents=True)
+        (pkg_dir / "skills" / "child" / "SKILL.md").write_text("# Child Skill")
+
+        pkg_info = _make_package_info(pkg_dir)
+        pkg_info.package_type = PackageType.APM_PACKAGE
+        project_root = tmp_path / "project"
+        project_root.mkdir()
+
+        result = SkillIntegrator()._promote_sub_skills_standalone(
+            pkg_info,
+            project_root,
+            targets=[_make_resolved_cowork_target(cowork_root)],
+        )
+
+        assert result == (0, [])
+        assert list(cowork_root.iterdir()) == []
 
     def test_promote_sub_skills_rel_prefix_no_relative_to_crash(self, tmp_path: Path) -> None:
         cowork_root = tmp_path / "cowork-skills"

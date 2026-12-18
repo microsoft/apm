@@ -1454,7 +1454,8 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "or recorded[1] != current[1]",
             'return data["root_birth_time"] == self._root_birth_time()',
             "record.active_owner not in self._valid_owners",
-            "self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]",
+            # A proven owner rename (#5965) may supply the record and its binding.
+            "binding != [record.active_owner, self._claim_signature(value)]",
             "value = deployed_path_entry(path, self.root, targets)",
             "deployed_path_entry(path, self.root, targets, candidate, roots(self.root)),",
             "self._written[key] = value",
@@ -1506,6 +1507,15 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "DeploymentMaterializationSession.retire_removed(",
             "receipt_retirements=receipt_retirements",
         ),
+        # A file no lock entry claims goes only on this installation's own
+        # held receipt, through the cleanup owner (#3188, req-lk-024).
+        "src/apm_cli/core/receipt_orphans.py": (
+            "return DeploymentMaterializationSession(deploy_root, scope, None)",
+            "if lockfile is None:",
+            "session.receipt_held(path)",
+            "result = remove_stale_deployed_files(",
+            "render=None,",
+        ),
         "src/apm_cli/commands/uninstall/engine.py": (
             "DeploymentMaterializationSession(project_root, _rebuild_scope, lockfile)",
             'with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):',
@@ -1537,7 +1547,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
     # A re-anchored owner keeps its receipts' hash history: same bytes, same writer (#4889).
     requirements[_DEPLOYMENT_REANCHOR] = (
         "class _ReanchorSession(DeploymentMaterializationSession):",
-        "or self._bindings.get(claim.locator.key) != expected",
+        "or self._bindings.get(key) != expected",
         "self._bindings[key] = [renamed.active_owner, self._claim_signature(value)]",
     )
     for path, snippets in requirements.items():
@@ -1577,7 +1587,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "src/apm_cli/integration/cleanup.py": (
                 "    evidence: DeploymentEvidence,\n    recorded_hashes",
                 "verdict = evidence.verdict(stale_path, stale_target)",
-                "if evidence.verdict(child_rel, child) != AUTHORIZED:",
+                "evidence.verdict(child_rel, child) != AUTHORIZED:",
             ),
             _BASE_INTEGRATOR_OWNER: (
                 "from apm_cli.integration.cleanup import remove_synced_files",
@@ -1592,6 +1602,8 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             ),
             "src/apm_cli/install/skill_path_migration.py": (
                 "if not evidence.authorizes(plan.src_path, abs_path, rendered_as=plan.dst_path):",
+                # The one deletion owner keeps every declared source first (#6553).
+                "plans = _release_declared_sources(plans, project_root, user_scope, result)",
             ),
         }
     )

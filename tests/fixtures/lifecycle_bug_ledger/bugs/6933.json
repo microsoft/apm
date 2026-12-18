@@ -1,0 +1,22 @@
+{
+  "issue": 6933,
+  "pr": 6933,
+  "fixed_in": "Unreleased",
+  "summary": "The release validation scripts (bash and PowerShell) deleted the runner user's ~/.copilot/pkg whenever CI was non-empty, CI=false and persistent homes included, to keep a pinned Copilot CLI from re-executing a cached build. The pinned CLI now runs on a test-owned COPILOT_CACHE_HOME (GitHub's documented cache variable, a temp dir the script removes) with auto-update off and any inherited COPILOT_PKG_CACHE_HOME removed, so the user's caches are never read or deleted.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_release_validation_copilot_pin.py::test_the_pinned_copilot_setup_never_touches_the_users_cache_bash[ci-true]",
+    "tests/integration/test_release_validation_copilot_pin.py::test_the_pinned_copilot_setup_never_touches_the_users_cache_bash[ci-false]",
+    "tests/integration/test_release_validation_copilot_pin.py::test_the_pinned_copilot_setup_never_touches_the_users_cache_powershell[ci-true]",
+    "tests/integration/test_release_validation_copilot_pin.py::test_the_pinned_copilot_setup_never_touches_the_users_cache_powershell[ci-false]"
+  ],
+  "why_missed": "the release validation scripts had no test of their own: they only ran on fresh CI runners, where ~/.copilot/pkg is empty, so no oracle held a user file in the deleted cache, and the CI guard was read as a CI-only switch although any non-empty value (CI=false) passed it (red-first at 38325dfa: all 4 cells deleted the sentinel)",
+  "negative_control": "tests/integration/test_release_validation_copilot_pin.py (at the pre-fix scripts every cell fails with the sentinel ~/.copilot/pkg/universal/9.9.9/index.js deleted, CI=false included)",
+  "component_only": "ci-gate: the release validation scripts are CI mechanics around the shipped binary; no APM CLI behaviour to model",
+  "notes": "The same PR bounds the single-flight cell's thread waits and parses the policy-source host in the user-scope notice cell (test hygiene from the #6826 review; no product behaviour)."
+}

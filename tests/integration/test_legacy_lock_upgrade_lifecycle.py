@@ -46,7 +46,8 @@ RE_RENDERED = (".codex/agents/editor.toml", ".cursor/rules/everywhere.mdc")
 UNCHANGED_RENDER = ".cursor/rules/python.mdc"
 # An always-on rule both fixtures deployed; with no compile it stays (#5343).
 ROUTED_CLAUDE_RULE = ".claude/rules/everywhere.md"
-_IGNORED = {"apm_modules", ".git", ".apm-local"}
+# .gitattributes: generated marking has its own cells (#3207).
+_IGNORED = {"apm_modules", ".git", ".apm-local", ".gitattributes"}
 _DEPLOY_ROOTS = (".agents/", ".claude/", ".codex/", ".cursor/")
 _USER_EDIT = "\n# local note\n"
 

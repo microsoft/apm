@@ -114,6 +114,8 @@ def _skip_unsupported_remote_transport(
     managed_target_servers: dict[str, set[str]] | None = None,
     native_hashes: dict[str, dict[str, str]] | None = None,
     registry_info: bool = False,
+    runtime_vars: dict | None = None,
+    declaration: object = None,
 ) -> bool:
     """Warn and skip a remote whose transport *runtime* cannot load (never claimed).
 
@@ -144,7 +146,7 @@ def _skip_unsupported_remote_transport(
         return False
     from apm_cli.mcp_env_reference import refuses_render
 
-    refused = refuses_render(client, server_info, warn=logger.warning)
+    refused = refuses_render(client, server_info, logger.warning, runtime_vars, declaration)
     transport = None if refused else unsupported_remote_transport(client, server_info)
     if transport is None and not refused:
         if is_frozen_unrecorded_mcp_pair(name, runtime):
@@ -216,8 +218,13 @@ def _migrate_intellij_managed_config(
     project_root,
     user_scope: bool,
     logger,
+    stored_configs: dict | None = None,
+    native_hashes: dict[str, dict[str, str]] | None = None,
 ) -> None:
-    """Route provenance-owned IntelliJ path migration through its adapter."""
+    """Route provenance-owned IntelliJ path migration through its adapter.
+
+    Each obsolete copy is proven by the ownership owner before it moves (#4792).
+    """
     if "intellij" not in target_runtimes or managed_target_servers is None:
         return
     from apm_cli.factory import ClientFactory
@@ -228,10 +235,19 @@ def _migrate_intellij_managed_config(
         user_scope=user_scope,
     )
     from apm_cli.adapters.client.intellij import IntelliJConfigError
+    from apm_cli.install.mcp.removal_proof import migration_owner_check
 
+    owned = builtins.set(managed_target_servers.get("intellij", set()))
     try:
         migrated = client.migrate_legacy_managed_servers(
-            builtins.set(managed_target_servers.get("intellij", set()))
+            owned,
+            verify=migration_owner_check(
+                "intellij",
+                client,
+                owned,
+                stored_configs or {},
+                (native_hashes or {}).get("intellij"),
+            ),
         )
     except IntelliJConfigError as exc:
         logger.error(str(exc))

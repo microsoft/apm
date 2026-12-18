@@ -431,19 +431,39 @@ def test_deleted_local_tree_is_cleaned_on_the_install_that_migrates_a_legacy_loc
     assert _lock(tmp_path).get("local_deployed_files") in (None, [])
 
 
-def test_dry_run_tolerates_an_unreadable_lockfile(
+def test_dry_run_refuses_an_unreadable_lockfile_as_the_install_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The local-cleanup check never turns a dry-run preview into a failure."""
+    """A dry run refuses a lockfile the install refuses (#6224), with no cleanup-path error.
+
+    Before #6224 a dry run previewed over a lockfile that does not parse and
+    exited 0. It now names the loader's cause and remedy and exits 1; the
+    local-cleanup check never adds a crash of its own, and the printed remedy
+    recovers.
+    """
     _write_project(tmp_path, ("claude", "copilot"))
     (tmp_path / "apm.lock.yaml").write_text("x: [unclosed\n", encoding="utf-8")
+    # Exact bytes of the whole tree: a snapshot that parses the lockfile cannot read this one.
+    tree = lambda: {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}  # noqa: E731
+    before = tree()
 
     clear_apm_yml_cache()
     monkeypatch.chdir(tmp_path)
     with patch(_PATCH_UPDATES, return_value=None):
         result = CliRunner().invoke(cli, ["install", "--dry-run"], catch_exceptions=False)
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
+    assert "Invalid lockfile YAML" in result.output
+    assert "Move apm.lock.yaml aside, then run 'apm install'" in result.output
+    assert "Traceback" not in result.output
+    assert "local_rows_need_reconciling" not in result.output
+    assert tree() == before
+    (tmp_path / "apm.lock.yaml").rename(tmp_path / "apm.lock.yaml.aside")
+    clear_apm_yml_cache()
+    with patch(_PATCH_UPDATES, return_value=None):
+        remedy = CliRunner().invoke(cli, ["install"], catch_exceptions=False)
+    assert remedy.exit_code == 0, remedy.output
+    assert isinstance(_lock(tmp_path), dict)
 
 
 def test_deleted_local_tree_is_cleaned_for_a_detected_harness(

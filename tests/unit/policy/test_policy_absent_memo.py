@@ -61,7 +61,7 @@ class _FakePolicyServer:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _FakePolicyServer:
     fake = _FakePolicyServer()
-    monkeypatch.setattr("apm_cli.policy._policy_http.unfollowed_redirect_request", fake)
+    monkeypatch.setattr("apm_cli.utils.http_credentials.unfollowed_redirect_request", fake)
     # An explicit token keeps the auth chain from spawning the gh CLI.
     monkeypatch.setenv("GITHUB_APM_PAT", "test-token")
     monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cache"))

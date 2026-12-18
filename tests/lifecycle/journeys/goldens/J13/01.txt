@@ -8,6 +8,7 @@ $ apm run --list
 |-----+--------------+----------------------|
 | [>] | start        | cat review.prompt.md |
 |     | review       | cat review.prompt.md |
+|     | publish      | cat [REDACTED]       |
 +-------------------------------------------+
 
  [>] = default script (runs when no script name specified)

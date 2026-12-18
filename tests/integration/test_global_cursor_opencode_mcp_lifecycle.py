@@ -621,7 +621,7 @@ def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
     assert _tree_state(destination) == before, output  # nothing written behind the link
     assert result.returncode == 1, output
     refusals = output.count("Refusing to write through the link") + output.count(
-        f"symlinked path component: {parent}."
+        f"symlinked path component: {parent} -> {destination}."
     )
     assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
@@ -631,7 +631,7 @@ def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
 def test_uninstall_g_names_a_foreign_parent_link_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5598 (RT-HK): a skill installed under ~/.config/opencode, then ~/.config becomes a
+    """#5598 (RT-HK): a command installed under ~/.config/opencode, then ~/.config becomes a
     link another user owns. uninstall -g fails before any change and names the link once
     with the link remedy, never as an unmanaged lockfile path (I9)."""
     scenario = _scenario(tmp_path, apm_binary_path)
@@ -639,6 +639,9 @@ def test_uninstall_g_names_a_foreign_parent_link_once(
     factory = LocalPackageFactory(scenario.isolated.package_root)
     package = factory.create("opencode-skill", targets=("opencode",))
     factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    # OpenCode user skills go to ~/.agents/skills (#5831); a command keeps a
+    # recorded file under ~/.config/opencode.
+    factory.add_command(package, "demo", "---\ndescription: Demo\n---\nRun the demo.\n")
     installed = scenario.run(
         "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
     )
@@ -654,7 +657,7 @@ def test_uninstall_g_names_a_foreign_parent_link_once(
     assert result.returncode == 1, output
     assert "records paths APM does not manage" not in output, output
     refusals = output.count("Refusing to write through the link") + output.count(
-        "symlinked path component: .config."
+        f"symlinked path component: .config -> {destination}."
     )
     assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
@@ -662,7 +665,8 @@ def test_uninstall_g_names_a_foreign_parent_link_once(
 
 # The parent link and the file APM writes below it, per nested -g root.
 _NESTED_SKILL_DIRS = {
-    "opencode": (".config", ".config/opencode/skills/demo/SKILL.md"),
+    # OpenCode user skills go to ~/.agents/skills (#5831); its command stays here.
+    "opencode": (".config", ".config/opencode/commands/demo.md"),
     "antigravity": (".gemini", ".gemini/config/skills/demo/SKILL.md"),
     "windsurf": (".codeium", ".codeium/windsurf/workflows/demo.md"),
 }

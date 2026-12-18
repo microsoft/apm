@@ -431,7 +431,10 @@ class _Store:
         from filelock import Timeout
 
         from apm_cli.install.locking import LifecycleBusyError, lifecycle_lock
+        from apm_cli.integration.write_seam import is_previewing
 
+        if is_previewing():
+            return  # a dry run's preview records nothing (#5541)
         try:
             lock = lifecycle_lock()
             lock.acquire()

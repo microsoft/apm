@@ -11,6 +11,7 @@ from apm_cli.core.scope import InstallScope
 from apm_cli.install.errors import RequiredIntegrationError
 from apm_cli.integration.mcp_integrator import MCPIntegrator, _is_vscode_available
 from tests.utils.managed_mcp import install_managed_mcp
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 
 def _make_dep(
@@ -290,7 +291,12 @@ class TestRemoveStale:
         with patch(
             "apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode", "cursor"]
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="vscode", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="vscode",
+                project_root=tmp_path,
+                **owned_baseline("vscode", {"stale"}, project_root=tmp_path),
+            )
 
         assert "stale" not in json.loads(vscode.read_text(encoding="utf-8"))["servers"]
         assert "stale" in json.loads(cursor.read_text(encoding="utf-8"))["mcpServers"]
@@ -308,7 +314,12 @@ class TestRemoveStale:
         with patch(
             "apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode", "cursor"]
         ):
-            MCPIntegrator.remove_stale({"stale"}, exclude="vscode", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                exclude="vscode",
+                project_root=tmp_path,
+                **owned_baseline(("vscode", "cursor"), {"stale"}, project_root=tmp_path),
+            )
 
         assert "stale" in json.loads(vscode.read_text(encoding="utf-8"))["servers"]
         assert "stale" not in json.loads(cursor.read_text(encoding="utf-8"))["mcpServers"]
@@ -343,7 +354,11 @@ class TestRemoveStale:
 
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode"]):
             MCPIntegrator.remove_stale(
-                {"stale"}, runtime="vscode", project_root=tmp_path, logger=logger
+                {"stale"},
+                runtime="vscode",
+                project_root=tmp_path,
+                logger=logger,
+                **owned_baseline("vscode", {"stale"}, project_root=tmp_path),
             )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -372,7 +387,12 @@ class TestRemoveStale:
             patch("apm_cli.integration.mcp_integrator.Path.home", return_value=tmp_path),
             patch("apm_cli.integration.mcp_integrator._rich_success") as mock_success,
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="copilot", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="copilot",
+                project_root=tmp_path,
+                **owned_baseline("copilot", {"stale"}, project_root=tmp_path),
+            )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
         assert "stale" not in config["mcpServers"]
@@ -434,7 +454,12 @@ class TestRemoveStale:
             patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["cursor"]),
             patch("apm_cli.integration.mcp_integrator._rich_success") as mock_success,
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="cursor", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="cursor",
+                project_root=tmp_path,
+                **owned_baseline("cursor", {"stale"}, project_root=tmp_path),
+            )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
         assert "stale" not in config["mcpServers"]
@@ -447,15 +472,19 @@ class TestRemoveStale:
             {"mcp": {"stale": {"command": "echo"}}},
         )
 
+        baseline = owned_baseline("opencode", {"stale"}, project_root=tmp_path)
+
         # Broadcast cleanup (no runtime) skips a project that never opted in.
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["opencode"]):
-            MCPIntegrator.remove_stale({"stale"}, runtime=None, project_root=tmp_path)
+            MCPIntegrator.remove_stale({"stale"}, runtime=None, project_root=tmp_path, **baseline)
 
         assert "stale" in json.loads(config_path.read_text(encoding="utf-8"))["mcp"]
 
         # Runtime-scoped cleanup stays reachable after .opencode/ was pruned (#3664).
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["opencode"]):
-            MCPIntegrator.remove_stale({"stale"}, runtime="opencode", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"}, runtime="opencode", project_root=tmp_path, **baseline
+            )
 
         assert "stale" not in json.loads(config_path.read_text(encoding="utf-8"))["mcp"]
 
@@ -469,7 +498,11 @@ class TestRemoveStale:
 
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["opencode"]):
             MCPIntegrator.remove_stale(
-                {"stale"}, runtime="opencode", project_root=tmp_path, logger=logger
+                {"stale"},
+                runtime="opencode",
+                project_root=tmp_path,
+                logger=logger,
+                **owned_baseline("opencode", {"stale"}, project_root=tmp_path),
             )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -488,7 +521,12 @@ class TestRemoveStale:
             patch("apm_cli.integration.mcp_integrator.Path.home", return_value=tmp_path),
             patch("apm_cli.integration.mcp_integrator._rich_success") as mock_success,
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="windsurf", project_root=tmp_path)
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="windsurf",
+                project_root=tmp_path,
+                **owned_baseline("windsurf", {"stale"}, project_root=tmp_path),
+            )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
         assert "stale" not in config["mcpServers"]
@@ -504,7 +542,11 @@ class TestRemoveStale:
 
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["gemini"]):
             MCPIntegrator.remove_stale(
-                {"stale"}, runtime="gemini", project_root=tmp_path, logger=logger
+                {"stale"},
+                runtime="gemini",
+                project_root=tmp_path,
+                logger=logger,
+                **owned_baseline("gemini", {"stale"}, project_root=tmp_path),
             )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -607,18 +649,22 @@ class TestRemoveStale:
         }
         logger.progress.assert_called_once()
 
-    def test_expands_full_reference_to_short_name(self, tmp_path: Path) -> None:
+    def test_a_short_name_entry_vscode_never_writes_is_kept(self, tmp_path: Path) -> None:
+        """VS Code keys APM's entries by the full reference, so a short-name entry is
+        not APM's and a stale full reference never removes it (#4792)."""
         config_path = _write_json(
             tmp_path / ".vscode" / "mcp.json",
             {"servers": {"github-mcp-server": {"command": "echo"}}},
         )
 
+        stale = {"io.github.github/github-mcp-server"}
         with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode"]):
             MCPIntegrator.remove_stale(
-                {"io.github.github/github-mcp-server"},
+                stale,
                 runtime="vscode",
                 project_root=tmp_path,
+                **owned_baseline("vscode", stale, project_root=tmp_path),
             )
 
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        assert "github-mcp-server" not in config["servers"]
+        assert config["servers"] == {"github-mcp-server": {"command": "echo"}}

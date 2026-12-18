@@ -94,6 +94,7 @@ _MCP_CONTAINER_CONSUMERS: tuple[str, ...] = (
 
 _MCP_NONCONTAINER_CONSUMERS: tuple[str, ...] = (
     "src/apm_cli/adapters/client/copilot.py",
+    "src/apm_cli/adapters/client/gemini.py",
     "src/apm_cli/adapters/client/vscode.py",
 )
 
@@ -1278,6 +1279,13 @@ _MCP_CONFIG_KEY_CONSUMERS: tuple[str, ...] = (
     "src/apm_cli/integration/mcp_integrator_install.py",
     "src/apm_cli/install/mcp/ownership.py",
 )
+# Modules that derive config keys themselves; stale removal in mcp_integrator.py
+# takes its keys from the ownership owner instead (#4792), so it only must not
+# re-derive one inline.
+_MCP_CONFIG_KEY_DERIVERS: tuple[str, ...] = (
+    "src/apm_cli/integration/mcp_integrator_install.py",
+    "src/apm_cli/install/mcp/ownership.py",
+)
 
 # Pattern that re-derives a config key from a server name by splitting on "/"
 # outside the canonical owner.  The adapter's determine_config_key already
@@ -1315,7 +1323,7 @@ def _check_mcp_config_key_derivation(provider: FactsProvider) -> Iterable[Violat
         _missing_consumers(
             provider,
             rule_id,
-            _MCP_CONFIG_KEY_CONSUMERS,
+            _MCP_CONFIG_KEY_DERIVERS,
             "determine_config_key(",
             "MCP config-key consumer must route through MCPClientAdapter.determine_config_key",
         )

@@ -21,9 +21,19 @@ from tests.integration.test_required_lifecycle_state_machine import (
     _PublishedPackage,
     _Scenario,
 )
+from tests.lifecycle import driver
+from tests.lifecycle.scenarios._engine_parity import _install_hook
+from tests.lifecycle.scenarios._kit import Scenario, assert_changes, serve_repository, skill_package
+from tests.lifecycle.world import World
+from tests.lifecycle.world.fixtures import (  # noqa: F401
+    _world_dir,
+    lifecycle_template,
+    lifecycle_world,
+)
 from tests.unit.install import test_resolution_failure_recovery as recovery
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.local_package import LocalPackage
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_package import LocalPackage, LocalPackageFactory
 from tests.utils.resolution_failure_probe import hold_path, release_directory
 
 pytestmark = [pytest.mark.e2e, pytest.mark.lifecycle_smoke]
@@ -134,6 +144,97 @@ def test_module_first_install_and_pinned_replacement(
         assert len(str(long_path)) > 260
     assert user_file.read_bytes() == b"unrelated user bytes\r\n"
     assert not (consumer.root / "apm_modules" / ".apm-resolution-staging").exists()
+
+
+_STAGED_READ_PROBE = """
+import errno, os, sys
+
+def staged_read(event, args):
+    if event != "open" or not isinstance(args[0], str) or args[1] != "r":
+        return
+    path = args[0]
+    if ".apm-resolution-staging" in path and path.endswith("reference.md"):
+        with open(os.environ["APM_TEST_STAGED_READS"], "a", encoding="utf-8") as log:
+            print(path, file=log)
+        if os.environ.get("APM_TEST_DENY_STAGED_READ"):
+            raise OSError(errno.ENAMETOOLONG, "staged read refused", path)
+
+sys.addaudithook(staged_read)
+"""
+
+
+@pytest.mark.windows_compat
+@pytest.mark.promise(
+    "P-INV-I1",
+    "P-INV-I2",
+    "P-INV-I3",
+    "P-INV-I5",
+    "P-INV-I7",
+    "P-LAW-portability.byte_deterministic",
+    "P-LAW-transaction.failed_command_preserves_state",
+    "P-LAW-outcome.status_matches_state",
+)
+def test_a_package_staged_past_260_characters_installs_and_verifies(
+    lifecycle_world: World,  # noqa: F811
+    record_property: Callable[[str, object], None],
+) -> None:
+    """#6096: observe a real staged read beyond MAX_PATH and verify the installed pin and bytes."""
+    world = lifecycle_world
+    name = "deep-kit"
+    tree = skill_package(LocalPackageFactory(world.root / "src"), name)
+    deep = Path("skills", name, "references", "d" * 60, "e" * 60, "reference.md")
+    (tree / deep).parent.mkdir(parents=True)
+    (tree / deep).write_bytes(b"deep reference")
+    factory = LocalGitRepositoryFactory(world.root / "repos", env=world.env)
+    repo = factory.create(name, source_tree=tree)
+    pin = factory.commit(repo, message="deep reference").sha
+    serve_repository(world, f"lifecycle/{name}", repo.origin)
+    world.env = factory.url_rewrite_subprocess_env(repo, f"https://github.com/lifecycle/{name}")
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as config:
+        config.write("[core]\n\tlongpaths = true\n")
+    world.env["APM_NO_CACHE"] = "1"
+    reads = world.root / "staged-reads.txt"
+    run = Scenario(world, {name: f"lifecycle/{name}#{pin}"}, kinds={name: ("skill",)})
+    if driver.selected_driver() == "engine":
+        _install_hook(world, _STAGED_READ_PROBE)
+        world.env["APM_TEST_STAGED_READS"] = str(reads)
+        world.env["APM_TEST_DENY_STAGED_READ"] = "1"
+        failed = run.run(f"install {name}", exit=1)
+        assert_changes(failed.changed, (), label="unreadable staged file")
+        assert f"{deep.as_posix()} could not be read: staged read refused" in failed.output
+        assert "does not match its commit" not in failed.output
+        assert not run.lock_path.exists()
+        del world.env["APM_TEST_DENY_STAGED_READ"]
+        reads.unlink()
+    installed = run.run(f"install {name}", exit=0)
+    assert_changes(
+        installed.changed,
+        (
+            "project:apm.yml",
+            "project:apm.lock.yaml",
+            "project:.gitignore",
+            "project:.apm-local*",
+            "project:apm_modules*",
+            "project:.github",
+            "project:.agents*",
+        ),
+        label="install deep-kit",
+    )
+    if driver.selected_driver() == "engine":
+        paths = reads.read_text(encoding="utf-8").splitlines()
+        longest = max(len(p.removeprefix("\\\\?\\")) for p in paths)
+        record_property("staged_path_length", longest)
+        assert longest > 260, paths
+        if os.name == "nt":
+            assert any(p.startswith("\\\\?\\") and len(p[4:]) > 260 for p in paths), paths
+    lock = load_yaml(run.lock_path)
+    assert [row["resolved_commit"] for row in lock["dependencies"]] == [pin]
+    assert (world.project / ".agents" / deep).read_bytes() == b"deep reference"
+    assert not (world.project / "apm_modules" / ".apm-resolution-staging").exists()
+    run.assert_deployed()
+    assert_changes(run.run("install").changed, (), label="converged deep-kit")
+    run.pair()
+    run.finish()
 
 
 def test_parent_obstruction_preserves_state_and_retry_uses_clean_candidate(

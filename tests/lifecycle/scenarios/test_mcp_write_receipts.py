@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 import yaml
@@ -64,6 +65,7 @@ _DECLARATION = {
 _RENDERED = {"type": "stdio", "command": "apm-lifecycle-inert-server", "args": ["--stdio"]}
 _NO_LOCK = {"OP": "install", "SCOPE": "project", "LOCK": "absent", "MCPOWN": "copilot"}
 _NO_LOCK_USER = {**_NO_LOCK, "SCOPE": "user"}
+_NO_LOCK_USER_OTHER = {"OP": "install", "SCOPE": "user", "LOCK": "absent", "PRIM": "mcp"}
 _NO_LOCK_RETARGET = {
     "OP": "install",
     "SCOPE": "project",
@@ -93,6 +95,15 @@ CREDITS = credits(
         ],
         "test_auto_detected_targets_report_no_kept_entry_without_the_lockfile": [_NO_LOCK],
         "test_a_recloned_checkout_sets_the_old_evidence_aside_once_and_converges": [_NO_LOCK],
+        "test_another_installations_user_scope_evidence_is_set_aside_and_its_entry_kept[claude]": [
+            _NO_LOCK_USER_OTHER
+        ],
+        "test_another_installations_user_scope_evidence_is_set_aside_and_its_entry_kept[cursor]": [
+            _NO_LOCK_USER_OTHER
+        ],
+        "test_another_installations_user_scope_evidence_is_set_aside_and_its_entry_kept[codex]": [
+            _NO_LOCK_USER_OTHER
+        ],
     },
 )
 
@@ -499,3 +510,136 @@ def _assert_converged(output: str) -> None:
     assert _SET_ASIDE not in flat, output
     assert _UNUSABLE not in flat, output
     assert "Kept every MCP entry" not in flat, output
+
+
+# #4864 U: user scope binds MCP write evidence to the installation identity the
+# same way project scope does. At -g the root is HOME, so its identity is
+# $HOME/.apm-local/installation (never under $APM_HOME).
+_USER_TARGETS = ("claude", "cursor", "codex")
+
+
+def _user_mcp_file(world, target: str):
+    """The native MCP config *target* reads at user scope in this world's environment."""
+    home = world.home
+    if target == "claude":
+        return Path(world.env.get("CLAUDE_CONFIG_DIR") or home) / ".claude.json"
+    if target == "codex":
+        return Path(world.env.get("CODEX_HOME") or home / ".codex") / "config.toml"
+    return home / ".cursor" / "mcp.json"
+
+
+_SET_ASIDE_PREFIX = "Set aside MCP write evidence"
+_FOREIGN_INSTALLATION = "0123456789abcdef0123456789abcdef\n"
+
+
+def _deploy_user(world, target: str) -> tuple[Scenario, object]:
+    """Deploy the package's server at -g for *target*; return the scenario and its MCP file."""
+    use_policy(world, "allow")
+    factory = LocalPackageFactory(world.root / "owned")
+    package = factory.create("o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION])
+    scenario = Scenario(
+        world,
+        {"o-mcp": str(package.root)},
+        kinds={"o-mcp": ("mcp",)},
+        scope="user",
+        policy="allow",
+        targets=(target,),
+    )
+    scenario.run("install o-mcp")
+    scenario.run("approve o-mcp")
+    scenario.run("install")
+    native = _user_mcp_file(world, target)
+    assert SERVER in native.read_text(encoding="utf-8"), "the approved MCP server must deploy"
+    return scenario, native
+
+
+@pytest.mark.parametrize("target", _USER_TARGETS)
+def test_another_installations_user_scope_evidence_is_set_aside_and_its_entry_kept(
+    lifecycle_world, target: str
+) -> None:
+    """#4864 U3: at -g, evidence another APM installation wrote never retires its entry.
+
+    The installation identity is replaced (another installation's receipt), the
+    package leaves apm.yml and apm.lock.yaml is deleted. Install sets the
+    evidence aside once (renamed, never deleted) and keeps the entry byte for
+    byte; frozen install and audit keep it too.
+    """
+    scenario, native = _deploy_user(lifecycle_world, target)
+    evidence = _evidence_file(scenario)
+    aside = evidence.with_name(evidence.name + ".superseded")
+    identity = lifecycle_world.home / ".apm-local" / "installation"
+    assert identity.is_file(), "user scope keeps its identity under HOME"
+    identity.write_text(_FOREIGN_INSTALLATION, encoding="ascii")
+    _remove_package_and_lockfile(scenario)
+    before = native.read_bytes()
+
+    first = scenario.run("install", credit=[_NO_LOCK_USER_OTHER])
+
+    assert " ".join(first.output.split()).count(_SET_ASIDE_PREFIX) == 1, first.output
+    assert f"Removed stale MCP server '{SERVER}'" not in first.output, first.output
+    assert native.read_bytes() == before, "another installation's entry was changed"
+    assert aside.is_file() and not evidence.exists(), "the evidence is renamed aside"
+    frozen = scenario.run("install --frozen", exit=None)
+    audit = _audit_user_scope(lifecycle_world, lifecycle_world.apm_home)
+    for line, output in (("install --frozen", frozen.output), ("audit --ci", audit)):
+        assert _SET_ASIDE_PREFIX not in output, output
+        assert native.read_bytes() == before, f"{line} changed another installation's entry"
+        assert aside.is_file(), f"{line} lost the set-aside evidence"
+    scenario.finish()
+
+
+def _audit_user_scope(world, apm_home) -> str:
+    """``apm audit --ci`` over the user manifest: run in *apm_home*, which holds it."""
+    from types import SimpleNamespace
+
+    from tests.lifecycle import driver
+
+    there = SimpleNamespace(env={**world.env, "APM_HOME": str(apm_home)}, project=apm_home)
+    result = driver.run(there, "audit --ci")
+    return result.stdout + result.stderr
+
+
+def test_a_second_apm_home_that_never_wrote_the_entry_leaves_it_byte_identical(
+    lifecycle_world,
+) -> None:
+    """#4864 U: two APM homes share one HOME; the first wrote the entry, the second never did.
+
+    The second home (its own manifest, without the server) runs install,
+    frozen install and audit at -g. It holds no evidence for the entry, so the
+    entry stays byte for byte and the first home's evidence is untouched. The
+    writer deselecting its own entry is out of scope (#4864 v5).
+    """
+    from types import SimpleNamespace
+
+    from tests.lifecycle import driver
+
+    world = lifecycle_world
+    scenario, native = _deploy_user(world, "claude")
+    evidence = _evidence_file(scenario)
+    second = world.home / ".apm-second"
+    second.mkdir()
+    (second / "apm.yml").write_text(
+        yaml.safe_dump({"name": "second", "version": "1.0.0", "targets": ["claude"]}),
+        encoding="utf-8",
+    )
+    other = SimpleNamespace(
+        env={**world.env, "APM_HOME": str(second)},
+        project=world.project,
+        user_cwd=getattr(world, "user_cwd", None),
+    )
+    assert evidence.is_file(), "premise: the first home holds the write evidence"
+    assert not list(second.glob("deployment-receipts/mcp/*")), "premise: the second has none"
+    before, recorded = native.read_bytes(), evidence.read_bytes()
+
+    for line in ("install", "install --frozen"):
+        result = driver.run(other, line, scope="user")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert native.read_bytes() == before, f"{line} in the second home changed the entry"
+        assert evidence.read_bytes() == recorded, f"{line} touched the first home's evidence"
+    audit = _audit_user_scope(world, second)
+    assert _SET_ASIDE_PREFIX not in audit, audit
+    assert f"Removed stale MCP server '{SERVER}'" not in audit, audit
+    assert native.read_bytes() == before, "audit in the second home changed the entry"
+    assert evidence.read_bytes() == recorded, "audit touched the first home's evidence"
+    assert not list(second.glob("deployment-receipts/mcp/*")), "the second home wrote nothing"

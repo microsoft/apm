@@ -104,16 +104,24 @@ def write_json_config(
     *,
     default_trailing_newline: bool,
     new_file_mode: int | None = None,
+    file_mode: int | None = None,
 ) -> bool:
     """Write *data* to *path* in the file's own style; return whether it wrote.
 
     The write is atomic and skipped when the bytes would not change. The
-    caller creates the parent directory and owns symlink and mode policy.
+    caller creates the parent directory and owns symlink and mode policy;
+    ``file_mode`` is applied to the staged file before *data* is written.
     """
     current = _read_text(path)
     style = detect_json_config_style(current, default_trailing_newline=default_trailing_newline)
     text = render_json_config(data, style)
     if current == text:
         return False
-    atomic_write_text(path, text, new_file_mode=new_file_mode, normalize_line_endings=False)
+    atomic_write_text(
+        path,
+        text,
+        new_file_mode=new_file_mode,
+        file_mode=file_mode,
+        normalize_line_endings=False,
+    )
     return True

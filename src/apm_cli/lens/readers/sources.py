@@ -115,6 +115,7 @@ class Observation:
     reason: str | None = None
     present: str = "yes"
     declaration: bool = False
+    declared_scope: str | None = None
 
 
 @dataclass
@@ -258,10 +259,14 @@ def _strip_jsonc(text: str) -> str:
 
 
 def _yaml_load(text: str) -> Any:
-    """Safe YAML load, through libyaml when it is available."""
-    import yaml
+    """Parse YAML through APM's shared bounded loader, scanned by libyaml (#5994).
 
-    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+    A document over the loader's limits raises like any malformed one, so the
+    reader reports that file unreadable and the listing goes on.
+    """
+    from apm_cli.utils.yaml_io import load_machine_yaml_str
+
+    return load_machine_yaml_str(text)
 
 
 def parse_document(data: bytes, fmt: str) -> Any:

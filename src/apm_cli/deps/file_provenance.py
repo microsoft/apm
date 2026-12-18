@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from apm_cli.utils.credential_rendering import display_ref
+
 from ..core.deployment_ledger import _SHA256_PREFIX, DeploymentLedgerCodec
 from ..core.deployment_state import DeploymentRecord, LocatorKind
 from ..core.remediation import LOCKFILE_MISSING
@@ -159,7 +161,7 @@ def _owner_provenance(owner: str, active: bool, lockfile: LockFile) -> OwnerProv
         name=_safe(dependency.name),
         version=_safe(dependency.version),
         source=_dependency_source(dependency),
-        ref=_safe(dependency.resolved_ref or dependency.resolved_tag),
+        ref=_safe(display_ref(dependency.resolved_ref) or dependency.resolved_tag),
         commit=_safe(dependency.resolved_commit),
         resolved_by=_safe(dependency.resolved_by),
         local_source=dependency.is_local_source,

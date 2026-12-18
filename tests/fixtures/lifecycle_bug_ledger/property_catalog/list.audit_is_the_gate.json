@@ -3,5 +3,6 @@
   "phase": 0,
   "oracle_tier": "outcome",
   "law": "With a tampered deployed file, apm list shows it modified and exits 0, while apm audit --ci exits 1.",
-  "forward": "#5745"
+  "forward": "#6315",
+  "forward_reason": "QL review PX18 c01987ee on #6349: the fault law-audit-ignores-drift equals exit_contract's and reds at the list call; the audit --ci exits 1 clause has no seeded fault; missing proof listed on #6315 (comment 7717074119)."
 }

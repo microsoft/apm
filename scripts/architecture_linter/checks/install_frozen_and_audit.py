@@ -48,9 +48,17 @@ _GUARD_UNINSTALL_REACHABILITY = "install-deployment-uninstall-reachability"
 
 
 _GUARD_AUDIT_REPLAY = "install-deployment-audit-replay"
+# The replay selects through the owner with the locked dependency's ref only,
+# never the install ctx (its CLI --skill overlay, #3760); the package root that
+# translates selectors is the one extra argument allowed (#5990).
+_AUDIT_REPLAY_SELECTION = re.compile(
+    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*"
+    r"(?:,\s*package_root\s*=\s*install_path\s*)?\)"
+)
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
 _GUARD_LIFECYCLE_SERIALIZATION = "install-deployment-lifecycle-serialization"
+GUARD_LIFECYCLE_LOCK_HOLDER_MARKER = "install-deployment-lifecycle-lock-holder-marker"
 
 
 def _first_line(facts: object, needle: str) -> int | None:
@@ -442,6 +450,42 @@ def _requires_disposition(index: object, function: str) -> bool:
     return False
 
 
+# req-lk-018 (a truthy CI freezes the lockfile): one predicate owner, and both of its
+# writers ask it, so the rule cannot drift between install and the init pin (#6550).
+_CI_FREEZE_OWNER = "src/apm_cli/install/ci_frozen.py"
+_CI_FREEZE_EDGES = (
+    ("src/apm_cli/install/service.py", "resolve_frozen"),
+    ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
+)
+
+
+def _ci_freeze_delegation(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    owner, failures = _facts_for(provider, _CI_FREEZE_OWNER, rule_id)
+    findings: list[Violation] = list(failures)
+    if not failures and not (
+        _present_re(owner, re.compile(r"^def ci_selects_frozen\("))
+        and _present_re(owner, re.compile(r"^def ci_freezes_lockfile\("))
+    ):
+        findings.append(
+            _summary(rule_id, _CI_FREEZE_OWNER, "ci_frozen.py must own the CI-freeze predicates")
+        )
+    for path, function in _CI_FREEZE_EDGES:
+        facts, edge_failures = _facts_for(provider, path, rule_id)
+        findings.extend(edge_failures)
+        if edge_failures:
+            continue
+        body = _awk_body(facts, re.compile(rf"^def {function}\("), re.compile(r"^def "))
+        if not _body_has(body, "ci_freezes_lockfile("):
+            findings.append(
+                _summary(
+                    rule_id,
+                    path,
+                    f"{function} must delegate the CI freeze to ci_frozen.ci_freezes_lockfile",
+                )
+            )
+    return findings
+
+
 def check_frozen_flag_reader(provider: FactsProvider) -> tuple[Violation, ...]:
     """Only InstallService reads the install ``frozen`` flag (closed world, #4012).
 
@@ -457,6 +501,7 @@ def check_frozen_flag_reader(provider: FactsProvider) -> tuple[Violation, ...]:
         findings.append(
             _summary(rule_id, _FROZEN_OWNER, "InstallService must own frozen_disposition")
         )
+    findings.extend(_ci_freeze_delegation(provider, rule_id))
     for path, function in _FROZEN_DISPOSITION_CONSUMERS:
         _, consumer_failures = _facts_for(provider, path, rule_id)
         findings.extend(consumer_failures)
@@ -661,11 +706,21 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
         (
             _MCP_OWNERSHIP_OWNER,
             "require_removable_mcp_connections",
+            "mcp_removal_conflicts",
+        ),
+        (
+            "src/apm_cli/install/mcp/removal_proof.py",
+            "mcp_removal_conflicts",
             "compare_native_mcp_connection",
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
             "remove_stale",
+            "require_removable_mcp_connections",
+        ),
+        (
+            "src/apm_cli/integration/mcp_integrator.py",
+            "verify",
             "require_removable_mcp_connections",
         ),
         (
@@ -790,43 +845,8 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
                     line=number,
                 )
             )
-    index = cleanup.tree_index
-    if index is not None:
-        for node in index.nodes:
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in {"_clean_toml_mcp_config", "_clean_claude_config"}
-                and (
-                    len(node.args) < 2
-                    or not isinstance(node.args[1], ast.Name)
-                    or node.args[1].id != "verified_keys"
-                )
-            ):
-                findings.append(
-                    violation(
-                        rule_id,
-                        cleanup.path,
-                        "Claude/Codex cleanup must consume exact keys returned by the MCP owner",
-                        line=node.lineno,
-                    )
-                )
-    if (
-        sum(
-            call.scope == "remove_stale"
-            and call.qualname.rsplit(".", 1)[-1] == "require_removable_mcp_connections"
-            for call in getattr(cleanup, "calls", ())
-        )
-        != 4
-    ):
-        findings.append(
-            _summary(
-                rule_id,
-                "src/apm_cli/integration/mcp_integrator.py",
-                "Codex, both Claude cleanup scopes and the shared Copilot project .mcp.json "
-                "must verify their managed baseline",
-            )
-        )
+    # Every stale-removal cleaner's keys come from the owner through its verify
+    # callback (#4792); contracts-tooling-mcp-removal-ownership polices each call.
     if not _present_re(
         owner, re.compile(r"^def migrate_legacy_project_target_servers\(")
     ) or not _present(consumer, "migrate_legacy_project_target_servers("):
@@ -1123,9 +1143,7 @@ def check_audit_replay(provider: FactsProvider) -> tuple[Violation, ...]:
     if not (
         _body_has(run_replay_body, "integrate_package_primitives(")
         and _body_has(run_replay_body, "skill_subset=")
-        and _body_has(
-            run_replay_body, "effective_dependency_selection(package_info.dependency_ref)"
-        )
+        and _AUDIT_REPLAY_SELECTION.search("\n".join(run_replay_body)) is not None
     ):
         findings.append(
             _summary(
@@ -1282,3 +1300,22 @@ def check_lifecycle_serialization(provider: FactsProvider) -> tuple[Violation, .
                     )
                 )
     return tuple(findings)
+
+
+def check_lifecycle_lock_holder_marker(provider: FactsProvider) -> tuple[Violation, ...]:
+    """A lifecycle script learns that its runner holds the lifecycle lock (#6460)."""
+    rule_id = GUARD_LIFECYCLE_LOCK_HOLDER_MARKER
+    scripts_path = "src/apm_cli/core/script_executors.py"
+    scripts, failures = _facts_for(provider, scripts_path, rule_id)
+    if failures:
+        return tuple(failures)
+    if "lifecycle_script_environment" in _name_calls_in(scripts, "_build_script_env"):
+        return ()
+    return (
+        _summary(
+            rule_id,
+            scripts_path,
+            "_build_script_env must mark the lifecycle lock holder through "
+            "lifecycle_script_environment (#6460)",
+        ),
+    )

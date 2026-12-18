@@ -172,21 +172,26 @@ class TestIntelliJClientAdapter(unittest.TestCase):
             config = self.adapter.get_current_config()
         self.assertIn("servers", config)
 
-    def test_get_current_config_invalid_json(self):
+    def test_an_invalid_json_config_reads_as_empty_and_refuses_the_write(self):
+        """Readers get an empty view (#5596); the write fails closed, file untouched."""
         self.mcp_json.write_text("not json")
-        with (
-            self._patch_config_path(),
-            pytest.raises(IntelliJConfigError, match="line 1 column 1"),
-        ):
-            self.adapter.get_current_config()
+        with self._patch_config_path():
+            self.assertEqual(self.adapter.get_current_config(), {})
+            with pytest.raises(IntelliJConfigError, match="line 1 column 1"):
+                self.adapter.update_config({"srv": {"command": "node"}})
+        self.assertEqual(self.mcp_json.read_text(), "not json")
 
-    def test_get_current_config_rejects_non_object_servers(self):
-        self.mcp_json.write_text('{"servers": null}', encoding="utf-8")
-        with (
-            self._patch_config_path(),
-            pytest.raises(IntelliJConfigError, match="non-object"),
-        ):
-            self.adapter.get_current_config()
+    def test_non_object_servers_follow_the_object_table_rule_and_refuse_the_write(self):
+        """A null table holds no servers; a list proves nothing (#5653). Both refuse a write."""
+        from apm_cli.core.conflict_detector import MCPConflictDetector
+
+        for text, entries in (('{"servers": null}', {}), ('{"servers": [["srv", {}]]}', None)):
+            self.mcp_json.write_text(text, encoding="utf-8")
+            with self._patch_config_path():
+                self.assertEqual(MCPConflictDetector(self.adapter).server_table(), entries)
+                with pytest.raises(IntelliJConfigError, match="non-object"):
+                    self.adapter.update_config({"srv": {"command": "node"}})
+            self.assertEqual(self.mcp_json.read_text(encoding="utf-8"), text)
 
     def test_update_config_records_original_bytes_before_writing(self):
         from apm_cli.integration import write_seam
@@ -314,14 +319,15 @@ class TestIntelliJClientAdapter(unittest.TestCase):
         assert alias.is_symlink()
         assert self.mcp_json.read_text(encoding="utf-8") == '{"servers": {}}\n'
 
-    def test_get_current_config_unreadable_is_explicit(self):
+    def test_an_unreadable_config_reads_as_empty_and_refuses_the_write(self):
         self.mcp_json.write_text('{"servers": {}}', encoding="utf-8")
         with (
             self._patch_config_path(),
             patch("pathlib.Path.read_text", side_effect=PermissionError("denied")),
-            pytest.raises(IntelliJConfigError, match="Cannot read"),
         ):
-            self.adapter.get_current_config()
+            self.assertEqual(self.adapter.get_current_config(), {})
+            with pytest.raises(IntelliJConfigError, match="Cannot read"):
+                self.adapter.update_config({"srv": {"command": "node"}})
 
     def test_update_config_creates_parent_dir(self):
         import shutil

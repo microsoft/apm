@@ -472,7 +472,8 @@ def test_stale_dependency_dev_mcp_repair_and_frozen_no_write(
         )
         assert frozen.returncode == 1
         frozen_output = f"{frozen.stdout}\n{frozen.stderr}"
-        assert "--frozen" in frozen_output
+        # A claim the manifest no longer selects, entry present: audit's kept verdict (#4864).
+        assert "Frozen install refused (kept-mcp-entries)" in frozen_output
         assert _DEP_DEV in frozen_output
         assert _snapshot(scenario) == stale
 

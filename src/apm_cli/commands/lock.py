@@ -66,7 +66,7 @@ from ..utils.console import (
     _rich_info,
     _rich_success,
 )
-from ._helpers import _find_apm_yml
+from ._helpers import discover_project_manifest, refuse_home_manifest
 
 
 def _handle_lock_error(e: Exception, verbose: bool) -> None:
@@ -168,6 +168,13 @@ def lock(
     # ``apm lock`` invocation runs the resolve-and-write flow.
     if ctx.invoked_subcommand is not None:
         return
+    from ._helpers import refuse_no_policy_with_selected_source
+
+    refuse_no_policy_with_selected_source(no_policy, user_scope=global_)
+    from ..policy.selected_source import bind_selected_policy_source
+
+    # Before _run_lock changes to the discovered project root.
+    bind_selected_policy_source(user_scope=global_)
     _run_lock(
         verbose=verbose,
         global_=global_,
@@ -206,7 +213,9 @@ def _run_lock(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path = _find_apm_yml()
+        manifest_path, refused = discover_project_manifest()
+        if manifest_path is None and refused is not None:
+            refuse_home_manifest(refused, "lock")
         if manifest_path is None:
             _rich_error(
                 "No apm.yml found in this directory or any parent directory. "
@@ -236,8 +245,12 @@ def _run_lock(
 
     try:
         from apm_cli.commands.install import _install_apm_dependencies
+        from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
         from apm_cli.install.service import InstallService
 
+        # A named source or admin layer still loads (and fails closed) with no APM
+        # dependencies, at either scope, exactly as install routes it (#6724 T3).
+        enforce_explicit_policy_without_deps(project_root, apm_package, logger, no_policy=no_policy)
         # `apm lock --update` re-resolves like `apm update`: revalidate catalogs (#3961).
         with InstallService.catalog_freshness(update_refs=update_refs, refresh=False):
             result = _install_apm_dependencies(
@@ -315,7 +328,9 @@ def lock_export(fmt: str, output: str | None, global_: bool, timestamp: str | No
     if global_:
         project_root = get_apm_dir(InstallScope.USER)
     else:
-        manifest_path = _find_apm_yml()
+        manifest_path, refused = discover_project_manifest()
+        if manifest_path is None and refused is not None:
+            refuse_home_manifest(refused, "lock export")
         project_root = manifest_path.parent if manifest_path else Path.cwd().resolve()
 
     lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=True)

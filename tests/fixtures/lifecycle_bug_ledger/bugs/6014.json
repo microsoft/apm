@@ -1,0 +1,20 @@
+{
+  "issue": 6014,
+  "fixed_in": "Unreleased",
+  "summary": "A subdirectory dependency that names no ref resolved its default branch with a fresh git clone --depth 1 of the whole repository on every lookup, several times per apm update. Its commit is now read from the run's one ls-remote --symref listing of the origin, the listing named refs and commit admission already use; the same commit is admitted, fetched and locked, and an origin whose default branch cannot be listed still fails closed.",
+  "failure_modes": [
+    "reference",
+    "cache"
+  ],
+  "properties": [
+    "reference.unpinned_uses_remote_default",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_default_branch_subdirectory_resolves_by_listing_not_a_whole_clone",
+    "tests/integration/test_default_branch_listing_shorthand.py::test_shorthand_without_a_ref_resolves_the_default_branch_without_cloning",
+    "tests/integration/test_default_branch_listing_shorthand.py::test_a_cross_host_listing_refusal_is_raised_without_a_clone",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_default_branch_that_cannot_be_listed_fails_closed",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_refused_default_branch_folder_is_never_listed"
+  ]
+}

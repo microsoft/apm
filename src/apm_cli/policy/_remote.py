@@ -10,7 +10,11 @@ owners of git-remote reading and URL parsing.
 
 from __future__ import annotations
 
+import os
+import re
+import shlex
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,7 +22,8 @@ from urllib.parse import urlparse
 
 from ..cache.url_normalize import SCP_LIKE_RE
 from ..core.invocation_memo import forget_epoch
-from ..utils.git_env import get_git_executable
+from ..utils.diagnostics import printable_ascii_text
+from ..utils.git_env import get_git_executable, redact_git_diagnostic
 from ..utils.github_host import (
     is_azure_devops_hostname,
     is_visualstudio_legacy_hostname,
@@ -45,24 +50,104 @@ class AmbiguousGitRemoteError(ValueError):
         )
 
 
-def _git(project_root: Path, *args: str) -> str | None:
+class GitRemoteUnreadableError(RuntimeError):
+    """Git could not report the project's remote: it timed out, refused the
+    repository (for example dubious ownership) or is not installed.
+
+    Distinct from "no remote": discovery reports ``remote_unreadable``, never
+    ``no_git_remote``, so a project whose remote exists is not treated as
+    remote-less.
+    """
+
+
+# One wall-clock budget for the up to three git reads of one remote lookup:
+# never more than the three 5-second reads it replaces.
+REMOTE_READ_DEADLINE_SECONDS = 15.0
+_DUBIOUS_REPOSITORY_RE = re.compile(r"dubious ownership in repository at '(.*)'$", re.MULTILINE)
+
+
+# Paths a printed Windows command may embed: inert inside double quotes in
+# cmd, PowerShell and Git Bash alike.
+_WINDOWS_COMMAND_PATH_RE = re.compile(r"[A-Za-z0-9 _./:\\-]+")
+
+
+def command_path_argument(path: str, *, windows: bool | None = None) -> str | None:
+    """*path* quoted for a command printed as a remedy, or ``None``.
+
+    ``None`` means no quoting keeps *path* literal in the user's shell; the
+    caller then names the step without printing a command. POSIX shells take
+    any printable ASCII path through ``shlex.quote``; on Windows only paths of
+    letters, digits, space and ``_ . / : \\ -`` are printed, double-quoted.
+    """
+    if os.name == "nt" if windows is None else windows:
+        return f'"{path}"' if _WINDOWS_COMMAND_PATH_RE.fullmatch(path) else None
+    return shlex.quote(path) if printable_ascii_text(path) == path else None
+
+
+def _c_locale_env() -> dict[str, str]:
+    """The process env with git's messages untranslated, so stderr classifies."""
+    env = {k: v for k, v in os.environ.items() if k != "LANGUAGE"}
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _git(project_root: Path, *args: str, deadline: float) -> str | None:
+    """Run ``git *args``: its output, ``None`` when git reports no such remote
+    or no repository, or :class:`GitRemoteUnreadableError` on any other failure.
+    """
+    command = " ".join(("git", *args))
+    remaining = deadline - time.monotonic()
     try:
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
         result = subprocess.run(
             [get_git_executable(), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
             cwd=project_root,
-            timeout=5,
+            timeout=remaining,
+            env=_c_locale_env(),
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except subprocess.TimeoutExpired:
+        raise GitRemoteUnreadableError(
+            f"'{command}' did not finish within {REMOTE_READ_DEADLINE_SECONDS:g}s. "
+            "Retry once the repository responds, or check it with 'git remote -v'"
+        ) from None
+    except OSError as exc:
+        raise GitRemoteUnreadableError(
+            f"could not run git ({exc.strerror or type(exc).__name__}). "
+            "Install git or put it on PATH"
+        ) from None
+    if result.returncode == 0:
+        return result.stdout.strip()
+    stderr = result.stderr or ""
+    # No such remote: rc 2, or rc 128 before git 2.30. rc 128 "not a git
+    # repository": no work tree. Every other failure is an error.
+    if result.returncode == 2 or "No such remote" in stderr or "not a git repository" in stderr:
         return None
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip()
+    if "detected dubious ownership" in stderr:
+        # git matches safe.directory against the path it printed (its realpath).
+        named = _DUBIOUS_REPOSITORY_RE.search(stderr)
+        repository = named.group(1) if named else str(project_root)
+        refused = "git refused the repository: detected dubious ownership. If you trust it, "
+        quoted = command_path_argument(repository)
+        if quoted is None:
+            raise GitRemoteUnreadableError(
+                refused + "add this repository's path to git's safe.directory"
+            )
+        raise GitRemoteUnreadableError(
+            f"{refused}run: git config --global --add safe.directory {quoted}"
+        )
+    detail = redact_git_diagnostic(stderr.strip().splitlines()[0] if stderr.strip() else "")
+    raise GitRemoteUnreadableError(
+        f"'{command}' exited {result.returncode}" + (f": {detail}" if detail else "")
+    )
 
 
-_READ_ORIGINS: dict[str, tuple[int, str | None]] = {}  # root -> (forget epoch, origin)
+_READ_ORIGINS: dict[
+    str, tuple[int, str | GitRemoteUnreadableError | None]
+] = {}  # root -> (epoch, read)
 _REUSING: list[bool] = []
 
 
@@ -94,17 +179,31 @@ def _git_remote_origin_url(project_root: Path) -> str | None:
 
     Raises:
         AmbiguousGitRemoteError: no ``origin`` and several other remotes.
+        GitRemoteUnreadableError: git could not report the remote; an error
+            reading ``origin`` never falls through to the remote listing.
     """
     key, epoch = str(project_root), forget_epoch()
     read = _READ_ORIGINS.get(key)
     if _REUSING and read is not None and read[0] == epoch:
+        if isinstance(read[1], GitRemoteUnreadableError):
+            raise read[1]
         return read[1]
-    origin = _git(project_root, "remote", "get-url", "origin")
-    if origin is None:
-        names = sorted(n for n in (_git(project_root, "remote") or "").splitlines() if n)
-        if len(names) > 1:
-            raise AmbiguousGitRemoteError(names)
-        origin = _git(project_root, "remote", "get-url", names[0]) if names else None
+    deadline = time.monotonic() + REMOTE_READ_DEADLINE_SECONDS
+    try:
+        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)
+        if origin is None:
+            listing = _git(project_root, "remote", deadline=deadline) or ""
+            names = sorted(n for n in listing.splitlines() if n)
+            if len(names) > 1:
+                raise AmbiguousGitRemoteError(names)
+            origin = (
+                _git(project_root, "remote", "get-url", names[0], deadline=deadline)
+                if names
+                else None
+            )
+    except GitRemoteUnreadableError as exc:
+        _READ_ORIGINS[key] = (epoch, exc)
+        raise
     _READ_ORIGINS[key] = (epoch, origin)
     return origin
 
@@ -124,8 +223,8 @@ def _extract_org_host_port_from_git_remote(
     if isinstance(remote_url, _Unset):
         try:
             remote_url = _git_remote_origin_url(project_root)
-        except AmbiguousGitRemoteError:
-            # No single identity; auto-discovery reports it and fails closed.
+        except (AmbiguousGitRemoteError, GitRemoteUnreadableError):
+            # No single identity; auto-discovery reports either and routes it.
             return None
     if not remote_url:
         return None
@@ -142,6 +241,20 @@ def _extract_org_host_port_from_git_remote(
         except ValueError:
             return None
     return parsed_identity[0], parsed_identity[1], port
+
+
+def remote_identity(project_root: Path) -> tuple[str, str, int | None] | None:
+    """``(org, host, port)`` of the project's remote, ``None`` when it has none.
+
+    Unlike :func:`_extract_org_host_port_from_git_remote`, a remote git could not
+    read raises :class:`GitRemoteUnreadableError`, so a caller never mistakes it
+    for "no remote".
+    """
+    try:
+        remote_url = _git_remote_origin_url(project_root)
+    except AmbiguousGitRemoteError:
+        return None
+    return _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
 
 
 def _extract_org_from_git_remote(

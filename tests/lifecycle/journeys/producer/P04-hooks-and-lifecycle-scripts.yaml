@@ -38,7 +38,14 @@ steps:
     files: []
     key_lines: ["[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow the project lifecycle scripts to run."]
     forbidden_lines: ["[x]"]
+    # O8a on a warning step (#6510): in a copy, the advice clears the warning.
+    remediate: [{advice: apm lifecycle trust}]
+    rerun: [apm install]
   - n: 4
+    hint:
+      from: 3
+      advice: apm lifecycle trust
+      outcome: {has: {$APM_HOME/scripts-trust.json: ['"projects"', apm.yml]}}
     run: [apm lifecycle trust, apm install, test -f lifecycle-ran, rm lifecycle-ran]
     exit: 0
     note: the step-3 advice 'apm lifecycle trust' makes the next install run the script.
@@ -52,3 +59,38 @@ steps:
       - "[+] Revoked trust for apm.yml lifecycle:. Its scripts will no longer run."
       - "[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow the project lifecycle scripts to run."
     forbidden_lines: ["[x]"]
+  # Steps 6-8 (#6460): a trust change run from a lifecycle script is refused at
+  # once (its runner holds the lifecycle lock), and the commands the refusal
+  # names succeed after the script ends (#6277 lane 3). One post-install script
+  # runs both changes, joined by "||" (sh and cmd.exe both have it; cmd.exe has no
+  # ";"): the refused trust exits 1, so the untrust runs, and the one failing
+  # script prints its warning once (O4/I9).
+  - n: 6
+    edit:
+      - replace: apm.yml
+        old: "command: touch lifecycle-ran\n    timeoutSec: 30\n"
+        new: "command: apm lifecycle trust > nested.log 2>&1 || apm lifecycle untrust >> nested.log 2>&1\n    timeoutSec: 30\n"
+    run: [apm lifecycle trust, apm install, cat nested.log, apm lifecycle test post-install, rm nested.log]
+    exit: 0
+    files: []
+    key_lines:
+      - "[!] Lifecycle post-install command script exited with code 1; continuing."
+      - "is running this command from one of its lifecycle scripts and holds the lifecycle lock until the script ends. Nothing was changed; run 'apm lifecycle trust' again after it finishes."
+      - "is running this command from one of its lifecycle scripts and holds the lifecycle lock until the script ends. Nothing was changed; run 'apm lifecycle untrust' again after it finishes."
+      - "Trust status: [trusted]"
+  - n: 7
+    hint:
+      from: 6
+      advice: apm lifecycle trust
+      outcome: {has: {$APM_HOME/scripts-trust.json: ['"projects"', apm.yml]}}
+    run: [apm lifecycle trust]
+    exit: 0
+    key_lines: ["[+] Trusted apm.yml lifecycle: ("]
+  - n: 8
+    hint:
+      from: 6
+      advice: apm lifecycle untrust
+      outcome: {lacks: {$APM_HOME/scripts-trust.json: [apm.yml]}}
+    run: [apm lifecycle untrust]
+    exit: 0
+    key_lines: ["[+] Revoked trust for apm.yml lifecycle:. Its scripts will no longer run."]

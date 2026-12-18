@@ -30,10 +30,16 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
+from apm_cli.utils.credential_rendering import (
+    FREE_TEXT_USERINFO,
+    gitlab_token_pattern,
+    mask_scp_userinfo,
+)
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
+from .git_askpass_scope import scoped_askpass
 from .git_env_support import (
     _HELPER_FENCE_INTENT_ENV,
     GitConfigEntry,
@@ -110,33 +116,28 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
-_NO_REDIRECTS = ("http.followRedirects", "false")  # a managed credential stays on its origin
+_NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
-_DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
-_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
+_DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
+    r"(?i)\b(?:https?|ssh|git)://" + FREE_TEXT_USERINFO + r"[^\s'\"<>]+"
+)
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
 )
 _SECRET_ENV_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b("
-    r"ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
-    r"GITLAB_APM_PAT|GITLAB_TOKEN"
-    r")=[^\s]+"
+    r"(?i)\b(ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
+    r"GITLAB_APM_PAT|GITLAB_TOKEN)=[^\s]+"
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"github_pat_[A-Za-z0-9_]{20,}|"
-    r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
-    r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
+    r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
+    r"gh[oprsu]_[A-Za-z0-9_]{6,}|" + gitlab_token_pattern(min_body=6, separator="[-_]") + r"|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
     r"[A-Za-z0-9]{75}AZDO[A-Za-z0-9]{5}|"
     r"[A-Za-z0-9]{52}"
     r")(?![A-Za-z0-9_])"
 )
 _LABELLED_SECRET_RE = re.compile(
-    r"(?i)\b(token|password|secret|credential)"
-    r"(\s*(?:[:=]\s*|\s+))"
-    r"([A-Za-z0-9_.~+/-]{4,})"
+    r"(?i)\b(token|password|secret|credential)(\s*(?:[:=]\s*|\s+))([A-Za-z0-9_.~+/-]{4,})"
 )
 _SSH_KEY_PATH_RE = re.compile(
     r"(?i)((?:enter passphrase for key|identity file)\s+)(['\"]?)[^'\"\r\n]+(['\"]?)"
@@ -496,16 +497,15 @@ _NO_ANSWER_LOCK = threading.Lock()
 def non_answering_askpass() -> str:
     """Path of an askpass program that prints nothing and exits 1 (R177c).
 
-    A 401 is then never answered with prompt text as credentials, and git
-    fails with "could not read Username". Never empty: Windows drops an
-    empty variable and git would fall back to ``core.askPass``. The script is
-    a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
-    binary under PyInstaller). It lives in one private (0700) directory per
-    process, outside every project and APM's durable state (no command, not
-    even a dry run, writes it there), verified before first use and removed
-    at exit. A script that vanishes fails closed: git cannot run it and asks
-    nothing.
+    A 401 is never answered with prompt text as credentials: git fails with
+    "could not read Username". Never empty (Windows would fall back to
+    ``core.askPass``); a shell script (``.cmd`` on Windows), never the apm binary.
+    Its private (0700) temp folder, outside every project and durable state, is
+    the open ``askpass_scope()``'s (removed when it exits, #6499), else one per
+    process, removed at exit. A vanished script fails closed: git asks nothing.
     """
+    if (scoped := scoped_askpass()) is not None:
+        return scoped
     global _NO_ANSWER_ASKPASS
     with _NO_ANSWER_LOCK:
         if _NO_ANSWER_ASKPASS is None:
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = _URL_USERINFO_RE.sub(r"\1***@", without_url_secrets)
+    without_userinfo = mask_scp_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
@@ -1348,8 +1348,9 @@ def _materialize_git_config_snapshot(
     *,
     retain_auth: bool,
     auth_fence: _GitAuthFence | None,
+    http_url: str | None = None,
 ) -> None:
-    """Freeze non-local Git config into process entries for execution."""
+    """Freeze non-local Git config into process entries; an HTTP(S) *http_url* never redirects."""
     env.pop("GIT_CONFIG_PARAMETERS", None)
     env.pop("GIT_CONFIG_COUNT", None)
     for key in tuple(env):
@@ -1358,6 +1359,7 @@ def _materialize_git_config_snapshot(
 
     scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
     header_key = f"http.{scope}.extraheader" if scope is not None else None
+    redirect_scope = _http_config_scope(http_url) if http_url is not None else None
     pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
@@ -1376,6 +1378,8 @@ def _materialize_git_config_snapshot(
             not retain_auth or not _is_valid_http_extraheader_value(entry.value)
         ):
             continue
+        if redirect_scope and normalized.endswith(".followredirects"):  # any http.<url> scope
+            continue
         if auth_fence is not None:
             if header_key is not None and normalized == header_key.lower():
                 continue
@@ -1383,11 +1387,7 @@ def _materialize_git_config_snapshot(
                 not entry.value.strip() or _is_credential_bearing_http_header(entry.value)
             ):
                 continue
-            if (auth_fence.suppress_helpers and _is_credential_helper_key(normalized)) or (
-                auth_fence.managed_header is not None  # no inherited followRedirects survives
-                and normalized.startswith("http.")
-                and normalized.endswith(".followredirects")
-            ):
+            if auth_fence.suppress_helpers and _is_credential_helper_key(normalized):
                 continue
         retained.append((entry.key, entry.value))
 
@@ -1403,8 +1403,9 @@ def _materialize_git_config_snapshot(
             retained.append((header_key, ""))
         retained.extend((header_key, value) for value in auth_fence.safe_headers)
         if auth_fence.managed_header is not None:
-            scoped = (header_key.removesuffix("extraheader") + "followRedirects", "false")
-            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))
+            retained.append((header_key, auth_fence.managed_header))
+    if redirect_scope is not None:
+        retained.extend((_NO_REDIRECTS, (f"http.{redirect_scope}.followRedirects", "false")))
     retained = list(dict.fromkeys(retained))
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_SYSTEM"] = os.devnull
@@ -1537,6 +1538,7 @@ def git_network_env(
         snapshot,
         retain_auth=retain_auth,
         auth_fence=auth_fence,
+        http_url=transport_url if retain_auth else None,
     )
     if _has_scope_sensitive_network_config(snapshot):
         materialized_url, _materialized_snapshot = _validated_git_url_rewrite_policy(
@@ -1989,6 +1991,8 @@ def git_resolve_commit(
         subprocess.CalledProcessError: Nothing in the repository has that name.
     """
     git = (get_git_executable(), "--git-dir" if bare else "-C", str(worktree))
+    from apm_cli.utils.git_exact_ref import _listed_commit, _peeled_commit, exact_named_commit
+
     child_env = git_subprocess_env(env)
     if ref == "HEAD":
         commit = _peeled_commit(git, child_env, ref)
@@ -2008,67 +2012,10 @@ def git_exact_ref_commit(
     env: dict[str, object] | None = None,
 ) -> str | None:
     """The commit the full *refname* names, or ``None``; never a rev-parse name expansion."""
+    from apm_cli.utils.git_exact_ref import _listed_commit
+
     git = (get_git_executable(), "-C", str(worktree))
     return _listed_commit(git, (refname,), git_subprocess_env(env))
-
-
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-
-
-def _git_out(git: Sequence[str], env: dict[str, str], *args: str) -> str:
-    result = run_git_text(
-        [*git, *args],
-        capture_output=True,
-        timeout=30,
-        env=env,
-        stdin=subprocess.DEVNULL,
-    )
-    return (result.stdout or "").strip() if result.returncode == 0 else ""
-
-
-def _peeled_commit(git: Sequence[str], env: dict[str, str], oid: str) -> str | None:
-    sha = _git_out(git, env, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}").lower()
-    return sha if _FULL_SHA_RE.match(sha) else None
-
-
-def _listed_commit(git: Sequence[str], names: Sequence[str], env: dict[str, str]) -> str | None:
-    """The commit of the first of *names* that exists exactly as a ref."""
-    listing = _git_out(git, env, "for-each-ref", "--format=%(objectname) %(refname)", *names)
-    found = {}
-    for line in listing.splitlines():
-        oid, _, refname = line.partition(" ")
-        found[refname] = oid
-    for name in names:
-        if name in found:
-            return _peeled_commit(git, env, found[name])
-    return None
-
-
-def exact_named_commit(git: Sequence[str], ref: str, env: dict[str, str]) -> str | None:
-    """Resolve *ref* exactly in the repository *git* (a command prefix) addresses.
-
-    A full commit resolves as itself. Any other name resolves as
-    ``refs/heads/<ref>`` then ``refs/tags/<ref>`` (or a fully spelled
-    ``refs/heads/`` or ``refs/tags/`` name), as Git prefers a ref; only when
-    no such ref exists does a hex name expand as a unique commit
-    abbreviation. Never a ``rev-parse`` name expansion, so a ref in another
-    namespace cannot answer for *ref*.
-    """
-    if not ref:
-        return None
-    if _HEX_RE.match(ref) and len(ref) == 40:
-        return _peeled_commit(git, env, ref.lower())
-    if ref.startswith(("refs/heads/", "refs/tags/")):
-        return _listed_commit(git, (ref,), env)
-    if ref.startswith("refs/"):
-        return None
-    commit = _listed_commit(git, (f"refs/heads/{ref}", f"refs/tags/{ref}"), env)
-    if commit is not None or not _HEX_RE.match(ref):
-        return commit
-    matches = _git_out(git, env, "rev-parse", f"--disambiguate={ref.lower()}").split()
-    commits = [oid for oid in matches if _git_out(git, env, "cat-file", "-t", oid) == "commit"]
-    return commits[0].lower() if len(commits) == 1 else None
 
 
 def git_current_branch(

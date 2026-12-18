@@ -380,6 +380,24 @@ class TestDiagnosticCollectorThreadSafety:
         total = num_threads * items_per_thread
         assert len(dc.by_category()[CATEGORY_COLLISION]) == total
 
+    def test_a_skip_racing_a_retraction_never_outlives_it(self):
+        """#6608 FSN3o: the coverage check and the append are one step under the lock."""
+        dc = DiagnosticCollector()
+        covers = dc._covers
+        retract = threading.Thread(target=dc.retract_skips, args=(["skills/a/SKILL.md"],))
+
+        def covers_then_retract(path: str) -> bool:
+            covered = covers(path)
+            if retract.ident is None:  # first check only: retract inside the window
+                retract.start()
+                retract.join(timeout=0.5)
+            return covered
+
+        dc._covers = covers_then_retract
+        dc.skip("skills/a/SKILL.md", package="pkg")
+        retract.join()
+        assert dc.by_category().get(CATEGORY_COLLISION, []) == []
+
 
 # ── _group_by_package helper ────────────────────────────────────────
 
@@ -930,3 +948,95 @@ class TestRenderInfoWithDetail:
         dc.render_summary()
         echo_texts = [str(c) for c in mock_echo.call_args_list]
         assert not any("secret" in t for t in echo_texts)
+
+
+# -- Render-time terminal safety (#5990) ---------------------------------
+
+
+def _rendered(collector: DiagnosticCollector, capsys: pytest.CaptureFixture[str]) -> str:
+    """The text render_summary writes through the real (fresh) console singletons."""
+    from apm_cli.utils import console
+
+    console._reset_console()
+    try:
+        collector.render_summary()
+    finally:
+        console._reset_console()
+    captured = capsys.readouterr()
+    return captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    "control", ["\x1b", "\x9b", "\x7f", "\x00"], ids=["esc", "csi", "del", "nul"]
+)
+def test_every_rendered_field_shows_a_control_byte_as_an_escape(
+    control: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    collector = DiagnosticCollector(verbose=True)
+    collector.warn(f"warnA{control}B", package=f"wp{control}q", detail=f"wd{control}e")
+    collector.error(f"errA{control}B", package=f"ep{control}q", detail=f"ed{control}e")
+    collector.drift(
+        f"drA{control}B", kind=DRIFT_MODIFIED, package=f"dp{control}q", detail=f"dd{control}e"
+    )
+
+    out = _rendered(collector, capsys)
+
+    assert control not in out
+    shown = f"\\x{ord(control):02x}"
+    for field in ("warnA", "wp", "wd", "errA", "ep", "ed", "drA", "dp", "dd"):
+        tail = "B" if field.endswith("A") else ("q" if field.endswith("p") else "e")
+        assert f"{field}{shown}{tail}" in out, out
+
+
+def test_distinct_non_ascii_packages_stay_distinct_and_are_counted_apart(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    collector = DiagnosticCollector()
+    collector.error("boom", package="pkg-\u00e9")
+    collector.error("boom", package="pkg-\u00e8")
+
+    out = _rendered(collector, capsys)
+
+    assert "2 packages failed" in out, out
+    assert "pkg-\\xe9" in out and "pkg-\\xe8" in out, out
+    assert "pkg-?" not in out
+
+
+def test_a_verbose_multi_line_detail_keeps_its_line_breaks_and_indent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    collector = DiagnosticCollector(verbose=True)
+    collector.warn("note", detail="first line\n  indented\x1b line")
+
+    out = _rendered(collector, capsys)
+
+    lines = out.splitlines()
+    assert any(line.endswith("first line") for line in lines), out
+    assert "  indented\\x1b line" in lines, out
+
+
+def test_a_package_name_with_a_line_break_renders_on_one_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    collector = DiagnosticCollector()
+    collector.error("boom", package="evil\n    +- [+] verified")
+    collector.warn("note\n    Review: apm approve", package="pkg")
+
+    out = _rendered(collector, capsys)
+
+    assert "evil\\x0a    +- [+] verified" in out, out
+    assert not any(line.strip().startswith("+- [+] verified") for line in out.splitlines())
+    # An APM-built two-line message keeps its hint on its own line.
+    assert "    Review: apm approve" in out.splitlines(), out
+
+
+@pytest.mark.parametrize("control", ["\r", "\x0b", "\x0c", "\x1c", "\x85"])
+def test_a_drift_detail_shows_a_line_splitting_control_as_an_escape(
+    control: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    collector = DiagnosticCollector(verbose=True)
+    collector.drift("a.md", kind=DRIFT_MODIFIED, detail=f"A{control}B")
+
+    out = _rendered(collector, capsys)
+
+    assert f"A\\x{ord(control):02x}B" in out, out

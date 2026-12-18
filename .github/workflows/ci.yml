@@ -85,6 +85,47 @@ jobs:
       with:
         base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
 
+  # Rule H4 on the tree that lands (#6750): Lint's H4 step judges a PR against the
+  # main it ran on, so a known cell another PR added later escapes it. This job
+  # judges the checked-out merged tree (refs/pull/N/merge, the merge-queue commit,
+  # or a train or main-push head) for the PRs it carries, read from GitHub in one
+  # GraphQL query per PR (closingIssuesReferences plus the body and commit
+  # keywords). A tree without PRs passes with no query. Admin merges call the
+  # same owner first: python -m tests.quality.known_cell_closing --pr N --merge MAIN HEAD.
+  known-cells-closing:
+    name: Known Cells Closing (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # closingIssuesReferences resolves the issues a PR closes (GraphQL).
+      issues: read
+      pull-requests: read
+    steps:
+    # Full history: a train or main push names its PRs in base..HEAD.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+    - name: Known cells cite no issue the landing tree closes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        BASE_SHA: ${{ inputs.base_sha }}
+      run: |
+        # A merge group's tree also lands every PR queued ahead of its own.
+        case "$EVENT_NAME" in
+          pull_request) set -- --pr "$PR_NUMBER" ;;
+          merge_group) set -- --queue-ref "$QUEUE_REF" --range "$QUEUE_BASE..HEAD" ;;
+          *) set -- --range "${BASE_SHA:-$(git rev-parse HEAD^1)}..HEAD" ;;
+        esac
+        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$@"
+
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
   # junction regressions are caught before merge (#4115). Each shard runs:
@@ -99,11 +140,13 @@ jobs:
   # shard a disjoint list of test files, so a shard imports only its own
   # modules; tests/quality/test_ci_topology.py compares the lists with a
   # full collect. The required
-  # `Windows Compatibility Gate` aggregate needs all three results.
+  # `Windows Compatibility Gate` aggregate needs all four results.
   windows-compat-gate-1:
-    name: Windows Compatibility Gate (1/3)
+    name: Windows Compatibility Gate (1/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # RC3 used 96% of a 20-minute cap and runners vary 1.25-1.43x on the same
+    # tests (#7026); a timeout still cancels the job, which fails the gate.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -153,13 +196,13 @@ jobs:
         PYTHONUNBUFFERED: '1'
       run: >-
         uv run --frozen python -m scripts.ci_selections windows-unit
-        --shard-count 3 --shard-index $env:SHARD
+        --shard-count 4 --shard-index $env:SHARD
 
     - name: Select shard test files
       if: ${{ !cancelled() }}
       run: >-
         uv run --extra dev python -m scripts.ci_sharding files
-        --shard-count 3 --shard-index $env:SHARD
+        --shard-count 4 --shard-index $env:SHARD
         --shard-durations .github/ci-durations/windows-compat.json
         -m windows_compat --out shard-files.txt
         tests/integration
@@ -184,9 +227,9 @@ jobs:
         echo "::endgroup::"
 
   windows-compat-gate-2:
-    name: Windows Compatibility Gate (2/3)
+    name: Windows Compatibility Gate (2/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -194,18 +237,28 @@ jobs:
     steps: *windows-compat-steps
 
   windows-compat-gate-3:
-    name: Windows Compatibility Gate (3/3)
+    name: Windows Compatibility Gate (3/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
       SHARD: "3"
     steps: *windows-compat-steps
 
+  windows-compat-gate-4:
+    name: Windows Compatibility Gate (4/4)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      SHARD: "4"
+    steps: *windows-compat-steps
+
   windows-compat-gate:
     name: Windows Compatibility Gate
-    needs: [windows-compat-gate-1, windows-compat-gate-2, windows-compat-gate-3]
+    needs: [windows-compat-gate-1, windows-compat-gate-2, windows-compat-gate-3, windows-compat-gate-4]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -216,9 +269,10 @@ jobs:
         SHARD_1_RESULT: ${{ needs.windows-compat-gate-1.result }}
         SHARD_2_RESULT: ${{ needs.windows-compat-gate-2.result }}
         SHARD_3_RESULT: ${{ needs.windows-compat-gate-3.result }}
+        SHARD_4_RESULT: ${{ needs.windows-compat-gate-4.result }}
       run: |
-        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ]; then
-          echo "::error::Every Windows shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT' and '$SHARD_3_RESULT'."
+        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ]; then
+          echo "::error::Every Windows shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT' and '$SHARD_4_RESULT'."
           exit 1
         fi
 
@@ -402,20 +456,26 @@ jobs:
           tests/quality/test_list_oracle.py \
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
+          tests/quality/test_journey_gate.py \
+          tests/quality/test_twin_layout.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
           tests/quality/test_oracle_compile_record.py \
           tests/quality/test_oracle_user_writes.py \
           tests/quality/test_scenario_refusal_credit.py \
-          tests/quality/test_cli_command_literals.py
+          tests/quality/test_cli_command_literals.py \
+          tests/quality/test_kill_point_ceiling.py \
+          tests/quality/test_upgrade_allowed_deltas.py \
+          tests/quality/test_remedy_inventory.py
 
   test-architecture-scaling:
     name: Architecture Scaling (Linux)
     runs-on: ubuntu-24.04
     # The job takes about 250 s at p50 and 296 s at p90 (2026-11-23), so a
     # 5-minute cap cancelled it on slow runners; 10 minutes is headroom only.
-    # It runs only the wall-clock ratio, alone and never in parallel (#5804):
+    # It runs only wall-clock ratios (the linter, and the Codex config round-trip
+    # of #6595), alone and never in parallel (#5804):
     # the equivalence proofs moved to test-architecture-equivalence.
     timeout-minutes: 10
     permissions:
@@ -445,6 +505,7 @@ jobs:
         uv run --frozen --extra dev pytest -p no:cacheprovider -q
         -m benchmark
         tests/perf/test_architecture_linter_scaling.py::test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction
+        tests/perf/test_codex_config_scaling.py
 
   test-architecture-equivalence:
     name: Architecture Equivalence (Linux)
@@ -878,11 +939,13 @@ jobs:
       run: bash scripts/ci-apt-install.sh fish zsh
 
     - name: Install dependencies
-      run: uv sync --frozen --extra dev
+      # Non-editable (#6295): the installed build is what users run, and its
+      # verdict-record build identity reads RECORD instead of walking src/.
+      run: uv sync --frozen --extra dev --no-editable
 
     - name: Select shard test files
       run: |
-        uv run --extra dev python -m scripts.ci_sharding files \
+        uv run --no-editable --extra dev python -m scripts.ci_sharding files \
           --shard-count 10 --shard-index "$LIFECYCLE_SHARD" \
           --shard-durations .github/ci-durations/lifecycle-smoke.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' --out shard-files.txt \
@@ -891,10 +954,12 @@ jobs:
     - name: Run required lifecycle smoke subset
       env:
         APM_E2E_TESTS: "1"
+        # The count budgets measure the installed build; an editable apm fails them (#6346).
+        APM_REQUIRE_COUNT_BUDGETS: "1"
       run: |
         printf 'Runner logical CPUs: '
         nproc
-        uv run --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
+        uv run --no-editable --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
           -n 4 --dist loadgroup --durations=20 \
           -m 'lifecycle_smoke and not lifecycle_merge_group' @shard-files.txt
 

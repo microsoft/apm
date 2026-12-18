@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -25,11 +26,15 @@ from apm_cli.utils.diagnostics import printable_ascii_text
 _ANTIGRAVITY_NESTED_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse"})
 
 # https://antigravity.google/docs/hooks ("Supported tools"): matcher targets.
+# Its Matcher note (checked 2026-12-10): "Hook matchers compare against the
+# active tool name verbatim (read_file, write_file, edit_file) and do not
+# rewrite retired legacy names (view_file, write_to_file, replace_file_content)."
+# The retired names are never admitted or written (#5922).
 ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
     {
-        "view_file",
-        "write_to_file",
-        "replace_file_content",
+        "read_file",
+        "write_file",
+        "edit_file",
         "multi_replace_file_content",
         "list_dir",
         "find_by_name",
@@ -53,10 +58,10 @@ ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
 # Claude tool names mapped by APM to tools whose semantics the same doc documents.
 _ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
     "Bash": ("run_command",),
-    "Read": ("view_file",),
-    "Write": ("write_to_file",),
-    "Edit": ("replace_file_content", "multi_replace_file_content"),
-    "MultiEdit": ("multi_replace_file_content",),
+    "Read": ("read_file",),
+    "Write": ("write_file",),
+    "Edit": ("edit_file",),
+    "MultiEdit": ("edit_file",),
     "LS": ("list_dir",),
     "Grep": ("grep_search",),
     "WebFetch": ("read_url_content",),
@@ -180,11 +185,59 @@ def is_hook_module_type_metadata(document: object) -> bool:
     )
 
 
+# Matchers that select every tool or event, so a target without matchers can drop them.
+MATCH_ALL_MATCHERS = (None, "", "*", ".*")
+
+
+# Copilot's documented Claude tool names and the runtime tools each one stands
+# for: https://docs.github.com/en/copilot/reference/hooks-reference, section
+# "Claude-format matchers (PascalCase PreToolUse)". A Claude name maps to every
+# runtime tool the table lists, so a guard is never narrowed (#6530).
+COPILOT_TOOLS_FOR_CLAUDE: dict[str, tuple[str, ...]] = {
+    "Bash": ("bash", "powershell"),
+    "Read": ("view",),
+    "Write": ("create",),
+    "Edit": ("edit", "str_replace_editor", "apply_patch"),
+    "Grep": ("grep", "rg"),
+    "Glob": ("glob",),
+    "WebFetch": ("web_fetch",),
+    "WebSearch": ("web_search",),
+    "AskUserQuestion": ("ask_user",),
+    "TodoWrite": ("update_todo",),
+    "Agent": ("task",),
+    "Task": ("task",),
+}
+# Copilot events whose per-entry ``matcher`` is tested against ``toolName``.
+_COPILOT_TOOL_EVENTS = frozenset({"pretooluse", "posttooluse", "permissionrequest"})
+_PLAIN_TOOL_LIST = re.compile(r"[A-Za-z_]+(?:\|[A-Za-z_]+)*")
+
+
+def copilot_tool_matcher(matcher: str, event: str) -> tuple[str | None, tuple[str, ...]]:
+    """The Copilot ``matcher`` for a Claude tool-name *matcher* on *event* (#6530).
+
+    The one Claude-to-Copilot tool-name mapping. Only a plain name or a ``|``
+    list of plain names on ``preToolUse``, ``postToolUse`` or
+    ``permissionRequest`` whose every name is in :data:`COPILOT_TOOLS_FOR_CLAUDE`
+    translates, to the escaped runtime names joined by ``|``. Anything else
+    returns ``(None, unknown names)`` and the group is skipped, never widened.
+    """
+    if event.lower() not in _COPILOT_TOOL_EVENTS or not isinstance(matcher, str):
+        return None, ()
+    if not _PLAIN_TOOL_LIST.fullmatch(matcher):
+        return None, ()
+    names = matcher.split("|")
+    unknown = tuple(name for name in names if name not in COPILOT_TOOLS_FOR_CLAUDE)
+    if unknown:
+        return None, unknown
+    tools = dict.fromkeys(tool for name in names for tool in COPILOT_TOOLS_FOR_CLAUDE[name])
+    return "|".join(re.escape(tool) for tool in tools), ()
+
+
 def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | None:
     """Translate only explicitly representable Claude tool-name alternatives."""
     if matcher is not None and not isinstance(matcher, str):
         raise HookContractError("Cursor matcher must be a string")
-    if not foreign or matcher in (None, "", "*", ".*"):
+    if not foreign or matcher in MATCH_ALL_MATCHERS:
         return matcher
     if event not in {"preToolUse", "postToolUse"}:
         raise HookContractError("Claude event matcher has no verified Cursor equivalent")
@@ -684,6 +737,147 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+# https://geminicli.com/docs/hooks/ (the event table in Gemini CLI's docs/hooks/index.md).
+# Update this one list when Gemini CLI documents a new event (#6644). The Gemini entry of
+# _HOOK_EVENT_MAP follows Gemini CLI's own Claude migration (EVENT_MAPPING in
+# packages/cli/src/commands/hooks/migrate.ts): Claude's per-turn Stop is AfterAgent, not
+# the once-per-session SessionEnd. Any other event is skipped (representable_hooks).
+GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "BeforeAgent",
+        "AfterAgent",
+        "BeforeModel",
+        "AfterModel",
+        "BeforeToolSelection",
+        "BeforeTool",
+        "AfterTool",
+        "PreCompress",
+        "Notification",
+    }
+)
+GEMINI_HOOKS_DOC = "https://geminicli.com/docs/hooks/"
+# https://docs.github.com/en/copilot/reference/hooks-reference: the hook types table
+# and each event's VS Code compatible PascalCase name ("sessionStart / SessionStart").
+COPILOT_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "sessionStart",
+        "sessionEnd",
+        "userPromptSubmitted",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "permissionRequest",
+        "errorOccurred",
+        "agentStop",
+        "subagentStart",
+        "subagentStop",
+        "preCompact",
+        "notification",
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "ErrorOccurred",
+        "Stop",
+        "SubagentStop",
+        "PreCompact",
+        "PermissionRequest",  # "Claude-format matchers (PascalCase PermissionRequest)"
+    }
+)
+# https://developers.openai.com/codex/hooks (events; project file .codex/hooks.json).
+CODEX_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "PreModelRequest",
+        "PostModelRequest",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+    }
+)
+# Kiro trigger ids: https://kiro.dev/docs/hooks/types/ and /docs/hooks/actions/
+# (PreTaskExec), with PostFileSave from the hook file schema at /docs/hooks/ and
+# PostFileCreate, PostFileDelete and PostTaskExec from the .kiro/hooks/*.json v1
+# "Available triggers" table at /docs/ide/whats-new-v1/hooks/.
+KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "UserPromptSubmit",
+        "Stop",
+        "SubagentStop",
+        "SessionStart",
+        "SessionEnd",
+        "AgentSpawn",
+        "PreCompact",
+        "PostCompact",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PostFileSave",
+        "PreTaskExec",
+        "PostTaskExec",
+        "PostFileCreate",
+        "PostFileDelete",
+    }
+)
+# https://antigravity.google/docs/hooks ("Supported events"; .agents/hooks.json).
+ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
+    {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
+)
+# Harnesses whose written events are limited to their documented list (the 1.0 hook
+# event contract, #6644): any other event is skipped, with one notice per event per
+# install, instead of written as a key the harness never runs. Claude and Cursor
+# refuse instead (their own fail-closed paths).
+DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
+    "gemini": (GEMINI_HOOK_EVENTS, GEMINI_HOOKS_DOC),
+    "copilot": (
+        COPILOT_HOOK_EVENTS,
+        "https://docs.github.com/en/copilot/reference/hooks-reference",
+    ),
+    "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
+    "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
+    "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
+}
+
+
+def retired_hook_target(name: str) -> bool:
+    """A merge-hook target whose registry profile carries hooks at no scope (Windsurf, #6694).
+
+    Judged on the unscoped profile: a scope that merely lacks hooks (Antigravity
+    at user scope) is an ordinary unsupported primitive, not a retired target.
+    """
+    from apm_cli.integration.hook_integrator import _RETIRED_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(name)
+    return (
+        name in _RETIRED_HOOK_TARGETS and profile is not None and "hooks" not in profile.primitives
+    )
+
+
+def _first_notice(target: str, event: str) -> bool:
+    """Whether this install has not yet named *event* for *target* (always, outside one)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    seen = invocation_memo("undocumented-hook-event-notices")
+    if seen is None:
+        return True
+    if (target, event) in seen:
+        return False
+    seen[(target, event)] = True
+    return True
+
+
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
@@ -757,6 +951,21 @@ def representable_hooks(
                     f"(see {CLAUDE_HOOKS_DOC})",
                 )
             continue
+        documented = DOCUMENTED_HOOK_EVENTS.get(target)
+        if documented is not None and event not in documented[0]:
+            # The harness ignores any other key (a malformed one included), so writing it
+            # would leave a dead hook (#6644). Not kept: the next install retires an entry
+            # an older APM wrote under it, as for any event no longer produced.
+            dropped = "events"
+            if warn_for is not None and _first_notice(target, event):
+                name = _OBJECT_ENTRY_TARGETS[target]
+                article = "an" if name[0] in "AEIOU" else "a"
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not {article} {name} hook event (see {documented[1]})",
+                )
+            continue
         if not isinstance(entries, list):
             result[raw_event] = entries
             continue
@@ -777,6 +986,118 @@ def representable_hooks(
     return result, dropped
 
 
+def copilot_events(
+    hooks: dict, event_map: dict[str, str], skipped: list[tuple[str, str, int]]
+) -> dict:
+    """Rename events for Copilot and flatten their groups; *skipped* collects the rest."""
+    renamed: dict = {}
+    for raw_event_name, entries in hooks.items():
+        event_name = event_map.get(raw_event_name, raw_event_name)
+        if isinstance(entries, list) and entries:
+            entries = to_copilot_hook_entries(entries, raw_event_name, skipped)
+            if not entries:
+                continue
+        if event_name in renamed and isinstance(renamed[event_name], list):
+            if isinstance(entries, list):
+                renamed[event_name].extend(entries)
+                continue
+        renamed[event_name] = entries
+    return renamed
+
+
+def announce_copilot_skips(
+    package_info: Any,
+    package: str,
+    hook_file: str,
+    skipped: list[tuple[str, str, int]],
+    *,
+    written: bool | None,
+    retiring: bool = False,
+) -> None:
+    """Warn about skipped Copilot groups when the skipped set can have changed (#6261).
+
+    A (re)written or retired Copilot file announces it (#6061). So does a package
+    whose content differs from its apm.lock.yaml row: the skipped set follows the
+    package source, so an unchanged package settles. *written* is ``None`` when
+    every group was skipped and no file is written; the root project (no lock
+    row to compare) then announces every time rather than skip silently.
+    """
+    if not skipped:
+        return
+    matches = getattr(package_info, "matches_lock_row", None)
+    if written or retiring or matches is False or (written is None and matches is None):
+        warn_skipped_copilot_groups(package, hook_file, skipped)
+
+
+def warn_skipped_copilot_groups(
+    package: str, hook_file: str, skipped: list[tuple[str, str, int]]
+) -> None:
+    """One warning per (event, matcher) that :func:`to_copilot_hook_entries` skipped.
+
+    The integrator calls this only when it (re)writes the Copilot hook file, so a
+    no-op install prints nothing and settles (#6061).
+    """
+    from apm_cli.utils.console import _rich_warning
+
+    for event, matcher, groups in skipped:
+        counted = f" ({groups} groups)" if groups > 1 else ""
+        _, unknown = copilot_tool_matcher(matcher, event)
+        if unknown:
+            names = ", ".join(f"'{printable_ascii_text(name)}'" for name in unknown)
+            reason = f"unknown tool name {names}"
+        else:
+            reason = "only plain tool names such as 'Bash' or 'Edit|Write' on tool events translate"
+        _rich_warning(
+            f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
+            f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+            f"'{printable_ascii_text(matcher)}'{counted} has no Copilot equivalent ({reason}). "
+            "Claude and other targets keep it.",
+            symbol="warning",
+        )
+
+
+def to_copilot_hook_entries(
+    entries: list, event: str, skipped: list[tuple[str, str, int]] | None = None
+) -> list:
+    """Render one event's entries in Copilot's flat per-entry shape (#6061).
+
+    Copilot CLI skips an entry that wraps its handlers in a ``hooks`` group.
+    A group with no matcher or a match-all matcher becomes one flat entry per
+    handler (``timeout`` -> ``timeoutSec``); a plain tool-name guard on a tool
+    event keeps its translated per-entry ``matcher`` (:func:`copilot_tool_matcher`,
+    #6530); a group with any other matcher is skipped for Copilot only and
+    recorded in *skipped* as one ``(event, matcher, groups)`` row per distinct
+    matcher, for :func:`warn_skipped_copilot_groups`. An entry that is already flat is
+    kept as written.
+    """
+    flat: list = []
+    counts: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            flat.append(copy.deepcopy(entry))
+            continue
+        matcher = entry.get("matcher")
+        translated = None
+        if matcher not in MATCH_ALL_MATCHERS:
+            translated, _ = copilot_tool_matcher(matcher, event)
+            if translated is None:
+                counts[str(matcher)] = counts.get(str(matcher), 0) + 1
+                continue
+        for handler in entry["hooks"]:
+            rendered = copy.deepcopy(handler)
+            if isinstance(rendered, dict):
+                if "timeout" in rendered and "timeoutSec" not in rendered:
+                    rendered["timeoutSec"] = rendered.pop("timeout")
+                if "_apm_source" in entry:
+                    rendered.setdefault("_apm_source", entry["_apm_source"])
+                if translated is not None:
+                    rendered["matcher"] = translated
+            flat.append(rendered)
+    if skipped is not None:
+        skipped.extend((event, matcher, groups) for matcher, groups in counts.items())
+    return flat
+
+
 def validate_copilot_payload(payload: dict) -> list[str]:
     """Return native payload shape errors before any filesystem mutation."""
     errors: list[str] = []
@@ -793,12 +1114,10 @@ def validate_copilot_payload(payload: dict) -> list[str]:
             if not isinstance(entry, dict):
                 errors.append(f"hook event {event!r} entry {index} must be an object")
                 continue
-            handlers = entry.get("hooks")
-            if handlers is not None and (
-                not isinstance(handlers, list)
-                or not all(isinstance(handler, dict) for handler in handlers)
-            ):
-                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
+            if "hooks" in entry:
+                errors.append(
+                    f"hook event {event!r} entry {index} must be a flat handler, not a hooks group"
+                )
     return errors
 
 

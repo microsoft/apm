@@ -125,7 +125,9 @@ Claude Code and Copilot, so consumers load the same folder you ship
 `.github/plugin/plugin.json` or `.codex-plugin/plugin.json` and prints
 `[!] ... already exists; skipping plugin.json generation`. After you change
 `version:` in `apm.yml`, run `apm pack --force` so the manifests carry the new
-version; Codex installs by that version.
+version; Codex installs by that version. The bundle's `plugin.json` comes
+from `apm.yml`, or from a root `plugin.json` you write; its version always
+follows `apm.yml`.
 </Aside>
 
 ## Test the plugin

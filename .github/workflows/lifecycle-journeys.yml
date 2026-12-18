@@ -139,7 +139,9 @@ jobs:
     name: Lifecycle Full Suite (Linux)
     needs: resolve-ref
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The suite grew past 60 min after the 1.0 t4b train (44-46 min nightly before;
+    # dispatches on a574bc13 were cancelled at 80%). Sharding is a 1.0.x follow-up.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -308,9 +310,45 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+  # O10 twin fidelity (#6512): the real upstream of each content twin still has the
+  # layout recorded in tests/lifecycle/journeys/twin_layouts.json, which the PR tier
+  # checks twins against. Network (anonymous public clones, no token); never runs on
+  # pull_request.
+  twin-fidelity-live:
+    name: Twin Fidelity Live (O10)
+    needs: resolve-ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-ref.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Compare every twin's recorded layout with its real upstream
+        run: |
+          uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
+            -m live -k "test_twin_fidelity_o10 or test_marketplace_twin_catalog_is_the_real_one" \
+            tests/lifecycle/journeys/test_journeys.py
+
   signal:
     name: Lifecycle Journeys Nightly Signal
-    needs: [journeys, lifecycle-full, engine-parity-windows, architecture-cache-full-matrix]
+    needs: [journeys, lifecycle-full, engine-parity-windows, architecture-cache-full-matrix, twin-fidelity-live]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -320,7 +358,7 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          RESULT: ${{ needs.journeys.result != 'success' && needs.journeys.result || needs.lifecycle-full.result != 'success' && needs.lifecycle-full.result || needs.engine-parity-windows.result != 'success' && needs.engine-parity-windows.result || needs.architecture-cache-full-matrix.result }}
+          RESULT: ${{ needs.journeys.result != 'success' && needs.journeys.result || needs.lifecycle-full.result != 'success' && needs.lifecycle-full.result || needs.engine-parity-windows.result != 'success' && needs.engine-parity-windows.result || needs.architecture-cache-full-matrix.result != 'success' && needs.architecture-cache-full-matrix.result || needs.twin-fidelity-live.result }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -345,7 +383,7 @@ jobs:
             if (failed) {
               const body = [
                 MARKER,
-                'The nightly lifecycle run (journeys on any OS, or the full Linux suite) is failing.',
+                'The nightly lifecycle run (journeys on any OS, the full Linux suite, or twin fidelity) is failing.',
                 '',
                 `- Run: [${context.runNumber}](${runUrl})`,
                 `- Head SHA: \`${context.sha}\``,

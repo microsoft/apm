@@ -241,45 +241,117 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
     caller to report; a stripped row, or one recording another origin, is
     refused, so it is never re-recorded from the catalog unseen.
     """
-    from ..models.dependency import DependencyReference
+    from .client import catalog_reads_once
     from .dependency_confusion import admit_marketplace_resolution
     from .resolver import resolve_marketplace_plugin
+    from .shared_source import declaration_label, shared_source_message
 
     restored: list[str] = []
-    for ref in declared:
-        alias = getattr(ref, "marketplace_name", None)
-        plugin = getattr(ref, "marketplace_plugin_name", None)
-        if not (getattr(ref, "is_marketplace", False) and alias and plugin):
-            continue
-        if lockfile.marketplace_rows(alias, plugin):
-            continue
-        require_locked_catalog_origin(alias, plugin, lockfile)
-        try:
-            # Origin only: ref pins stay with install and update resolution.
-            resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
-            admit_marketplace_resolution(resolution)
-        except MarketplaceError as exc:
+    declared = list(declared)
+    # One read per catalog here, so the shared-label check below reads offline.
+    with catalog_reads_once():
+        for ref in declared:
+            alias = getattr(ref, "marketplace_name", None)
+            plugin = getattr(ref, "marketplace_plugin_name", None)
+            if not (getattr(ref, "is_marketplace", False) and alias and plugin):
+                continue
+            if lockfile.marketplace_rows(alias, plugin):
+                continue
+            require_locked_catalog_origin(alias, plugin, lockfile)
+            try:
+                # Origin only: ref pins stay with install and update resolution.
+                resolution = resolve_marketplace_plugin(
+                    plugin, alias, enforce_ref_pins=False, report_shadows=False
+                )
+                admit_marketplace_resolution(resolution)
+            except MarketplaceError as exc:
+                raise MarketplaceProvenanceError(
+                    f"Cannot re-verify the marketplace provenance of {plugin}@{alias}: {exc}"
+                ) from exc
+            except ValueError as exc:  # the catalog entry itself is invalid (#5635)
+                raise _invalid_catalog_entry(f"{plugin}@{alias}", plugin, alias, exc) from exc
+            key = _source_key(resolution)
+            dep = lockfile.dependencies.get(key)
+            if dep is None:
+                continue
+            if _declared_elsewhere(dep, declared):
+                # The row's own declaration shares this source's one lock label (#6406)
+                # unless its catalog moved it elsewhere: read that offline, from this
+                # loop's reads or the cache; unreadable counts as the same source.
+                try:
+                    label = resolve_marketplace_plugin(
+                        dep.marketplace_plugin_name,
+                        _catalog_read_alias(dep.discovered_via, alias),
+                        enforce_ref_pins=False,
+                        cached_only=True,
+                        report_shadows=False,
+                    )
+                    admit_marketplace_resolution(label)
+                    moved = key != _source_key(label)
+                except (MarketplaceError, ValueError):
+                    moved = False
+                if not moved:
+                    # Refuse before any restore: the caller's cache rollback keeps it all.
+                    raise MarketplaceProvenanceError(
+                        shared_source_message(
+                            declaration_label(dep.discovered_via, dep.marketplace_plugin_name),
+                            declaration_label(alias, plugin),
+                            key,
+                        )
+                    )
+            if _records_declared_origin(dep, alias):
+                dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
+                restored.append(f"{key} ({plugin}@{alias})")
+                continue
             raise MarketplaceProvenanceError(
-                f"Cannot re-verify the marketplace provenance of {plugin}@{alias}: {exc}"
-            ) from exc
-        except ValueError as exc:  # the catalog entry itself is invalid (#5635)
-            raise _invalid_catalog_entry(f"{plugin}@{alias}", plugin, alias, exc) from exc
-        resolved = resolution.dependency_reference or DependencyReference.parse(
-            resolution.canonical
-        )
-        key = resolved.get_unique_key()
-        dep = lockfile.dependencies.get(key)
-        if dep is None:
-            continue
-        if _records_declared_origin(dep, alias):
-            dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
-            restored.append(f"{key} ({plugin}@{alias})")
-            continue
-        raise MarketplaceProvenanceError(
-            f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
-            f"without its marketplace provenance. {_NEXT_STEP}"
-        )
+                f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
+                f"without its marketplace provenance. {_NEXT_STEP}"
+            )
     return restored
+
+
+def _source_key(resolution: object) -> str:
+    """The Git source a marketplace resolution names (its dependency's unique key)."""
+    from ..models.dependency import DependencyReference
+
+    resolved = getattr(resolution, "dependency_reference", None) or DependencyReference.parse(
+        resolution.canonical  # type: ignore[attr-defined]
+    )
+    return resolved.get_unique_key()
+
+
+def _catalog_read_alias(locked_alias: str, read_alias: str) -> str:
+    """The alias to read *locked_alias*'s declaration through, offline (#6478).
+
+    Catalog caches are keyed by alias, so another alias of the catalog this
+    loop just read could still hold the catalog from before a move. Reading
+    the declaration through *read_alias* when both name one catalog on one
+    registered ref uses the current catalog instead; another ref is another
+    snapshot, so it never stands in.
+    """
+    try:
+        locked = get_marketplace_by_name(locked_alias)
+        read = get_marketplace_by_name(read_alias)
+    except MarketplaceError:
+        return locked_alias
+    same = locked.ref == read.ref and same_marketplace_catalog(locked, read)
+    return read_alias if same else locked_alias
+
+
+def _declared_elsewhere(dep: LockedDependency, declared: list[object]) -> bool:
+    """Whether *dep*'s lock label is another marketplace declaration in apm.yml."""
+    from .shared_source import same_declaration
+
+    return bool(dep.discovered_via) and any(
+        getattr(ref, "is_marketplace", False)
+        and same_declaration(
+            getattr(ref, "marketplace_name", None),
+            getattr(ref, "marketplace_plugin_name", None),
+            dep.discovered_via,
+            dep.marketplace_plugin_name,
+        )
+        for ref in declared
+    )
 
 
 def _records_declared_origin(dep: LockedDependency, alias: str) -> bool:
@@ -364,7 +436,9 @@ def reverify_locked_provenance(
         require_locked_row_origin(dep)
         try:
             # Origin only: ref pins stay with install and update resolution.
-            resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
+            resolution = resolve_marketplace_plugin(
+                plugin, alias, enforce_ref_pins=False, report_shadows=False
+            )
             admit_marketplace_resolution(resolution)
         except MarketplaceError as exc:
             raise MarketplaceProvenanceError(
@@ -386,6 +460,6 @@ def reverify_locked_provenance(
             if getattr(dep, field) != value:
                 setattr(dep, field, value)
                 changed = True
-        if changed:
+        if changed and f"{key} ({plugin}@{alias})" not in restored:
             restored.append(f"{key} ({plugin}@{alias})")
     return restored

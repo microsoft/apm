@@ -7,6 +7,55 @@ reports CPU (user + sys, including waited children), wall at a modeled RTT,
 and request, round-trip, connect and spawn counts. `bench_ci.sh fetch BRANCH`
 prints the summary.
 
+Every paired new/base ratio (CPU and wall) prints as its p50 with the 95% band
+of step 5; fewer than 6 pairs print `no CI`. Wall is `perf_counter_ns` read right
+before each `apm` spawn and right after its blocking reap, and the summary names
+the clock and its measured step. The earlier `WNOHANG` poll slept up to 100 ms
+between checks, so its wall samples moved in 100 ms steps.
+
+## Plugin journeys (#5838)
+
+`install-g-14-plugins`, `install-g-23-plugins-repass` and `copy-14-plugins`
+run the local-plugin world of `tests/fixtures/perf/plugins.py` once per run,
+whatever the fixture: `apm install -g --target opencode` of the 14 new plugins
+over the 9 pre-installed ones, a reinstall of all 23, and the raw comparator
+(`shutil.copytree` of the 14 in a Python child) on the same runner. Every
+sample starts from a fresh setup. The summary adds a deployed-output oracle
+(digest of `~/.config/opencode/skills` and the user lockfile, skill and file
+counts) that must be equal on base and new, or the run fails, and the
+install/copy CPU ratio. `install-g-23-plugins-replay` times the user's third
+identical re-pass: its setup runs one untimed re-pass under the timed
+environment first, and the `-claude-churn` and `-home-churn` variants change
+the home between that re-pass and the timed one. Traced journeys count each
+sample's fast-path outcome (`hit`, `miss (...)`, `recorded`, or `untraced`
+when the record did not engage) per side in the summary's engagement table.
+On main today no verified-state record serves local plugins (a record never
+proves a local package, W3d R3), so these journeys read `untraced` on every
+sample and their timing is a plain re-pass. They are expected to engage once a
+later change (#6053) makes local packages provable. A replay journey also
+tallies its untimed recording run (`recording run: recorded (...)` or
+`recording run: no record (<reason>)`), so a miss names its cause. On Windows
+the plugin journeys give the isolated HOME the runner profile's DACL (the user,
+SYSTEM and Administrators), as a real user's home has, and reset it afterwards.
+
+## Instrument resolution and work counts (S91)
+
+A pre-registration names its negative control before its bar is used: a journey
+the change cannot affect (`copy-14-plugins`, a plain Python copy, is the usual
+one). Pass it as `CONTROL`, the 9th argument of `bench_ci.sh request` (`WINDOW`,
+the 10th, defaults to `0.98,1.02`). The summary opens with the control's paired
+new/base p50 and its 95% band (the method below): that band is the instrument's
+resolution. A control p50 outside the window prints `Verdict: VOID (instrument)`
+and fails the report; a run without a control prints `UNCONTROLLED`, and cannot
+carry a pre-registered bar.
+
+Every run also counts each side's work once per runner, untimed, with the
+file-system counters on (`stat`, `lstat`, `scandir`, `realpath`, file opens for
+reading and writing, lockfile reads, spawns). The work-counts table reads
+`counts new <= base` per journey with the deltas, and `same on every runner`
+flags counts that are not deterministic. The timed pairs never load these
+counters.
+
 ## Verdict method for an overhead bar
 
 Use this method whenever a PR claims a performance bar (for example "full-path
@@ -33,10 +82,10 @@ overhead <= 1%").
    new CPU of the same journey and fixture on the same runner, and every pair
    is pooled across runners (and across the two requests of a 30-pair rerun)
    with no grouping term. The ratio is new/base per pair. The 95% band is the
-   distribution-free order-statistic interval for the median of those n
-   ratios: sorted ratios at ranks floor(n/2 - 1.96 * sqrt(n) / 2) and
-   ceil(n/2 + 1.96 * sqrt(n) / 2) - 1 (0-based, clamped to [0, n-1]); no
-   bootstrap. To reproduce it, run `gh run download <run> --pattern
+   exact distribution-free order-statistic interval for the median of those n
+   ratios: sorted ratios at ranks k and n-k+1 (1-based) for the largest k with
+   2 * P(Binomial(n, 1/2) < k) <= 0.05; no bootstrap. Fewer than 6 ratios have
+   no such interval, and the report prints `no CI`. To reproduce it, run `gh run download <run> --pattern
    'perf-bench-shard-*'`, read `runs/<side>-<i>/*.json` in each shard (the
    first sample with returncode 0 gives `cpu_s`), pair base and new by
    (run, shard, i), and apply the ranks above. Download each run of a

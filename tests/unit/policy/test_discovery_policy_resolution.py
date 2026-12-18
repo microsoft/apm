@@ -484,7 +484,7 @@ def test_policy_fetch_resolver_failure_never_falls_back_to_env_tokens(repo_ref, 
             "apm_cli.core.auth.AuthResolver.resolve",
             side_effect=RuntimeError("resolver unavailable"),
         ),
-        patch("apm_cli.policy.discovery.requests.get") as http_get,
+        patch("requests.get") as http_get,
     ):
         content, error = _fetch_github_contents(repo_ref, "apm-policy.yml")
 

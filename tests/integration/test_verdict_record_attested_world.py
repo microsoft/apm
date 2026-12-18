@@ -12,6 +12,7 @@ edited after install #1 makes install #2 prove its verdict itself.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ import pytest
 
 import apm_cli
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = [
     pytest.mark.component,
@@ -35,9 +37,9 @@ _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKI
 _TRACE = "[i] verdict record: "
 
 
-# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main): the
+# The console script itself (pyproject: apm = apm_cli.entrypoint:main), #6295: the
 # record wraps the CLI there; ``python -m apm_cli.cli`` would bypass it.
-_ENTRY = (sys.executable, "-c", "import sys; from apm_cli.entrypoint import main; sys.exit(main())")
+_ENTRY = apm_command(instrumented=True)
 
 
 @pytest.fixture
@@ -52,19 +54,26 @@ def world_install(request):
             shutil.copytree(tree.project, project)
             env = {k: v for k, v in world.env.items() if k not in _NO_HIT}
             env["APM_INSTALL_FAST_PATH"] = "verdict"
-            # The engine under test: the apm_cli this test imports, not another install.
-            env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(
-                *args: str, pythonpath: str = "", fast: str = "verdict"
+                *args: str,
+                pythonpath: str = "",
+                fast: str = "verdict",
+                extra: dict | None = None,
+                nested: bool = False,
             ) -> tuple[int, str, str]:
-                run_env = dict(env, APM_INSTALL_FAST_PATH=fast)
+                run_env = dict(env, APM_INSTALL_FAST_PATH=fast, **(extra or {}))
                 if pythonpath:
-                    run_env["PYTHONPATH"] = os.pathsep.join((pythonpath, env["PYTHONPATH"]))
+                    run_env["PYTHONPATH"] = os.pathsep.join(
+                        filter(None, (pythonpath, env.get("PYTHONPATH")))
+                    )
+                # nested: apm run from a bash script, which moves SHLVL and _ (#6339).
+                # `; exit` keeps bash from exec-ing apm and undoing its SHLVL bump.
+                shell = ("bash", "-c", '"$@"; exit', "bash") if nested else ()
                 done = subprocess.run(
-                    [*_ENTRY, "install", *args],
+                    [*shell, *_ENTRY, "install", *args],
                     cwd=project,
-                    env=run_env,
+                    env=guarded_env(run_env),
                     capture_output=True,
                     text=True,
                     timeout=600,
@@ -150,6 +159,218 @@ def test_a_root_agents_md_after_a_replay_record_misses_and_the_full_run_decides(
     assert _tree_bytes(project) == before
 
 
+_ALLOW_POLICY = "name: {name}\nversion: '1.0'\nenforcement: block\n"
+_DENY_ALL = "dependencies:\n  deny: ['**']\n"
+
+
+def _policy_chain(root: Path) -> dict[str, Path]:
+    """A selected leaf extending a local parent that extends a local grandparent."""
+    chain = {name: root / f"{name}-policy.yml" for name in ("leaf", "parent", "grandparent")}
+    for name, parent in (("leaf", "parent"), ("parent", "grandparent"), ("grandparent", None)):
+        extends = f"extends: {chain[parent]}\n" if parent else ""
+        chain[name].write_text(_ALLOW_POLICY.format(name=name) + extends, encoding="utf-8")
+    return chain
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "edit", "delete", "edit-parent", "delete-parent", "edit-grandparent"],
+)
+def test_a_selected_policy_chain_is_a_live_input_of_the_record(world_install, change) -> None:
+    """#5547: the bytes of a local APM_POLICY_SOURCE file and of every local
+    ``extends:`` ancestor key the record, not only the selected path. An edited
+    policy at any level misses and the new policy blocks; a deleted one misses and
+    fails closed; an unchanged chain still answers from the record."""
+    install, project, _world = world_install
+    chain = _policy_chain(project.parent)
+    selected = {"APM_POLICY_SOURCE": str(chain["leaf"])}
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=selected)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=selected)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+    action, _, level = change.partition("-")
+    target = chain[level or "leaf"]
+    if action == "edit":
+        target.write_text(target.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    elif action == "delete":
+        target.unlink()
+    before = _tree_bytes(project)
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=selected)
+
+    hits = [t for t in _traces(stderr) if t.endswith("hit")]
+    if change == "none":
+        assert code == 0 and hits, stdout + stderr
+        return
+    assert code == 1, stdout + stderr
+    assert hits == [], stderr
+    assert "up to date" not in stdout, stdout
+    if action == "edit":
+        assert "denied by pattern" in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+    assert _tree_bytes(project) == before
+
+
+@pytest.mark.parametrize("form", ["home-parent", "escaped-key"])
+def test_a_parent_in_any_form_the_loader_reads_is_keyed(world_install, form) -> None:
+    """#5547: a ``~/`` parent and an ``extends`` key spelled with a YAML escape are
+    ancestors the loader follows, so editing that parent misses and blocks."""
+    if form == "home-parent" and os.name == "nt":
+        pytest.skip("~ expands through USERPROFILE on Windows")
+    install, project, world = world_install
+    home = Path(world.env["HOME"])
+    parent = (home if form == "home-parent" else project.parent) / "parent-policy.yml"
+    parent.write_text(_ALLOW_POLICY.format(name="parent"), encoding="utf-8")
+    ref = "~/parent-policy.yml" if form == "home-parent" else str(parent)
+    key = '"ext\\u0065nds"' if form == "escaped-key" else "extends"
+    leaf = project.parent / "leaf-policy.yml"
+    leaf.write_text(_ALLOW_POLICY.format(name="leaf") + f"{key}: {ref}\n", encoding="utf-8")
+    selected = {"APM_POLICY_SOURCE": str(leaf)}
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=selected)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=selected)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+    parent.write_text(parent.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=selected)
+
+    assert code == 1, stdout + stderr
+    assert not [t for t in _traces(stderr) if t.endswith("hit")], stderr
+    assert "denied by pattern" in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+def test_a_selected_policy_cycle_fails_every_install(world_install) -> None:
+    """#5547 control: a local ``extends:`` cycle bounds the record's walk and the
+    loader refuses it on every install; a failure is never replayed."""
+    install, project, _world = world_install
+    chain = _policy_chain(project.parent)
+    grandparent = chain["grandparent"]
+    grandparent.write_text(
+        grandparent.read_text(encoding="utf-8") + f"extends: {chain['leaf']}\n", encoding="utf-8"
+    )
+    selected = {"APM_POLICY_SOURCE": str(chain["leaf"])}
+    lock_path = project / "apm.lock.yaml"
+    lock = lock_path.read_bytes() if lock_path.exists() else None
+
+    runs = [install(extra=selected) for _ in range(3)]
+
+    for code, stdout, stderr in runs:
+        assert code == 1, stdout + stderr
+        assert "Cycle detected" in stdout + stderr, stdout + stderr
+        assert not [t for t in _traces(stderr) if t.endswith("hit")], stderr
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == lock
+
+
+# #6475: a policy reached through a remote one. COST: the record hashes each local
+# policy file the loader opened (it already reads them); no policy, no extra read.
+_ORG = "replay-policy"
+
+
+def _serve_policy_repo(world, root: Path, repo: str, document: str) -> None:
+    """Serve *document* as ``apm-policy.yml`` of repository ``_ORG/<repo>``."""
+    from tests.fixtures.perf.generator import commit_bare
+
+    tree = root / f"{repo}-src"
+    tree.mkdir()
+    (tree / "apm-policy.yml").write_text(document, encoding="utf-8")
+    bare = root / f"{repo}.git"
+    commit_bare(bare, tree, tag=None)
+    world.services.serve(f"{_ORG}/{repo}", bare)
+
+
+def _discovered(world, project: Path, document: str) -> None:
+    """Serve *document* as the org policy the project's git remote discovers first."""
+    _serve_policy_repo(world, project.parent, ".github-private", document)
+    env = guarded_env(dict(world.env))
+    git = ("git", "-C", str(project))
+    subprocess.run((*git, "init", "-q", "--initial-branch=main"), env=env, check=True)
+    remote = f"https://github.com/{_ORG}/consumer.git"
+    subprocess.run((*git, "remote", "add", "origin", remote), env=env, check=True)
+
+
+def _local_chain(root: Path, depth: int) -> list[Path]:
+    """*depth* local allow policies, each extending the next."""
+    files = [root / f"local-{level}-policy.yml" for level in range(depth)]
+    for level, path in enumerate(files):
+        extends = f"extends: {files[level + 1]}\n" if level + 1 < depth else ""
+        path.write_text(_ALLOW_POLICY.format(name=f"local-{level}") + extends, encoding="utf-8")
+    return files
+
+
+def _warm(install, extra: dict | None = None) -> None:
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=extra)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=extra)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+
+
+@pytest.mark.parametrize(
+    ("shape", "change"),
+    [
+        ("discovered", "none"),
+        ("discovered", "edit"),
+        ("discovered-deep", "edit"),
+        ("selected", "edit"),
+        ("discovered", "delete"),
+    ],
+)
+def test_a_local_policy_behind_a_remote_one_is_a_live_input(world_install, shape, change) -> None:
+    """#6475: every policy file the loader opened keys the record, also a local file
+    reached through a remote policy. An edit re-checks and the new rule applies; a
+    deletion re-checks and names the missing parent; an unedited chain replays."""
+    install, project, world = world_install
+    chain = _local_chain(project.parent, 2 if shape == "discovered-deep" else 1)
+    extra = None
+    if shape == "selected":
+        # APM_POLICY_SOURCE leaf -> remote repository parent -> local absolute grandparent.
+        remote = _ALLOW_POLICY.format(name="remote") + f"extends: {chain[0]}\n"
+        _serve_policy_repo(world, project.parent, "base", remote)
+        leaf = project.parent / "leaf-policy.yml"
+        leaf.write_text(_ALLOW_POLICY.format(name="leaf") + f"extends: {_ORG}/base\n", "utf-8")
+        extra = {"APM_POLICY_SOURCE": str(leaf)}
+    else:
+        _discovered(world, project, _ALLOW_POLICY.format(name="org") + f"extends: {chain[0]}\n")
+    _warm(install, extra)
+    target = chain[-1]
+    if change == "edit":
+        target.write_text(target.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    elif change == "delete":
+        target.unlink()
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=extra)
+
+    hits = [t for t in _traces(stderr) if t.endswith("hit")]
+    if change == "none":
+        assert code == 0 and hits, stdout + stderr
+        return
+    assert hits == [], stderr
+    assert "up to date" not in stdout, stdout
+    assert code == 1, stdout + stderr
+    if change == "edit":
+        assert "denied by pattern" in stdout + stderr, stdout + stderr
+    else:
+        assert target.name in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+def test_no_policy_in_use_keys_no_policy_file(world_install) -> None:
+    """#6475 control: without a policy the record keys no policy file and replays."""
+    install, project, world = world_install
+    _warm(install)
+    record = json.loads(_records(world)[0].read_text(encoding="utf-8"))
+    keyed = [tag for tag, _ in record["tags"] if tag.startswith("policy")]
+    assert keyed == [], keyed
+    assert record.get("policy_files", []) == [], record.get("policy_files")
+    assert (project / "apm.lock.yaml").is_file()
+
+
 def _assert_full_pipeline_ran(result: tuple[int, str, str]) -> None:
     """The record matched ("attested hit" is the check, not the outcome), yet the fast
     path declined: the full pipeline re-attested and no attested commit recorded output."""
@@ -173,6 +394,38 @@ def test_every_fast_answer_prints_what_the_full_pipeline_prints(world_install) -
     assert full[0] == 0 and not _traces(full[2]), full[1] + full[2]
     assert _normalized(attested[1]) == _normalized(replayed[1]) == _normalized(full[1])
     assert _tree_bytes(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash")
+@pytest.mark.parametrize(
+    "moved",
+    [{}, {"MY_TOOL_FLAG": "2"}],
+    ids=["only-shell-bookkeeping", "control-a-copied-variable"],
+)
+def test_a_repeat_install_from_a_nested_shell_replays(world_install, moved) -> None:
+    """#6339: the same install through `bash -c` only moves shell bookkeeping
+    (SHLVL, _), so it replays the record the direct run wrote. Control: a
+    non-bookkeeping variable the run copied that also moves still misses."""
+    install, project, _world = world_install
+    # What a login shell exports; bash sets PWD to the same cwd, so only SHLVL and _ move.
+    login = {"SHLVL": "1", "_": "/usr/local/bin/apm", "PWD": str(project), "MY_TOOL_FLAG": "1"}
+    _assert_attested(install(extra=login))
+    _assert_attested_hit(install(extra=login))
+    before = _tree_bytes(project)
+    assert "apm.lock.yaml" in before and _a_deployed_file(project) in before
+
+    nested = install(extra={**login, **moved}, nested=True)
+
+    assert nested[0] == 0, nested[1] + nested[2]
+    traces = _traces(nested[2])
+    if moved:
+        assert "hit" not in traces, nested[2]
+        missed = [t for t in traces if t.startswith("miss (inputs changed: ")]
+        assert missed and "env:MY_TOOL_FLAG" in missed[0], nested[2]
+    else:
+        assert traces[0] == "hit", nested[2]
+    assert "up to date" in nested[1], nested[1]
+    assert _tree_bytes(project) == before  # deployed files and the lock, byte for byte
 
 
 def test_a_frozen_install_that_retains_an_orphan_never_attests(world_install) -> None:
@@ -435,3 +688,57 @@ def test_an_attested_hit_whose_output_fails_never_runs_the_full_pipeline(
     assert code != 0, stdout + stderr
     assert "attested hit" in _traces(stderr), stderr
     assert "Installing dependencies" not in stdout, stdout + stderr
+
+
+_SKIPPED = "Hook group skipped for Copilot only"
+
+
+def _copilot_hook_files(project: Path) -> dict[str, bytes]:
+    hooks = project / ".github" / "hooks"
+    return {path.name: path.read_bytes() for path in sorted(hooks.glob("*.json"))}
+
+
+def _skipped_sources(stdout: str) -> list[str]:
+    """The hook source each skip warning names; it deploys to ``<package>-<source>``."""
+    lines = [" ".join(line.split()) for line in stdout.splitlines() if _SKIPPED in line]
+    assert all("matcher 'Notebook.*'" in line for line in lines), lines
+    return [re.search(r"\((\S+\.json)\)", line).group(1) for line in lines]
+
+
+@pytest.mark.parametrize("world_install", ["tree-10-matcher"], indirect=True)
+def test_a_copilot_skipped_matcher_warns_on_rewrite_then_settles(world_install) -> None:
+    """#6061: a hook group Copilot cannot hold is named when its file is (re)written;
+    a no-op install does not repeat it and settles, and the next one is a fast-path hit."""
+    install, project, world = world_install
+
+    first = install()
+    assert first[0] == 0, first[1] + first[2]
+    written = _copilot_hook_files(project)
+    sources = _skipped_sources(first[1])
+    assert written and len(sources) == len(set(sources)) == len(written), first[1]
+    for name in written:
+        assert sum(name.endswith(f"-{source}") for source in sources) == 1, (name, sources)
+
+    second = install()
+    assert second[0] == 0, second[1] + second[2]
+    assert _copilot_hook_files(project) == written
+    # Only the live "Parked MCP server" notice may print; it never unsettles a run.
+    assert not _skipped_sources(second[1]), second[1]
+    # Install 1 warned, so it did not attest; this no-op settles and records itself.
+    assert {"attested", "recorded"} & set(_traces(second[2])), second[2]
+    assert not any(t.startswith("no attestation") for t in _traces(second[2])), second[2]
+    assert _records(world), "the settled no-op wrote its verdict record"
+
+    third = install()
+    assert third[0] == 0, third[1] + third[2]
+    assert {"attested hit", "hit"} & set(_traces(third[2])), third[2]
+    assert not _skipped_sources(third[1]), third[1]
+
+    # A deleted hook file is rewritten: named again, and the record does not answer.
+    victim = project / ".github" / "hooks" / sorted(written)[0]
+    victim.unlink()
+    fourth = install()
+    _assert_not_attested_hit(fourth)
+    assert victim.read_bytes() == written[victim.name]
+    (source,) = _skipped_sources(fourth[1])
+    assert victim.name.endswith(f"-{source}"), (victim.name, source)

@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.48 selects a [corrected dependency/MCP schema](/apm/specs/schemas/manifest-v0.1.48.schema.json). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.89 selects a [manifest schema](/apm/specs/schemas/manifest-v0.1.89.schema.json) (the 0.1.48 dependency/MCP correction that also admits `targets: []`). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
 
 <dl>
 <dt>Version</dt><dd>0.3 (Working Draft)</dd>
@@ -77,11 +77,16 @@ Two fields are REQUIRED at parse time: `name` and `version`. All other fields ar
 
 The standard `$schema` key selects the manifest contract; omission selects
 APM's current working draft. The corrected OpenAPM v0.1 candidate uses
-`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json`.
+`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json`
+(0.1.48 also remains accepted; it rejects `targets: []`).
 Adopt that explicit URL only after the resource is published and with a CLI
 version that recognizes it; its presence in this reference does not announce
 either event. Unknown identities fail closed, not
-back to the working draft. Explicit OpenAPM v0.1 uses the normative
+back to the working draft. From OpenAPM 1.0.0-rc.1
+(`manifest-1.0.0-rc.1.schema.json`), a `$schema` naming a later version of a
+major this APM reads loads under the newest version it knows, with one `[i]`
+line, and an unknown major fails before any write; see
+[Newer OpenAPM manifest versions](../compatibility/#newer-openapm-manifest-versions). Explicit OpenAPM v0.1 uses the normative
 string-or-object `registries` map, not the working draft's named map plus
 `default` selector.
 
@@ -169,7 +174,7 @@ actionable nudge (the authoring path only).
 | **Type** | `target`: `string` or `list<string>`; `targets`: `list<string>` (a scalar is accepted as one-item compatibility input) |
 | **Required** | OPTIONAL |
 | **Default** | Auto-detect from filesystem signals (see below). [`apm compile -g`](../cli/compile/#global-compilation) instead writes every supported user-scope target when both fields are omitted. |
-| **Allowed values** | `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `hermes`, `grok-bot`, `agent-skills` |
+| **Allowed values** | `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, `hermes`, `grok-bot`, `agent-skills` |
 
 Controls which output targets are generated during compilation, installation, and packing. Accepts a single string or a YAML list. Unknown values MUST raise a parse error at load time, naming the offending token.
 
@@ -186,7 +191,7 @@ trigger the warning. The suggested replacement deploys the same files and MCP co
 | `claude,cursor` or `[claude, cursor]` | `targets: [claude, cursor]` |
 | `vscode` or `agents` | `targets: [copilot]` |
 | `agy` | `targets: [antigravity]` |
-| `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
+| `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, pi, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
 | empty | delete the key |
 | `all` in `~/.apm/apm.yml`, `intellij`, an experimental target whose flag is disabled (such as `copilot-app`) | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only targets with `--target <name>` to `apm install`, and enable an experimental target before listing it |
 :::
@@ -198,6 +203,10 @@ The exception is `target: all` on its own: `apm install` and `apm compile` selec
 For project-scope commands, when both fields are omitted, APM auto-detects from the
 [documented filesystem signals](../cli/targets/#detection-signals).
 Once set, the field is authoritative.
+An org policy can require the declaration: with
+[`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
+fails unless `apm.yml` has a valid `targets:` declaration, including an explicit empty
+list. Install and compile still auto-detect.
 
 ```yaml
 # Single target
@@ -213,6 +222,20 @@ targets:
 ```
 
 When a list is specified, only those targets are compiled, installed, and packed; no output is generated for unlisted targets.
+
+`targets: []` declares that the team commits no harness files: every harness is
+the developer's own ([req-mf-030](../../specs/openapm-editors-draft/#req-mf-030)). `apm install`
+locks the dependencies and deploys nothing for the team. A harness of your own
+(saved for this clone, in your home folder, or an untracked project folder) gets
+the team's content as personal output: kept out of git and out of
+`apm.lock.yaml`, with native plugins deployed loose. With no harness of your own
+(CI, a fresh clone) the install prints
+`Targets: none, the team commits no harness files`. A lockfile written earlier keeps
+its records and files until you remove the last team harness with
+`apm targets remove <harness>`; after a hand edit to `[]`, name a harness the
+lockfile still records. An empty list in `~/.apm/apm.yml`, and `targets: null`
+or `""`, are parse errors. The empty list needs the first APM release that
+implements req-mf-030; older releases refuse it before writing anything.
 
 Use `targets:` with a YAML list in new manifests. A scalar remains accepted
 as a one-item compatibility input. Declaring both fields is a parse error.
@@ -240,16 +263,18 @@ are kept.
 | `cursor` | Emits to `.cursor/rules/`, `.cursor/agents/`, and `.agents/skills/`. |
 | `opencode` | Emits `AGENTS.md`, `.opencode/agents/`, `.opencode/commands/`, and `.agents/skills/`. |
 | `codex` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`, agents to `.codex/agents/`. |
-| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
+| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/agents/`, `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
 | `antigravity` | Emits `AGENTS.md` and deploys rules, skills, hooks, and MCP config under `.agents/`. |
-| `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/`, `.windsurf/hooks.json`. |
+| `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/` (no hooks: Windsurf never read the file APM wrote). |
 | `kiro` | Emits `AGENTS.md` and deploys to `.kiro/steering/`, `.kiro/skills/`, `.kiro/hooks/`, `.kiro/settings/mcp.json`. |
+| `pi` | Emits `AGENTS.md` and deploys to `.pi/prompts/` and `.agents/skills/`. See [pi](../targets-matrix/#pi). |
 | `agent-skills` | Deploys Agent Skills under `.agents/skills/`. |
 | `hermes` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`. Explicit-only; see [hermes](../targets-matrix/#hermes). |
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
 
 :::tip[Deterministic committed output]
-Teams that commit the files `apm compile` generates face a consistency problem:
+The files `apm compile` generates are committed
+([what to commit](../../concepts/how-apm-works/#what-to-commit)), which raises a consistency problem:
 without `target:` or `targets:` set, auto-detection decides which files to produce
 based on which tool folders exist on the local machine. The committed set silently tracks
 whoever last ran `apm compile`. Setting `targets:` makes the output deterministic
@@ -365,7 +390,7 @@ policy:
 
 | Sub-key | Type | Default | Allowed values | Semantic |
 |---|---|---|---|---|
-| `fetch_failure_default` | `string` | `warn` | `warn`, `block` | Posture when no enforceable policy is available (fetch failures or no-policy outcomes). `warn` keeps installs unblocked; `block` opts into fail-closed semantics for both `apm install` and `apm audit --ci`. With `apm audit --ci --policy org`, it applies only to fetch failures; `absent`, `no_git_remote`, and `empty` pass through. An explicit `apm audit --ci --policy <path\|url\|owner/repo>` always fails closed and ignores this field. |
+| `fetch_failure_default` | `string` | `warn` | `warn`, `block` | Posture when no enforceable policy is available (fetch failures or no-policy outcomes). `warn` keeps installs unblocked; `block` opts into fail-closed semantics for both `apm install` and `apm audit --ci`. With `apm audit --ci --policy org`, it applies only to fetch failures; `absent`, `no_git_remote`, and `empty` pass through, unless `--policy org` replaces a set `APM_POLICY_SOURCE`, which then fails closed. An explicit `apm audit --ci --policy <path\|url\|owner/repo>` always fails closed and ignores this field. |
 | `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the raw bytes of the fetched leaf org policy. Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
 | `hash_algorithm` | `string` | `sha256` | `sha256`, `sha384`, `sha512` | Digest algorithm for `policy.hash`. Inferred from the `<algo>:` prefix when present. MD5 and SHA-1 are rejected at parse time. |
 
@@ -559,7 +584,7 @@ When a default registry is configured - via `registries.default` in `apm.yml` or
 | `virtual_path` | OPTIONAL | Path segments after repo | Subdirectory or file within the repo. See Section 4.1.3. |
 | `ref` | OPTIONAL | Branch, tag, or commit SHA | Git reference. Commit SHAs matched by `^[a-f0-9]{7,40}$`. Semver tags matched by `^v?\d+\.\d+\.\d+`. |
 
-A git `ref` names a branch or tag of the source repository exactly (`refs/heads/<ref>` or `refs/tags/<ref>`); a name that is both a branch and a tag needs the full form. A tail match (`feature` for `team/feature`) and names that are no branch or tag, such as `head`, `pull/7/head` or `refs/pull/7/head`, are refused. A commit SHA (including a lockfile commit) must be reachable from a branch or tag; the first install of a commit that is not a tip checks this once over the network, and an offline first install fails closed.
+A git `ref` names a branch or tag of the source repository exactly (`refs/heads/<ref>` or `refs/tags/<ref>`); a name that is both a branch and a tag needs the full form. A tail match (`feature` for `team/feature`) and names that are no branch or tag, such as `head`, `pull/7/head` or `refs/pull/7/head`, are refused. For Git-origin dependencies, APM verifies that a pinned SHA, including a lockfile commit, is reachable from an origin branch or tag. The first install of such a commit that is not a tip checks this once over the network, and an offline first install fails closed. On explicit or transparent Artifactory routes, APM does not perform this check; it trusts the proxy's upstream configuration.
 
 **Examples:**
 
@@ -611,7 +636,7 @@ REQUIRED when the shorthand is ambiguous (e.g. direct nested-group repos with vi
 | `type` | `string` | OPTIONAL (remote Git only) | `gitlab` | Treat a bespoke hostname as self-managed GitLab. |
 | `allow_insecure` | `boolean` | OPTIONAL (remote Git only) | `true` or `false` | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
 | `skills` | `list<string>` | OPTIONAL | Non-empty skill names, or `["*"]` alone (`"*"` cannot be mixed with names; no globs) | Installs only the selected skills from a dependency that exposes selectable skills. `["*"]` installs every skill the package ships, including skills added in later releases. At project scope a selection deploys a Claude-format plugin's skills loose instead of as a [native plugin](../../consumer/install-plugins/#native-plugins); with `-g` it parks the plugin, and an Agent Plugin stays native. |
-| `targets` | `list<string>` | OPTIONAL | Target slugs. Stable: `copilot`, `claude`, `grok-build`, `cursor`, `kiro`, `opencode`, `gemini`, `antigravity`, `codex`, `windsurf`, `agent-skills`, `hermes`, `grok-bot`. Experimental: `grok-cloud`, `openclaw`, `copilot-cowork`, `copilot-app`. `vscode` is accepted as a deprecated alias and recorded as `copilot`. | Restricts which install targets receive this dependency's target-scoped primitives. Omitted = all active install targets. Effective reach = install targets INTERSECT this list; `agent-skills` is also accepted by the `grok-bot` target. |
+| `targets` | `list<string>` | OPTIONAL | Target slugs. Stable: `copilot`, `claude`, `grok-build`, `cursor`, `kiro`, `pi`, `opencode`, `gemini`, `antigravity`, `codex`, `windsurf`, `agent-skills`, `hermes`, `grok-bot`. Experimental: `grok-cloud`, `openclaw`, `copilot-cowork`, `copilot-app`. `vscode` is accepted as a deprecated alias and recorded as `copilot`. | Restricts which install targets receive this dependency's target-scoped primitives. Omitted = all active install targets. Effective reach = install targets INTERSECT this list; `agent-skills` is also accepted by the `grok-bot` target. |
 
 Unknown object-form fields are rejected. On a Git object, `version` reports an
 actionable error to use `ref` for a branch, tag, or commit; `version` belongs
@@ -628,6 +653,8 @@ list `targets: []` is rejected at parse time -- omit the key to mean
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 When several manifests declare the same dependency (your `apm.yml` and one or
 more parent packages), APM installs it once. Each declaration's `skills:` reach
@@ -652,7 +679,7 @@ Remote dependency (git URL plus sub-path):
   alias: acme-sec
 ```
 
-`ref:` accepts either a literal git ref (`main`, `v2.0`, a 40-char commit SHA) or a **semver range** (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`). When `ref:` is a semver range, APM resolves it against the remote's tags at install time, matching against `v{version}`, `{name}--v{version}` and `{name}-v{version}` patterns (with `{version}` as a bare-tag fallback) and selecting the highest tag that satisfies the range.
+`ref:` accepts either a literal git ref (`main`, `v2.0`, a 40-char commit SHA) or a **semver range** (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`). When `ref:` is a semver range, APM resolves it against the remote's tags at install time, matching against `v{version}`, `{name}--v{version}` and `{name}-v{version}` patterns (with `{version}` as a bare-tag fallback) and selecting the highest tag that satisfies the range. Partial versions read as the [OpenAPM range table](../../specs/openapm-v01/#731-semver-dialect-normative): `^2.0` is `>=2.0.0 <3.0.0` and `~1.4` is `>=1.4.0 <1.5.0`; `^1 || ^2` and `1.2 - 2.3` also work. A bare partial with no operator, such as `1.4`, is a literal branch or tag.
 
 The lockfile records the original `constraint`, the `resolved_tag`, the resolved `version`, the `resolved_commit`, and a `resolved_at` timestamp so subsequent installs replay the same tag deterministically -- only `apm update` or a manifest change re-resolves. When no remote tag satisfies the range, APM surfaces `NoMatchingTagError` with the inspected patterns.
 
@@ -666,8 +693,10 @@ Local path dependency (development only):
 Local `path:` and string entries accept directory packages or one file ending
 in `.agent.md`, `.instructions.md`, or `.prompt.md`. Single-file packages contain
 only that file; companion assets require a directory package. Relative paths
-resolve against the declaring local package. User-scope installs require
-absolute or expanded `~/...` paths, and single-file symlinks are rejected.
+resolve against the declaring local package, even when that lands outside
+the project root (e.g. `../shared-skills`). At user scope, an entry in
+`~/.apm/apm.yml` must be absolute or `~/...`. Single-file symlinks, and links
+inside a package that point outside it, are rejected.
 
 When the declaring package came from a remote repo, `path:` remains scoped to
 that same repo only. The resolved path must stay inside the parent's cloned repo
@@ -704,16 +733,22 @@ Marketplace dependency (resolved at install time):
 |---|---|---|---|---|
 | `name` | `string` | REQUIRED | `^[a-zA-Z0-9._-]+$` | Plugin identifier within the marketplace. |
 | `marketplace` | `string` | REQUIRED | `^[a-zA-Z0-9._-]+$` | Registered marketplace name. |
-| `version` | `string` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`) | Version constraint resolved against git tags on the marketplace repository. When omitted the marketplace entry's default ref is used. |
+| `version` | `string` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`) | Version constraint resolved against git tags on the marketplace repository. When omitted the marketplace entry's default ref is used. A value that looks like a range but does not parse, or a bare partial such as `1.4` (write `=1.4.0`, `~1.4` or `^1.4`), is refused when `apm.yml` is read. |
 
 The `marketplace` key is mutually exclusive with `git`, `path`, `registry`, and `id`; combining them raises a parse error. Unknown keys in a marketplace entry are rejected. During dependency resolution the resolver calls `resolve_marketplace_plugin()`. A plugin entry that declares `registry` plus a semver `version` becomes a registry-sourced dependency using its declared owner/repo repository identity; `apm install plugin@catalog` writes it to `apm.yml` in registry form (`id`, `registry`, `version`), and its lock row replays from the exact `version`, `resolved_url` and `resolved_hash`, with no commit. Other entries become concrete Git coordinates (owner/repo, ref, and optional virtual path).
 
 When `version` is a semver range or bare version number (for example
 `~2.1.0`, `^2.0`, or `2.1.0`), the resolver uses the plugin source's
 `tag_pattern`. `apm pack` emits that effective pattern from the package's
-`tag_pattern` override, then `marketplace.build.tagPattern`. Marketplace files
-created before this field existed fall back to the legacy
-`{name}--v{version}` consumer convention. A pattern must contain exactly one
+`tag_pattern` override, then `marketplace.build.tagPattern`. The Copilot CLI
+catalog (`.github/plugin/marketplace.json`) has no `tag_pattern` key, so `apm pack`
+writes the resolved plugin `version` next to the rendered source `ref`. The
+resolver then derives the pattern from them (`ref: review-v1.0.0` with
+`version: 1.0.0` gives `review-v{version}`). A source with no `tag_pattern` falls
+back to the legacy `{name}--v{version}` consumer convention when its `ref` is a
+branch (contains `/`) or a commit SHA, or does not end with the plugin `version` as
+a whole version (for example `review--v1.0.0-rc.1` for `1.0.0`), so a tag pattern
+with text after `{version}` is not recovered from a Copilot catalog. A pattern must contain exactly one
 `{version}` placeholder; `{name}` is optional. Unsupported or malformed
 patterns, and ranges or bare versions with no matching tags, fail without
 falling back to a raw ref. Pre-release versions are excluded from range resolution; target them
@@ -885,7 +920,7 @@ configurations.
 - **Codex `headers` are the exception.** Codex does read a remote server's headers from the environment, through dedicated fields rather than from inside `http_headers`, which it documents as static values. APM writes `Authorization: "Bearer ${VAR}"` as `bearer_token_env_var` and a value that is exactly `${VAR}` as `env_http_headers`; Codex resolves both at server start, so no token is written to `config.toml`. A value Codex cannot express that way -- literal text around the reference, or a shell-style default such as `${VAR:-}` -- is skipped with a warning instead of being written as static text.
 - **OpenCode** translates `${VAR}`, `${env:VAR}`, and legacy `<VAR>` to native `{env:VAR}` in remote `headers`, local `environment` (manifest `env`), and command arguments. Already-native references, authored static values, command executables, and URLs stay unchanged. Registry `env` overlays preserve authored values only for declared, emitted keys. Export referenced variables when launching OpenCode: APM writes references, not their resolved values. Keep secrets out of authored static values. See [OpenCode config substitution](https://opencode.ai/docs/config/#env-vars).
 - **Recommended:** Use `${VAR}` or `${env:VAR}` in all new manifests - they work on every target that supports remote MCP servers. `<VAR>` is legacy.
-- **Registry-backed servers** - APM auto-generates input prompts from registry metadata only for required variables. Optional variables do not generate prompts or runtime config entries when no value is available. If a user has already edited an optional value in runtime config, reinstall preserves that value rather than overwriting it.
+- **Registry-backed servers** - APM auto-generates input prompts from registry metadata only for required variables. Optional variables do not generate prompts or runtime config entries when no value is available. APM reads the registry's `isRequired` marker, then `is_required`, then `required`; when they disagree, `isRequired` decides and install prints one warning for the server. If a user has already edited an optional value in runtime config, reinstall preserves that value rather than overwriting it.
 
 APM does not evaluate GitHub Actions templates (`${{ ... }}`). Codex skips remote headers containing them with a warning.
 

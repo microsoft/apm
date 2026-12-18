@@ -36,6 +36,13 @@ def _version(value: str | None, missing: str) -> str:
     return f"v{value}" if value else missing
 
 
+def _removal(entry) -> str:
+    removal = _version(entry.removal, NOT_SCHEDULED)
+    if entry.removal and entry.removal_floor:
+        return f"{removal} or later (not before {entry.removal_floor})"
+    return removal
+
+
 def render_tables() -> str:
     """Return the generated Markdown block, markers included."""
     lines = [
@@ -45,7 +52,7 @@ def render_tables() -> str:
     ]
     lines.extend(
         f"| {entry.surface} | {entry.replacement} | {_version(entry.since, UNKNOWN_SINCE)} "
-        f"| {_version(entry.removal, NOT_SCHEDULED)} | {_SIGNALS.get(entry.signal, 'Warning')} |"
+        f"| {_removal(entry)} | {_SIGNALS.get(entry.signal, 'Warning')} |"
         for entry in _CATALOG
     )
     lines.extend(

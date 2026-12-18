@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import RECEIPT_ROOT_RECREATED
+from apm_cli.utils.user_link_policy import strict_user_links
 
 INVALID_RECEIPT_REMEDY = (
     "Preserve local skill edits, then remove the invalid receipt file and retry."
@@ -41,16 +42,13 @@ def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
     """Whether receipt *data* still binds after its root identity changed.
 
     The caller has matched version, path, scope and installation identity. A
-    device-only change rebinds (#3421); an inode change rebinds only when every
-    recorded file proves the root is APM's. Bound and device-only receipts hash
-    nothing; the pass costs one ``lstat`` per record and at most one read each.
+    device-only change rebinds (#3421, where the platform reports one); an inode
+    change rebinds, on every OS, only when every recorded file proves the root
+    is APM's (#5611, #6332). Bound and device-only receipts hash nothing; the
+    pass costs one ``lstat`` per record and at most one read each.
     """
     if session._root_device_changed_only(data):
         return True
-    from apm_cli.core import deployment_ledger
-
-    if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
-        return False
     return memoized_proof(session, data, "files", lambda: _recorded_files_hold(session, data))
 
 
@@ -70,7 +68,9 @@ def memoized_proof(
 ) -> bool:
     """*prove* (a *kind* of proof) once per command for the same receipt bytes and root inode.
 
-    It runs only on an inode change.
+    The single recreated-root gate for every receipt kind: it runs only on an
+    inode change, on every OS (Windows included, #6332), whatever the platform
+    reports about device numbers or birth times.
 
     Several sessions of one command bind the same receipt; outside a command
     there is no memo and the proof runs each time. Any error proves nothing.
@@ -106,6 +106,58 @@ def proof_file_ok(root: Path, path: Path) -> bool:
     if has_symlink_component(root, path):
         return False
     metadata = os.lstat(path)
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
+def root_remainder(path: Path, *roots: Path) -> Path | None:
+    """*path* below the first of *roots* it lexically starts with, or ``None`` (#5611).
+
+    Root-anchored: only the root was resolved (once, by the session). The
+    remainder is read as written and never resolved, so a link inside the
+    managed tree stays visible to the link check.
+    """
+    if not path.is_absolute():
+        return None
+    for root in roots:
+        try:
+            return path.relative_to(root)
+        except ValueError:
+            continue
+    return None
+
+
+def config_spelling(root: Path, lexical_root: Path, path: str | None) -> str | None:
+    """The one spelling MCP write evidence records for a config *path* (#5611).
+
+    A path under either spelling of the root (its lexical form, or *root*
+    resolved) is written under the lexical root, for every runtime alike; any
+    other path is kept exactly as given.
+    """
+    if not path:
+        return None
+    lexical = Path(os.path.abspath(lexical_root))
+    rest = root_remainder(Path(path), lexical, root)
+    return path if rest is None else (lexical / rest).as_posix()
+
+
+@strict_user_links
+def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
+    """:func:`proof_file_ok` for a path recorded under either spelling of *root* (#5611).
+
+    The link check runs on *root* (resolved) joined with the lexical
+    remainder: a link below the root is refused whichever spelling recorded it.
+    """
+    from apm_cli.utils.path_security import has_symlink_component
+
+    rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
+    if rest is None:
+        return False
+    anchored = root / rest
+    # strict_user_links: a proof follows no link, not even one a -g command writes
+    # through, so a root configured through the resolved HOME launders none.
+    if has_symlink_component(root, anchored):
+        return False
+    metadata = os.lstat(anchored)
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
 

@@ -525,6 +525,7 @@ def _assert_clean_audit(result: Result) -> None:
         "total": len(checks),
         "passed": len(checks),
         "failed": 0,
+        "warned": 0,
     }
 
 

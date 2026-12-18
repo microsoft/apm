@@ -36,6 +36,7 @@ STATUSES = (
     "untracked",
     "modified",
     "orphaned",
+    "personal",
     "missing",
     "locked",
 )
@@ -406,7 +407,8 @@ def summary(result: Any) -> dict[str, Any]:
     lines = _lines(result)
     start = _summary_index(lines)
     out = dict.fromkeys(
-        ("locked", "modified", "missing", "orphaned", "edits_not_tracked", "untracked"), 0
+        ("locked", "personal", "modified", "missing", "orphaned", "edits_not_tracked", "untracked"),
+        0,
     )
     out["not_checked"] = 0
     first = lines[start]
@@ -414,7 +416,13 @@ def summary(result: Any) -> dict[str, Any]:
         _, _, clauses = first.rstrip(".").partition(": ")
         for clause in clauses.split(", "):
             count, _, word = clause.partition(" ")
-            if not count.isdigit() or word not in ("locked", "modified", "missing", "orphaned"):
+            if not count.isdigit() or word not in (
+                "locked",
+                "personal",
+                "modified",
+                "missing",
+                "orphaned",
+            ):
                 raise ListOutputError(f"bad summary clause {clause!r}")
             out[word] = int(count)
     index = start + 1

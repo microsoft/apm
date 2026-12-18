@@ -1020,13 +1020,14 @@ class TestForwardedStdioEnv:
         assert cfg is None
 
     def test_args_never_read_forwarded_names_from_the_environment(self, tmp_path: Path) -> None:
+        # The project file never holds a resolved value, and Codex expands no
+        # reference in args, so the server is skipped there (#5881).
         adapter = _make_adapter(project_root=tmp_path)
         server = _raw_stdio_server(FIGMA_API_KEY="${FIGMA_API_KEY}")
         server["_raw_stdio"]["args"] = ["--token", "<FIGMA_API_KEY>"]
         with patch.dict(os.environ, {"FIGMA_API_KEY": "example-token"}):
             cfg = adapter._format_server_config(server)
-        assert cfg["args"] == ["--token", "<FIGMA_API_KEY>"]
-        assert cfg["env_vars"] == ["FIGMA_API_KEY"]
+        assert cfg is None
 
     def test_written_config_keeps_env_vars_at_server_level(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)

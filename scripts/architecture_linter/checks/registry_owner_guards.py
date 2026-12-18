@@ -62,6 +62,7 @@ from scripts.architecture_linter.checks.registry_deprecation_catalog import (
     check_deprecation_catalog_text,
 )
 from scripts.architecture_linter.checks.registry_output_guards import (
+    json_schema_version_findings,
     library_output_findings,
 )
 from scripts.architecture_linter.checks.registry_shared import (
@@ -121,6 +122,7 @@ _TARGET_EXEMPT_CONCEPTS: frozenset[str] = frozenset(
         "ledger-row",
         "display-row",
         "bootstrap-writer",
+        "team-set-writer",  # apm targets add/remove edit apm.yml targets: (#5955)
         "compilation-target-field",
     }
 )
@@ -257,7 +259,7 @@ _APM_HOME_OWNER = "src/apm_cli/core/scope.py"
 
 
 _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
-    "src/apm_cli/config.py": "CONFIG_DIR = os.fspath(get_apm_home())",
+    "src/apm_cli/config.py": "return os.fspath(get_apm_home())",
     "src/apm_cli/core/lifecycle_scripts.py": "return get_manifest_path(InstallScope.USER)",
     "src/apm_cli/core/script_trust.py": 'return get_apm_home() / "scripts-trust.json"',
     "src/apm_cli/core/script_executors.py": 'return get_apm_home() / "logs" / "scripts.log"',
@@ -269,10 +271,12 @@ _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
     "src/apm_cli/core/deployment_ledger.py": (
         'state_path = get_apm_home() / "deployment-receipts" / f"{key}.json"'
     ),
+    # The frozen restore's scope: the user workspace check is the scope owner's (#6713).
+    "src/apm_cli/install/local_edits.py": "user_scope = is_user_workspace(lockfile.parent)",
 }
 
 
-_USER_ROOT_OWNER = "src/apm_cli/integration/targets.py"
+_USER_ROOT_OWNER = "src/apm_cli/integration/user_root_paths.py"
 
 
 _USER_ROOT_ENV_NAMES = frozenset({"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "HERMES_HOME"})
@@ -285,6 +289,7 @@ _USER_ROOT_CONSUMER_NEEDLES: dict[str, str] = {
         'return str(resolve_user_root("copilot") / "mcp-config.json")'
     ),
     "src/apm_cli/adapters/client/hermes.py": 'resolve_user_root("hermes")',
+    "src/apm_cli/adapters/client/opencode.py": 'return resolve_user_root("opencode") / "opencode.json"',
     "src/apm_cli/copilot_plugins/settings.py": 'return resolve_user_root("copilot")',
     "src/apm_cli/integration/canvas_integrator.py": 'user_root_is_default("copilot")',
     "src/apm_cli/integration/lsp_integrator.py": "return resolve_user_root(self.runtime)",
@@ -437,6 +442,10 @@ _TARGET_REWRITE_CALLS: dict[str, tuple[str, ...]] = {
     "src/apm_cli/commands/init.py": (
         "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
         "targets = option_target_names(target_flag)",
+    ),
+    # The compile -g hint respells a singular target: through the owner (#6572).
+    "src/apm_cli/install/phases/finalize.py": (
+        "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
     ),
     "src/apm_cli/install/manifest_helpers.py": (
         "return option_target_names(target)",
@@ -1018,8 +1027,9 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
     """User-facing output must route through the CommandLogger / console owner.
 
     Combines the AC12 doctor-status guard, the #3754 policy-discovery guard
-    and the #4089 library-output guard (MCP client adapters and the safe
-    installer emit through CommandLogger); all report under
+    the #4089 library-output guard (MCP client adapters and the safe
+    installer emit through CommandLogger) and the #6310 JSON schema_version
+    owner check; all report under
     ``registry_delegation.output_diagnostics``.
     """
     rule_id = "registry_delegation.output_diagnostics"
@@ -1028,6 +1038,7 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
         *_target_error_status_findings(provider, rule_id),
         *_policy_discovery_output_findings(provider, rule_id),
         *library_output_findings(provider, rule_id),
+        *json_schema_version_findings(provider, rule_id),
     )
 
 
@@ -1525,11 +1536,40 @@ def _check_apm_home_resolution(provider: FactsProvider) -> Iterable[Violation]:
                         column=getattr(node, "col_offset", 0) + 1,
                     )
                 )
+        for node in index.nodes:
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                (isinstance(func, ast.Name) and func.id == "get_apm_home")
+                or (isinstance(func, ast.Attribute) and func.attr == "get_apm_home")
+            ):
+                continue
+            cur: ast.AST = node
+            deferred = False
+            while (parent := index.parent(cur)) is not None:
+                if (isinstance(parent, ast.Lambda) and cur is parent.body) or (
+                    isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and any(cur is stmt for stmt in parent.body)
+                ):
+                    deferred = True
+                    break
+                cur = parent
+            if not deferred:
+                findings.append(
+                    violation(
+                        rule_id,
+                        path,
+                        "get_apm_home must not be called at module level",
+                        line=getattr(node, "lineno", 1),
+                        column=getattr(node, "col_offset", 0) + 1,
+                    )
+                )
     return findings
 
 
 def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Violation]:
-    """Harness user-root variables must be read only by the targets.py owner."""
+    """Harness user-root variables must be read only by the user_root_paths.py owner."""
     rule_id = "registry_delegation.harness_user_root_resolution"
     required_paths = (_USER_ROOT_OWNER, *_USER_ROOT_CONSUMER_NEEDLES)
     facts_by_path, failures = _read_required(provider, rule_id, required_paths)
@@ -1545,7 +1585,7 @@ def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Vio
                 violation(
                     rule_id,
                     _USER_ROOT_OWNER,
-                    f"{name} must be defined only by integration/targets.py",
+                    f"{name} must be defined only by integration/user_root_paths.py",
                 )
             )
 
@@ -1565,7 +1605,7 @@ def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Vio
                 violation(
                     rule_id,
                     path,
-                    "harness user-root path must route through integration/targets.py",
+                    "harness user-root path must route through integration/user_root_paths.py",
                 )
             )
 
@@ -1940,7 +1980,8 @@ RULES: tuple[Rule, ...] = (
         description=(
             "User-facing status symbols must come from utils/console.py STATUS_SYMBOLS; "
             "policy discovery returns diagnostics as data, not logger output; MCP client "
-            "adapters and the safe installer emit through CommandLogger."
+            "adapters and the safe installer emit through CommandLogger; JSON object "
+            "output takes schema_version from utils/json_output.py."
         ),
         check=_check_output_diagnostics,
     ),
@@ -2014,7 +2055,7 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("registry-delegation-harness-user-root-resolution",),
         description=(
             "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, "
-            "HERMES_HOME) must be read only through integration/targets.py."
+            "HERMES_HOME) must be read only through integration/user_root_paths.py."
         ),
         check=_check_harness_user_root_resolution,
     ),

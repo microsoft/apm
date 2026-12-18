@@ -278,7 +278,7 @@ class TestVSCodeIntegration:
 
         # Verify rewritten paths
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert ".github/hooks/scripts/hookify/hooks/pretooluse.py" in cmd
         assert cmd.startswith("python3 ")
@@ -339,7 +339,7 @@ class TestVSCodeIntegration:
         # Verify rewritten paths
         target_json = temp_project / ".github" / "hooks" / "learning-output-style-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["sessionStart"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["sessionStart"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert "learning-output-style" in cmd
         assert "session-start.sh" in cmd
@@ -374,7 +374,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "ralph-loop-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["agentStop"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["agentStop"][0]["command"]
         assert "ralph-loop" in cmd
         assert "stop-hook.sh" in cmd
 
@@ -440,7 +440,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "format-pkg-format.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert cmd == "npx prettier --check ."
 
     def test_invalid_json_skipped(self, temp_project):
@@ -2858,7 +2858,7 @@ class TestScriptPathRewriting:
             "hooks": {
                 "PostToolUse": [
                     {
-                        "matcher": {"tool_name": "write_to_file"},
+                        # Match-all: Copilot skips a group with a specific matcher (#6061).
                         "hooks": [
                             {"type": "command", "command": "./scripts/lint.sh", "timeout": 10}
                         ],
@@ -2880,7 +2880,7 @@ class TestScriptPathRewriting:
         # Verify the rewritten command points to the bundled script
         target_json = temp_project / ".github" / "hooks" / "lint-hooks-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["postToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["postToolUse"][0]["command"]
         assert ".github/hooks/scripts/lint-hooks/scripts/lint.sh" in cmd
         assert "./" not in cmd
 
@@ -3223,12 +3223,11 @@ class TestGeminiHookIntegration:
         assert result.files_integrated == 1
         settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
         assert "hooks" in settings
-        # "Stop" is mapped to "SessionEnd" for Gemini
-        assert "SessionEnd" in settings["hooks"]
-        assert "Stop" not in settings["hooks"]
-        assert "_apm_source" not in settings["hooks"]["SessionEnd"][0]
+        # "Stop" fires per agent turn, so it is Gemini's AfterAgent (#6644), not SessionEnd
+        assert sorted(settings["hooks"]) == ["AfterAgent"]
+        assert "_apm_source" not in settings["hooks"]["AfterAgent"][0]
         sidecar = json.loads((temp_project / ".gemini" / "apm-hooks.json").read_text())
-        assert sidecar["SessionEnd"][0]["_apm_source"] == "ralph-loop"
+        assert sidecar["AfterAgent"][0]["_apm_source"] == "ralph-loop"
 
     def test_hookless_package_survives_a_malformed_ownership_marker(self, temp_project):
         """A non-string _apm_source in the sidecar never fails a package without hooks (#5541)."""
@@ -3312,7 +3311,7 @@ class TestGeminiHookIntegration:
         settings = json.loads(settings_path.read_text())
         assert settings["mcpServers"]["srv"]["command"] == "echo"
         assert settings["theme"] == "dark"
-        assert "SessionEnd" in settings["hooks"]
+        assert "AfterAgent" in settings["hooks"]
 
     def test_additive_merge_same_event(self, temp_project):
         """Multiple packages can add hooks to the same event."""
@@ -3340,8 +3339,8 @@ class TestGeminiHookIntegration:
         integrator.integrate_hooks_for_target(target, pkg2_info, temp_project)
 
         settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
-        # Both "Stop" entries land under "SessionEnd" after mapping
-        assert len(settings["hooks"]["SessionEnd"]) == 2
+        # Both "Stop" entries land under "AfterAgent" after mapping (#6644)
+        assert len(settings["hooks"]["AfterAgent"]) == 2
 
     def test_reinstall_is_idempotent(self, temp_project):
         """Re-running integration does not duplicate hook entries."""
@@ -3358,7 +3357,7 @@ class TestGeminiHookIntegration:
             integrator.integrate_hooks_for_target(target, pkg_info, temp_project)
 
         settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
-        assert len(settings["hooks"]["SessionEnd"]) == 1
+        assert len(settings["hooks"]["AfterAgent"]) == 1
         assert (temp_project / ".gemini" / "settings.json").read_text() == first
 
     def test_sync_removes_gemini_hook_entries(self, temp_project):
@@ -3468,6 +3467,155 @@ class TestGeminiHookIntegration:
 
         settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
         assert "BeforeAgent" in settings["hooks"]
+
+    def test_events_are_written_under_the_names_gemini_cli_runs(self, temp_project, capsys):
+        """#6644: Claude and Copilot spellings map to Gemini CLI events; no dead hook is written.
+
+        Gemini CLI's own Claude migration (packages/cli/src/commands/hooks/migrate.ts)
+        and its hooks reference (docs/hooks/index.md) name the events. An event with
+        no Gemini equivalent is skipped with one warning instead of a key Gemini ignores.
+        """
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        names = (
+            "UserPromptSubmit",
+            "userPromptSubmitted",
+            "PreCompact",
+            "preCompact",
+            "sessionStart",
+            "sessionEnd",
+            "Stop",
+            "SubagentStop",
+            "preTaskExecution",
+        )
+        # A distinct command per source event, so merged entries stay countable.
+        events = {
+            name: [{"hooks": [{"type": "command", "command": f"echo {name}"}]}] for name in names
+        }
+        events["PreToolUse"] = [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo PreToolUse"}]}
+        ]
+        (pkg_dir / "hooks" / "guard.json").write_text(json.dumps({"hooks": events}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert sorted(settings["hooks"]) == [
+            "AfterAgent",
+            "BeforeAgent",
+            "BeforeTool",
+            "PreCompress",
+            "SessionEnd",
+            "SessionStart",
+        ]
+        assert len(settings["hooks"]["BeforeAgent"]) == 2
+        assert len(settings["hooks"]["PreCompress"]) == 2
+        # Stop fires per turn (AfterAgent); only sessionEnd is a session-end hook.
+        assert len(settings["hooks"]["AfterAgent"]) == 1
+        assert len(settings["hooks"]["SessionEnd"]) == 1
+        out = " ".join(capsys.readouterr().out.split())
+        for skipped in ("SubagentStop", "preTaskExecution"):
+            assert out.count(f"event '{skipped}' is not a Gemini CLI hook event") == 1, out
+            assert f"{skipped}: runs" not in out, out  # never reported as a deployed hook
+
+    def test_a_stop_hook_an_older_apm_wrote_as_session_end_moves_to_after_agent(
+        self, temp_project, monkeypatch
+    ):
+        """#6644: the next install moves APM's own Stop entry; the user's SessionEnd hook stays."""
+        from apm_cli.integration import hook_integrator
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        stop = [{"hooks": [{"type": "command", "command": "echo stop"}]}]
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {"Stop": stop}}))
+        info = _make_package_info(pkg_dir, "pkg")
+        older = {**hook_integrator._HOOK_EVENT_MAP["gemini"], "Stop": "SessionEnd"}
+        with monkeypatch.context() as patch:
+            patch.setitem(hook_integrator._HOOK_EVENT_MAP, "gemini", older)
+            HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+        path = temp_project / ".gemini" / "settings.json"
+        settings = json.loads(path.read_text())
+        mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+        settings["hooks"]["SessionEnd"].append(mine)
+        path.write_text(json.dumps(settings))
+
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+
+        hooks = json.loads(path.read_text())["hooks"]
+        assert hooks["SessionEnd"] == [mine]
+        assert [e["hooks"][0]["command"] for e in hooks["AfterAgent"]] == ["echo stop"]
+
+    def test_a_malformed_event_name_never_bypasses_the_gemini_list(self, temp_project, capsys):
+        """#6644 review: a name with a stray space or punctuation is skipped like any other."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo x"}]}]
+        events = {"UserPromptSubmit ": hook, "Before-Tool": hook, "PreToolUse": hook}
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": events}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert sorted(settings["hooks"]) == ["BeforeTool"]
+        out = " ".join(capsys.readouterr().out.split())
+        for bad in ("UserPromptSubmit ", "Before-Tool"):
+            assert out.count(f"event '{bad}' is not a Gemini CLI hook event") == 1, out
+
+    def test_an_older_apms_own_undocumented_entry_is_retired_on_reinstall(self, temp_project):
+        """#6644 review: APM's SubagentStop entry goes once no longer produced; the user's stays."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo apm"}]}]
+        source = pkg_dir / "hooks" / "h.json"
+        source.write_text(json.dumps({"hooks": {"PreToolUse": hook}}))
+        info = _make_package_info(pkg_dir, "pkg")
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+        # Seed what an older APM wrote: its own entry, and its sidecar claim, under SubagentStop.
+        path = temp_project / ".gemini" / "settings.json"
+        sidecar = temp_project / ".gemini" / "apm-hooks.json"
+        settings, claims = json.loads(path.read_text()), json.loads(sidecar.read_text())
+        settings["hooks"]["SubagentStop"] = settings["hooks"].pop("BeforeTool")
+        claims["SubagentStop"] = claims.pop("BeforeTool")
+        mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+        settings["hooks"]["SubagentStop"].append(mine)
+        path.write_text(json.dumps(settings))
+        sidecar.write_text(json.dumps(claims))
+        source.write_text(json.dumps({"hooks": {"SubagentStop": hook}}))
+
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+
+        assert json.loads(path.read_text())["hooks"] == {"SubagentStop": [mine]}
+        assert "SubagentStop" not in (json.loads(sidecar.read_text()) if sidecar.exists() else {})
+
+    @pytest.mark.parametrize("spelling", ["Stop", "AgentStop", "agentStop"])
+    def test_every_documented_stop_alias_runs_as_after_agent(self, temp_project, capsys, spelling):
+        """#6644 review: Stop's documented aliases (package-authoring.md) are not rejected."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo stop"}]}]
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {spelling: hook}}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert list(settings["hooks"]) == ["AfterAgent"]
+        assert settings["hooks"]["AfterAgent"][0]["hooks"][0]["command"] == "echo stop"
+        assert "is not a Gemini CLI hook event" not in capsys.readouterr().out
 
     def test_flat_copilot_entries_become_nested_gemini(self, temp_project):
         """Flat Copilot hook entries (bash, timeoutSec) are transformed to Gemini format."""

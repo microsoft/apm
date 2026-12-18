@@ -48,6 +48,7 @@ from apm_cli.integration.skill_integrator import (
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from apm_cli.models.validation import PackageType
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -387,7 +388,12 @@ class TestMCPIntegratorRemoveStale:
         mcp_json.write_text(
             json.dumps({"servers": {"old-server": {"command": "x"}, "keep-me": {"command": "y"}}})
         )
-        MCPIntegrator.remove_stale({"old-server"}, runtime="vscode", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"old-server"},
+            runtime="vscode",
+            project_root=tmp_path,
+            **owned_baseline("vscode", {"old-server"}, project_root=tmp_path),
+        )
         config = json.loads(mcp_json.read_text())
         assert "old-server" not in config["servers"]
         assert "keep-me" in config["servers"]
@@ -399,7 +405,12 @@ class TestMCPIntegratorRemoveStale:
         mcp_json.write_text(
             json.dumps({"mcpServers": {"stale": {"command": "x"}, "keep": {"command": "y"}}})
         )
-        MCPIntegrator.remove_stale({"stale"}, runtime="cursor", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime="cursor",
+            project_root=tmp_path,
+            **owned_baseline("cursor", {"stale"}, project_root=tmp_path),
+        )
         config = json.loads(mcp_json.read_text())
         assert "stale" not in config["mcpServers"]
         assert "keep" in config["mcpServers"]
@@ -415,7 +426,12 @@ class TestMCPIntegratorRemoveStale:
         (tmp_path / marker_dir).mkdir()
         config_path = tmp_path / config_rel
         config_path.write_text(json.dumps({key: {"stale": {"cmd": "x"}, "keep": {"cmd": "y"}}}))
-        MCPIntegrator.remove_stale({"stale"}, runtime=runtime, project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime=runtime,
+            project_root=tmp_path,
+            **owned_baseline(runtime, {"stale"}, project_root=tmp_path),
+        )
         config = json.loads(config_path.read_text())
         assert "stale" not in config[key]
         assert "keep" in config[key]

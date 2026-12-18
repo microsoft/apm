@@ -18,6 +18,7 @@ from apm_cli.install.phases.resolve import (
     _lockfile_has_registry_deps,
     _require_package_registry_feature_if_needed,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.unit
 
@@ -28,7 +29,7 @@ def _set_package_registry(monkeypatch, enabled: bool):
     monkeypatch.setattr(
         _conf,
         "_config_cache",
-        {"experimental": {"registries": enabled}},
+        config_cache_for({"experimental": {"registries": enabled}}),
     )
 
 

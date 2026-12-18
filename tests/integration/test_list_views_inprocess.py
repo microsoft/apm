@@ -10,6 +10,7 @@ read with the one ``apm list`` parser.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ import pytest
 
 from apm_cli.cli import cli
 from tests.lifecycle import list_oracle
+from tests.utils.apm_launcher import guarded_env
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -62,7 +64,7 @@ class _World:
         installed = subprocess.run(
             [*engine, "install", "--no-policy"],
             cwd=self.project,
-            env=self.env.subprocess_env(),
+            env=guarded_env(self.env.subprocess_env()),
             capture_output=True,
             text=True,
             check=False,
@@ -211,6 +213,30 @@ def test_folder_view_compares_each_copy_with_the_others(world: _World, apm_list)
         "      ~/.copilot/skills/pdf  no APM package, not compared",
     ]
     assert apm_list(str(world.home / "no-such-folder")).exit_code == 1
+
+
+def test_relative_folder_without_a_dot_prefix_is_a_folder(
+    world: _World, apm_list, monkeypatch
+) -> None:
+    # #6032: from the world root, home/.claude/skills is an existing relative folder.
+    monkeypatch.chdir(world.home.parent)
+    folder = f"{world.home.name}/.claude/skills"
+    bare = apm_list(folder, "-f", "json")
+    dotted = apm_list(f"./{folder}", "-f", "json")
+    assert (bare.exit_code, dotted.exit_code) == (0, 0)
+    bare_doc, dotted_doc = json.loads(bare.output), json.loads(dotted.output)
+    assert bare_doc["context"]["name"] is None
+    assert [item["name"] for item in bare_doc["items"]] == ["pdf"]
+    assert bare_doc["items"] == dotted_doc["items"]
+    tilde = apm_list("~/.claude/skills", "-f", "json")
+    assert json.loads(tilde.output)["items"] == bare_doc["items"]
+    missing = apm_list(f"{world.home.name}/no-such-folder", "-f", "json")
+    assert missing.exit_code == 1
+    assert json.loads(missing.output)["context"]["name"] == f"{world.home.name}/no-such-folder"
+    # A bare name stays a name even where a directory of that name exists.
+    monkeypatch.chdir(world.home / ".claude" / "skills")
+    assert (Path.cwd() / "pdf").is_dir()
+    assert json.loads(apm_list("pdf", "-f", "json").output)["context"]["name"] == "pdf"
 
 
 def test_target_view_filters_to_the_harness_folders(world: _World, apm_list) -> None:

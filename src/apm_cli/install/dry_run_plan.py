@@ -37,6 +37,7 @@ class _SilentLogger:
     """Discard the MCP resolver's progress lines while dry-run previews its choice."""
 
     verbose = False
+    discards = True  # a notice it swallows is not shown (overlay_state_file.name_unreadable)
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *_args, **_kwargs: None
@@ -64,6 +65,8 @@ class ProspectiveInstallPlan:
     mcp_kept_roots: frozenset[str] = frozenset()
     # Unique key -> (package key, diagnostic) of each dependency install skips (req-tg-011).
     agent_plugin_skips: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    # Merged hook entries the install would retire (#5541): HookRetirementPreview.
+    hook_retirements: Any = None
 
     @classmethod
     def from_apm_package(
@@ -147,7 +150,7 @@ class ProspectiveInstallPlan:
         """Take dependencies and MCP servers from the install pipeline's own plan."""
         if preview is None:
             return self
-        plan = self
+        plan = replace(self, hook_retirements=preview.hook_retirements)
         if preview.mcp_dependencies is not None and self.should_install_mcp:
             plan = replace(
                 plan,

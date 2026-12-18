@@ -27,6 +27,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import (
@@ -35,6 +36,7 @@ from apm_cli.policy.schema import (
     McpPolicy,
     McpTransportPolicy,  # noqa: F401
 )
+from apm_cli.utils.console import _reset_console
 
 # -- Fixtures / helpers -----------------------------------------------
 
@@ -94,6 +96,111 @@ def _patch_discover(fetch_result: PolicyFetchResult):
     )
 
 
+def _root_declared(dep):
+    """*dep* as the root apm.yml declares it: the pin rule judges root declarations."""
+    from types import SimpleNamespace
+
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
+
+    return mcp_policy_subjects([dep], SimpleNamespace(get_all_mcp_dependencies=lambda: [dep]))
+
+
+def _pinned_version_policy(enforcement: str) -> ApmPolicy:
+    return ApmPolicy(
+        enforcement=enforcement,
+        mcp=McpPolicy(require_pinned_version=True),
+    )
+
+
+class TestRequirePinnedVersion:
+    def test_unpinned_registry_server_blocks(self):
+        fetch = _make_fetch_result(policy=_pinned_version_policy("block"))
+        dep = _make_mcp_dep("io.github.github/github-mcp-server")
+
+        with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
+            run_policy_preflight(
+                project_root=Path("/tmp/fake"),
+                apm_deps=[],
+                mcp_deps=_root_declared(dep),
+                logger=_make_logger(),
+            )
+
+        failed = [c.name for c in exc_info.value.audit_result.failed_checks]
+        assert failed == ["mcp-pinned-version"]
+
+    def test_a_refused_unpinned_server_is_told_to_pin_not_to_remove(self, capfd):
+        """The fix is an exact version in apm.yml; removing the server is not the remedy."""
+        fetch = _make_fetch_result(policy=_pinned_version_policy("block"))
+        dep = _make_mcp_dep("io.github.github/github-mcp-server")
+        logger = _make_logger()
+
+        _reset_console()
+        with _patch_discover(fetch), pytest.raises(PolicyBlockError):
+            run_policy_preflight(
+                project_root=Path("/tmp/fake"),
+                apm_deps=[],
+                mcp_deps=_root_declared(dep),
+                logger=logger,
+            )
+        logger.diagnostics.render_summary()
+        shown = " ".join("".join(capfd.readouterr()).split())
+
+        assert "declare an exact version such as 1.2.3" in shown
+        assert "remove" not in shown.lower()
+        assert "Contact your policy admin" in shown
+
+    def test_pinned_registry_server_proceeds(self, capfd):
+        """A pinned server is installed: the gate names the blocking policy and prints no refusal."""
+        fetch = _make_fetch_result(policy=_pinned_version_policy("block"))
+        dep = _make_mcp_dep("io.github.github/github-mcp-server")
+        dep.version = "1.2.3"
+        logger = _make_logger()
+
+        _reset_console()
+        with _patch_discover(fetch):
+            result, active = run_policy_preflight(
+                project_root=Path("/tmp/fake"),
+                apm_deps=[],
+                mcp_deps=_root_declared(dep),
+                logger=logger,
+            )
+        logger.diagnostics.render_summary()
+        captured = capfd.readouterr()
+
+        assert result is not None
+        assert active is True
+        assert "enforcement=block" in captured.out
+        assert "blocked by org policy" not in captured.out
+        assert "blocked by org policy" not in captured.err
+        assert dep.name not in captured.out
+        assert dep.name not in captured.err
+
+    def test_unpinned_registry_server_under_warn_does_not_raise(self, capfd):
+        """Warn mode continues and the summary names the unpinned server."""
+        fetch = _make_fetch_result(policy=_pinned_version_policy("warn"))
+        dep = _make_mcp_dep("io.github.github/github-mcp-server")
+        logger = _make_logger()
+
+        _reset_console()
+        with _patch_discover(fetch):
+            result, active = run_policy_preflight(
+                project_root=Path("/tmp/fake"),
+                apm_deps=[],
+                mcp_deps=_root_declared(dep),
+                logger=logger,
+            )
+        logger.diagnostics.render_summary()
+        captured = capfd.readouterr()
+        shown = captured.out + captured.err
+
+        assert result is not None
+        assert active is True
+        assert "blocked by org policy" not in shown
+        assert "policy warning" in shown
+        assert dep.name in shown
+        assert "no version (declare an exact version" in shown
+
+
 # -- Test: escape hatches (--no-policy, APM_POLICY_DISABLE) -----------
 
 
@@ -110,8 +217,12 @@ class TestEscapeHatches:
             # the dep is denied under block enforcement.
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("fake"),
-                    mcp_deps=[_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                    mcp_deps=McpPolicySubjects(
+                        [_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                        [_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                    ),
                     no_policy=False,
                     logger=logger,
                 )
@@ -130,8 +241,9 @@ class TestAllowedMCPProceeds:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -153,8 +265,9 @@ class TestAllowedMCPProceeds:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -174,8 +287,9 @@ class TestDeniedMCPBlock:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -196,8 +310,9 @@ class TestDeniedMCPBlock:
         ):
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/tmp/fake"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     logger=logger,
                 )
 
@@ -213,8 +328,9 @@ class TestDeniedMCPBlock:
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/tmp/fake"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     logger=logger,
                 )
 
@@ -247,8 +363,9 @@ class TestDeniedMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -268,8 +385,9 @@ class TestDeniedMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -298,8 +416,9 @@ class TestTransportAllow:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -317,8 +436,9 @@ class TestTransportAllow:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -347,7 +467,10 @@ class TestTransportUnknownUnderWarn:
             patch.object(logger, "policy_violation") as mock_violation,
         ):
             _result, active = run_policy_preflight(
-                project_root=Path("/tmp/fake"), mcp_deps=[dep], logger=logger
+                apm_deps=[],
+                project_root=Path("/tmp/fake"),
+                mcp_deps=McpPolicySubjects([dep], [dep]),
+                logger=logger,
             )
         assert active is True
         unknown = [
@@ -391,8 +514,9 @@ class TestSelfDefined:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -419,8 +543,9 @@ class TestSelfDefined:
             # self_defined check itself passes (it returns passed=True
             # with details). No exception.
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -451,8 +576,9 @@ class TestSelfDefined:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -496,8 +622,9 @@ class TestTrustTransitive:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[transitive_dep],
+                mcp_deps=McpPolicySubjects([transitive_dep], [transitive_dep]),
                 logger=logger,
             )
 
@@ -516,8 +643,9 @@ class TestTrustTransitive:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[transitive_dep],
+                mcp_deps=McpPolicySubjects([transitive_dep], [transitive_dep]),
                 logger=logger,
             )
 
@@ -540,8 +668,9 @@ class TestHelperReturnShape:
         logger = _make_logger()
         with _patch_discover(fetch):
             result = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -559,6 +688,7 @@ class TestHelperReturnShape:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=None,
                 logger=logger,

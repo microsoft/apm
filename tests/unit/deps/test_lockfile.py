@@ -1048,3 +1048,23 @@ class TestFromInstalledPackagesPkgMetadata:
         dep = lock.get_dependency("owner/bar")
         assert dep is not None
         assert dep.name is None
+
+
+def test_get_all_dependencies_orders_rows_by_depth_then_repo_url() -> None:
+    """Replay prepares packages in this order; #5832's one skill decision relies on it.
+
+    Every strictly shallower claim is prepared before a deeper one, so deciding
+    before any write equals deciding as each package is prepared.
+    """
+    lock = LockFile()
+    for repo_url, depth in (
+        ("acme/zeta", 1),
+        ("acme/deep", 3),
+        ("acme/alpha", 2),
+        ("acme/beta", 1),
+    ):
+        lock.add_dependency(LockedDependency(repo_url=repo_url, depth=depth))
+
+    ordered = [(dep.depth, dep.repo_url) for dep in lock.get_all_dependencies()]
+
+    assert ordered == [(1, "acme/beta"), (1, "acme/zeta"), (2, "acme/alpha"), (3, "acme/deep")]

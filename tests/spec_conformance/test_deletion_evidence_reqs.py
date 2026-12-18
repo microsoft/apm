@@ -7,12 +7,14 @@ consent exception (issue #4295). The oracles drive
 the cleanup owner directly: a forged lockfile row whose hash matches a user
 file keeps the file and names it; a local deployment receipt or byte
 equality with the locked render authorizes the deletion; a file that
-differs from its evidence is kept.
+differs from its evidence is kept. Proposed amendment 0.1.77 (issue #3188):
+a file no lock entry claims goes only on this installation's held receipt.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -1370,3 +1372,275 @@ def test_consent_keeps_a_cowork_member_replaced_by_a_link_after_the_scan(
     assert member.is_symlink() and outside.read_text(encoding="utf-8") == "outside\n"
     assert linked not in result.failed and skill not in result.failed, result.failed
     assert linked not in result.rejected and linked in evidence.kept_under_consent()
+
+
+_LOCK = """lockfile_version: '4'
+apm_version: 0.37.0
+dependencies:
+- repo_url: _local/alpha
+  name: alpha
+  version: 0.1.0
+  package_type: apm_package
+  deployed_files:
+  - .claude/skills/alpha
+  - .claude/skills/alpha/SKILL.md
+  source: local
+  local_path: ./pkgs/alpha
+"""
+
+
+def _claude_targets() -> list:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return [KNOWN_TARGETS["claude"]]
+
+
+_CLAUDE = _claude_targets()
+
+
+def _receipted_project(root: Path) -> dict[str, Path]:
+    """Deploy and receipt alpha, beta and edited; add an unreceipted identical copy."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    paths = {
+        name: root / ".claude" / "skills" / name / "SKILL.md"
+        for name in ("alpha", "beta", "edited", "copy")
+    }
+    for path in paths.values():
+        path.parent.mkdir(parents=True)
+        path.write_text("---\nname: skill\n---\nSkill.\n", encoding="utf-8")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    for name in ("alpha", "beta", "edited"):
+        session.record(
+            {paths[name]: compute_file_hash(paths[name])},
+            [KNOWN_TARGETS["claude"]],
+            f"./pkgs/{name}",
+        )
+    session.flush()
+    paths["edited"].write_text("edited by the user\n", encoding="utf-8")
+    return paths
+
+
+@pytest.mark.req("req-lk-024")
+def test_spec_states_receipt_bound_deletion_of_unclaimed_files() -> None:
+    assert_spec_contains(
+        "A consumer MAY also delete a deployed file that no current lockfile entry"
+    )
+    assert_spec_contains("An audit MUST report such a file as orphaned without")
+
+
+@pytest.mark.req("req-lk-024")
+def test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.receipt_orphans import ReceiptOrphan, receipt_orphans, remove_receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = tmp_path / "project"
+    paths = _receipted_project(root)
+    lock = LockFile.from_yaml(_LOCK)
+    receipt = next((tmp_path / "home" / ".apm").rglob("*.json"))
+    before = receipt.read_bytes()
+
+    # Read-only selection (audit): claimed and unreceipted files are never candidates.
+    assert receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE) == (
+        ReceiptOrphan(".claude/skills/beta/SKILL.md", held=True),
+        ReceiptOrphan(".claude/skills/edited/SKILL.md", held=False),
+    )
+    assert receipt_orphans(root, InstallScope.PROJECT, None, targets=_CLAUDE) == ()
+    moved = tmp_path / "moved"
+    shutil.copytree(root, moved)
+    assert receipt_orphans(moved, InstallScope.PROJECT, lock, targets=_CLAUDE) == ()
+    assert receipt.read_bytes() == before
+
+    diagnostics = DiagnosticCollector()
+    result = remove_receipt_orphans(
+        root, InstallScope.PROJECT, lock, diagnostics=diagnostics, targets=_CLAUDE
+    )
+
+    assert result.deleted == [".claude/skills/beta/SKILL.md"]
+    assert not paths["beta"].parent.exists()
+    assert paths["alpha"].is_file() and paths["copy"].is_file()
+    assert paths["edited"].read_text(encoding="utf-8") == "edited by the user\n"
+    messages = [d.message for d in diagnostics._diagnostics]
+    assert len(messages) == 1
+    assert (
+        ".claude/skills/edited/SKILL.md" in messages[0]
+        and "Move it aside or restore it" in messages[0]
+    )
+    assert receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE) == (
+        ReceiptOrphan(".claude/skills/edited/SKILL.md", held=False),
+    )
+
+
+@pytest.mark.req("req-lk-024")
+def test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import ReceiptOrphan, receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = tmp_path / "project"
+    script = root / ".claude" / "hooks" / "beta" / "scripts" / "guard.sh"
+    other = root / ".claude" / "hooks" / "beta" / "scripts" / "unused.sh"
+    outside = root / ".claude" / "notes" / "beta.md"
+    settings = root / ".claude" / "settings.json"
+    sidecar = root / ".claude" / "apm-hooks.json"
+    for path in (script, other, outside):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/bash\necho guard\n", encoding="utf-8")
+    settings.write_text(
+        '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": '
+        '"bash .claude/hooks/beta/scripts/guard.sh"}]}]}}\n',
+        encoding="utf-8",
+    )
+    sidecar.write_text('{"owners": {}}\n', encoding="utf-8")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record(
+        {path: compute_file_hash(path) for path in (script, other, outside, settings, sidecar)},
+        _CLAUDE,
+        "./pkgs/beta",
+    )
+    session.flush()
+
+    # No folder sweep: a file outside every adapter's native-input folders stays.
+    # The merged config and its sidecar are never deleted whole, and the script
+    # the kept config still runs is claimed by it: only the unused script goes.
+    assert receipt_orphans(
+        root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
+    ) == (ReceiptOrphan(".claude/hooks/beta/scripts/unused.sh", held=True),)
+    assert settings.is_file() and sidecar.is_file() and script.is_file() and outside.is_file()
+
+
+def _claimed_skill_project(root: Path, count: int) -> str:
+    """Receipt *count* skills to removed beta, all claimed by alpha's lock entry; return it.
+
+    Alpha's claims spell each path ``./.claude/...``: not the locator the receipt
+    records, so only the lexical claimed set matches them.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    claims = []
+    for index in range(count):
+        path = root / ".claude" / "skills" / f"s{index:03d}" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: s{index:03d}\n---\nSkill.\n", encoding="utf-8")
+        session.record({path: compute_file_hash(path)}, _CLAUDE, "./pkgs/beta")
+        claims.append(f"  - ./.claude/skills/s{index:03d}/SKILL.md\n")
+    session.flush()
+    return _LOCK.replace(
+        "  - .claude/skills/alpha\n  - .claude/skills/alpha/SKILL.md\n", "".join(claims)
+    )
+
+
+@pytest.mark.req("req-lk-024")
+def test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A no-op's selection resolves nothing per claim: 200 claimed receipts cost what 20 do."""
+    from apm_cli.core.receipt_orphans import receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    counts: dict[int, dict[str, int]] = {}
+    for size in (20, 200):
+        root = (tmp_path / f"project-{size}").resolve()
+        root.mkdir()
+        lock = LockFile.from_yaml(_claimed_skill_project(root, size))
+        calls = {"lstat": 0, "stat": 0, "realpath": 0}
+        for module, name in ((os, "lstat"), (os, "stat"), (os.path, "realpath")):
+            original = getattr(module, name)
+
+            def counted(*args, _original=original, _name=name, _calls=calls, **kwargs):
+                _calls[_name] += 1
+                return _original(*args, **kwargs)
+
+            monkeypatch.setattr(module, name, counted)
+        selected = receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE)
+        monkeypatch.undo()
+        monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+        assert selected == ()
+        counts[size] = calls
+
+    assert counts[200] == counts[20]
+    assert (tmp_path / "project-200" / ".claude/skills/s199/SKILL.md").is_file()
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory symlink")
+def test_a_claim_spelled_through_a_linked_folder_keeps_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lexical miss escalates to the resolved claims before anything is a candidate."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = tmp_path / "project"
+    real = root / ".claude" / "skills" / "real" / "SKILL.md"
+    real.parent.mkdir(parents=True)
+    real.write_text("---\nname: alpha\n---\nSkill.\n", encoding="utf-8")
+    (root / ".claude" / "skills" / "alpha").symlink_to("real", target_is_directory=True)
+    root = root.resolve()
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record({real.resolve(): compute_file_hash(real)}, _CLAUDE, "./pkgs/beta")
+    session.flush()
+
+    # Removed beta's receipt; alpha's lock entry claims .claude/skills/alpha/SKILL.md,
+    # lexically another path.
+    selected = receipt_orphans(
+        root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
+    )
+
+    assert selected == ()
+    assert real.is_file()
+
+
+@pytest.mark.req("req-lk-024")
+def test_a_lockless_leftover_with_a_control_character_is_named_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package-authored file name never writes raw control bytes to the terminal."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import report_lockless_leftovers
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.models.apm_package import APMPackage
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = (tmp_path / "project").resolve()
+    leftover = root / ".claude" / "skills" / "a\x1b[31mb\x07" / "SKILL.md"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("---\nname: ab\n---\nSkill.\n", encoding="utf-8")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record({leftover: compute_file_hash(leftover)}, _CLAUDE, "./pkgs/gone")
+    session.flush()
+    (root / "apm.yml").write_text(
+        "name: c\nversion: 0.1.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    lines: list[str] = []
+
+    class _Logger:
+        def info(self, message: str, **_kwargs) -> None:
+            lines.append(message)
+
+        def tree_item(self, message: str) -> None:
+            lines.append(message)
+
+    report_lockless_leftovers(root, APMPackage.from_apm_yml(root / "apm.yml"), _Logger())
+
+    assert lines[1] == "  - .claude/skills/a?[31mb?/SKILL.md"
+    assert all(ch.isprintable() for line in lines for ch in line)
+    assert leftover.is_file()

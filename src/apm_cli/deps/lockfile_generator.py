@@ -21,6 +21,7 @@ There is deliberately no override and no automatic APM download.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -292,7 +293,9 @@ def _display_name(path: Path) -> str:
     return str(path)
 
 
-def check_current_cli(project_root: Path, *, command: str, readable: bool = True) -> Path:
+def check_current_cli(
+    project_root: Path, *, command: str, readable: bool = True, preview: bool = False
+) -> Path:
     """Raise :class:`LockfileGeneratorError` before *command* touches *project_root*.
 
     A lockfile a newer APM wrote in a supported format warns and passes.
@@ -304,6 +307,10 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
     symlink) is left to the command's own handling, as before #5549. The YAML
     parse is memoized by text. Returns *project_root* so callers can bind the
     checked root inline.
+
+    A *preview* (``apm install --dry-run``) never reaches the command's own
+    read, so it loads the lockfile here and fails as the command would
+    (#6224); git conflict markers stay a preview warning (#2979).
     """
     from .lockfile import resolve_lockfile_path_for_read
 
@@ -313,11 +320,21 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
     action = f"run '{command}' on"
     scalars = _checked_scalars(lockfile, text, action=action, before_mutation=True)
     _warn_for_scalars(lockfile, scalars)
-    if readable:
+    if readable and not preview:
         _refuse_conflicted(lockfile, text)
     if readable and scalars is not None:
         _refuse_newer_format(lockfile, text, scalars, action=action)
+    if preview:
+        _load_as_the_command_would(lockfile)
     return project_root
+
+
+def _load_as_the_command_would(path: Path) -> None:
+    """Read *path* with :meth:`LockFile.read`, raising the error the command would raise."""
+    from .lockfile import LockFile, LockfileConflictError
+
+    with contextlib.suppress(LockfileConflictError):  # the preview warns (#2979)
+        LockFile.read(path)
 
 
 def _refuse_conflicted(path: Path, text: object) -> None:

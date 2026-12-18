@@ -21,6 +21,8 @@ from shutil import copytree
 from typing import Any
 
 from apm_cli.core.remediation import (
+    DEPENDENCIES_NOT_INSTALLED,
+    DEPENDENCIES_NOT_INSTALLED_FROZEN,
     LOCKFILE_MISSING,
     REPLACEMENT_SOURCES_UNRECORDED,
     USER_PACKAGE_COPIES_STALE,
@@ -32,12 +34,14 @@ from apm_cli.deps.lockfile import (
     LockfileFormatError,
     get_lockfile_path,
 )
+from apm_cli.install.ci_frozen import ci_freezes_lockfile
 from apm_cli.install.drift import (
     CheckLogger,
     ReplayConfig,
     _make_scratch_root,
     run_replay,
 )
+from apm_cli.install.locked_skill_set import register_audited_roots
 from apm_cli.install.plan import lockfile_satisfies_manifest, lockfile_satisfies_replacements
 from apm_cli.install.source_helpers import (
     locked_content_mismatch,
@@ -143,10 +147,22 @@ def prepare_ci_audit_replay(
     manifest_deps = project_manifest_dependencies(manifest)
     satisfied, reasons = lockfile_satisfies_manifest(lockfile, manifest_deps)
     if not satisfied:
-        raise CiAuditReplayError("apm.lock.yaml is out of sync with apm.yml. " + " ".join(reasons))
+        # The remedy is the install that works here: under CI a plain one is frozen.
+        remedy = (
+            DEPENDENCIES_NOT_INSTALLED_FROZEN
+            if ci_freezes_lockfile(lockfile_path.parent)
+            else DEPENDENCIES_NOT_INSTALLED
+        )
+        raise CiAuditReplayError(
+            "apm.lock.yaml is out of sync with apm.yml. "
+            + " ".join(reasons)
+            + f" {remedy.sentence()}"  # e.g. an init --apply pin (#6550)
+        )
 
     scratch_root = _make_scratch_root(project_root)
     modules_root = scratch_root / "apm_modules"
+    register_audited_roots(lockfile_path, modules_root)  # the replay reads recorded skills
+
     service_sources: dict[str, EffectiveServiceSource] = {}
 
     def save_source(source: EffectiveServiceSource) -> None:
@@ -273,6 +289,7 @@ def resolve_ci_audit_materialization(
         if warm:
             stale, mismatches = _live_copies_stale(project_root / APM_MODULES_DIR, lockfile_path)
             if not stale:
+                register_audited_roots(lockfile_path, project_root / APM_MODULES_DIR)
                 return CiAuditMaterialization()
         if get_workspace_deploy_root(project_root) != project_root.resolve():
             if not warm:

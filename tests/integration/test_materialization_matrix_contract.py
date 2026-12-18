@@ -457,6 +457,7 @@ def test_selected_matrix_preserves_bytes_hashes_and_ownership(
         "total": len(receipt.audit_report["checks"]),
         "passed": len(receipt.audit_report["checks"]),
         "failed": 0,
+        "warned": 0,
     }
 
 

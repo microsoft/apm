@@ -130,7 +130,7 @@ def test_receipt_guard_accepts_current_owner_routing() -> None:
         ),
         (
             "core/deployment_ledger.py",
-            "self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]",
+            "binding != [record.active_owner, self._claim_signature(value)]",
             "False",
         ),
         (

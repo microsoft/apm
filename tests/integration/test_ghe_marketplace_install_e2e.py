@@ -343,7 +343,7 @@ class TestCrossRepoFailClosedIntegration:
             ) as mock_validate,
             patch("apm_cli.install.validation._github_api_get") as mock_http_get,
             patch(
-                "apm_cli.install.validation.requests.head",
+                "requests.head",
                 create=True,
             ) as mock_http_head,
         ):

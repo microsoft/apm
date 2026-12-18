@@ -57,6 +57,7 @@ from tests.lifecycle.oracles import (
     check_cross_cutting,
     operation_for,
 )
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import (
     ArtifactSnapshotSet,
@@ -244,6 +245,9 @@ class _ModelFixture:
         fixture = cls._build(root, entry_point, variant)
         # Hermetic world: no update check (it would write ~/.cache/apm and try the network).
         fixture.environment["APM_E2E_TESTS"] = "1"
+        # The I9 oracle undoes wraps at the world width; an unset or inherited
+        # COLUMNS would wrap elsewhere and fold two warnings into one.
+        fixture.environment["COLUMNS"] = str(WORLD_COLUMNS)
         return fixture
 
     @classmethod
@@ -998,7 +1002,9 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         )
         self.materialized = False
         self.declared = False
-        self.locked = False
+        # The last package's uninstall keeps an empty lock (#3188; QL and regent
+        # rulings 2026-12-13 12:30): it was locked = False.
+        self.locked = True
 
     @rule()
     @precondition(

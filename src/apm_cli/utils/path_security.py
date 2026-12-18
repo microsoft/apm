@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import stat
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -486,7 +487,7 @@ class PinnedDirs:
             return None
         if S_ISLNK(info.st_mode):
             rel = os.path.relpath(candidate, root).replace(os.sep, "/")
-            refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal = PathTraversalError(symlinked_deploy_refusal(rel, Path(root)))
             refusal.link_rel = rel  # named once per command (cleanup.name_refused_link_once)
             raise refusal
         return None
@@ -721,11 +722,21 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
             if text in seen or not text.startswith(home):
                 continue
             seen.add(text)
-            # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
-            listing = _child_links(str(candidate.parent), listings)
-            if listing is None or candidate.name not in listing[0]:
+            if _within_a_root(str(candidate.parent)):
+                # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
+                listing = _child_links(str(candidate.parent), listings)
+                linked = (
+                    None
+                    if listing is None or candidate.name not in listing[0]
+                    else (candidate.name in listing[1])
+                )
+            else:
+                # Above every root (HOME): probe the NAMED component, never list the
+                # directory, so an unrelated entry there changes nothing (#5838).
+                linked = _named_link(text)
+            if linked is None:
                 break  # missing: nothing below it to remove through
-            if candidate.name not in listing[1] or (pins is not None and text in pins):
+            if not linked or (pins is not None and text in pins):
                 continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
@@ -885,13 +896,21 @@ def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
 
 
 def _names_link(text: str) -> bool:
-    """Whether *text* is a link, from one listing of its directory per command."""
+    """Whether *text* is a link, from one listing of its directory per command.
+
+    A directory above every user-link root (HOME, ``~/.config``) is never listed:
+    its named entry is probed alone (:func:`_named_link`), so entries the command
+    never names cannot enter its reads (#5838). At or below a root, one listing
+    per directory stays cheaper than one ``lstat`` per file (R198).
+    """
     from apm_cli.core.invocation_memo import invocation_memo
 
+    parent, name = os.path.split(text)
+    if not _within_a_root(parent):
+        return bool(_named_link(text))
     memo = invocation_memo("path-security-directory-links")
     if memo is None:
         return os.path.islink(text)
-    parent, name = os.path.split(text)
     if parent not in memo:
         try:
             with os.scandir(parent) as entries:
@@ -902,6 +921,66 @@ def _names_link(text: str) -> bool:
             memo[parent] = None  # unlistable: ask the path itself
     links = memo[parent]
     return os.path.islink(text) if links is None else name in links
+
+
+def _within_a_root(directory: str) -> bool:
+    """Whether *directory* is a user-link root or lies below one."""
+    for root in _USER_LINK_ROOTS.get() or ():
+        base = os.path.abspath(root)
+        if directory == base or directory.startswith(base.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _named_link(text: str) -> bool | None:
+    """Whether the named entry *text* is a link, None when it is missing or unreadable.
+
+    One ``lstat`` of the name itself, memoized per command: its directory is never
+    listed, so entries a command never names (a user's HOME) never enter its reads.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-named-links")
+    if memo is not None and text in memo:
+        return memo[text]
+    try:
+        linked: bool | None = stat.S_ISLNK(os.lstat(text).st_mode)
+    except OSError:
+        linked = None
+    if memo is not None:
+        memo[text] = linked
+    return linked
+
+
+def forget_named(path: object = None) -> None:
+    """Drop the named probes APM's own change at *path* may have changed (AUD D0a).
+
+    Called by the write seam after every write, mkdir and unlink, and by
+    ``release_held`` before every rename, delete and link creation. A created
+    directory may bring its missing parents with it, and a removed one takes its
+    children: the path and its descendants are re-probed, and so is an ancestor
+    probed as absent. An ancestor probed as present keeps its answer: a change
+    below an existing entry cannot make that entry a link. ``None`` drops every
+    probe.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-named-links")
+    if not memo:
+        return
+    try:
+        text = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
+    except TypeError:
+        memo.clear()
+        return
+    for key in [
+        k
+        for k, linked in memo.items()
+        if k == text
+        or k.startswith(text + os.sep)
+        or (linked is None and text.startswith(k + os.sep))
+    ]:
+        del memo[key]
 
 
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
@@ -957,16 +1036,33 @@ def _loops(path: Path) -> bool:
     return False
 
 
+#: Windows ``readlink`` returns an extended-length ``\\?\`` prefix a refusal strips;
+#: on POSIX the same text is a legal file name and is shown as written (#5657).
+_WINDOWS_READLINK = os.name == "nt"
+
+
 def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
     *link* is repository- or user-controlled: it is shown as printable ASCII (#5215).
+    When *root* is provided and ``root / link`` is readable via ``os.readlink``,
+    the link is rendered as ``<link> -> <target>`` (#5657).
     A ``-g`` link into an APM package (*link* below *root*) names the package's
     ``apm.yml`` and the two ways out (#5648, R153).
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(link)
+    shown_with_target = shown
+    if root is not None:
+        try:
+            target = os.readlink(Path(root) / link)
+        except OSError:
+            target = None
+        if target is not None:
+            # Only Windows readlink adds the prefix; on POSIX it is part of a name.
+            shown_target = strip_extended_prefix_text(target) if _WINDOWS_READLINK else target
+            shown_with_target = printable_ascii_text(f"{link} -> {shown_target}")
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
     found = (
         package_source_reached(os.path.join(root, link))
@@ -982,7 +1078,7 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
             f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
             f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
         )
-    return f"Refusing deployment through a symlinked path component: {shown}. {remedy}"
+    return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
 
 
 class SymlinkedDeployError(PathTraversalError):
@@ -1173,6 +1269,20 @@ def is_anchored_path(path_str: str) -> bool:
     )
 
 
+def strip_extended_prefix_text(text: str) -> str:
+    """*text* without a Windows ``\\\\?\\`` or ``\\\\?\\UNC\\`` extended-length prefix.
+
+    ``\\\\?\\C:\\x`` becomes ``C:\\x`` and ``\\\\?\\UNC\\srv\\share`` becomes
+    ``\\\\srv\\share``. Any other text, including every POSIX path, is returned
+    unchanged, so a shown readlink target keeps its exact text (#5657).
+    """
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 def _strip_extended_prefix(p: Path) -> Path:
     """Strip the ``\\\\?\\`` extended-length prefix that Windows' resolve() may add.
 
@@ -1181,9 +1291,24 @@ def _strip_extended_prefix(p: Path) -> Path:
     both paths share the same physical root (#886).
     """
     s = str(p)
-    if s.startswith("\\\\?\\"):
-        return Path(s[4:])
-    return p
+    stripped = strip_extended_prefix_text(s)
+    return p if stripped == s else Path(stripped)
+
+
+def _is_symlink_loop(exc: BaseException) -> bool:
+    """Whether *exc* is a symlink loop: pathlib's RuntimeError, or ELOOP from the walk."""
+    if isinstance(exc, OSError):
+        return exc.errno == errno.ELOOP
+    return isinstance(exc, RuntimeError) and str(exc).startswith("Symlink loop")
+
+
+def _loop_refusal(looping: Path) -> PathTraversalError:
+    """A looping path resolves nowhere, so containment refuses it (fail closed, #6472).
+
+    The type is the existing refusal's; the text names only the path the refusal
+    already names, and says what it is instead of claiming it leaves the root.
+    """
+    return PathTraversalError(f"Path '{looping}' is a symlink loop")
 
 
 def ensure_path_within(path: Path, base_dir: Path) -> Path:
@@ -1193,12 +1318,16 @@ def ensure_path_within(path: Path, base_dir: Path) -> Path:
     :class:`PathTraversalError` if the resolved path escapes *base_dir*.
 
     This is intentionally strict: symlinks are resolved so that a link
-    pointing outside the base is caught as well.
+    pointing outside the base is caught as well. A base or path whose
+    resolution loops is outside, and refused the same way (fail closed).
     """
-    return ensure_path_within_resolved(
-        path,
-        _strip_extended_prefix(resolve_path(base_dir)),
-    )
+    try:
+        resolved_base = resolve_path(base_dir)
+    except (OSError, RuntimeError) as exc:
+        if not _is_symlink_loop(exc):
+            raise
+        raise _loop_refusal(base_dir) from exc
+    return ensure_path_within_resolved(path, _strip_extended_prefix(resolved_base))
 
 
 def resolve_for_containment(path: Path) -> Path:
@@ -1236,8 +1365,13 @@ def resolved_relative_within(resolved: Path, resolved_base: Path) -> str | None:
 
 def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     """Resolve *path* and assert containment against a pre-resolved base."""
-    resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
+    try:
+        resolved = _strip_extended_prefix(resolve_path(path))
+    except (OSError, RuntimeError) as exc:
+        if not _is_symlink_loop(exc):
+            raise
+        raise _loop_refusal(path) from exc
     try:
         outside = not is_within(resolved, resolved_base) and not escapes_through_user_link(
             path, resolved, resolved_base
@@ -1248,18 +1382,27 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
         ) from exc
     if outside:
         # At -g a link under HOME is the usual cause: name it, as a write does.
-        raise PathTraversalError(
-            _home_link_refusal(path)
-            or (
+        named = _home_link_refusal(path)
+        refusal = PathTraversalError(
+            named[0]
+            if named
+            else (
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"
             )
         )
+        if named and named[1]:
+            refusal.link_rel = named[1]  # named once per command (cleanup.refused_link)
+        raise refusal
     return resolved
 
 
-def _home_link_refusal(path: Path) -> str | None:
-    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``."""
+def _home_link_refusal(path: Path) -> tuple[str, str | None] | None:
+    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``.
+
+    Returns ``(text, link_rel)``; *link_rel* is the raw HOME-relative link a
+    symlinked-deploy refusal names, ``None`` for a foreign-link refusal.
+    """
     if not _USER_LINK_ROOTS.get():
         return None
     home = Path(os.path.abspath(Path.home()))
@@ -1271,8 +1414,9 @@ def _home_link_refusal(path: Path) -> str | None:
             continue
         if candidate.is_symlink():
             if not user_owned_link(candidate):
-                return _foreign_link_refusal(candidate)
-            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix())
+                return _foreign_link_refusal(candidate), None
+            link_rel = candidate.relative_to(home).as_posix()
+            return symlinked_deploy_refusal(link_rel, home), link_rel
     return None
 
 
@@ -1352,6 +1496,19 @@ def _existing_link(path: Path) -> bool:
         return False
 
 
+def linked_component_rel(base_dir: Path, rel: Path) -> str:
+    """The linked component of *rel* a refusal names (``.agents`` for ``.agents/skills``).
+
+    The refusal shows where that link points (#5657); *rel* itself is named when
+    the walk cannot pin the link.
+    """
+    try:
+        link = first_symlink_component(base_dir, base_dir / rel)
+    except (OSError, ValueError):
+        link = None
+    return link.relative_to(base_dir).as_posix() if link is not None else rel.as_posix()
+
+
 def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
     """Return the first symlinked component of *path* below *base_dir*, or ``None``.
 
@@ -1416,6 +1573,77 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     link is refused by ``lstat`` first. With *follow_links* the file a link
     points at must itself be regular.
     """
+    descriptor, _size = _open_regular_descriptor(path, follow_links=follow_links)
+    try:
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def read_regular_file(path: Path, *, follow_links: bool = False, limit: int | None = None) -> bytes:
+    """The bytes :func:`open_regular_file` would read, refused the same way.
+
+    Read on the judged descriptor itself: one open, as ``Path.read_bytes``
+    makes, with no second file object over it. Past *limit* bytes the file is
+    refused (``EFBIG``) and read no further.
+    """
+    descriptor, size = _open_regular_descriptor(path, follow_links=follow_links)
+    try:
+        if limit is not None and size > limit:
+            raise OSError(errno.EFBIG, f"larger than {limit} bytes", str(path))
+        chunks, total = [], 0
+        step = max(size + 1, 1 << 16) if limit is None else min(max(size + 1, 1 << 16), limit + 1)
+        while chunk := os.read(descriptor, step):
+            chunks.append(chunk)
+            total += len(chunk)
+            if limit is not None and total > limit:  # it grew after the size was read
+                raise OSError(errno.EFBIG, f"larger than {limit} bytes", str(path))
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def descriptor_walk_supported() -> bool:
+    """Whether folders can be opened no-follow and their children opened relative to
+    them (POSIX ``openat``); Windows has no ``dir_fd``."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and "open" in {getattr(fn, "__name__", "") for fn in os.supports_dir_fd}
+        and "scandir" in {getattr(fn, "__name__", "") for fn in os.supports_fd}
+    )
+
+
+def open_directory_at(name: str | Path, dir_fd: int | None = None) -> int:
+    """A descriptor of the folder *name* (relative to *dir_fd* when given), never
+    through a link: ``O_NOFOLLOW`` makes a folder swapped for a link fail (ELOOP).
+    The caller closes it."""
+    return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def open_regular_file_at(dir_fd: int, name: str) -> BinaryIO:
+    """:func:`open_regular_file` for *name* inside the folder open as *dir_fd*.
+
+    The open is relative to that descriptor, so no path is re-resolved: a parent
+    folder swapped for a link after it was opened cannot redirect the read.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", name)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _open_regular_descriptor(path: Path, *, follow_links: bool) -> tuple[int, int]:
+    """The non-blocking open and ``S_ISREG`` judgment behind :func:`open_regular_file`.
+
+    Returns the open descriptor and the file's size; the caller closes it.
+    """
     if not follow_links and not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
     nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
@@ -1428,9 +1656,10 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path)) from exc
         raise
     try:
-        if not S_ISREG(os.fstat(descriptor).st_mode):
+        status = os.fstat(descriptor)
+        if not S_ISREG(status.st_mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))
-        return os.fdopen(descriptor, "rb")
+        return descriptor, status.st_size
     except BaseException:
         os.close(descriptor)
         raise
@@ -1451,6 +1680,90 @@ def has_symlink_component(base_dir: Path, path: Path, *, raise_on_error: bool = 
         return True
     except ValueError:
         return True
+
+
+def status_or_none(path: Path, *, follow_links: bool = False) -> os.stat_result | None:
+    """*path*'s status, or ``None`` only when it is missing (``ENOENT``, ``ENOTDIR``).
+
+    Any other failure (``EACCES``, I/O) raises, so a caller never reads a path it
+    cannot inspect as absent (#6649). ``os.path.exists``/``lexists`` return False there.
+    """
+    try:
+        return os.stat(path) if follow_links else os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def present(path: Path, *, follow_links: bool = False) -> bool:
+    """Whether *path* exists; one that cannot be probed counts as present (#6649)."""
+    try:
+        return status_or_none(path, follow_links=follow_links) is not None
+    except OSError:
+        return True
+
+
+def entries_named(
+    folder: Path, prefix: str, suffix: str = "", *, probe: bool = False
+) -> list[Path]:
+    """*folder*'s entries named ``<prefix>...<suffix>``, sorted; ``[]`` only when it is missing.
+
+    ``Path.glob`` yields nothing for a folder it can search but not list, so it
+    reads an unlistable folder as empty. Here any failure but a missing folder
+    (``EACCES``, I/O) raises, so a caller never takes it for one with no entries (#6649).
+    *probe* stats *folder* first, as ``glob`` does: a folder usually missing costs one
+    stat rather than a failed listing (#6649 J2).
+    """
+    try:
+        if probe:
+            os.stat(folder)
+        with os.scandir(folder) as found:
+            names = [e.name for e in found if e.name.startswith(prefix) and e.name.endswith(suffix)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [folder / name for name in sorted(names)]
+
+
+def read_regular_or_none(path: Path, *, follow_links: bool = False) -> bytes | None:
+    """The bytes :func:`read_regular_file` reads, or ``None`` when *path* is missing."""
+    try:
+        return read_regular_file(path, follow_links=follow_links)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def unlink_in(folder: int | None, path: Path) -> None:
+    """Remove *path* by name in *folder* (from :func:`folder_without_links`), or by path
+    where ``dir_fd`` is unsupported."""
+    os.unlink(path if folder is None else path.name, dir_fd=folder)
+
+
+def rename_in(folder: int | None, path: Path, new: Path) -> None:
+    """Rename *path* to *new*, both entries of *folder*, by name in it (or by path where
+    ``dir_fd`` is unsupported). *new* names no existing entry."""
+    if folder is None:
+        os.replace(path, new)
+    else:
+        os.rename(path.name, new.name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+@contextlib.contextmanager
+def folder_without_links(base_dir: Path, folder: Path) -> Iterator[int | None]:
+    """*folder* opened without following a link, for ``dir_fd`` operations on its entries.
+
+    A linked component below *base_dir* is refused first (``ELOOP``). Yields ``None``
+    where ``dir_fd`` operations are unsupported (Windows): the component check is the
+    guard there. The unfinished-install marker and record store use it (#6649).
+    """
+    if has_symlink_component(base_dir, folder, raise_on_error=True):
+        raise OSError(errno.ELOOP, "refusing to act through a link", str(folder))
+    if not hasattr(os, "O_DIRECTORY") or not {os.unlink, os.rename} <= os.supports_dir_fd:
+        yield None
+        return
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _collapse_unlinked(path: Path) -> Path | None:

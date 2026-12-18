@@ -30,6 +30,8 @@ from tests.integration._target_policy_kit import (
     TREATED_AS_OMITTED,
     block_policy,
     changed_paths,
+    ci_mode_env,
+    commit_harness_folders,
     target_policy_world,
 )
 from tests.utils.local_github_https_fixture import openssl_executable
@@ -110,17 +112,27 @@ def test_singular_all_expands_without_claiming_it_was_omitted(
         assert (project / "apm.yml").read_bytes() == manifest
 
 
+@pytest.mark.parametrize("mode", ["dev", "ci", "ci-tracked"])
 def test_plural_all_still_folds_to_auto_detect_with_warning(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, mode: str
 ) -> None:
+    """Contract row (D3 + S111, in CI only tracked harness folders count): on a
+    developer's box an untracked .claude/ is auto-detected; in CI with no lock it is
+    not, so nothing deploys; in CI with .claude/ committed (a real clone) it deploys."""
     with target_policy_world(tmp_path, apm_binary_path, block_policy()) as tw:
         project = tw.consumer(
             "consumer", {"targets": ["all"]}, mcp=[SELF_DEFINED_MCP], dirs=(".claude",)
         )
-        result = tw.run(project, "install", step="1-install")
+        env = ci_mode_env(tw.env, mode)
+        if mode == "ci-tracked":
+            commit_harness_folders(project, (".claude",), env)
+        result = tw.run(project, "install", step="1-install", env=env)
         text = " ".join(output(result).split())
         assert "deprecated" in text, text
-        assert (project / ".claude/skills/pkg-a-skill/SKILL.md").is_file()
+        deployed = (project / ".claude/skills/pkg-a-skill/SKILL.md").is_file()
+        assert deployed is (mode != "ci"), text
+        if mode == "ci":
+            assert "Targets: (source:" in text, text  # D3: the run selects no target
         assert not (project / ".cursor").exists(), "targets: [all] expanded beyond auto-detect"
         assert not (project / ".agents").exists()
 
@@ -199,7 +211,9 @@ def test_user_scope_singular_all_expands_without_claiming_it_was_omitted(
         result = tw.run(isolated.work_root, "install", "-g", step="1-install-g")
         assert TREATED_AS_OMITTED not in " ".join(output(result).split()), output(result)
         assert (isolated.home / ".claude/skills/pkg-a-skill/SKILL.md").is_file()
-        assert (isolated.home / ".config/opencode/skills/pkg-a-skill/SKILL.md").is_file()
+        # OpenCode reads ~/.agents/skills, so no separate opencode copy (#5831).
+        assert (isolated.home / ".agents/skills/pkg-a-skill/SKILL.md").is_file()
+        assert not (isolated.home / ".config/opencode/skills/pkg-a-skill").exists()
         # compile -g reads the same declaration through the owner (#3791 F10).
         result = tw.run(isolated.work_root, "compile", "-g", step="2-compile-g")
         assert TREATED_AS_OMITTED not in " ".join(output(result).split()), output(result)
