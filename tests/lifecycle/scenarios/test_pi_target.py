@@ -989,7 +989,9 @@ def test_pi_mcp_refused_server_is_neither_configured_nor_claimed(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert result.returncode == 0, output
-    assert f"Skipping MCP server '{name}'" in output, output
+    # A dependency's <VAR> is held back before any adapter sees it (#6297).
+    notice = "Held back MCP server" if case == "args-angle-alias" else "Skipping MCP server"
+    assert f"{notice} '{name}'" in output, output
     assert "(configured)" not in output, output
     assert name not in _pi_claims(scene), _pi_claims(scene)
 

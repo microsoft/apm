@@ -1402,13 +1402,13 @@ def _run_dep_update_locked(
     logger = InstallLogger(
         verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
     )
-    # Recover what a killed install or migrating update left before apm.yml is
-    # read: planning must see the restored root, never the migrated entry (#5676).
+    # Refuse <VAR> (#6297), then recover what a killed install or migrating update left
+    # before apm.yml is read: planning sees the restored root, never the migrated entry (#5676).
+    from apm_cli.install.commit_gate import prepare_install_entry
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.transaction import replay_before_install_entry
 
     try:
-        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+        prepare_install_entry(scope, dry_run=dry_run, logger=logger)
     except InstallFailureAlreadyRendered:
         sys.exit(1)
 

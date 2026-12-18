@@ -12,7 +12,8 @@ separate decisions owned elsewhere.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -44,6 +45,21 @@ _LEGACY_ALL_TARGET = "all"
 
 _deprecated_manifest_keys_warned: set[tuple[str, str]] = set()
 _vendor_targets_warned: set[tuple[str, str]] = set()
+
+
+@contextmanager
+def manifest_key_warnings_unrecorded() -> Iterator[None]:
+    """A silent probe parse records no manifest-key deprecation as shown, so the
+    command's own parse still prints each one once (#6660's <VAR> probe)."""
+    shown = (set(_deprecated_manifest_keys_warned), set(_vendor_targets_warned))
+    try:
+        yield
+    finally:
+        for registry, before in zip(
+            (_deprecated_manifest_keys_warned, _vendor_targets_warned), shown, strict=True
+        ):
+            registry.clear()
+            registry.update(before)
 
 
 def reset_manifest_deprecation_warnings() -> None:

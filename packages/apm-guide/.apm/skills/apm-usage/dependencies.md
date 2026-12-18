@@ -813,7 +813,7 @@ dependencies:
         #                            Gemini: kept as ${VAR}; Gemini expands it.
         #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
-        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            is exactly KEY: ${KEY} (or ${env:KEY})
         #                            becomes env_vars = ["KEY"], read from the
         #                            environment that launches Codex and never
         #                            written. Any other env reference cannot be
@@ -834,7 +834,9 @@ dependencies:
         #                            and reinstall with the same scope/targets.
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
-        #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        #   <VAR>                 -> removed in v1.0.0: install fails and names
+        #                            the ${VAR} fix; a dependency's server is
+        #                            held back with one warning
         # A server a DEPENDENCY declares with a value starting with "!" is not
         # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;

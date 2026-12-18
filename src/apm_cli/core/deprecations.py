@@ -237,17 +237,6 @@ _CATALOG: tuple[Deprecation, ...] = (
         since="0.14.0",
     ),
     Deprecation(
-        key="mcp-angle-var",
-        surface="`<VAR>` placeholders in MCP server config",
-        replacement="`${VAR}`",
-        template=(
-            "Deprecated: <VAR> placeholder syntax used in {count} {noun} "
-            "({servers}). Migrate to ${{VAR}} in apm.yml. "
-            "<VAR> support will be removed in v1.0."
-        ),
-        removal="1.0",
-    ),
-    Deprecation(
         key="registry-get-server-info",
         surface="Python API `SimpleRegistryClient.get_server_info()`",
         replacement="`SimpleRegistryClient.get_server()`",

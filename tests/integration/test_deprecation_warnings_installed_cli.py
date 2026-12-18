@@ -184,19 +184,6 @@ SCENARIOS: dict[str, Scenario] = {
         "[!] marketplace.yml is deprecated. Run 'apm marketplace migrate' to fold "
         "marketplace.yml into apm.yml.",
     ),
-    "mcp-angle-var": Scenario(
-        {
-            "apm.yml": _MANIFEST
-            + "targets: [copilot]\ndependencies:\n  mcp:\n    - name: srv\n"
-            + "      registry: false\n      transport: stdio\n      command: echo\n"
-            + '      env:\n        TOK: "<TOKEN>"\n',
-            ".github/.keep": "",
-        },
-        ("install",),
-        "stdout",
-        "[!] Deprecated: <VAR> placeholder syntax used in 1 server (srv). Migrate to "
-        "${VAR} in apm.yml. <VAR> support will be removed in v1.0.",
-    ),
 }
 
 
@@ -388,6 +375,50 @@ def test_pack_json_carries_the_outputs_list_warning_without_corrupting_stdout(
     assert len(matches) == 1, envelope["warnings"]
     assert matches[0].startswith("outputs: [claude] is deprecated; use the map form:")
     assert "use the map form" not in result.stderr
+
+
+def test_installed_binary_refuses_a_removed_angle_placeholder_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The former mcp-angle-var scenario, converted (#6660, 1.0 removal): the installed
+    binary refuses <VAR> in apm.yml MCP config, names the ${VAR} fix, and writes nothing."""
+    files = {
+        "apm.yml": _MANIFEST
+        + "targets: [copilot]\ndependencies:\n  mcp:\n    - name: srv\n"
+        + "      registry: false\n      transport: stdio\n      command: echo\n"
+        + '      env:\n        TOK: "<TOKEN>"\n',
+        ".github/.keep": "",
+    }
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    project = isolated.work_root / "proj"
+    for relative, text in files.items():
+        path = project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    before = {
+        p.relative_to(project).as_posix(): p.read_bytes() for p in project.rglob("*") if p.is_file()
+    }
+
+    result = subprocess.run(
+        [str(apm_binary_path), "install"],
+        cwd=project,
+        env=isolated.subprocess_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+    )
+
+    output = _collapse(result.stdout + result.stderr)
+    evidence = f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    assert result.returncode != 0, evidence
+    assert "<VAR> placeholders were removed in v1.0.0." in output, evidence
+    assert "${TOKEN}" in output, evidence
+    assert "Deprecated: <VAR> placeholder syntax" not in output, evidence
+    after = {
+        p.relative_to(project).as_posix(): p.read_bytes() for p in project.rglob("*") if p.is_file()
+    }
+    assert after == before, sorted(set(after) ^ set(before))
 
 
 _REMOVED_AGENTS = (
