@@ -197,6 +197,10 @@ entries added PR by PR drift into duplicates and paragraphs:
    themed lines as stay clear; related PRs share one line.
 5. Drop INTERNAL PRs entirely (the script flagged most of them;
    the rubric in entry-sanitizer.md confirms).
+   Fixed lists only bugs present in a published release: a fix for
+   a bug introduced and fixed inside this cycle (a feature that never
+   shipped before this version) is dropped; the feature's Added line
+   keeps its PRs discoverable. Keep every community-reported fix.
 6. Remove any `### Highlights` a PR added, then write 2-4 short
    Highlights pointers last. Highlights are the only allowed
    repeat of a change and exist only in released versions.
