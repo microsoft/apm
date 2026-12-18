@@ -590,7 +590,6 @@ def run_mcp_integration(  # noqa: PLR0913
     from apm_cli.models.apm_package import package_target_declaration
 
     try:
-        # The one builder of the MCP stage's inputs; recorded for the held check.
         inputs = mcp_write_inputs(
             apm_package, target_decision, project_root, user_scope, record=True
         )
