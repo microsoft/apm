@@ -430,6 +430,8 @@ def publish_bundle_native(
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
     fresh = not (root / plan.name).exists()
     owned = receipt.plugins.get(plan.slug, {}).get("name") == plan.name
+    # The rollback snapshot comes first: a settings file it cannot read deploys nothing.
+    undo = _Undo(receipt, root, plan.name, deploy_root=deploy_root, user_scope=user_scope)
     staging = Path(tempfile.mkdtemp(prefix="apm-bundle-native-"))
     try:
         _project(plan, Path(bundle_info.source_dir), staging, slug=plan.slug)
@@ -441,7 +443,6 @@ def publish_bundle_native(
         )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    undo = _Undo(receipt, root, plan.name, deploy_root=deploy_root, user_scope=user_scope)
     try:
         _declare(receipt, plan, fingerprint, root, deploy_root=deploy_root, user_scope=user_scope)
     except Exception:

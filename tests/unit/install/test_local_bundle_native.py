@@ -521,3 +521,30 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
     assert len(logger.errors) == 1 and why in logger.errors[0], logger.errors
     assert "nothing was written" in logger.errors[0], logger.errors
     assert "reinstall with --target listing your harnesses without claude" in logger.errors[0]
+
+
+def test_a_settings_file_that_cannot_be_snapshot_leaves_no_plugin_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6847 / #6826 Copilot (local_bundle_native:547): the plugin copy was deployed before
+    the rollback snapshot of the Claude settings. A settings file that cannot be read
+    (here a directory) failed outside rollback and left the new copy behind. The
+    snapshot is taken first, so nothing is deployed."""
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    project = tmp_path / "project"
+    (project / ".claude" / "settings.json").mkdir(parents=True)
+    source = tmp_path / "bundle"
+    digests = _bundle(source)
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_or_refuse(
+            _plan(digests, approved={"mcp"}),
+            SimpleNamespace(source_dir=source),
+            deploy_root=project,
+            user_scope=False,
+            logger=_Logger(),
+        )
+
+    assert not (project / BUNDLE_PLUGINS_RELATIVE).exists()
+    assert not list(home.glob("bundle-native/*"))

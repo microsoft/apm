@@ -777,3 +777,21 @@ def test_org_policy_judges_every_same_name_native_server(
     assert "MCP server 'dup' twice" in _text(result), _evidence(result)
     assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
     assert not scope.receipt().exists()
+
+
+def test_an_unreadable_claude_settings_file_leaves_no_plugin_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6847 Copilot (:547): .claude/settings.json cannot be read (a directory), so the
+    install fails; the rollback snapshot is taken before the plugin copy, so no copy,
+    catalog or receipt is left behind."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    scope.settings.mkdir(parents=True)
+
+    result = scope.install(bundle)
+
+    assert result.returncode != 0, _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert not scope.receipt().exists(), _evidence(result)
