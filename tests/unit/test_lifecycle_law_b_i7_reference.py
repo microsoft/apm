@@ -190,3 +190,23 @@ def test_an_overwritten_user_edit_is_never_designed_progress(tmp_path: Path) -> 
 
     assert "failed install changed durable files: ['project:.github/notes.md']" in found
     assert any("(i) changed the user-edited project:.github/notes.md" in f for f in found), found
+
+
+def test_apm_writing_into_an_actor_saved_path_is_never_designed_progress(tmp_path: Path) -> None:
+    """The actor's save is excused only while it holds the actor's bytes: a step that
+    owns the path, writes over the save and names a converging remedy is still red."""
+
+    def overwrite_the_save(project: Path) -> oracles.Operation:
+        (project / ".github" / "notes.md").write_bytes(b"apm's\n")
+        return oracles.Operation(
+            name="install",
+            command="install",
+            own_writes=("project:.github/notes.md",),
+            actor_writes={".github/notes.md": hashlib.sha256(b"the user's save\n").hexdigest()},
+            remedy=oracles.RemedyRun(("install",), 0, 0, ()),
+        )
+
+    found = _i7_with(tmp_path, overwrite_the_save)
+
+    assert "failed install overwrote the user's save of .github/notes.md" in found
+    assert any("(i) changed the user-edited project:.github/notes.md" in f for f in found), found
