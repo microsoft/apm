@@ -41,7 +41,10 @@ WRITER_SEAMS: dict[str, str] = {
     "apm_cli.commands.uninstall.manifest_commit:stage_manifest": DEFERRED_COMMIT,
     "apm_cli.commands.uninstall.manifest_commit:write_manifest": DEFERRED_COMMIT,
     "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,
+    # update's revision pins are journaled and published at its deferred commit.
+    "apm_cli.deps.revision_pins:apply_revision_pin_updates": DEFERRED_COMMIT,
     "apm_cli.install.manifest_helpers:_merge_packages_into_yml": _PUBLISH,
+    "apm_cli.install.manifest_journal:journal_manifest_write": _PUBLISH,
     "apm_cli.install.manifest_journal:publish_journaled_manifest": _PUBLISH,
     "apm_cli.install.package_resolution:persist_dependency_list_if_changed": _PUBLISH,
     "apm_cli.install.package_resolution:persist_skill_selector_folders": _PUBLISH,
@@ -52,6 +55,9 @@ WRITER_GAPS: dict[str, str] = {
     "apm_cli.adopt.manifest_edit:write_manifest": "apm adopt has no edit scenario yet",
     "apm_cli.adopt.materialize:_record": "apm adopt has no edit scenario yet",
     "apm_cli.install.mcp.writer:add_mcp_to_apm_yml": "apm install --mcp has no edit scenario yet",
+    "apm_cli.marketplace.subdir_migration:_write": (
+        "the marketplace subdir migration has no edit scenario yet"
+    ),
     "apm_cli.security.executables_support:write_allow_executables": (
         "no command calls it; only its unit tests do"
     ),

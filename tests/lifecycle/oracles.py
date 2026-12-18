@@ -237,6 +237,11 @@ class Operation:
     # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
     # there while this step ran. I7's reference is the state before plus these writes.
     actor_writes: Mapping[str, str] = field(default_factory=dict)
+    # Law C: ``root:path`` a test actor (a journey seam) wrote during this step.
+    actor_paths: tuple[str, ...] = ()
+    # The step ran with a product fault switch armed (law_c.FAULT_SWITCHES, QL (A)): its
+    # failure is the test's; I7 and the designed-remedy check judge it, Law C does not.
+    injected_fault: bool = False
     # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
     # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
     # named remedy run twice. Only with a remedy may I7 accept moved state.
@@ -1048,13 +1053,21 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
     if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
         return False
     held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
-    if relative in held:
-        return True
-    created = relative not in before.artifacts.snapshot(root).paths
+    return relative in held or _created_folder_above(path, before, after, held)
+
+
+def _created_folder_above(
+    path: str, before: Observation, after: Observation, writes: Collection[str]
+) -> bool:
+    """*path* is a real folder (never a link) that did not exist before, above one of
+    *writes* (relative to the same snapshot root): created for that write."""
+    root, _, relative = path.partition(":")
+    if relative in before.artifacts.snapshot(root).paths:
+        return False
     # An exempt ancestor is a real folder the command created, never a link (#6668 review).
-    folder = after.deploy_root / relative
-    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
-    return created and real and any(rel.startswith(relative + "/") for rel in held)
+    base = after.artifacts.snapshot(root).root
+    real = (base / relative).is_dir() and not _crosses_link(base, relative)
+    return real and any(rel.startswith(relative + "/") for rel in writes)
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
@@ -1263,7 +1276,7 @@ def _i7_failure_preserves_state(
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
         and not _i7_x3_user_write(path, before, after)
-        and not (path.startswith("project:") and path.split(":", 1)[1] in actor)
+        and not _actor_write(path, before, after, actor)
     ]
     if changed:
         moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
@@ -1274,6 +1287,20 @@ def _i7_failure_preserves_state(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
     return found
+
+
+def _actor_write(path: str, before: Observation, after: Observation, actor: set[str]) -> bool:
+    """A save the actor made that holds its bytes, or a real folder created above one."""
+    if not path.startswith("project:"):
+        return False
+    return path.split(":", 1)[1] in actor or _created_folder_above(path, before, after, actor)
+
+
+def _protected_edits(before: Observation, after: Observation) -> list[str]:
+    """The user's declared edits (``user_bytes``), as deploy-root snapshot paths."""
+    root = after.deploy_root.resolve()
+    ids = [rid for rid, snap in after.artifacts.snapshots if snap.root.resolve() == root]
+    return [f"{rid}:{rel}" for rid in ids[:1] for rel in {*before.user_bytes, *after.user_bytes}]
 
 
 def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
@@ -1306,7 +1333,7 @@ def _i7_designed_partial_progress(
         _flat_artifacts(before.artifacts, judged),
         _flat_artifacts(after.artifacts, judged),
         own_writes=op.own_writes,
-        edited=[f"project:{rel}" for rel in op.actor_writes],
+        edited=[f"project:{rel}" for rel in op.actor_writes] + _protected_edits(before, after),
         failure_output=result.stdout + result.stderr,
         remedy=op.remedy,
     )
@@ -1817,9 +1844,9 @@ def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
     return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
 
 
-def refused(result: CommandResult | None) -> bool:
-    """Law C: the command refused (any exit code); see tests/lifecycle/law_c.py."""
-    return law_c.refused(result)
+def refused(result: CommandResult | None, injected_fault: bool = False) -> bool:
+    """Law C judges this command: it refused and no fault was injected (law_c.judged)."""
+    return law_c.judged(result, injected_fault)
 
 
 def _c_writes(
@@ -1858,7 +1885,7 @@ def refusal_writes(
     )
     if not law_c.denial(result):
         allowed |= law_c.content_cache(captured)
-    return [
+    found = [
         f"{root_id}:{path}"
         for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
         if not law_c.exempt(root_id, path, report, change)
@@ -1868,6 +1895,7 @@ def refusal_writes(
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
         and not _retirement_record(path, retirement)
     ]
+    return law_c.without_actor(found, op.actor_paths)
 
 
 def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
@@ -1883,7 +1911,7 @@ def _c_refusal_writes_nothing(
     before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
 ) -> list[Violation] | None:
     """Law C: a refusal writes nothing, whatever its exit code."""
-    if before is None or after is None or not refused(result) or op.edit_only:
+    if before is None or after is None or not refused(result, op.injected_fault) or op.edit_only:
         return None
     writes = refusal_writes(before, after, result, op, model)
     return [Violation("C", _c_message(op.name, result, writes))] if writes else []
@@ -2108,18 +2136,24 @@ def check_obligation(
     evidence: Evidence,
     scope: str = "project",
     single_command: bool = True,
+    injected_fault: bool = False,
+    actor_paths: Collection[str] = (),
 ) -> None:
     """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
 
     Law C judges the window only when it brackets *result* alone (*single_command*): a
     step that runs several commands has each judged in its own window by
-    ``check_cross_cutting`` and the driver, never their sum against the last one."""
+    ``check_cross_cutting`` and the driver, never their sum against the last one. An
+    *injected_fault* makes the step a failure for I7, not a refusal (QL ruling A);
+    *actor_paths* are the test actor's own writes."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
-    if single_command and before is not None and after is not None and refused(result):
+    judged = single_command and refused(result, injected_fault)
+    if judged and before is not None and after is not None:
         # Law C runs on every generated step too, not only on machine and row steps.
-        writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
+        op = _obligation_op(cell_id, result, actor_paths)
+        writes = refusal_writes(before, after, result, op)
         problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
@@ -2141,10 +2175,13 @@ def check_obligation(
     )
 
 
-def _obligation_op(cell_id: str, result: CommandResult) -> Operation:
+def _obligation_op(
+    cell_id: str, result: CommandResult, actor_paths: Collection[str] = ()
+) -> Operation:
     """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
     words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
-    return Operation(name=cell_id, command=words[0] if words else "")
+    command = words[0] if words else ""
+    return Operation(name=cell_id, command=command, actor_paths=tuple(actor_paths))
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:
