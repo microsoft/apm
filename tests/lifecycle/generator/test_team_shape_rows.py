@@ -46,15 +46,6 @@ def _smoke() -> frozenset[str]:
 
 
 SMOKE = _smoke()
-# A failed lockfile commit leaves uninstall's deletions and apm.yml edit, names no
-# converging remedy and still prints a completion line (QL ruling on #6966: prune,
-# which names 'apm prune', is designed partial progress and passes).
-_UNINSTALL_LOCK_COMMIT = KnownFailure(
-    "#6966",
-    "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
-    r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
-    r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
-)
 # A declared targets: [] passes enforce, and allow is never judged once enforce is set
 # (policy_checks._check_compilation_target).
 _TARGET_POLICY = KnownFailure(
@@ -79,17 +70,6 @@ _PERSONAL_AFTER_COMMIT_CELLS = {
 }
 
 
-# A failed prune prints its remedy (error_detail, stdout) before the [x] report it
-# remedies (stderr), glued to the [i] cleanup block: the remedy must follow its
-# failure (QL ruling; G-REMEDIES).
-_PRUNE_LOCK_COMMIT = KnownFailure(
-    "#6993",
-    "a failed prune lockfile commit names its remedy outside the failure report",
-    r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
-    r"names no remedy)",
-)
-
-
 # A failed install keeps the personal .git/info/exclude block it wrote for the files
 # its journal rolled back (G-OVERLAY-STATE-WRITES, triage S-H2-3).
 _EXCLUDE_AFTER_FAILED_INSTALL = KnownFailure(
@@ -104,10 +84,6 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) == ("install", "lock-write") and cell["TEAM"] != "explicit":
         return _EXCLUDE_AFTER_FAILED_INSTALL
-    if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
-        return _UNINSTALL_LOCK_COMMIT
-    if (cell["OP"], cell["FAULT"], cell["TEAM"]) == ("prune", "lock-write", "explicit"):
-        return _PRUNE_LOCK_COMMIT
     if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
     if policy_refuses(row):

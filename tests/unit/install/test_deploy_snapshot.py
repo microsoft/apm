@@ -416,6 +416,158 @@ def _killed_journal(apm_home: Path, project: Path, path: Path, *, seal: bool = T
     return journal.store
 
 
+@pytest.mark.parametrize("committed", [True, False], ids=["lock-committed", "not-committed"])
+def test_a_settled_commit_is_reported_so_the_rerun_finishes_it(
+    tmp_path: Path, apm_home: Path, committed: bool
+) -> None:
+    """#7007: a killed run whose lockfile committed settles (its bytes stand) and the
+    replay reports it, so the command runs its install pass and the run's after-commit
+    steps (the personal overlay receipt) happen; an uncommitted journal restores and
+    reports nothing settled."""
+    from apm_cli.commands.update import _reconcile_note
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import (
+        clear_settled_commit,
+        note_settled_commit,
+        recall_settled_commit,
+    )
+    from apm_cli.install.deploy_snapshot import DeployJournal, replay_abandoned_journals
+
+    project = tmp_path / "project"
+    deployed = project / "a.md"
+    project.mkdir(parents=True)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    journal.record(deployed)
+    deployed.write_bytes(b"killed\n")
+    journal.after_write(deployed)
+    store = journal.store
+    assert store is not None
+    if committed:
+        journal.mark_commit("lock-id")  # the killed run's lockfile reached disk
+
+    outcome = replay_abandoned_journals(
+        apm_home / "install-snapshots",
+        project,
+        dict,
+        receipts=_receipts(apm_home),
+        committed=lambda: "lock-id",
+    )
+
+    assert outcome.settled == (1 if committed else 0)
+    assert deployed.exists() is committed
+    assert not store.exists()
+    snapshots = apm_home / "install-snapshots"
+    with invocation_scope():
+        if outcome.settled:
+            note_settled_commit(project)
+        note = _reconcile_note(False, False)
+        # Durable until the install pass publishes: a recovery killed before then leaves it.
+        assert len(list(snapshots.glob("settled-*"))) == outcome.settled
+        clear_settled_commit(project)  # the publish step's after-commit action
+    assert (note is not None) is committed, note
+    # Negative control: a finished run leaves no marker, so the next command has nothing to finish.
+    assert not list(snapshots.glob("settled-*"))
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert _reconcile_note(False, False) is None
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX folder permissions, non-root"
+)
+def test_a_settled_marker_that_cannot_be_removed_keeps_the_command_green(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007: the clear runs after the lockfile committed, so an unlink refused by the
+    file system (EACCES) must not fail the command; the marker stays and the next command
+    runs its install pass again, which converges."""
+    from apm_cli.commands.update import _reconcile_note
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import (
+        clear_settled_commit,
+        note_settled_commit,
+        recall_settled_commit,
+    )
+
+    project = tmp_path / "project"
+    project.mkdir()
+    snapshots = apm_home / "install-snapshots"
+    with invocation_scope():
+        note_settled_commit(project)
+        snapshots.chmod(0o500)
+        try:
+            clear_settled_commit(project)  # must not raise
+        finally:
+            snapshots.chmod(0o700)
+    assert len(list(snapshots.glob("settled-*"))) == 1
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert _reconcile_note(False, False) is not None
+
+
+def _settled_world(tmp_path: Path, apm_home: Path):
+    """A project whose replay settled a killed run (#7007): its marker, and a run context
+    whose personal publish steps record whether the marker still stood when they ran."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.deploy_replay_state import note_settled_commit
+
+    project = tmp_path / "project"
+    project.mkdir()
+    note_settled_commit(project)
+    seen: list[bool] = []
+
+    def step() -> None:
+        seen.append(bool(list((apm_home / "install-snapshots").glob("settled-*"))))
+
+    ctx = SimpleNamespace(project_root=project, apm_dir=project, personal_publish=[step])
+    return ctx, step, seen
+
+
+def test_a_settled_runs_marker_outlives_every_personal_publish_of_the_run(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: post_deps_local publishes personal state twice (before and after
+    the root .apm/ receipt is queued). The marker is cleared once, after the last batch,
+    so a kill between the batches still leaves the run to finish."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
+
+    with invocation_scope():
+        ctx, step, seen = _settled_world(tmp_path, apm_home)
+        publish_established(ctx)
+        ctx.personal_publish = [step]  # the root .apm/ receipt, queued between the calls
+        publish_established(ctx)
+        finish_settled_run(ctx)
+
+    assert seen == [True, True]
+    assert not list((apm_home / "install-snapshots").glob("settled-*"))
+
+
+def test_a_frozen_recovery_keeps_its_marker_until_the_frozen_verdict(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: a frozen install stages no lockfile, so its personal publish waits
+    for the frozen verdict; the marker clear waits with it. A refused frozen run (its
+    verdict never comes) keeps the marker; an accepted one clears it after publishing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
+
+    markers = apm_home / "install-snapshots"
+    with invocation_scope():
+        ctx, _step, seen = _settled_world(tmp_path, apm_home)
+        with frozen_capture(tmp_path / "project" / "apm.lock.yaml") as withheld:
+            publish_established(ctx)
+            finish_settled_run(ctx)
+            assert len(list(markers.glob("settled-*"))) == 1  # nothing ran before the verdict
+        for action in withheld.accepted:  # the frozen install is accepted
+            action()
+
+    assert seen == [True]
+    assert not list(markers.glob("settled-*"))
+
+
 def _tree(root: Path) -> dict[str, bytes | None]:
     """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
     return {
@@ -3709,3 +3861,131 @@ def test_a_fast_apply_journal_writes_no_owner_lock(tmp_path: Path, apm_home: Pat
     assert names, "the lockfile's pre-write copy is kept for the apply's own rollback"
     assert not store.exists()
     assert lock.read_bytes() == b"lockfile_version: '1'\n"
+
+
+def _committed_journal(apm_home: Path, project: Path) -> Path:
+    """A killed run's journal whose lockfile had committed: replay settles it (#7007)."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+
+    deployed = project / "a.md"
+    project.mkdir(parents=True)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    journal.record(deployed)
+    deployed.write_bytes(b"killed\n")
+    journal.after_write(deployed)
+    journal.mark_commit("lock-id")
+    assert journal.store is not None
+    return journal.store
+
+
+def _replay_committed(apm_home: Path, project: Path):
+    from apm_cli.install.deploy_snapshot import replay_abandoned_journals
+
+    return replay_abandoned_journals(
+        apm_home / "install-snapshots",
+        project,
+        dict,
+        receipts=_receipts(apm_home),
+        committed=lambda: "lock-id",
+    )
+
+
+class _Killed(BaseException):
+    """The process died right after a step (a SIGKILL, in process)."""
+
+
+def test_a_kill_right_after_the_settled_journal_goes_still_leaves_its_marker(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7007 review: the settled marker persists BEFORE the journal is deleted, so a kill
+    between the two still leaves a recovery record and the next command finishes the run."""
+    import shutil
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import (
+        recall_settled_commit,
+        settled_interrupted_commit,
+    )
+
+    project = tmp_path / "project"
+    store = _committed_journal(apm_home, project)
+    rmtree = shutil.rmtree
+
+    def rmtree_then_die(path, *args, **kwargs) -> None:  # the delete reaches disk, then a kill
+        rmtree(path, *args, **kwargs)
+        if Path(path) == store:
+            raise _Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", rmtree_then_die)
+        with invocation_scope(), contextlib.suppress(_Killed):
+            _replay_committed(apm_home, project)
+
+    assert not store.exists()
+    assert list((apm_home / "install-snapshots").glob("settled-*")), "no recovery record left"
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert settled_interrupted_commit()  # the next command finishes the run
+
+
+def test_a_settled_journal_stays_when_its_marker_cannot_be_written(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: a marker write that fails keeps the journal (the recovery record) and
+    this command still finishes the run; the next replay writes the marker and settles."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import _settled_marker, settled_interrupted_commit
+
+    project = tmp_path / "project"
+    store = _committed_journal(apm_home, project)
+    marker = _settled_marker(project)
+    marker.mkdir(parents=True)  # a directory where the marker goes: its write fails
+
+    with invocation_scope():
+        first = _replay_committed(apm_home, project)
+        owed = settled_interrupted_commit()
+    assert (first.settled, owed) == (1, True)
+    assert store.is_dir(), "the journal is the only recovery record"
+    marker.rmdir()
+
+    with invocation_scope():
+        second = _replay_committed(apm_home, project)
+    assert second.settled == 1
+    assert marker.is_file() and not store.exists()
+
+
+def test_a_script_that_forgets_memos_cannot_strand_the_settled_marker(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: a trusted pre-install or pre-update script makes the command forget
+    its memos (lifecycle_scripts). The publish still clears the durable marker, so the next
+    unchanged command finishes nothing and runs no install pass or scripts."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import forget_invocation_memos, invocation_scope
+    from apm_cli.install.deploy_replay_state import (
+        note_settled_commit,
+        recall_settled_commit,
+        settled_interrupted_commit,
+    )
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
+
+    project = tmp_path / "project"
+    project.mkdir()
+    snapshots = apm_home / "install-snapshots"
+    with invocation_scope():
+        note_settled_commit(project)  # replay settled the killed run's commit
+        forget_invocation_memos()  # a trusted script ran mid-command
+        ctx = SimpleNamespace(
+            personal_publish=[],
+            personal_targets=(),
+            personal_exclude_refused=None,
+            apm_dir=project,
+            project_root=project,
+        )
+        publish_established(ctx)
+        finish_settled_run(ctx)  # post_deps_local, after the last personal publish
+    assert not list(snapshots.glob("settled-*")), "the published run left its marker"
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert not settled_interrupted_commit()

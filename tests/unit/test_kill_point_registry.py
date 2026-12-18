@@ -65,12 +65,12 @@ def test_the_ceiling_history_ends_at_the_ceiling_and_raises_once() -> None:
 
 def test_the_command_known_red_set_is_bounded_and_cites_its_triaged_bugs() -> None:
     """G8: the command cells' known-red set equals its ceiling and cites the trackers
-    the QL triage deputy named (#6403 empty dirs, #7007 overlay crash replay, #6998 uninstall replay)."""
+    QL ruled (#6403: empty dirs, fix #7004; the APM-only .gitattributes marking)."""
     today = datetime.date.today().isoformat()
     assert len(COMMAND_KNOWN_RED) == COMMAND_KNOWN_RED_CEILING, sorted(COMMAND_KNOWN_RED)
     for (key, side), (known, expiry) in COMMAND_KNOWN_RED.items():
         assert key in COMMAND_KILL_POINTS and side in SIDES, (key, side)
-        assert known.tracking in {"#6403", "#6998", "#7007"}, known
+        assert known.tracking in {"#6403"}, known
         assert expiry >= today, f"{key}:{side} known-red expired on {expiry}"
 
 

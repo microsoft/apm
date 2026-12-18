@@ -746,3 +746,21 @@ class TestVerboseFlagAcceptance:
         result = runner.invoke(uninstall, ["some-package", "--verbose"])
         # exit code 2 = click UsageError (unknown option) — must not happen
         assert result.exit_code != 2
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["under-home", "outside-home"])
+def test_a_dropped_harness_hook_line_names_a_user_root_outside_home_absolute(
+    tmp_path, inside: bool
+) -> None:
+    """#6973 review: `apm install -g` with a harness root outside HOME (e.g.
+    CLAUDE_CONFIG_DIR=/srv/claude) names that config by its absolute path, never as
+    ``~//srv/...``; one under HOME keeps its ``~/`` form."""
+    home = tmp_path / "home"
+    config = (home if inside else tmp_path / "srv") / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}\n", encoding="utf-8")
+    with patch("apm_cli.core.command_logger._rich_info") as info:
+        CommandLogger("install").dropped_target_hooks([str(config)], home, user_scope=True)
+    (line,) = [c.args[0] for c in info.call_args_list]
+    expected = "~/.claude/settings.json" if inside else config.resolve().as_posix()
+    assert line == f"Disabled APM's hooks in {expected}: its harness is no longer in targets"

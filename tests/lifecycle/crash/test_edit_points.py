@@ -21,6 +21,7 @@ from tests.lifecycle.crash.edit_points import (
     NO_LOCKFILE_COMMIT,
     OUTCOMES,
     SIDES,
+    TEAM_SET_WRITE,
 )
 from tests.lifecycle.crash.edit_seam import edit_law_problems, run_edit_cell
 from tests.lifecycle.known import KnownFailure
@@ -37,6 +38,8 @@ def _possible(phase: str, scenario: str, side: str, outcome: str) -> bool:
         return outcome == "faults"
     if scenario in NO_LOCKFILE_COMMIT:  # no lockfile commit to fail
         return outcome == "succeeds"
+    if outcome == "faults" and phase == TEAM_SET_WRITE and scenario == "targets-remove":
+        return False  # #6998: the removal publishes apm.yml inside the commit this replaces
     if outcome == "faults" and phase.endswith(".mark_commit"):
         return False  # mark_commit runs after the lockfile commit, which this outcome fails
     # The failing commit replaces the call: nothing runs after it.
@@ -50,25 +53,15 @@ SMOKE = frozenset(
         "apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults",
         "apm_cli.install.manifest_journal:ManifestJournal.publish:after:install-package:succeeds",
         "apm_cli.deps.lockfile_write_authority:_commit:before:targets-remove:faults",
-        "apm_cli.core.team_targets:_write:after:targets-remove:faults",
+        "apm_cli.core.team_targets:publish_team_set:before:targets-remove:succeeds",
         "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:succeeds",
         "apm_cli.security.executables:write_project_executables:after:approve:succeeds",
     }
 )
 
 # Cells red on a bug outside Law B (no concurrent actor needed). Strict: the fix flips them.
-# The team-set writer's fix rides in #6970 (green with its src); #6970 drops the marks.
-_S1 = KnownFailure(
-    "#6970", "apm targets remove drops a trailing apm.yml comment", r"overwritten or lost"
-)
-_S2 = KnownFailure(
-    "#6966", "a failed uninstall keeps its edits and prints success", r"left paths changed"
-)
-KNOWN_RED = {
-    "apm_cli.core.team_targets:_write:before:targets-remove:succeeds": _S1,
-    "apm_cli.core.team_targets:_write:before:targets-remove:faults": _S1,
-    "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": _S2,
-}
+# #6970 fixed the team-set writer (S1) and the failed uninstall (S2); none is left.
+KNOWN_RED: dict[str, KnownFailure] = {}
 
 
 def _cells() -> list:

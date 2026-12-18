@@ -127,6 +127,7 @@
         "src/apm_cli/install/manifest_reconcile.py",
         "src/apm_cli/install/target_governance.py",
         "src/apm_cli/install/helpers/absence_observation.py",
+        "src/apm_cli/install/helpers/dropped_targets.py",
         "src/apm_cli/install/helpers/reconciliation_scope.py",
         "src/apm_cli/core/deployment_state.py"
       ],
@@ -246,6 +247,7 @@
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
         "src/apm_cli/install/manifest_restore.py",
+        "src/apm_cli/commands/uninstall/manifest_commit.py",
         "src/apm_cli/install/unfinished_install.py",
         "src/apm_cli/install/unfinished_marker.py",
         "src/apm_cli/utils/name_service.py",
@@ -730,7 +732,7 @@
       "id": "personal-harness-overlay",
       "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules (including D1 guarded sharing: one reader owner and one judge in install/overlay_cross_read.py: team_readers over each team harness's own roots plus the READERS catalog, and cross_read_denial, which asks the policy owner per reading team harness (block withholds, warn writes and warns, off is silent); SharedRootVeto in install/overlay_shared_root.py applies that verdict to a cross-read personal skill, and other cross-read personal content is withheld by DeployableSourcePlan.primitive_of), the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
       "owner": "install/harness_overlay.py (personal_choice, personal_targets, plan_personal, reconcile_writes, route_personal_records); its per-clone files in install/overlay_state.py (state_path, sync_exclude, save_receipt, retire_personal), the per-project saved choice in install/overlay_choice.py (read_saved_choice, write_choice), the state file read strictly in install/overlay_state_file.py (load_state, OverlayStateUnreadable); retirement deletes only inside the folder its check saw through utils/pinned_delete.py (unlink_in)",
-      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_choice.py", "src/apm_cli/install/overlay_rollback.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_shared_root.py", "src/apm_cli/install/overlay_pull_risk.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/install/overlay_lock_claims.py", "src/apm_cli/utils/pinned_delete.py", "src/apm_cli/install/overlay_revisions.py", "src/apm_cli/install/overlay_hints.py", "src/apm_cli/install/overlay_policy.py", "src/apm_cli/install/personal_target_edit.py", "src/apm_cli/install/overlay_cross_read.py"],
+      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_choice.py", "src/apm_cli/install/overlay_rollback.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_shared_root.py", "src/apm_cli/install/overlay_pull_risk.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/install/overlay_lock_claims.py", "src/apm_cli/utils/pinned_delete.py", "src/apm_cli/install/overlay_revisions.py", "src/apm_cli/install/overlay_hints.py", "src/apm_cli/install/overlay_policy.py", "src/apm_cli/install/personal_target_edit.py", "src/apm_cli/install/overlay_cross_read.py", "src/apm_cli/install/overlay_retire.py"],
       "guards": ["install-deployment-harness-overlay-owner", "install-deployment-overlay-cross-read-judge"]
     }
   ]
