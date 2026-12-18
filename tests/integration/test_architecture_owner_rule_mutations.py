@@ -7920,8 +7920,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "        retire_mcp_claims(\n",
-            "        unrecorded_retirement(\n",
+            "        released = retire_mcp_claims(\n",
+            "        released = unrecorded_retirement(\n",
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
@@ -7930,8 +7930,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",
-            "    on_refusal(removed, planned)\n",
-            "    pass\n",
+            "        on_refusal(removed, planned)\n",
+            "        pass\n",
         ),
         (
             "src/apm_cli/install/mcp/integration.py",

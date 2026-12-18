@@ -26,11 +26,13 @@ def retire_mcp_claims(
     stale: tuple[builtins.set, dict[str | None, builtins.set], str | None],
     remove: Callable[[builtins.set, str | None, str | None], None],
     on_refusal: Callable[[dict[str | None, builtins.set], list[Retirement]], None],
-) -> None:
+) -> builtins.set:
     """Run each planned retirement; on a refusal, report what was and was not removed.
 
     *deselected* maps a runtime to the claims it loses; *stale* is
     ``(stale_servers, cleanup_owners, exclude)`` for servers no longer declared.
+    Returns the ``(runtime, name, file)`` of each proven user edit a stale retirement
+    kept and released (#4864): the install converged, so the caller names each once.
     """
     from apm_cli.install.errors import RequiredIntegrationError
     from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
@@ -48,7 +50,6 @@ def retire_mcp_claims(
     planned = [run for run, _stale in runs]
     removed: dict[str | None, builtins.set] = {}
     released: builtins.set = set()
-    refusal: Exception | None = None
     try:
         for (runtime, names, run_exclude), releases_edits in runs:
             if not releases_edits:  # a still-declared server: never released
@@ -58,13 +59,10 @@ def retire_mcp_claims(
                     remove(names, runtime, run_exclude)
                 released |= edited
             removed.setdefault(runtime, set()).update(names)
-    except RequiredIntegrationError as error:
-        refusal = error
-    if refusal is None and not released:
-        return
-    # A refusal, or a release (its claims drop), records what reached disk first.
-    on_refusal(removed, planned)
-    raise refusal if refusal is not None else released_edits_refusal(released)
+    except RequiredIntegrationError:
+        on_refusal(removed, planned)
+        raise
+    return released
 
 
 def retire_undeclared_claims(
@@ -111,21 +109,17 @@ def kept_edits_note(runtime: str, entries: builtins.set) -> str:
     return " ".join(notes)
 
 
-def released_edits_refusal(released: builtins.set) -> Exception:
-    """The one refusal for user-edited entries a retirement kept and released (#4864).
+def warn_released_edits(logger: Any, released: builtins.set) -> None:
+    """Name each proven user edit an install kept and released, once (#4864, QL (1)).
 
-    The claim is gone, so the next command converges; this one still exits 1.
+    The install converged (the claim is gone, the entry is the user's), so it is
+    a warning, never a refusal.
     """
-    from apm_cli.install.errors import MCPEditsReleasedError
-
     by_runtime: dict[str, set[tuple[str, str]]] = {}
     for runtime, name, where in released:
         by_runtime.setdefault(runtime, set()).add((name, where))
-    return MCPEditsReleasedError(
-        " ".join(
-            kept_edits_note(runtime, entries) for runtime, entries in sorted(by_runtime.items())
-        )
-    )
+    for runtime, entries in sorted(by_runtime.items()):
+        logger.warning(kept_edits_note(runtime, entries))
 
 
 def stale_claim_remover(

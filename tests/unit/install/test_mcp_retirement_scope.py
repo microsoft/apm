@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-from apm_cli.install.errors import MCPEditsReleasedError
 from apm_cli.install.mcp.retirement import retire_mcp_claims
 from apm_cli.integration import mcp_integrator
 
@@ -44,17 +43,24 @@ def test_only_stale_runs_enter_the_release_scope() -> None:
     assert refusals == []
 
 
-def test_a_stale_edit_is_recorded_then_refused_once_naming_it() -> None:
+def test_a_released_stale_edit_is_returned_and_named_once_never_refused(capsys) -> None:
+    """QL (1): the install converged, so a release is a warning, never a refusal."""
+    from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.install.mcp.retirement import warn_released_edits
+
     scoped: dict = {}
     refusals: list = []
-    with pytest.raises(
-        MCPEditsReleasedError,
-        match=r"Kept your edited MCP server 'gone' entry in the stale config \(stale\.json\)",
-    ):
-        retire_mcp_claims(
-            {"deselected": {"declared"}},
-            ({"gone"}, {"stale": {"gone"}}, None),
-            _remover(scoped, edited_on="stale"),
-            lambda removed, planned: refusals.append(removed),
-        )
-    assert refusals == [{"deselected": {"declared"}, "stale": {"gone"}}]
+    released = retire_mcp_claims(
+        {"deselected": {"declared"}},
+        ({"gone"}, {"stale": {"gone"}}, None),
+        _remover(scoped, edited_on="stale"),
+        lambda removed, planned: refusals.append(removed),
+    )
+    warn_released_edits(CommandLogger("install"), released)
+
+    assert released == {("stale", "gone", "stale.json")}
+    assert refusals == []
+    out = " ".join(capsys.readouterr().out.split())
+    assert (
+        out.count("Kept your edited MCP server 'gone' entry in the stale config (stale.json)") == 1
+    )

@@ -796,6 +796,7 @@ def run_mcp_integration(  # noqa: PLR0913
             record_refused_retirement,
             retire_mcp_claims,
             stale_claim_remover,
+            warn_released_edits,
         )
         from apm_cli.integration.mcp_integrator_install import mcp_servers_for_runtime
 
@@ -899,9 +900,10 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             mark_unowned_mcp_writes(project_root, user_scope, dropped, logger)
 
-        retire_mcp_claims(
+        released = retire_mcp_claims(
             retired_by_target, (stale_servers, cleanup_owners, exclude), _remove, _record_refusal
         )
+        warn_released_edits(logger, released)  # converged: the claims are gone (#4864)
 
         _keep_unhealed(healed)
         # Persist the new MCP server set, configs, and transitive provenance.
@@ -933,9 +935,9 @@ def run_mcp_integration(  # noqa: PLR0913
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
             from apm_cli.install.mcp.retirement import (
-                released_edits_refusal,
                 retire_undeclared_claims,
                 stale_claim_remover,
+                warn_released_edits,
             )
 
             # The one install retirement path, so a refusal names the kept remedy (#4864 R).
@@ -955,8 +957,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 fail_on_write_error=True,
                 stamp_version=translated,
             )
-            if released:  # the claims are gone; this install still refuses once, naming them
-                raise released_edits_refusal(released)
+            warn_released_edits(logger, released)  # converged: the claims are gone
         logger.verbose_detail("No MCP dependencies found in apm.yml")
     elif not should_install and old_mcp_servers:
         # --only=apm: APM install regenerated the lockfile and dropped

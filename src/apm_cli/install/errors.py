@@ -365,14 +365,6 @@ class RequiredIntegrationError(RuntimeError):
     """Raised when a declared MCP or LSP write cannot be completed."""
 
 
-class MCPEditsReleasedError(RequiredIntegrationError):
-    """User-edited MCP entries were kept and released from APM's claim (#4864).
-
-    The command still exits 1 naming them, but keeps its writes and the release,
-    so the next command converges instead of refusing again.
-    """
-
-
 class AuthenticationError(RuntimeError):
     """Raised when a remote host rejects credentials or none are available.
 
