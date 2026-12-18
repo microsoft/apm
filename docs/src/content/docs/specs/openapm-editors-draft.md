@@ -57,7 +57,7 @@ Amendments to the published OpenAPM 1.0.0, numbered `1.1-NN`.
 
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
-| 1.1-02 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Minor; Experimental, outside the guarantee (Appendix F); Section 9.1 exception 2 for the top-level `oci` policy key. No verdict on a 1.0.0-conforming document changes. Verdict classes changed only for a consumer providing the capability: (a) `oci-form` strings, rejected under [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), are accepted; (b) a `source: oci` lockfile entry, refused under the amendment 1.1-03 MUST on unimplemented `source` values, is accepted; (c) the top-level `oci` policy block, warned under [req-pl-009](/apm/specs/openapm-v100/#req-pl-009), is evaluated | New: req-oci-001 to req-oci-020 (+20: 18 MUST, 2 SHOULD; Section 7.1.1, Appendix C, Section 11.3.2). Unchanged, scoped out for `source: oci`: [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), [req-rs-008](/apm/specs/openapm-v100/#req-rs-008), [req-lk-002](/apm/specs/openapm-v100/#req-lk-002), [req-lk-003](/apm/specs/openapm-v100/#req-lk-003), [req-lk-013](/apm/specs/openapm-v100/#req-lk-013), [req-rs-009](/apm/specs/openapm-v100/#req-rs-009), Section 7.9, Section 10.12, Section 1.1 | Proposed for 1.1; Section 9.3 panel and 14-day comment period pending |
+| 1.1-02 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Minor; Experimental, outside the guarantee (Appendix F); Section 9.1 exception 2 for the top-level `oci` policy key. No verdict on a 1.0.0-conforming document changes. Verdict classes changed only for a consumer providing the capability: (a) `oci-form` strings, rejected under [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), are accepted; (b) a `source: oci` lockfile entry, refused under req-lk-027 (amendment 1.1-03, unimplemented `source` values), is accepted; (c) the top-level `oci` policy block, warned under [req-pl-009](/apm/specs/openapm-v100/#req-pl-009), is evaluated | New: req-oci-001 to req-oci-020 (+20: 18 MUST, 2 SHOULD; Section 7.1.1, Appendix C, Section 11.3.2). Unchanged, scoped out for `source: oci`: [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), [req-rs-008](/apm/specs/openapm-v100/#req-rs-008), [req-lk-002](/apm/specs/openapm-v100/#req-lk-002), [req-lk-003](/apm/specs/openapm-v100/#req-lk-003), [req-lk-013](/apm/specs/openapm-v100/#req-lk-013), [req-rs-009](/apm/specs/openapm-v100/#req-rs-009), Section 7.9, Section 10.12, Section 1.1 | Proposed for 1.1; Section 9.3 panel and 14-day comment period pending. Depends on amendment 1.1-03 (req-lk-026, req-lk-027: the shared lockfile version "5" and the refusal of an unimplemented `source` value): adopted together with 1.1-03, or after it |
 
 ## Amendment text
 
@@ -2476,8 +2476,8 @@ guaranteed domain:
 
 - (a) `oci-form` strings, rejected under
   [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), are accepted;
-- (b) a lockfile entry with `source: oci`, refused under the amendment
-  1.1-03 MUST on unimplemented `source` values, is accepted;
+- (b) a lockfile entry with `source: oci`, refused under req-lk-027
+  (amendment 1.1-03, unimplemented `source` values), is accepted;
 - (c) the top-level `oci` policy block, warned under
   [req-pl-009](/apm/specs/openapm-v100/#req-pl-009), is evaluated.
 
@@ -2485,7 +2485,7 @@ A lockfile with a `source: oci` entry declares `lockfile_version: "5"`
 (Section 5.4, amendment 1.1-03). A consumer conforming to 1.0.0 refuses
 it under [req-lk-004](/apm/specs/openapm-v100/#req-lk-004), and a 1.1
 consumer without this capability refuses the `source: oci` entry under
-the amendment 1.1-03 MUST, rather than misreading either. Nothing changes
+req-lk-027 (amendment 1.1-03), rather than misreading either. Nothing changes
 for manifests
 without an `oci://` entry.
 
@@ -2583,7 +2583,7 @@ contributes no dependency edges in this version.
 
 The lockfile version is owned by amendment 1.1-03: a lockfile that holds
 a `source: oci` entry is something version `"4"` cannot carry, so it is
-written as `"5"` (Section 5.4, amendment 1.1-03), and it returns to `"4"`
+written as `"5"` (Section 5.4, req-lk-026, amendment 1.1-03), and it returns to `"4"`
 under that amendment's rule when no such content remains. This amendment
 defines no lockfile version.
 
