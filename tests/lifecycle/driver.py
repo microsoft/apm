@@ -167,7 +167,8 @@ def run(
     else:
         env = world.env if entry_point is not None else driver_env(world.env)
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
-    roots = law_c.world_roots(world) if law_c.enabled() else {}
+    # The off switch is read only by law_c.judged, so the driver and the oracles agree.
+    roots = law_c.world_roots(world)
     before = law_c.capture(roots) if roots else None
     result = runner.run(
         args,

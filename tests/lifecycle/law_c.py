@@ -27,6 +27,8 @@ from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 ENV = "APM_LIFECYCLE_LAW_C"
+# Every lifecycle law's off switch shares this prefix; CI never runs with one off.
+LAW_ENV_PREFIX = "APM_LIFECYCLE_LAW_"
 # Per-process files any command may touch: the operation lock, the version check,
 # the device id; never user or APM state.
 PER_PROCESS_NAMES = frozenset({".apm-lifecycle.lock", "last_version_check", "device-id"})
@@ -84,6 +86,13 @@ def enabled() -> bool:
     return os.environ.get(ENV, "1") != "0"
 
 
+def disabled_in_ci(environ: Mapping[str, str]) -> list[str]:
+    """Every lifecycle law switched off in CI: a silent law-off is false credit."""
+    if not environ.get("CI"):
+        return []
+    return sorted(k for k, v in environ.items() if k.startswith(LAW_ENV_PREFIX) and v == "0")
+
+
 def injected_fault(env: Mapping[str, str]) -> bool:
     """The command runs with a product fault-injection switch armed."""
     return any(env.get(name) for name in FAULT_SWITCHES)
@@ -96,8 +105,9 @@ def judges(result: CommandResult | None, env: Mapping[str, str]) -> bool:
 
 def judged(result: CommandResult | None, injected: bool) -> bool:
     """The one Law C predicate (QL ruling A), for the driver and the oracles alike: an
-    injected fault makes exit 1 a failure that I7 judges, never a refusal."""
-    return refused(result) and not injected
+    injected fault makes exit 1 a failure that I7 judges, never a refusal. Switching
+    the law off (APM_LIFECYCLE_LAW_C=0, never in CI) stops both paths alike."""
+    return enabled() and refused(result) and not injected
 
 
 def refused(result: CommandResult | None) -> bool:

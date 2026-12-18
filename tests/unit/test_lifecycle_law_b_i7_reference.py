@@ -135,7 +135,7 @@ def _i7_with(tmp_path: Path, act, **observed) -> list[str]:
     project = tmp_path / "project"
     (project / ".github").mkdir(parents=True)
     (project / "apm.yml").write_bytes(_PRIOR)
-    (project / ".github" / "notes.md").write_text("mine\n", encoding="utf-8")
+    (project / ".github" / "notes.md").write_bytes(b"mine\n")
     before = _observe(project)
     op = act(project)
     after = _observe(project)
@@ -147,10 +147,10 @@ def _i7_with(tmp_path: Path, act, **observed) -> list[str]:
 
 def _actor_saves_mcp(project: Path, extra: str | None = None) -> oracles.Operation:
     (project / ".vscode").mkdir()
-    (project / ".vscode" / "mcp.json").write_text("{}\n", encoding="utf-8")
+    (project / ".vscode" / "mcp.json").write_bytes(b"{}\n")
     if extra:
         (project / extra).mkdir()
-        (project / extra / "a.md").write_text("apm\n", encoding="utf-8")
+        (project / extra / "a.md").write_bytes(b"apm\n")
     sha = hashlib.sha256(b"{}\n").hexdigest()
     return oracles.Operation(
         name="install", command="install", actor_writes={".vscode/mcp.json": sha}
@@ -176,7 +176,7 @@ def test_an_overwritten_user_edit_is_never_designed_progress(tmp_path: Path) -> 
     remedy is still red: the user's protected edit is not the step's to move."""
 
     def overwrite(project: Path) -> oracles.Operation:
-        (project / ".github" / "notes.md").write_text("apm's\n", encoding="utf-8")
+        (project / ".github" / "notes.md").write_bytes(b"apm's\n")
         return oracles.Operation(
             name="install",
             command="install",
