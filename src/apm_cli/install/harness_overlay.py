@@ -547,12 +547,7 @@ def selection_line(resolved, ctx) -> str:
     team_set = split.team if inferred else resolved.targets
     personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
     if not personal:
-        # The inferred team names its own provenance, never the detection (I9).
-        return (
-            provenance_line(resolved.targets, split.source)
-            if inferred
-            else format_provenance(resolved)
-        )
+        return format_provenance(resolved)
     targets = [t for t in resolved.targets if t not in personal]
     team = ", ".join(targets) or "none"
     source = (

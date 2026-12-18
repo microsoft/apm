@@ -260,11 +260,8 @@ def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
     from apm_cli.lens.ci_scope import is_ci
 
     split = manifest_split(project_root, manifest)
-    if split is None or split.mode == "legacy":
+    if split is None or split.mode == "legacy" or is_ci() or not in_git_checkout(project_root):
         return None
-    if is_ci() or not in_git_checkout(project_root):
-        # CI has no personal harness; its line still names the team's provenance.
-        return selection_line(resolved, SimpleNamespace(target_split=split, personal_targets=()))
     # A replay follows a full run that saved the choice: no untracked-folder git probe.
     chosen = personal_targets(split, personal_choice(project_root, probe_untracked=False))
     ctx = SimpleNamespace(

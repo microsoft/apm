@@ -486,9 +486,14 @@ def test_the_share_hint_run_as_printed_converges_the_team_lock(tmp_path: Path) -
     assert bob.status() == [], (hint, bob.status(), _args(bob, joined))
 
 
-def test_an_inferred_run_names_its_team_provenance_once(tmp_path: Path) -> None:
-    """I9: the run's one Targets line names the inferred team's provenance, the same one
-    the team notice names; it never adds a contradicting auto-detect source."""
+def _lines(result) -> list[str]:
+    return f"{result.stdout}\n{result.stderr}".splitlines()
+
+
+def test_a_run_whose_targets_are_the_team_keeps_todays_targets_line(tmp_path: Path) -> None:
+    """I9 under upgrade silence (QL): when the run's targets are the inferred team, one
+    Targets line keeps today's detection text (byte-stable on upgrade), and the once-per-
+    clone team notice is the only line that names the inferred provenance."""
     from apm_cli.core.team_inference import INFERRED_FROM_LOCK
 
     world = TeamWorld(tmp_path)
@@ -499,17 +504,51 @@ def test_an_inferred_run_names_its_team_provenance_once(tmp_path: Path) -> None:
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    output = f"{result.stdout}\n{result.stderr}".splitlines()
-    targets = [line for line in output if "Targets:" in line]
-    assert targets == [f"[i] Targets: claude  (source: {INFERRED_FROM_LOCK})"], args
-    assert not [line for line in output if "auto-detect" in line], args
+    targets = [line for line in _lines(result) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith("[i] Targets: claude  (source: auto-detect from "), args
+    inferred = [line for line in _lines(result) if "inferred from" in line]
+    assert len(inferred) == 1 and f"inferred from {INFERRED_FROM_LOCK}: claude" in inferred[0]
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
+    assert not [line for line in _lines(again) if "inferred from" in line], _args(bob, again)
+
+
+def test_a_run_with_a_personal_harness_names_the_split(tmp_path: Path) -> None:
+    """I9's real part (QL): a personal harness joining the team never puts the whole set
+    under one source; the Targets line names the team half by its inferred source."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK
+
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness=("claude", "cursor"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    targets = [line for line in _lines(result) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith(
+        f"[i] Targets: claude, cursor  (source: claude from {INFERRED_FROM_LOCK}; cursor yours, "
+    ), args
+    assert "auto-detect" not in targets[0], args
+
+
+def test_ci_frozen_of_an_inferred_team_prints_no_team_notice(tmp_path: Path) -> None:
+    """I9 in CI (QL): no team notice, and today's one Targets line."""
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
     ci = world.ci()
+
     frozen = ci.apm("install", "--frozen")
-    ci_args = _args(ci, frozen)
-    assert frozen.returncode == 0, ci_args
-    ci_output = f"{frozen.stdout}\n{frozen.stderr}".splitlines()
-    ci_targets = [line for line in ci_output if "Targets:" in line]
-    assert ci_targets == [f"[i] Targets: claude  (source: {INFERRED_FROM_LOCK})"], ci_args
+
+    args = _args(ci, frozen)
+    assert frozen.returncode == 0, args
+    targets = [line for line in _lines(frozen) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith("[i] Targets: claude  (source: auto-detect from "), args
+    assert not [line for line in _lines(frozen) if "Team harnesses inferred" in line], args
 
 
 @pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
