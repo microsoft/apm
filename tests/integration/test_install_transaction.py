@@ -85,13 +85,22 @@ def _transaction(
     )
 
 
+def _command_writes(manifest: Path, data: bytes) -> None:
+    """apm.yml written by the command outside the journal, as its direct writers do: they
+    tell the owner first, so a rollback restores over it (a user's save stays, #6664)."""
+    from apm_cli.install.manifest_restore import note_direct_write
+
+    note_direct_write(manifest)
+    manifest.write_bytes(data)
+
+
 def test_total_validation_failure_rolls_back(tmp_path: Path) -> None:
     """An all-invalid batch is a failed validation, not a successful no-op."""
     transaction = _transaction(
         tmp_path,
         _ValidationOutcome(valid=[], invalid=[("bad", "not found")]),
     )
-    transaction.manifest_path.write_text("changed\n", encoding="ascii")
+    _command_writes(transaction.manifest_path, b"changed\n")
 
     result = transaction.validation_result()
 
@@ -100,6 +109,33 @@ def test_total_validation_failure_rolls_back(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert result.committed is False
     assert transaction.manifest_path.read_bytes() == b"name: fixture\r\nversion: 1.0.0\r\n"
+
+
+def test_an_edit_made_while_every_package_fails_validation_is_kept(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6467 review (manifest_journal.py:311, red at 0256f2aa): no package passed
+    validation, so nothing was written; the user's save meanwhile is never credited
+    to the install and its rollback leaves it."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    manifest = tmp_path / "apm.yml"
+    manifest.write_bytes(b"name: fixture\nversion: 1.0.0\n")
+    (tmp_path / "apm_modules").mkdir()
+    transaction = InstallTransaction(
+        manifest_path=manifest,
+        apm_modules_dir=tmp_path / "apm_modules",
+        validation=None,
+        logger=MagicMock(),
+        journal_packages=["bad"],
+    )
+    manifest.write_bytes(b"name: fixture\nversion: 1.0.0\n# the user's line\n")
+
+    transaction.record_validation(_ValidationOutcome(valid=[], invalid=[("bad", "not found")]))
+    result = transaction.validation_result()
+
+    assert result is not None
+    assert result.disposition is InstallDisposition.VALIDATION_FAILED
+    assert manifest.read_bytes() == b"name: fixture\nversion: 1.0.0\n# the user's line\n"
 
 
 def test_mixed_validation_commits_as_partial_success(tmp_path: Path) -> None:
@@ -404,7 +440,7 @@ def test_manifest_restore_is_byte_exact(tmp_path: Path) -> None:
     """Rollback restores the exact bytes captured before validation."""
     transaction = _transaction(tmp_path)
     original = transaction.manifest_path.read_bytes()
-    transaction.manifest_path.write_bytes(b"name: changed\n")
+    _command_writes(transaction.manifest_path, b"name: changed\n")
 
     transaction.rollback()
 
@@ -446,7 +482,8 @@ def test_rollback_reports_action_when_created_manifest_cannot_be_removed(
     )
     manifest.write_text("name: created\n", encoding="ascii")
 
-    with patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+    # The removal goes through path_security.unlink_in, by name (#6649): os.unlink.
+    with patch("os.unlink", side_effect=OSError("permission denied")):
         transaction.rollback()
 
     logger.warning.assert_called_once()

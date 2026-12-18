@@ -252,6 +252,8 @@ An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is r
 | `strategy.enforce`     | enum or null          | `null`  | `distributed` / `single-file`. Pins the compilation strategy.                  |
 | `source_attribution`   | boolean               | `false` | Require source-attribution headers in compiled outputs.                        |
 
+Under `enforcement: block`, a detected or saved [personal harness](../cli/targets/#personal-harnesses---local) that `target.allow` refuses is not deployed (one `[!]` line names it) and the team install proceeds; a harness named with `--target` or `--runtime` refuses the install.
+
 ## manifest
 
 | Field                       | Type                    | Default | Notes                                                                  |
@@ -260,7 +262,7 @@ An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is r
 | `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included; `-g` resolves no org policy) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
 | `content_types`             | object or null          | `null`  | `{allow: [...]}`. Restricts primitive content types (e.g. `skill`, `prompt`). |
 | `require_explicit_includes` | boolean                 | `false` | When `true`, manifests must declare an explicit `includes:` list rather than rely on directory globs. |
-| `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares valid, non-empty `targets:` or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |
+| `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares a valid `targets:` (including an explicit empty list, the team that commits no harness files) or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |
 
 ## unmanaged_files
 

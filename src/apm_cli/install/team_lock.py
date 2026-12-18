@@ -18,25 +18,19 @@ if TYPE_CHECKING:
 
 def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     """Keep only the team's deployment records (declared mode)."""
-    from apm_cli.core.target_detection import lock_records_for, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
-        return records
+    from apm_cli.core.target_detection import lock_records_for
+    from apm_cli.install import empty_team
     from apm_cli.install.overlay_state import in_git_checkout
+    from apm_cli.install.team_split import team_split
 
     # Outside git there is no team/personal split: the lock records what was
-    # deployed, as before team targets (legacy behaviour, #5955 record).
-    if not in_git_checkout(ctx.project_root):
+    # deployed, as before team targets (legacy behaviour, #5955 record). A declared
+    # empty team (``targets: []``) records no harness output anywhere (req-mf-030 (b)).
+    if not in_git_checkout(ctx.project_root) and not empty_team.declared(ctx):
         return records
-    from apm_cli.core.scope import InstallScope
-
-    override = getattr(ctx, "target_override", None)
-    user_scope = getattr(ctx, "scope", None) is InstallScope.USER
-    split = split_declared_targets(
-        package_target_selection(package), override, user_scope=user_scope
-    )
+    split = team_split(ctx)
+    if split is None:
+        return records
     return lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
 
 
@@ -77,14 +71,14 @@ def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
     from posixpath import dirname
 
     from apm_cli.core.deployment_state import DeploymentLocator, DeploymentRecord, LocatorKind
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import promoted_harness
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return {}
-    team = split_declared_targets(package_target_selection(package), None).team
+    run_split = team_split(ctx)
+    team = run_split.team if run_split is not None else ()
     taken = {record.locator.value for record in records.values()}
     added: dict = {}
     for path in kept:

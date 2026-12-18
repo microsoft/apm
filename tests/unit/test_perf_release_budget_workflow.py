@@ -42,18 +42,25 @@ def _uses(workflow: dict) -> list[str]:
 
 _RELEASE = "build-release.yml"
 _RECOVERY = "perf-release-budget-recovery.yml"
-# Caller file -> (the read-only budget job, its separate write jobs).
+_CHAIN_FILE = "perf-release-budget-chain.yml"
+# Caller file -> (the job the scorecard and notify need, their separate write jobs).
 _CALLERS = {
-    _RELEASE: (
-        "perf-budget",
-        {
-            "perf-budget-upload": "contents",
-            "perf-budget-scorecard": "issues",
-            "perf-budget-notify": "issues",
-        },
-    ),
+    _RELEASE: ("perf-budget", {"perf-budget-scorecard": "issues", "perf-budget-notify": "issues"}),
     _RECOVERY: ("budget", {"upload": "contents", "scorecard": "issues", "notify": "issues"}),
 }
+# Caller file -> (the file holding its upload job, that job, the budget job it needs, the
+# caller job whose outputs.published the scorecard reads). The release uploads inside the
+# chain workflow its lock-holding job calls (#6920 review).
+_UPLOADS = {
+    _RELEASE: (_CHAIN_FILE, "upload", "budget", "perf-budget"),
+    _RECOVERY: (_RECOVERY, "upload", "budget", "upload"),
+}
+
+
+def _upload_job(caller_file: str) -> tuple[dict, str]:
+    """(the upload job, the budget job it needs) for *caller_file*."""
+    file, name, budget, _published = _UPLOADS[caller_file]
+    return workflow_job(_load(file), name), budget
 
 
 def _load(name: str) -> dict:
@@ -81,9 +88,12 @@ def test_callers_grant_the_budget_read_only_and_write_in_separate_jobs(caller_fi
     workflow = _load(caller_file)
     budget_job, write_jobs = _CALLERS[caller_file]
     caller = workflow_job(workflow, budget_job)
-
-    assert caller["uses"] == "./.github/workflows/perf-release-budget.yml"
-    assert caller["permissions"] == _READ_ONLY
+    if caller_file == _RELEASE:  # the lock holder: its called chain splits read and write
+        assert caller["uses"] == f"./.github/workflows/{_CHAIN_FILE}"
+        assert caller["permissions"] == {"contents": "write"}
+    else:
+        assert caller["uses"] == "./.github/workflows/perf-release-budget.yml"
+        assert caller["permissions"] == _READ_ONLY
     assert "secrets" not in caller
     assert workflow.get("permissions") in ({}, _READ_ONLY)
     for name, scope in write_jobs.items():
@@ -96,9 +106,7 @@ def test_callers_grant_the_budget_read_only_and_write_in_separate_jobs(caller_fi
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
 def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file) -> None:
-    budget_job, write_jobs = _CALLERS[caller_file]
-    name = next(n for n, scope in write_jobs.items() if scope == "contents")
-    upload = workflow_job(_load(caller_file), name)
+    upload, budget_job = _upload_job(caller_file)
     steps = upload["steps"]
     text = json.dumps(steps)
 
@@ -120,6 +128,37 @@ def test_recovery_writes_only_from_main() -> None:
     assert set(workflow["on"]) == {"workflow_dispatch"}
     for name in write_jobs:
         assert "github.ref == 'refs/heads/main'" in workflow_job(workflow, name)["if"]
+
+
+_CHAIN_LOCK = "perf-release-budget-chain-"
+
+
+def _holds_chain_lock(node: dict) -> bool:
+    return _CHAIN_LOCK in str((node.get("concurrency") or {}).get("group", ""))
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication(caller_file) -> None:
+    """#6920 review PRRT_kwDOPyZEpc7FfO51 (red at 0e3cfe49): build-release's budget job and
+    its upload job each took the per-tag chain lock, so the lock was free between them and
+    a queued recovery dispatch could pass preflight and publish its own attempt first. The
+    lock is held by the whole recovery run, or by ONE release job whose called workflow
+    runs the budget and then the upload."""
+    workflow = _load(caller_file)
+    if _holds_chain_lock(workflow):
+        assert not [n for n, j in workflow["jobs"].items() if _holds_chain_lock(j)]
+        return
+    holders = [name for name, job in workflow["jobs"].items() if _holds_chain_lock(job)]
+
+    assert len(holders) == 1, holders
+    called = workflow["jobs"][holders[0]].get("uses", "")
+    assert called.startswith("./.github/workflows/"), called
+    inner = _load(called.rsplit("/", 1)[1])["jobs"]
+    assert any(
+        j.get("uses") == "./.github/workflows/perf-release-budget.yml" for j in inner.values()
+    )
+    scripts = [step.get("run", "") for job in inner.values() for step in job.get("steps", [])]
+    assert any('gh release upload "$TAG"' in script for script in scripts)
 
 
 def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
@@ -157,8 +196,10 @@ def test_the_budget_timeouts_fit_the_release_ceiling() -> None:
     jobs = _budget()["jobs"]
     release = _load(_RELEASE)["jobs"]
     chain = sum(jobs[n]["timeout-minutes"] for n in ("plan", "bench", "report", "assemble"))
+    upload, _budget_job = _upload_job(_RELEASE)
+    writes = sum(release[n]["timeout-minutes"] for n in _CALLERS[_RELEASE][1])
 
-    assert chain + sum(release[n]["timeout-minutes"] for n in _CALLERS[_RELEASE][1]) <= 150
+    assert chain + upload["timeout-minutes"] + writes <= 150
 
 
 # -- the upload gate ---------------------------------------------------------------
@@ -174,6 +215,63 @@ def _asset(tmp_path: Path, **overrides) -> Path:
     out = tmp_path / "asset"
     release_budget_asset.build("v0.42.0", "0.41.0", 1, "123", tmp_path / "results", out)
     return out
+
+
+def _download(results: Path, artifacts: dict[str, dict[str, str]], *, merge_multiple: bool) -> None:
+    """actions/download-artifact@9000827c (v8.0.2) src/download-artifact.ts:186-194: with
+    merge-multiple, or when a pattern matches ONE artifact, it extracts into the path
+    itself; otherwise each artifact gets a folder named after it."""
+    for name, files in artifacts.items():
+        target = results if merge_multiple or len(artifacts) == 1 else results / name
+        for rel, text in files.items():
+            (target / rel).parent.mkdir(parents=True, exist_ok=True)
+            (target / rel).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("judged", [["linux-pypi"], ["linux-pypi", "macos-binary"]])
+def test_assemble_finds_every_judged_population_however_many_results_exist(
+    tmp_path: Path, judged: list[str]
+) -> None:
+    """#6913 review (perf-release-budget.yml:292, red at 66dc7988): with one judged
+    population, the pattern download extracted its files flat into results/, and build()
+    reads only results/perf-budget-result-<pop>/, so every population went VOID. Each
+    result artifact now carries its own folder and the download merges them."""
+    workflow = _budget()
+    upload = next(
+        s
+        for s in workflow_job(workflow, "report")["steps"]
+        if "upload-artifact" in s.get("uses", "")
+    )["with"]
+    download = next(
+        s
+        for s in workflow_job(workflow, "assemble")["steps"]
+        if "download-artifact" in s.get("uses", "")
+    )["with"]
+    # The artifact root is the upload path: the population folder itself, or its parent.
+    carries_folder = not upload["path"].rstrip("/").endswith("}}")
+    meta = {"instrument": {"verdict": "VALID"}, "release": {}, "budget": {"cells": []}}
+    files = {
+        "result.json": json.dumps({"meta": meta}),
+        "summary.md": "| ok |\n",
+        "exit-code": "0\n",
+    }
+    artifacts = {
+        f"perf-budget-result-{pop}": {
+            (f"perf-budget-result-{pop}/{name}" if carries_folder else name): text
+            for name, text in files.items()
+        }
+        for pop in judged
+    }
+    _download(
+        tmp_path / "results", artifacts, merge_multiple=download.get("merge-multiple") is True
+    )
+
+    missing = release_budget_asset.build(
+        "v0.42.0", "0.41.0", 1, "123", tmp_path / "results", tmp_path / "asset"
+    )
+
+    assert download["pattern"] == "perf-budget-result-*"
+    assert not set(judged) & set(missing), missing
 
 
 def test_a_well_formed_asset_passes_the_gate(tmp_path: Path) -> None:
@@ -301,9 +399,7 @@ def test_preflight_refuses_before_any_benchmark(
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
 def test_a_published_attempt_is_never_clobbered(caller_file) -> None:
-    _budget_job, write_jobs = _CALLERS[caller_file]
-    name = next(n for n, scope in write_jobs.items() if scope == "contents")
-    script = workflow_job(_load(caller_file), name)["steps"][2]["run"]
+    script = _upload_job(caller_file)[0]["steps"][2]["run"]
 
     assert "gh release upload" in script and "--clobber" not in script
 
@@ -535,18 +631,48 @@ def test_one_per_tag_lock_holds_the_chain_through_publication() -> None:
         "group": "perf-release-budget-chain-${{ inputs.tag }}",
         **_CHAIN,
     }
-    for name in ("perf-budget", "perf-budget-upload"):
-        assert workflow_job(release, name)["concurrency"] == {
-            "group": "perf-release-budget-chain-${{ github.ref_name }}",
-            **_CHAIN,
-        }, name
+    # One release job holds it; its called chain runs the budget, then the upload.
+    assert workflow_job(release, "perf-budget")["concurrency"] == {
+        "group": "perf-release-budget-chain-${{ github.ref_name }}",
+        **_CHAIN,
+    }
+
+
+def test_the_chain_workflow_splits_read_and_write_inside_the_lock() -> None:
+    chain = _load(_CHAIN_FILE)
+    budget, upload = workflow_job(chain, "budget"), workflow_job(chain, "upload")
+
+    assert set(chain["on"]) == {"workflow_call"} and chain["permissions"] == {}
+    assert "concurrency" not in chain  # the caller job holds the per-tag lock
+    assert budget["uses"] == "./.github/workflows/perf-release-budget.yml"
+    assert budget["permissions"] == _READ_ONLY and "secrets" not in budget
+    assert upload["permissions"] == {"contents": "write"} and upload["needs"] == ["budget"]
+    assert "secrets" not in upload and "uses" not in upload and upload["timeout-minutes"] == 5
+    assert all(_PINNED.match(u) for u in (s["uses"] for s in upload["steps"] if "uses" in s))
+    outputs = chain["on"]["workflow_call"]["outputs"]
+    assert {name: out["value"] for name, out in outputs.items()} == {
+        "asset": "${{ jobs.budget.outputs.asset }}",
+        "attempt": "${{ jobs.budget.outputs.attempt }}",
+        "complete": "${{ jobs.budget.outputs.complete }}",
+        "published": "${{ jobs.upload.outputs.published }}",
+        "attached": "${{ jobs.upload.outputs.attached }}",
+    }
+
+
+def test_a_measured_red_budget_that_published_sends_no_missing_notice() -> None:
+    # perf-budget's result also fails on a fully measured FAIL or INCONCLUSIVE verdict;
+    # that row is in the scorecard, so only an unfinished upload counts as missing.
+    notify = workflow_job(_load(_RELEASE), "perf-budget-notify")
+
+    assert "needs.perf-budget.result == 'failure'" not in notify["if"]
+    assert "needs.perf-budget.outputs.attached != 'true'" in notify["if"]
 
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
 def test_the_row_only_shows_a_published_asset(caller_file) -> None:
     _budget_job, write_jobs = _CALLERS[caller_file]
     workflow = _load(caller_file)
-    upload = next(n for n, scope in write_jobs.items() if scope == "contents")
+    upload = _UPLOADS[caller_file][3]
     scorecard = workflow_job(workflow, next(n for n in write_jobs if n.endswith("scorecard")))
 
     assert upload in scorecard["needs"]

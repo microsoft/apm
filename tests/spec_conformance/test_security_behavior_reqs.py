@@ -179,12 +179,15 @@ def test_interactive_approval_is_persisted_per_user_never_in_apm_yml(
     for name in ("APM_NON_INTERACTIVE", "CI"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
     monkeypatch.setattr("click.confirm", lambda *_a, **_k: True)
     monkeypatch.chdir(project)
     declaration = ExecutableDeclaration(
         package_key="acme/tools", package_name="tools", bin_count=1, hook_count=1
     )
-    ctx = SimpleNamespace(blocked_executables=[declaration], policy_fetch=None, logger=None)
+    ctx = SimpleNamespace(
+        blocked_executables=[declaration], policy_fetch=None, logger=None, frozen=False
+    )
 
     _run_executable_approval_prompt(ctx)
 

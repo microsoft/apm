@@ -299,12 +299,18 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
     like the files the lock claims (#6608)."""
     promoted = getattr(ctx, "promoted_claims", None) or {}
-    if not getattr(ctx, "personal_targets", ()) and not promoted:
+    from apm_cli.install.overlay_policy import policy_withheld
+
+    # A policy-withheld harness's receipted copy stays APM's own, even one only the
+    # receipt still holds: a team harness that now writes the same path adopts it,
+    # never refuses it as unknown (#6915).
+    personal = (*getattr(ctx, "personal_targets", ()), *policy_withheld(ctx))
+    if not personal and not promoted:
         return frozenset(getattr(ctx, "personal_claimed", ()) or ())
     from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
     from apm_cli.install.overlay_state import personal_claims
 
-    claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
+    claims = {**promoted, **personal_claims(ctx.project_root, personal)}
     session = getattr(skill, "_materialization_session", None)
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     from apm_cli.policy.schema import unmanaged_deny_refuses
@@ -748,11 +754,11 @@ def _integrate_materialization(
     if m.package_info is None or not ctx.targets:
         return deltas
 
+    from apm_cli.install.empty_team import native_run_targets
     from apm_cli.native_plugins.scopes import carried_native_row
 
-    carried = carried_native_row(
-        ctx.existing_lockfile, dep_key, dep_ref.target_subset, [t.name for t in ctx.targets]
-    )
+    run_targets = native_run_targets(ctx, (t.name for t in ctx.targets))
+    carried = carried_native_row(ctx.existing_lockfile, dep_key, dep_ref.target_subset, run_targets)
     if carried is not None:
         from apm_cli.claude_plugins.admission import refuse_disallowed_carried_native
 

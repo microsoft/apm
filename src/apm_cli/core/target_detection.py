@@ -23,7 +23,7 @@ family for Copilot is still spelled "vscode".
 """
 
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
 from typing import Literal, Union
@@ -760,7 +760,7 @@ class ResolvedTargets:
     """Result of target resolution -- the single source of truth."""
 
     targets: list[str]  # sorted canonical target names
-    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <csv>'
+    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <evidence>'
     auto_create: bool  # always True after resolution (three-guard collapse)
 
 
@@ -833,6 +833,8 @@ def canonical_policy_target_name(value: str | None) -> str | None:
 MANIFEST_TARGET_SOURCE = "apm.yml"
 # Provenance label of a decision the user passed on the command line.
 FLAG_TARGET_SOURCE = "--target flag"
+# Provenance label of a decision taken from the saved ``apm config target``.
+CONFIG_TARGET_SOURCE = "apm config target"
 
 
 @dataclass(frozen=True)
@@ -1019,7 +1021,8 @@ def split_declared_targets(
     if inferred is not None:
         inferred_team = tuple(sorted(inferred.team))
         team, outside = _split_against(inferred_team, requested)
-        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+        # --target narrows this run; ownership stays with the whole inferred team (#6616).
+        return TargetSplit(inferred_team, team, outside, flag_source or inferred.source, "inferred")
     return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
 
 
@@ -1030,19 +1033,31 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     (S4 routes those to personal receipts). A record the prior lockfile already
     held stays: dropping it silently would orphan its files, so an existing lock's
     per-developer records wait for the explicit migration. Records of non-harness
-    owners (MCP, LSP, legacy) always stay.
+    owners (MCP, LSP, legacy) always stay. An empty team set (``targets: []``,
+    amendment 0.1.89 req-mf-030 (c)) keeps every record the prior lockfile holds,
+    taken from *prior* when it maps keys to records, even one this run did not
+    make (its harness is now the developer's own), and adds none. The prior
+    harness record wins over one this run made for the same key (a source update):
+    clause (c) keeps it unchanged until the migration.
     """
     if split.mode != "declared" or "all" in split.declared:
         return dict(records)
     team = set(split.declared)
     held = set(prior)
-    return {
+    kept = {
         key: record
         for key, record in records.items()
         if key in held
         or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
         or canonical_target_token(record.locator.target) in team
     }
+    if not team and isinstance(prior, Mapping):
+        for key, record in prior.items():
+            if record.locator.target in _NON_HARNESS_LEDGER_TARGETS:
+                kept.setdefault(key, record)  # MCP/LSP state stays this run's
+            else:
+                kept[key] = record
+    return kept
 
 
 def resolve_effective_target_decision(
@@ -1062,23 +1077,57 @@ def resolve_effective_target_decision(
     remains unrestricted in that final case because it probes user-capable
     runtimes rather than project harness markers.
     """
+    if user_scope:
+        reject_user_scope_empty_team(manifest_target)
     if explicit_target is not None:
         return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
 
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
 
     from apm_cli.config import get_install_target
 
     configured_target = get_install_target(create_config=create_config)
     if configured_target is not None:
-        return EffectiveTargetDecision(configured_target, "apm config target")
+        return EffectiveTargetDecision(configured_target, CONFIG_TARGET_SOURCE)
 
     if user_scope or not auto_detect:
         return EffectiveTargetDecision(None, "auto-detect")
 
-    resolved = resolve_targets(project_root)
+    from apm_cli.core.errors import NoHarnessError
+
+    try:
+        resolved = resolve_targets(project_root)
+    except NoHarnessError:
+        # A project whose team is inferred needs no marker in the checkout (#6616):
+        # the targets phase deploys that team and this developer's harnesses.
+        from apm_cli.install.team_split import defers_markerless
+
+        if not defers_markerless(project_root):
+            raise
+        return EffectiveTargetDecision(None, "auto-detect")
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
+
+
+def reject_user_scope_empty_team(manifest_target: str | list[str] | None) -> None:
+    """Reject ``targets: []`` read from the user manifest (req-mf-030 (g)), before any write.
+
+    The one check for every user-scope reader: ``apm install -g`` and ``apm compile -g``.
+    """
+    if manifest_target != []:
+        return
+    from apm_cli.core.errors import TargetResolutionError
+
+    raise TargetResolutionError(
+        "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
+        "which has no meaning at user scope.\n"
+        "Name the harnesses to install into, or remove 'targets:' to detect them."
+    )
+
+
+def declares_empty_team(decision: EffectiveTargetDecision) -> bool:
+    """Whether *decision* is apm.yml ``targets: []``: the team commits no harness files."""
+    return decision.value == [] and decision.source == MANIFEST_TARGET_SOURCE
 
 
 def resolve_package_target_decision(
@@ -1118,7 +1167,7 @@ def resolve_deployment_target_decision(
     deployment; *fallback* (default: unrestricted ``auto-detect``) runs only
     when nothing is declared or recorded.
     """
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
     if recorded_targets:
         return EffectiveTargetDecision(list(recorded_targets), "deployment ledger")
@@ -1229,6 +1278,89 @@ def _validate_canonical_v2(tokens: list[str]) -> None:
             raise UnknownTargetError(
                 render_unknown_target_error(token, sorted(advertised_manifest_target_names()))
             )
+
+
+def validate_manifest_targets(tokens: list[str]) -> None:
+    """Refuse each token apm.yml could not declare now (#6607): the stable targets pass, an
+    experimental one only while its flag is on (apm_yml.is_manifest_target, as --target and
+    the team editor gate it); any other name keeps the unknown-target refusal."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
+
+
+def personal_target_problem(token: str) -> str | None:
+    """Why *token* cannot be a clone's personal harness, or None (#6912 review): a
+    user-scope-only harness (Cowork) cannot deploy into the project, and one that deploys
+    through an external locator (copilot-app's database rows) writes outputs the personal
+    overlay cannot record or remove. The profile decides; there is no name list."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(token)
+    if profile is None:
+        return None
+    if not profile.project_scope_supported:
+        return "user-scope only"
+    if profile.external_locator_encoder is not None:
+        return "deployed outside the project tree"
+    return None
+
+
+def validate_personal_targets(tokens: list[str]) -> None:
+    """:func:`validate_manifest_targets`, then refuse each :func:`personal_target_problem`."""
+    validate_manifest_targets(tokens)
+    refuse_personal_problems(tokens)
+
+
+def refuse_personal_problems(tokens: Iterable[str]) -> None:
+    """Refuse each enabled token :func:`personal_target_problem` names (a disabled
+    experimental one is left to install's flag gate, which skips it with the hint)."""
+    from apm_cli.core.apm_yml import is_manifest_target
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.remediation import COWORK_PERSONAL_PACKAGE, COWORK_PERSONAL_USER_SCOPE
+
+    for token in (t for t in tokens if is_manifest_target(t)):
+        problem = personal_target_problem(token)
+        if problem == "user-scope only":
+            raise TargetResolutionError(
+                f"The '{token}' target requires --global (user scope); a --local harness "
+                "deploys into this project. A --global install deploys your user manifest's "
+                "packages: "
+                + COWORK_PERSONAL_USER_SCOPE.sentence()
+                + " "
+                + COWORK_PERSONAL_PACKAGE.sentence()
+            )
+        if problem:
+            raise TargetResolutionError(
+                f"The '{token}' target is {problem}, which a --local harness cannot record "
+                "or remove; declare it in apm.yml targets: as a team harness instead."
+            )
+
+
+def excluded_personal_defaults(
+    names: Iterable[str], *, flag_gate: bool = False
+) -> list[tuple[str, str]]:
+    """(name, reason) for each inherited name (an `apm config` target default) that a clone
+    may not save as its own: the same checks as an added name (#6912 review). With
+    *flag_gate* a disabled one is left out: install's flag gate names it with its hint."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    out = []
+    for name in names:
+        if flag_gate and not is_manifest_target(name):
+            continue
+        reason = None if is_manifest_target(name) else "not an enabled target"
+        reason = reason or personal_target_problem(name)
+        if reason:
+            out.append((name, reason))
+    return out
+
+
+def eligible_personal_targets(names: Iterable[str]) -> list[str]:
+    """*names* without the :func:`excluded_personal_defaults` ones."""
+    names = list(names)
+    excluded = {name for name, _ in excluded_personal_defaults(names)}
+    return [name for name in names if name not in excluded]
 
 
 #: Provenance label when install falls back to the lockfile's recorded targets.
@@ -1347,12 +1479,7 @@ def resolve_targets(
     value originated from a configured default rather than the CLI, so the
     provenance line does not misattribute a config default to ``--target``.
     """
-    from apm_cli.core.errors import (
-        AmbiguousHarnessError,
-        NoHarnessError,
-        render_ambiguous_error,
-        render_no_harness_error,
-    )
+    from apm_cli.core.errors import NoHarnessError, render_no_harness_error
 
     # Priority 1: --target flag
     if flag is not None:
@@ -1391,13 +1518,22 @@ def resolve_targets(
             auto_create=True,
         )
 
-    if len(target_set) >= 2:
-        raise AmbiguousHarnessError(render_ambiguous_error(project_root, target_set))
+    if len(target_set) == 1:
+        return ResolvedTargets(
+            targets=target_set,
+            source=f"auto-detect from {', '.join(signal_sources)}",
+            auto_create=True,
+        )
 
-    # Exactly 1 target detected
+    # Several root harnesses: deploy to each and name its evidence, never stop
+    # on ambiguity (#5955 T3). Only root markers count (SIGNAL_WHITELIST).
+    evidence = {
+        target: ", ".join(sorted(s.source for s in signals if s.target == target))
+        for target in target_set
+    }
     return ResolvedTargets(
         targets=target_set,
-        source=f"auto-detect from {', '.join(signal_sources)}",
+        source="auto-detect from " + ", ".join(f"{t} ({evidence[t]})" for t in target_set),
         auto_create=True,
     )
 

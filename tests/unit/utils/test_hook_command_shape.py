@@ -1002,3 +1002,120 @@ def test_a_token_shaped_basename_with_an_extension_is_masked(command: str, shown
 
     assert printed == shown
     assert _HOST_TOKEN not in printed and "a1b2c3d4e5f6g7h8i9j0k" not in printed
+
+
+_LONG_TAIL = "a " * (COMMAND_DISPLAY_CAP // 2)
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (r"cat .apm\compiled\review.txt", r"cat .apm\compiled\review.txt"),
+        (r"ls .apm\compiled" "\\", r"ls .apm\compiled" "\\"),
+        (r"cat .apm\compiled/review.txt", r"cat .apm\compiled/review.txt"),
+        (r"cat .apm\compiled\agents1\review.txt", r"cat .apm\compiled\agents1\review.txt"),
+        (r"cat C:\x\y", f"cat {R}"),
+        (r"cat \\srv\share\x", f"cat {R}"),
+        (r"C:\tools\run.ps1 --x", R),
+        (rf"tools\run.ps1 --key={S}", rf"tools\run.ps1 {R}"),
+        (rf"tools\run.ps1 {_LONG_TAIL}", rf"tools\run.ps1 {R} (truncated)"),
+        ("tools\\run.ps1 a\nb", rf"tools\run.ps1 {R}"),
+        ("a\\" * COMMAND_DISPLAY_CAP, f"{R} (truncated)"),
+    ],
+    ids=[
+        "relative",
+        "trailing-sep",
+        "mixed-sep",
+        "long-relative",
+        "drive",
+        "unc",
+        "drive-program",
+        "masked-rest",
+        "long-line",
+        "whitespace-arg",
+        "cut-word",
+    ],
+)
+def test_a_windows_path_renders_like_its_posix_spelling(command: str, shown: str) -> None:
+    """J13 parity property: a backslash path renders exactly like its POSIX spelling
+    with the anchor kept (only ``\\`` becomes ``/``), on every branch of the shaper.
+    A relative path prints as written; a drive- or UNC-anchored one is absolute and
+    masks like ``/x/y``, since it can carry a user or host name."""
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert printed.replace("\\", "/") == display_hook_command(command.replace("\\", "/"))
+    assert "srv" not in printed
+
+
+@pytest.mark.parametrize("label", [r"to\ken", r"pass\word", r"pa\ssword"])
+def test_an_escaped_credential_label_masks_like_its_shell_reading(label: str) -> None:
+    """A POSIX shell reads ``to\\ken`` as ``token``: a backslash word whose unescaped
+    spelling names a credential is never taken as a path, so the line masks."""
+    command = f"tool {label} lowersecret123"
+
+    assert display_hook_command(command) == f"tool {R}"
+    assert display_hook_command(command.replace("\\", "")) == f"tool {R}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".apm\\gh\\p_" + "a" * 36,
+        r".apm\gh\p_ab12\cd34\ef56\gh78\ij90\kl12\mn34\op56\qr78\st",
+    ],
+    ids=["mid-word", "segment-split"],
+)
+def test_a_token_split_by_backslashes_masks_like_its_shell_reading(path: str) -> None:
+    """A POSIX shell reads ``.apm\\gh\\p_...`` as ``.apmghp_...``: a known secret prefix
+    that starts at a former separator is never shown as a path (main masked it)."""
+    assert display_hook_command(f"cat {path}") == f"cat {R}"
+
+
+def _secret_re_calls(command: str) -> tuple[str, int]:
+    """The display of *command* and how many SECRET_RE methods ran (a profiler, no patch)."""
+    import sys
+
+    from apm_cli.utils import credential_rendering as cr
+
+    calls = 0
+
+    def profile(frame, event, arg):
+        nonlocal calls
+        if event == "c_call" and getattr(arg, "__self__", None) is cr.SECRET_RE:
+            calls += 1
+
+    sys.setprofile(profile)
+    try:
+        shown = display_hook_command(command)
+    finally:
+        sys.setprofile(None)
+    return shown, calls
+
+
+def test_an_overlong_windows_path_word_masks_with_no_suffix_scan() -> None:
+    """A word past the plain-word cap masks before the suffix scan: a 4 KB backslash
+    word costs the SECRET_RE work of its POSIX spelling, not one search per segment."""
+    word = "eyJ-\\" * 818
+    shown, calls = _secret_re_calls(f"cat {word}")
+    posix_shown, posix_calls = _secret_re_calls(f"cat {word.replace(chr(92), '/')}")
+
+    assert shown == posix_shown == f"cat {R}"
+    assert calls == posix_calls, (calls, posix_calls)
+
+
+def test_a_declared_secret_inside_a_windows_path_is_still_masked() -> None:
+    """Negative control: the structural keep runs BEFORE the by-value mask, never
+    instead of it. A declared credential value inside a kept relative Windows path
+    is masked by the output backstop."""
+    from apm_cli.utils import credential_rendering as cr
+
+    cr.forget_declared_values()
+    cr.note_declared_source("https://alice:plainsecretvalue@example.com/repo")
+    try:
+        shown = cr.mask_declared_values(display_hook_command(r"cat work\plainsecretvalue\x.txt"))
+    finally:
+        cr.forget_declared_values()
+
+    assert "plainsecretvalue" not in shown, shown
+    assert shown.startswith("cat work\\"), shown

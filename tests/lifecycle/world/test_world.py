@@ -38,6 +38,7 @@ from tests.lifecycle.world import (
     use_registry,
     use_registry_proxy,
 )
+from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.lifecycle.world.packages import GIT_PUBLISHED, LSP_SERVER, MCP_SERVER, PACKAGE_NAMES
 from tests.lifecycle.world.routes import MIRROR_HOSTS, PROXY_HOST, PROXY_TOKEN
 from tests.lifecycle.world.services import (
@@ -54,6 +55,7 @@ from tests.lifecycle.world.services import (
     policy_org,
 )
 from tests.lifecycle.world.shims import AZ_CALL_LOG, TRAP_EXIT, TRAPPED
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
     pytest.mark.e2e,
@@ -223,12 +225,108 @@ def test_clone_is_fast_private_and_moves_every_path(
     assert (lifecycle_template.project / "apm.yml").read_text(encoding="utf-8") != "edited\n"
 
 
+def test_world_git_never_starts_auto_maintenance_under_the_snapshot(
+    lifecycle_world: World,
+) -> None:
+    """#6961: a detached auto-maintenance writes .git/objects/maintenance.lock while the
+    snapshot walks the project, so every git call in a world has it off, and no
+    system git config leaks in. Control: the same repository read without the
+    world's git config leaves it on."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    assert world.env["GIT_CONFIG_NOSYSTEM"] == "1"
+    git = ("git", "-C", str(world.project), "config", "--get")
+    host_env = {**world.env, "GIT_CONFIG_GLOBAL": os.devnull}
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        world_read = subprocess.run(
+            (*git, key), env=world.env, capture_output=True, text=True, check=False
+        )
+        assert (world_read.returncode, world_read.stdout.strip()) == (0, wanted), key
+        host_read = subprocess.run(
+            (*git, key), env=host_env, capture_output=True, text=True, check=False
+        )
+        assert (host_read.returncode, host_read.stdout) == (1, ""), key
+
+
+def test_host_injected_git_config_never_turns_world_maintenance_back_on(
+    tmp_path: Path,
+) -> None:
+    """#6961: a cloud host injects git config through GIT_CONFIG_COUNT/KEY/VALUE,
+    which a private GIT_CONFIG_GLOBAL does not override; the world env drops it,
+    so the world's git still reports auto-maintenance off.
+    Control: the injected variables put back make git report it on."""
+    injected = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "maintenance.auto",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_PARAMETERS": "'gc.auto'='1'",
+    }
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env={**os.environ, **injected})
+    env = isolated.subprocess_env()
+    _quiet_git_maintenance(Path(env["GIT_CONFIG_GLOBAL"]))
+    repo = isolated.work_root / "repo"
+    subprocess.run(("git", "init", "-q", str(repo)), env=env, check=True)
+    git = ("git", "-C", str(repo), "config", "--get")
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        scrubbed = subprocess.run((*git, key), env=env, capture_output=True, text=True, check=False)
+        assert (scrubbed.returncode, scrubbed.stdout.strip()) == (0, wanted), key
+    for key, leaked in (("maintenance.auto", "true"), ("gc.auto", "1")):
+        unscrubbed = subprocess.run(
+            (*git, key), env={**env, **injected}, capture_output=True, text=True, check=False
+        )
+        assert (unscrubbed.returncode, unscrubbed.stdout.strip()) == (0, leaked), key
+
+
 def test_each_world_starts_with_an_empty_egress_log(lifecycle_world: World) -> None:
     assert lifecycle_world.services.egress_log() == []
     assert set(lifecycle_world.packages) >= set(PACKAGE_NAMES)
     # Nothing is installed yet: no lockfile and no materialized dependencies.
     assert not (lifecycle_world.project / "apm.lock.yaml").exists()
     assert not (lifecycle_world.project / "apm_modules").exists()
+
+
+_HARNESS_HOMES = ("home:.claude", "home:.codex", "home:.copilot")
+_CREATE_CLAUDE_HOME = (
+    "import os\nos.makedirs(os.path.join(os.path.expanduser('~'), '.claude'), exist_ok=True)\n"
+)
+
+
+def test_a_user_scope_scenario_has_the_harness_homes_before_its_first_snapshot(
+    lifecycle_world: World,
+) -> None:
+    """A user-scope cell starts with the developer's harness homes (0d4ccda4 seeded
+    them at the first command, after the step's before-snapshot), so its first step's
+    changed set holds the command's own writes only."""
+    from tests.lifecycle.scenarios._kit import Scenario
+
+    world = lifecycle_world
+    assert not (world.home / ".claude").exists(), "an unmarked cell starts without them"
+    scenario = Scenario(world, scope="user")
+    assert all((world.home / name.split(":", 1)[1]).is_dir() for name in _HARNESS_HOMES)
+    step = scenario.run("list", read_only=True, exit=0)
+    assert not set(step.changed) & set(_HARNESS_HOMES), sorted(step.changed)
+
+
+@pytest.mark.bare_home
+def test_a_harness_home_the_product_creates_in_a_bare_home_is_a_change(
+    lifecycle_world: World,
+) -> None:
+    """Negative control: seeding at user scope never hides a home the product writes.
+    A bare_home cell gets no seeded harness home, so one the command creates (here a
+    preload in the APM process standing in for the product) is in the changed set."""
+    from tests.lifecycle.scenarios._kit import Scenario, Step, assert_changes
+
+    world = lifecycle_world
+    scenario = Scenario(world, scope="user")
+    assert not any((world.home / name.split(":", 1)[1]).exists() for name in _HARNESS_HOMES)
+    before = scenario.observe()
+    result = driver.run(world, "list", scope="user", preload=_CREATE_CLAUDE_HOME)
+    step = Step("list", result, before, scenario.observe())
+    assert (world.home / ".claude").is_dir()
+    assert "home:.claude" in step.changed, sorted(step.changed)
+    assert not {"home:.codex", "home:.copilot"} & set(step.changed), sorted(step.changed)
+    with pytest.raises(AssertionError, match=r"unexpected: .*home:\.claude"):
+        assert_changes(step.changed, (), label="bare home")
 
 
 # -- packages at project and user scope --------------------------------------
@@ -929,6 +1027,8 @@ _POLICY_EXIT = {
     "garbage_response": 0,
     "cached_stale": 1,
     "deny-all-deps": 1,
+    "deny-range-tags": 0,  # denies only lifecycle/g-tags: p-exec installs
+    "deny-p-skill-tree": 0,  # p-exec is not p-skill
     "allow-list": 1,
     "scripts-deny": 0,
     "unmanaged-deny": 0,

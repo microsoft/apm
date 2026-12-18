@@ -1,6 +1,6 @@
 """git's effective ignore decides a personal file, for any number of paths (#6608 _heD).
 
-overlay_state._effectively_ignored hands every candidate to ONE ``git check-ignore
+overlay_ignore._effectively_ignored hands every candidate to ONE ``git check-ignore
 --stdin -z`` call, so a long receipt never meets a command-line limit (Windows argv)
 and a re-included or tracked path is never counted as ignored. Real git, nothing
 patched.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.install.overlay_state import _effectively_ignored
+from apm_cli.install.overlay_ignore import _effectively_ignored
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I7")]
 

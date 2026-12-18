@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 888,
+  "unmapped_ceiling": 874,
   "ceiling_history": [
     {
       "from": 848,
@@ -29,8 +29,7 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed",
-    "team-targets-declare"
+    "frozen-rendering-changed"
   ],
   "rows": [
     {
@@ -492,19 +491,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update",
-      "command": "apm self-update",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check",
-      "command": "apm self-update --check",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
       "command": "apm update --dry-run --format json",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "update-json-project-required"
+      ],
+      "step": "J33:2",
+      "outcome": "the JSON preview lists acme/release-kit moving to v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
     },
     {
       "id": "src/apm_cli/commands/approve.py::_confirm_first_approval | apm approve --pending",
@@ -1878,21 +1872,27 @@
       "command": "apm profile reset {name}",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:5",
+      "outcome": "the applied personal copy .claude/skills/my-notes is removed and the team skill .claude/skills/team-review stays"
     },
     {
       "id": "src/apm_cli/commands/profile.py::delete_cmd | apm profile reset {name}",
       "command": "apm profile reset {name}",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:8",
+      "outcome": "after the saved selection is deleted, the reset still removes its applied copy .claude/skills/my-notes"
     },
     {
       "id": "src/apm_cli/commands/profile.py::save_cmd | apm profile apply {name} --dry-run",
       "command": "apm profile apply {name} --dry-run",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:3",
+      "outcome": "the preview names the .claude/skills/my-notes folder and writes nothing: the folder stays absent"
     },
     {
       "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
@@ -2065,6 +2065,15 @@
       "catalog": [
         "cli-binary-outdated"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
+      "command": "apm targets remove {again}",
+      "placeholders": [
+        "{again}"
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run once the hook settings are fixed, retires the team files: .claude/skills/live/SKILL.md is gone and .claude/settings.json no longer runs echo p-exec"
     },
     {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
@@ -2921,6 +2930,27 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
+    },
+    {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness> --local",
+      "command": "apm targets add <harness> --local",
+      "placeholders": [
+        "<harness>"
+      ],
+      "step": "J15:15",
+      "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
+    },
+    {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm unpack",
       "command": "apm unpack",
       "placeholders": []
@@ -2946,25 +2976,6 @@
     {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm update --yes",
       "command": "apm update --yes",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...}",
-      "command": "apm install --target {...}",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...} --dry-run",
-      "command": "apm install --target {...} --dry-run",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm targets",
-      "command": "apm targets",
       "placeholders": []
     },
     {
@@ -3250,9 +3261,64 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
+      "id": "src/apm_cli/core/target_detection.py::<module> | apm config target",
       "command": "apm config target",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install --target copilot-cowork --global --only=apm",
+      "command": "apm install --target copilot-cowork --global --only=apm",
+      "placeholders": [],
+      "catalog": [
+        "cowork-personal-user-scope"
+      ],
+      "step": "J10:18",
+      "outcome": "the printed user-scope install of APM packages deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install <package> --target copilot-cowork --global --only=apm",
+      "command": "apm install <package> --target copilot-cowork --global --only=apm",
+      "placeholders": [
+        "<package>"
+      ],
+      "catalog": [
+        "cowork-personal-package"
+      ],
+      "step": "J10:19",
+      "outcome": "the printed package form installs a local skill package the user manifest did not hold into the Cowork folder: $HOME/cowork-skills/cw-skill/SKILL.md holds its body"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::inferred_team_notice | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {names[0]}",
+      "command": "apm targets add {names[0]}",
+      "placeholders": [
+        "{names[0]}"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",
@@ -3285,14 +3351,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._check_locked | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-lockfile-stale"
-      ]
-    },
-    {
       "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._require_equal | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3302,7 +3360,15 @@
       ]
     },
     {
-      "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._require_satisfied | apm install",
+      "id": "src/apm_cli/deps/immutable_requirements.py::_frozen_stale | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-stale"
+      ]
+    },
+    {
+      "id": "src/apm_cli/deps/immutable_requirements.py::_ranges_conflict | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -3335,7 +3401,7 @@
       "catalog": [
         "lockfile-pin-format-upgrade"
       ],
-      "step": "J15:8",
+      "step": "J15:9",
       "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {
@@ -3446,6 +3512,16 @@
         "lockfile-missing",
         "replacement-sources-unrecorded"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/audit_replay.py::prepare_ci_audit_replay | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "dependencies-not-installed-frozen"
+      ],
+      "step": "J15:20",
+      "outcome": "under CI the printed install --no-frozen installs the discovery pin: apm.lock.yaml records its deployed_files and apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/install/audit_replay.py::resolve_ci_audit_materialization | apm install --global",
@@ -3973,6 +4049,21 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-add-orphaned"
+      ],
+      "step": "J32:8",
+      "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install -g",
+      "command": "apm install -g",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/install/manifest_journal.py::replay_abandoned_manifest | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4006,14 +4097,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "interrupted-add-orphaned"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install {packages}",
       "command": "apm install {packages}",
       "placeholders": [
@@ -4021,7 +4104,9 @@
       ],
       "catalog": [
         "interrupted-add-retry"
-      ]
+      ],
+      "step": "J32:5",
+      "outcome": "after an install killed past its apm.yml write, the printed rerun installs and locks the package: .claude/skills/s1/SKILL.md is deployed and apm.lock.yaml records _local/pkg"
     },
     {
       "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm update",
@@ -4185,7 +4270,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
@@ -4194,7 +4279,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -4453,6 +4538,13 @@
       "catalog": [
         "stale-render-refresh"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:24",
+      "outcome": "the user-scope Copilot hook an older apm rendered is re-rendered in the current shape (~/.copilot/hooks/hook-pkg-events.json byte for byte), and the next audit is clean"
     },
     {
       "id": "src/apm_cli/install/retired_renders.py::frozen_scope | apm install --no-frozen",
@@ -5079,7 +5171,9 @@
       "placeholders": [],
       "catalog": [
         "lockfile-local-unresolved"
-      ]
+      ],
+      "step": "J30:4",
+      "outcome": "the local graph re-resolves and cleanup proves the stale skill: .claude/skills/sa is removed, the lock no longer records it, and sb stays"
     },
     {
       "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install --target {targets}",
@@ -5979,7 +6073,9 @@
       ],
       "catalog": [
         "profile-apply-again"
-      ]
+      ],
+      "step": "J28:16",
+      "outcome": "after a destination changed between planning and writing (seam) and the user settled it, the rerun applies: .claude/skills/my-other/SKILL.md holds the profile copy"
     },
     {
       "id": "src/apm_cli/personal/plan.py::_fill | apm profile reset {name}",
@@ -5989,7 +6085,9 @@
       ],
       "catalog": [
         "profile-reset-first"
-      ]
+      ],
+      "step": "J28:11",
+      "outcome": "the copy of the dropped skill .claude/skills/my-notes is removed, so the replaced selection applies"
     },
     {
       "id": "src/apm_cli/personal/plan.py::team_lockfile | apm install",
@@ -5997,7 +6095,9 @@
       "placeholders": [],
       "catalog": [
         "profile-team-install"
-      ]
+      ],
+      "step": "J28:13",
+      "outcome": "the declared team package is installed as locked: .claude/skills/team-two/SKILL.md is deployed and apm.lock.yaml records team-two"
     },
     {
       "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name} <source>...",

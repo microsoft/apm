@@ -445,6 +445,9 @@ class Scenario:
         """
         self.world = world
         self.scope = scope
+        if scope == "user":
+            # Before any snapshot: the first step's changed set is the command's alone.
+            driver.seed_world_homes(world)
         if not isinstance(packages, Mapping):
             packages = {name: world.packages[name].spec for name in packages}
         self.specs: dict[str, str] = dict(packages)
@@ -849,6 +852,12 @@ class Scenario:
         """Every law-level strict known cell failed where it was declared."""
         missing = sorted(self.expected_all - self.expected_seen)
         assert not missing, f"strict expected failures that no longer fail: {missing}"
+        # Every scenario: the deployed bytes are the locked commits' bytes (#6797).
+        from tests.lifecycle.commit_oracle import assert_deployed_bytes_are_the_locked_commits
+
+        assert_deployed_bytes_are_the_locked_commits(
+            self.world, {self.deploy_root / r: sha for r, sha in self.user_bytes.items()}
+        )
 
     # -- internals ---------------------------------------------------------------
 

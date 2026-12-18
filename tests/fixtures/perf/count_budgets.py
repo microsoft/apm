@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 BUDGETS_PATH = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
@@ -58,13 +58,16 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
+# The install journals' success path, counted write by write (#6383): a first install
+# of one local package (the deploy journal), then adding a second (the manifest record).
+JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journaled")
 # A converged project whose lock records one Claude-format git plugin that no
 # target loads natively (opencode): it deploys loose; a repeat is the attested
 # no-op users get, and after the user adds a note of their own it replays (#6332, #6578).
 LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin", "install-noop-loose-plugin-replay")
 # The same plugin on claude + copilot: the lock records it as a native plugin, and
 # the no-op replay serves it once the native phases are settled (#6361).
-NATIVE_JOURNEYS = ("install-noop-native-plugin",)
+NATIVE_JOURNEYS = ("install-noop-native-plugin", "install-noop-native-plugin-record-write")
 # The same loose-plugin project through the console script of a built wheel: the
 # entrypoint's verified-state record writes on the first no-op and serves the next
 # (tests/integration/test_perf_entrypoint_noop.py, #6578).
@@ -72,15 +75,21 @@ ENTRYPOINT_JOURNEYS = (
     "install-noop-loose-plugin-entrypoint-record",
     "install-noop-loose-plugin-entrypoint-hit",
 )
+# The tree-10 project whose team declares copilot while this clone's saved personal
+# choice adds cursor: the repeat install replays the overlay, proving each receipted
+# personal file live (#6616).
+OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
+    + JOURNAL_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
+    + OVERLAY_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
@@ -94,6 +103,29 @@ _FS_COUNTERS = (
     "hashed_bytes",
 )
 _HTTP_COUNTERS = ("requests", "connects")
+# Who read apm.lock.yaml, ``lockfile_read_by.<module>:<function>``: attribution that an
+# over-budget ``fs.lockfile_reads`` line names, never a budgeted counter (rule (b), Smoke 4).
+_READ_BY = "lockfile_read_by."
+
+
+class FlatCounts(dict):
+    """The budgeted counters (its keys, nothing else) and, apart from them, ``readers``:
+    who read apm.lock.yaml, as (count, ``module:function``) pairs, most first."""
+
+    readers: tuple[tuple[int, str], ...] = ()
+
+
+def readers(counts: Mapping[str, object]) -> tuple[tuple[int, str], ...]:
+    """The apm_cli readers of apm.lock.yaml in *counts*, most reads first."""
+    fs = counts.get("fs") or {}
+    named = [(int(n), k.removeprefix(_READ_BY)) for k, n in fs.items() if k.startswith(_READ_BY)]
+    return tuple(sorted(named, key=_most_first))
+
+
+def _most_first(item: tuple[int, str]) -> tuple[int, str]:
+    return (-item[0], item[1])
+
+
 _PR = re.compile(r"#[1-9]\d*")
 
 
@@ -122,7 +154,7 @@ def counter_slack(counter: str, measured: int) -> int:
     return slack(measured, AA_JITTER.get(counter, 0))
 
 
-def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[str, int]:
+def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> FlatCounts:
     """``git.<verb>``, ``http.<counter>`` and ``fs.<counter>`` from one command's counters."""
     flat = {f"git.{verb}": int(n) for verb, n in (counts.get("git_verbs") or {}).items()}
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
@@ -131,7 +163,9 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[st
     # Engine invariants, present only when a journey counts them (#5838).
     calls = counts.get("calls") or {}
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
-    return dict(sorted(flat.items()))
+    observed = FlatCounts(sorted(flat.items()))
+    observed.readers = readers(counts)
+    return observed
 
 
 def load_budgets(path: Path = BUDGETS_PATH) -> dict[str, dict[str, dict]]:
@@ -158,10 +192,19 @@ def _pooled_connects(journey: str, value: int, budget: int, requests: int) -> li
 
 
 def compare(
-    journey: str, observed: Mapping[str, int], rows: Mapping[str, Mapping[str, object]]
+    journey: str,
+    observed: Mapping[str, int],
+    rows: Mapping[str, Mapping[str, object]],
+    *,
+    readers: Iterable[tuple[int, str]] = (),
 ) -> tuple[list[str], list[str]]:
-    """(over-budget lines, tighten notes) for *journey*'s *observed* counters."""
+    """(over-budget lines, tighten notes) for *journey*'s *observed* counters.
+
+    *readers* (see :func:`readers`) names who read apm.lock.yaml on an
+    ``fs.lockfile_reads`` overage; it is attribution, never a budgeted counter.
+    """
     over, tighten = [], []
+    readers = tuple(readers)
     for counter in sorted(set(observed) | set(rows)):
         value = observed.get(counter, 0)
         row = rows.get(counter)
@@ -171,10 +214,13 @@ def compare(
             continue  # never a tighten note: a lucky schedule is not a smaller budget
         if value > budget:
             label = "unbudgeted" if row is None else f"budget {budget}"
-            over.append(
+            line = (
                 f"{journey} {counter}: {label}, observed {value} (+{value - budget}); "
                 "a regression, or a justified change that needs a budget row with reason and pr"
             )
+            if counter == "fs.lockfile_reads" and readers:
+                line += "; read by: " + ", ".join(f"{n}x {who}" for n, who in readers)
+            over.append(line)
         elif row and value < int(row["measured"]) - counter_slack(counter, int(row["measured"])):
             # Below the measured baseline by more than its slack: a real drop, not jitter.
             tighten.append(

@@ -186,20 +186,6 @@ def _unrecorded_files(
                         yield owner, rel
 
 
-def _proven_personal(project_root: Path) -> frozenset[str]:
-    """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7).
-
-    Each is the developer's own, not the team deploy's to withdraw or to name.
-    """
-    from apm_cli.install.overlay_state import file_digest, load_receipt
-
-    return frozenset(
-        name
-        for name, entry in load_receipt(project_root).items()
-        if file_digest(project_root / name) == entry.sha256
-    )
-
-
 def withdraw_unrecorded_deployments(
     candidates: Iterable[LockFile],
     unclaimed: set[str],
@@ -211,6 +197,7 @@ def withdraw_unrecorded_deployments(
     receipts_after: Mapping[str, str],
 ) -> Withdrawal:
     """Remove the unrecorded files this invocation wrote; name every file kept."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps, proven_personal
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -218,10 +205,18 @@ def withdraw_unrecorded_deployments(
     before = journal.receipts if journal is not None else receipts_after
     fresh = {path: digest for path, digest in receipts_after.items() if before.get(path) != digest}
     protected = {(deploy_root / path).resolve().as_posix() for path in committed_paths}
-    personal = frozenset() if user_scope else _proven_personal(deploy_root)
+    # The ownership owner decides (t5a): this clone's personal copies, and every path a
+    # personal record claims that git tracks, are never withdrawn.
+    unrecorded = list(_unrecorded_files(candidates, unclaimed, deploy_root))
+    personal = (
+        frozenset()
+        if user_scope
+        else proven_personal(deploy_root)
+        | cleanup_keeps(deploy_root, [rel for _owner, rel in unrecorded])
+    )
     outcome = Withdrawal()
     by_owner: dict[str, list[str]] = {}
-    for owner, rel in _unrecorded_files(candidates, unclaimed, deploy_root):
+    for owner, rel in unrecorded:
         resolved = (deploy_root / rel).resolve().as_posix()
         if resolved in protected or rel in personal:
             continue  # the committed lock or this clone's personal receipt owns it

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 import click
 import yaml
 
-from ..core.apm_yml import parse_targets_field
+from ..core.apm_yml import declares_empty_team, parse_targets_field
 from ..core.deprecations import deprecation_message
 from ..core.target_catalog import (
     DEPRECATED_TARGET_ALIASES,
@@ -300,6 +300,8 @@ class ManifestTargetDeclaration:
         if "targets" in data:
             # Also rejects a manifest that declares both keys.
             parsed = parse_targets_field(data)
+            if declares_empty_team(data):
+                return [], []
             return (list(parsed) or None), list(parsed)
         value = parse_target_field(data.get("target"), source_path=self.source_path)
         values = value if isinstance(value, list) else [value] if isinstance(value, str) else []
@@ -324,7 +326,8 @@ class ManifestTargetDeclaration:
         """Validated selection handed to target decisions (spelling-preserving).
 
         Singular ``target: all`` stays ``"all"`` (expanded by the decision);
-        plural ``targets: [all]`` folds to ``None`` (unrestricted).
+        plural ``targets: [all]`` folds to ``None`` (unrestricted), and
+        ``targets: []`` stays ``[]`` (the team commits no harness files).
         """
         return self._validated[0]
 
@@ -341,9 +344,14 @@ class ManifestTargetDeclaration:
         )
 
     @property
+    def empty_team(self) -> bool:
+        """``targets: []``: a declared team that commits no harness files (req-mf-030)."""
+        return declares_empty_team(dict(self.fields))
+
+    @property
     def explicit(self) -> bool:
-        """A valid, nonempty declaration that does not rely on legacy ``all``."""
-        return bool(self.selection) and not self.legacy_all
+        """A valid declaration (nonempty, or the empty team) without legacy ``all``."""
+        return (bool(self.selection) or self.empty_team) and not self.legacy_all
 
     def restriction(self, *, strict: bool = False) -> list[str] | None:
         """Declared names that restrict deployment, with legacy ``all`` folded.
@@ -370,6 +378,8 @@ class ManifestTargetDeclaration:
         names, _vendor = _split_vendor_targets(
             parse_targets_field(data, allow_empty_singular=not strict)
         )
+        if self.empty_team:
+            return []
         return names or None
 
     def _raise_invalid_selection(self) -> None:

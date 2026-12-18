@@ -410,7 +410,10 @@ def _normalize_legacy_local_plugin_for_replay(
 
     # install_path is the scratch image from materialize_local_package_for_replay;
     # the canonical loader has already excluded native Agent Plugin inputs.
-    normalize_plugin_directory(install_path, plugin_json)
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():  # a local package, raw-hashed (#5838)
+        normalize_plugin_directory(install_path, plugin_json)
     return install_path
 
 
@@ -636,7 +639,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
     gated_allow_map = ReplayExecAllowMap(
-        project_root, config.policy_provider, user_scope=config.user_scope
+        project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)
     local_resolved_cache: dict[str, Path] = {}

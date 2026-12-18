@@ -1,0 +1,6 @@
+{
+  "id": "team.noop_edit_keeps_declaration",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "An apm targets add or remove that changes no team harness never rewrites apm.yml's target declaration: a project with no team declared (no target key, or a null legacy target:) keeps autodetecting and is never turned into an empty team."
+}

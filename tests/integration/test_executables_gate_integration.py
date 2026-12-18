@@ -208,7 +208,7 @@ class TestNonInteractiveExecutablePromptIntegration:
             package_key="owner/repo#1.0", package_name="owner/repo", hook_count=1
         )
         logger = MagicMock()
-        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger)
+        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger, frozen=False)
 
         monkeypatch.setenv("APM_NON_INTERACTIVE", "1")
 
@@ -239,11 +239,12 @@ class TestNonInteractiveExecutablePromptIntegration:
             package_key="owner/repo#1.0", package_name="owner/repo", hook_count=1
         )
         logger = MagicMock()
-        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger)
+        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger, frozen=False)
 
         monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
         monkeypatch.delenv("CI", raising=False)
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
         monkeypatch.setattr(ex, "load_user_executables", lambda: ({}, {}))
         # Simulate a full decline: prompt returns the seed unchanged.
         monkeypatch.setattr(ex, "prompt_executable_approval", lambda *a, **k: {})

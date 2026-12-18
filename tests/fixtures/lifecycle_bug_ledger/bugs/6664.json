@@ -1,0 +1,30 @@
+{
+  "issue": 6664,
+  "pr": 6467,
+  "fixed_in": "Unreleased",
+  "summary": "An apm.yml edit (or a relinked apm.yml) the user made while apm install <package> or a migrating apm update ran was overwritten when the command failed before writing apm.yml: the rollback and the update's own restore put the pre-install bytes back unconditionally. In-process restores now put back only bytes the command wrote.",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_manifest_journal.py::test_the_users_apm_yml_survives_every_interruption_and_recovery",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_killed_bootstrap_the_user_edits_keeps_the_users_apm_yml",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_marker_listing_a_user_file_never_touches_it",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_leaves_the_file_a_relinked_apm_yml_now_names",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_same_size_in_place_save_right_after_the_write_is_kept",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_with_no_user_edit_restores_apm_yml",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_failed_migrating_update_keeps_the_apm_yml_save_the_user_made_while_it_ran",
+    "tests/unit/install/test_manifest_journal.py::test_an_in_place_same_size_save_with_mtime_set_back_survives_rollback",
+    "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_of_the_installs_own_bytes_loses_nothing",
+    "tests/unit/install/test_manifest_journal.py::test_a_relinked_apm_yml_keeps_a_byte_identical_copy_of_its_prior_content",
+    "tests/unit/install/test_manifest_journal.py::test_a_relinked_apm_yml_with_no_prior_content_keeps_no_recovery_copy"
+  ],
+  "why_missed": "No cell edited apm.yml before an interrupted install and then recovered: every restore cell assumed the bytes on disk were the ones the failed command wrote; and rollback paths had no user-save oracle, only the restore path did: every rollback cell assumed the bytes on disk were the ones the failed command wrote or staged, and no cell checked that 'apm.yml restored' is printed only when it was (laws: a user's save of apm.yml made while a command ran is never overwritten by that command's recovery; the outcome line matches the state, a kept save named once with one [!]). Identity can't separate same-tick in-place writes: a coarse change-time clock gives an in-place save the publish's own write token. The content hash per write token decides; identical-bytes saves are lossless either way.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py rollback_manifest drops the restore_overwrites_user guard -> tests/unit/install/test_manifest_journal.py::test_the_users_apm_yml_survives_every_interruption_and_recovery[before-stage-rollback-edited] fails (the user's bytes are replaced by the snapshot); mutation: manifest_restore.report_dropped always logs 'apm.yml restored' -> test_a_same_size_in_place_save_right_after_the_write_is_kept fails (false outcome line); kept_unjournaled_save returns False -> test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran[install] fails (the save is overwritten)."
+}

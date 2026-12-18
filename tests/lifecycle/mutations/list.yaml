@@ -146,25 +146,25 @@ mutations:
     status: planned
   - id: law-read-only-update-check
     promise: P-LAW-list.read_only
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/cli.py::cli
     breaks: the list path runs the update check or creates the APM home
     red: a write, mkdir or socket event; the durable tree differs
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-exit-on-drift
     promise: P-LAW-list.exit_contract
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/commands/list_cmd.py::_run
     breaks: list returns 1 on drift
     red: exit != 0 for the modified fixture
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-audit-ignores-drift
     promise: P-LAW-list.audit_is_the_gate
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/commands/list_cmd.py::_run
     breaks: list exits nonzero on drift
     red: list exit != 0 while audit --ci exits 1
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-scripts-renderer-differs
     promise: P-LAW-list.scripts_transition
     owner: src/apm_cli/commands/run.py::run
@@ -175,24 +175,24 @@ mutations:
   - id: law-error-drops-schema-version
     promise: P-LAW-list.json_contract
     owner: src/apm_cli/lens/render.py::json
-    breaks: schema_version is dropped on the error path; the summary counts projections
+    breaks: schema_version is dropped from the document; the summary counts projections
     red: schema validation fails; the summary invariant fails
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-text-collapse-differs
     promise: P-LAW-list.text_json_agree
-    owner: src/apm_cli/lens/render.py::text
-    breaks: the text summary uses a different collapse rule
+    owner: src/apm_cli/lens/render.py::summary_block
+    breaks: the text summary collapses copies by name before counting
     red: rows_equal summary differs from json_equal summary
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-state-renamed
     promise: P-LAW-list.honesty_vocabulary
-    owner: src/apm_cli/lens/render.py::text
+    owner: src/apm_cli/lens/render.py::status_cell
     breaks: the state label ok is renamed active
     red: a banned word token is found
     red_cells: canary-pair
-    status: planned
+    status: live
   - id: law-verbose-prints-env
     promise: P-LAW-list.nondisclosure
     owner: src/apm_cli/lens/render.py::text
@@ -202,7 +202,7 @@ mutations:
     status: planned
   - id: law-ci-marker-ignored
     promise: P-LAW-list.ci_isolation
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/lens/ci_scope.py::is_ci
     breaks: is_ci() ignores GITHUB_ACTIONS when CI=false
     red: a profile-path read event
     red_cells: canary-pair
@@ -239,7 +239,7 @@ mutations:
     promise: P-LAW-list.one_row_per_copy
     owner: src/apm_cli/lens/render.py::copies
     breaks: an item with several locations gets one row (its first copy)
-    red: the text rows no longer equal the JSON locations
+    red: the JSON document or the text rows lose a location of the item
     red_cells: canary-pair
     status: live
   - id: list-law-compare-normalized

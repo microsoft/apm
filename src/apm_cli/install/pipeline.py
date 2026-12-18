@@ -59,6 +59,7 @@ from ..models.results import InstallDisposition, InstallResult
 from ..utils.console import _rich_error
 from ..utils.diagnostics import DiagnosticCollector
 from ..utils.path_security import PathTraversalError
+from . import empty_team
 from .commit_gate import check_before_lockfile, check_before_release
 from .errors import (
     AuthenticationError,
@@ -437,9 +438,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         marketplace_provenance: Marketplace provenance data for packages
         retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
-    # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
-    # already prevents callers from reaching here when deps are missing, but
-    # keep the check as a defensive belt-and-suspenders measure.
+    # Late import: commands/install.py guards APM_DEPS_AVAILABLE; this is a backstop.
     try:
         from ..deps.lockfile import LockFile, get_lockfile_path
     except ImportError:
@@ -460,7 +459,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     from .errors import reject_manifest_before_write
 
-    reject_manifest_before_write(apm_package, logger, preview=dry_run)
+    reject_manifest_before_write(apm_package, logger, preview=dry_run, scope=scope)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -562,6 +561,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             user_scope=scope is InstallScope.USER,
             auto_detect=not defer_auto_detection,
         )
+    lockfile_only |= empty_team.lock_only(project_root, target_decision, scope, logger)
 
     # ------------------------------------------------------------------
     # Build InstallContext from function args + computed state
@@ -882,6 +882,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         if scope == InstallScope.USER and not lockfile_only:
             pin_recorded_user_links(ctx.project_root, existing_lockfile)
         transaction.journal_deploy_writes(ctx)
+        empty_team.protect_preserved(ctx)  # req-mf-030 (c): prior team files stay as they are
         materialization_session = _run_integration_phase(ctx)
 
         # A direct dependency failing integration fails the install; transitive ones continue.
