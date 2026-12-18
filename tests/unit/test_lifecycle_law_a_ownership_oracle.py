@@ -31,12 +31,13 @@ def _state(
     names=(),
     record=None,
     ledger=(),
+    team_dirs=(),
 ):
     return law_a.Ownership(
         files=dict(files),
         tracked=frozenset(tracked),
         team=dict(team or {}),
-        team_dirs=(),
+        team_dirs=tuple(team_dirs),
         applied=dict(applied or {}),
         personal=dict(personal or {}),
         manifest=manifest,
@@ -244,6 +245,22 @@ def _block(*lines: str) -> bytes:
             ("audit", "--strip"),
             "A1 rewrote user-owned",
         ),
+        # Negative control for the native plugin claim: a file in a plugin folder no
+        # lock record names is the user's.
+        (
+            _state({".agents/plugins/mine/SKILL.md": _MINE}, team_dirs=[".agents/plugins/p"]),
+            _state({}),
+            (),
+            "A1 removed user-owned .agents/plugins/mine/SKILL.md",
+        ),
+        # Negative control for the generated-header rule: a user's .gitattributes
+        # (no APM header) keeps every user line.
+        (
+            _state({".agents/plugins/.gitattributes": b"*.png binary\n"}),
+            _state({".agents/plugins/.gitattributes": b"* -text\n"}),
+            (),
+            "A5 .agents/plugins/.gitattributes",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -275,6 +292,8 @@ def _block(*lines: str) -> bytes:
         "user-comment-beside-scaffold",
         "pack-outside-its-output",
         "strip-deletes-visible-text",
+        "plugin-folder-no-record-names",
+        "user-gitattributes-under-plugins",
         "sidecar-lookalike",
     ],
 )
