@@ -532,6 +532,49 @@ def test_a_second_alias_of_the_same_plugin_is_refused_before_any_write(
     assert scope.settings.read_bytes() == settings
 
 
+def test_an_alias_bound_to_another_native_plugin_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Reusing an --as name for a different plugin would replace the first plugin's only
+    receipt row, so uninstall and revocation would lose it (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    other, other_key = scope.world.pack("other-pack")
+    manifest = load_yaml(scope.manifest)
+    manifest["executables"] = {"allow": {k: {"hooks": True, "mcp": True} for k in (key, other_key)}}
+    dump_yaml(manifest, scope.manifest)
+    assert scope.install(bundle).returncode == 0
+    lock = scope.root / "apm.lock.yaml"
+    pending = scope.root / "apm_modules" / ".local-bundle-pending.json"
+    state = (scope.receipt(), scope.settings, lock, pending)
+    before = [path.read_bytes() if path.exists() else None for path in state]
+
+    again = scope.apm("install", "--no-policy", "--target", "claude", "--as", _PLUGIN, str(other))
+
+    assert again.returncode != 0, _evidence(again)
+    assert f"already registers native plugin '{_PLUGIN}'" in _text(again), _evidence(again)
+    assert [path.read_bytes() if path.exists() else None for path in state] == before
+
+
+def test_a_failed_native_publication_leaves_the_approval_record_as_it_was(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The pending approval record joins only an install that publishes (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    pending = scope.root / "apm_modules" / ".local-bundle-pending.json"
+    recorded = pending.read_bytes()
+
+    again = scope.apm("install", "--no-policy", "--target", "claude", "--as", "other", str(bundle))
+
+    assert again.returncode != 0, _evidence(again)
+    assert "already registered from local bundle 'rh-pack'" in _text(again), _evidence(again)
+    assert pending.read_bytes() == recorded
+    assert "other" not in json.loads(recorded)["bundles"]
+
+
 def test_a_gate_off_install_is_retired_once_the_gate_grants_nothing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -34,7 +34,7 @@ from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from ..utils.diagnostics import printable_ascii_text
 from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
-from .local_bundle_native import guarded_servers, plan_native_route, publish_or_refuse
+from .local_bundle_native import guarded_servers, plan_native_route
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -461,11 +461,9 @@ def install_local_bundle(  # noqa: PLR0913
             if _kept_legacy:
                 _refuse_unproven_legacy(_kept_legacy, logger, user_scope=global_)
 
-        if bundle_record is not None:
-            bundle_record.commit()
-        publish_or_refuse(
-            native, bundle_info, deploy_root=project_root, user_scope=global_, logger=logger
-        )
+        from .local_bundle_pending import publish_with_record
+
+        publish_with_record(native, bundle_info, bundle_record, project_root, global_, logger)
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"

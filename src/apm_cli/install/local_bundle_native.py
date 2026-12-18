@@ -136,6 +136,7 @@ def plan_bundle_native(
         return NativeBundlePlan(
             slug, name, approval_key, frozenset(), frozenset(), loose, True, files
         )
+    _refuse_rebound_alias(slug, name, user_scope=user_scope, logger=logger)
     _warn_loose_hooks(slug, targets, user_scope=user_scope, logger=logger)
     approved = frozenset(t for t in present if _approved(allow_executables, approval_key, t))
     withheld = frozenset(present) - approved
@@ -148,6 +149,21 @@ def plan_bundle_native(
                 + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
             )
     return NativeBundlePlan(slug, name, approval_key, approved, withheld, loose, False, files)
+
+
+def _refuse_rebound_alias(slug: str, name: str, *, user_scope: bool, logger: Any) -> None:
+    """Refuse, before any write, an ``--as`` name already registering another plugin:
+    its receipt row is that plugin's only uninstall and revocation evidence (#6826)."""
+    root = Path.home() if user_scope else Path.cwd()
+    bound = _Receipt.load(root, user_scope=user_scope).plugins.get(slug, {}).get("name")
+    if bound is not None and bound != name:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        logger.error(
+            f"Local bundle '{slug}' already registers native plugin '{bound}'; uninstall "
+            f"'{slug}' first or install '{name}' under another --as name. Nothing was written."
+        )
+        raise InstallFailureAlreadyRendered(f"--as '{slug}' is bound to native plugin '{bound}'")
 
 
 def uninstall_by_name_remedy(*, user_scope: bool) -> Any:
