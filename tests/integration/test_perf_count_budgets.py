@@ -56,6 +56,7 @@ from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
     FLOOR_TABLE_PATH,
+    IMPORT_MODULES,
     JOURNAL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
@@ -143,6 +144,10 @@ class DuplicateFillNote(UserWarning):
     """Install workers computed one cache key more than once (a diagnostic, never a waiver)."""
 
 
+class ImportNote(UserWarning):
+    """The modules one apm process imported, reported on every journey (#7116)."""
+
+
 class SelfRecordNote(UserWarning):
     """apm's own dist-info RECORD bytes the build identity hashed: reported on every
     row, passing or not, since they no longer count toward fs.hashed_bytes (#7011)."""
@@ -198,6 +203,7 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
         checkout()
         run("install-cold", "install")
         run("install-noop", "install")
+        run("install-noop-replay", "install")
         checkout()
         run("install-warm", "install")
         run("outdated", "outdated")
@@ -1089,6 +1095,8 @@ def _assert_within_budget(
         readers=getattr(observed, "readers", ()),
     )
     warnings.warn(self_record, SelfRecordNote, stacklevel=1)  # visible on green runs
+    imports = f"{journey} {IMPORT_MODULES}: {observed.get(IMPORT_MODULES, 0)}"
+    warnings.warn(imports, ImportNote, stacklevel=1)  # reported on every journey (#7116)
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
     fills = _FILLS.get(journey) or {}

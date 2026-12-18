@@ -798,14 +798,35 @@ def _team_notice_due(project_root: Path, manifest) -> bool:
 def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
-    from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
-    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
-    from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_choice import read_saved_choice
     from apm_cli.install.overlay_state_file import _read_state
 
     state = _read_state(project_root)
-    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
+    if not isinstance(state.get("receipt"), dict) and saved is None and not probe_home:
+        # Nothing personal recorded and no harness probe: no receipt row, no saved
+        # choice, no harness found, so the replay stands. The overlay owners (and the
+        # policy schema they import) load only past this point (#7116).
+        return None
+    return _recorded_replay_refusal(
+        project_root,
+        manifest,
+        state,
+        saved,
+        policy_constrains=policy_constrains,
+        probe_home=probe_home,
+    )
+
+
+def _recorded_replay_refusal(
+    project_root: Path, manifest, state: dict, saved, *, policy_constrains: bool, probe_home: bool
+) -> str | None:
+    """:func:`_readable_replay_refusal` once something personal is recorded or probed."""
+    from apm_cli.install.harness_overlay import personal_choice
+    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
+    from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
     probe = probe_home and saved is None and in_git_checkout(project_root)
