@@ -61,27 +61,33 @@ def test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state(
         )
 
 
-def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
-    """Negative control: a failed install whose DeployJournal.restore is dropped must not pass.
+def test_a_user_byte_changed_during_the_killed_run_breaks_the_law(tmp_path: Path) -> None:
+    """Negative control of the R9 crash promise (QL ruling): at any kill instant no
+    user-owned byte changes. A user file outside the command's write set changes
+    while the killed install runs (the edit seam, at the kill phase): the law is red
+    on that byte, never because the seam missed its phase. A dropped
+    DeployJournal.restore alone is no longer a red: APM-owned files missing or left
+    at the kill are allowed when the rerun converges (kill-instant atomicity is not
+    the promise)."""
+    import json
 
-    The restore scenario fails the lockfile write itself, after every file is
-    deployed and before apm.lock.yaml reaches disk, so rollback has files to
-    undo that no lock covers whichever order the journal marks its commit in.
-    """
     point = KILL_POINTS["apm_cli.install.deploy_snapshot:DeployJournal.restore"]
-    cell = run_kill_cell(
-        tmp_path, point, "after", extra_faults={"APM_TEST_DROP_PHASE": point.phase}
-    )
+    saved = [["~/.gitconfig", "\n# a user setting saved while apm ran\n"]]
+    faults = {
+        "APM_TEST_DROP_PHASE": point.phase,
+        "APM_TEST_EDIT_PHASE": f"{point.phase}:before",
+        "APM_TEST_EDIT_WRITES": json.dumps(saved),
+    }
+    cell = run_kill_cell(tmp_path, point, "after", extra_faults=faults)
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.control.returncode == 0, cell.control.stdout + cell.control.stderr
     problems = law_problems(cell)
-    # Red on the law itself (the state after the kill, the rerun's exit or its
-    # convergence), never because the seam missed its phase.
-    assert problems, "dropping DeployJournal.restore must break the crash law"
     assert not any(problem.startswith("kill point not reached") for problem in problems), problems
-    # More than the empty directories #6464 leaves even with restore: a deployed
-    # file the dropped rollback did not undo.
-    assert any("(vs pre: files or removals," in problem for problem in problems), problems
+    assert any(
+        problem.startswith("the kill changed bytes outside the command's write set")
+        and "differs: home/.gitconfig" in problem
+        for problem in problems
+    ), problems
 
 
 def test_the_cache_oracle_replays_a_record_where_the_fast_path_applies(tmp_path: Path) -> None:
