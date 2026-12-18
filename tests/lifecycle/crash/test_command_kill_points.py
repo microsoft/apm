@@ -1,0 +1,93 @@
+"""Crash convergence for the commands that had no kill point (G8, R9; #5515 O18).
+
+``targets remove`` of the last team harness and ``update`` with a personal overlay
+reach DeployJournal phases; ``uninstall`` (with an overlay), ``approve`` and
+``targets add --local`` journal nothing, so each is killed on both sides of its
+commit write (``kill_points.COMMAND_KILL_POINTS``, measured with a phase tracer).
+The law is the crash grid's: after the kill the durable state (the personal
+overlay record under ``.git/apm`` included) is the pre-state or the converged
+state, and one rerun converges. Four cells run in PR smoke (``COMMAND_SMOKE``);
+the nightly runs all.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.crash.kill_points import (
+    COMMAND_KILL_POINTS,
+    COMMAND_KNOWN_RED,
+    COMMAND_SMOKE,
+    SIDES,
+)
+from tests.lifecycle.crash.seam import KILLED, law_problems, run_kill_cell
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.promise(
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-transaction.committed_command_finishes",
+    ),
+    pytest.mark.skipif(os.name == "nt", reason="POSIX-only: the seam sends SIGKILL"),
+]
+
+
+def _command_cells() -> list:
+    cells = []
+    for key in sorted(COMMAND_KILL_POINTS):
+        for side in SIDES:
+            marks = [pytest.mark.lifecycle_smoke] if (key, side) in COMMAND_SMOKE else []
+            known = COMMAND_KNOWN_RED.get((key, side))
+            if known:
+                marks.append(known[0].mark())
+            cells.append(pytest.param(key, side, marks=marks, id=f"{key}:{side}"))
+    return cells
+
+
+@pytest.mark.parametrize(("key", "side"), _command_cells())
+def test_a_kill_in_a_command_without_kill_points_leaves_pre_or_converged_state(
+    tmp_path: Path, key: str, side: str
+) -> None:
+    """G8 (R9): targets remove of the last team harness, uninstall and update with a
+    personal overlay, approve and targets add --local, killed on both sides of
+    each journal phase or commit write they reach."""
+    point = COMMAND_KILL_POINTS[key]
+    cell = run_kill_cell(tmp_path, point, side)
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    assert cell.control.returncode == 0, cell.control.stdout + cell.control.stderr
+    problems = law_problems(cell)
+    if problems:
+        raise AssertionError(
+            f"crash law at {key}:{side}:\n"
+            + "\n".join(problems)
+            + f"\nargs={list(cell.killed.command[1:])}"
+        )
+
+
+def test_a_changed_overlay_choice_after_a_targets_add_local_kill_stays_red(
+    tmp_path: Path,
+) -> None:
+    """Mutation control of the semantic overlay compare (QL, G8): the overlay record
+    drops only world identity stamps, so a real change to the personal harness choice
+    left in the killed world (set here before the next install) still breaks the law
+    on .git/apm/harness-overlay.json."""
+    import json
+
+    point = COMMAND_KILL_POINTS["targets-add-local/apm_cli.install.overlay_state_file:_write_state"]
+
+    def change_choice(home: Path) -> None:
+        record = home.parent / "work" / "app" / ".git" / "apm" / "harness-overlay.json"
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["choice"] = ["claude"]
+        record.write_text(json.dumps(data), encoding="utf-8")
+
+    cell = run_kill_cell(tmp_path, point, "after", before_next=change_choice)
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    record = tmp_path / "killed" / "work" / "app" / ".git" / "apm" / "harness-overlay.json"
+    assert json.loads(record.read_text(encoding="utf-8"))["choice"] == ["claude"]
+    problems = law_problems(cell)
+    assert any("harness-overlay.json" in problem for problem in problems), problems
