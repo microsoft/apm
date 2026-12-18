@@ -15,13 +15,14 @@ No provenance line is emitted (convergence override).
 from __future__ import annotations
 
 import json as _json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import click
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.locking import serialized_lifecycle
 
 
@@ -164,6 +165,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         _rich_warning(exc.message, symbol="warning", err=True)
         active = []
 
+    personal = [name for name in _personal_harnesses(project_root) if name not in active]
     # Hoist signal scan out of the per-row loop -- detect_signals walks the
     # whole signal whitelist on every call, so doing it inside _row turned a
     # 7-target render into 7x filesystem scans for no extra information.
@@ -178,6 +180,14 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
 
     def _row(name: str) -> dict:
         is_active = name in active
+        if name in personal:  # this clone's own harness, never a team target (D8)
+            return {
+                "target": name,
+                "status": "personal",
+                "source": _PERSONAL_SOURCE,
+                "deploy_dir": CANONICAL_DEPLOY_DIRS.get(name, "?"),
+                "needs": None,
+            }
         active_source = _active_source(name)
         return {
             "target": name,
@@ -229,7 +239,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     click.echo(f"  {'TARGET':<12} {'STATUS':<10} {'SOURCE':<40} {'DEPLOY DIR'}")
     click.echo(f"  {'-' * 12} {'-' * 10} {'-' * 40} {'-' * 10}")
     for row in rows:
-        if row["status"] == "active":
+        if row["status"] in ("active", "personal"):
             source_col = row["source"] or ""
         else:
             source_col = f"needs {row['needs']}" if row["needs"] else ""
@@ -238,7 +248,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             f"  {row['target']:<12} {row['status']:<10} {source_col:<40} {row['deploy_dir']}"
         )
 
-    if not active:
+    if not active and not personal:
         from apm_cli.utils.console import _rich_info
 
         click.echo("")
@@ -247,6 +257,28 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             "or declare `targets:` in apm.yml.",
             symbol="info",
         )
+
+
+_PERSONAL_SOURCE = "yours, in this clone (not in apm.yml)"
+
+
+def _personal_harnesses(project_root: Path) -> list[str]:
+    """This clone's personal harnesses: the saved choice and those with deployed files.
+
+    Read-only, from the per-clone record; an unreadable record names nothing here
+    (the next install names it once).
+    """
+    from apm_cli.install.overlay_choice import read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        saved = read_saved_choice(project_root) or ()
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:
+        return []
+    deployed = {name for entry in receipt.values() for name in entry.consumers}
+    return sorted({*saved, *deployed})
 
 
 _LOCAL_HELP = (
@@ -335,51 +367,97 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.team_targets import (
         LastTeamTargetError,
+        TeamSetChangedError,
         add_team_target,
-        remove_team_target,
+        stage_team_target_removal,
         team_manifest_bytes,
     )
     from apm_cli.utils.console import _rich_error, _rich_success
 
     if not names:
-        _rich_error(f"No harnesses named: name at least one to {action}, for example cursor")
+        _rich_error(
+            f"No harnesses named: name at least one to {action}, for example cursor",
+            symbol="error",
+        )
         raise SystemExit(2)
-    edit = add_team_target if action == "add" else remove_team_target
     original = team_manifest_bytes(Path.cwd())
+    publish = None
     try:
-        team, unchanged = edit(Path.cwd(), names)
+        if action == "add":
+            team, unchanged = add_team_target(Path.cwd(), names)
+        else:
+            team, unchanged, publish = stage_team_target_removal(Path.cwd(), names)
     except LastTeamTargetError as exc:
         _rich_error(
             "apm.yml declares no team targets, so there is nothing to remove. A team "
             "harness deploys for everyone, so it cannot be turned off for one clone. "
-            "To change which harnesses the team uses, declare them under targets: in apm.yml."
+            "To change which harnesses the team uses, declare them under targets: in apm.yml.",
+            symbol="error",
         )
         raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
         from apm_cli.core.command_logger import CommandLogger
         from apm_cli.install.target_hints import emit_disabled_experimental_target_hint
 
-        _rich_error(str(exc))
+        _rich_error(str(exc), symbol="error")
         logger = CommandLogger(f"targets {action}")
         for name in names:
             emit_disabled_experimental_target_hint(name, (), logger, create_config=False)
         raise SystemExit(2) from exc
     except FileNotFoundError as exc:
-        _rich_error(f"{exc}. Run this in a project with an apm.yml.")
+        _rich_error(f"{exc}. Run this in a project with an apm.yml.", symbol="error")
         raise SystemExit(1) from exc
     from apm_cli.utils.console import _rich_info
 
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    if action == "remove" and not team:
-        from apm_cli.core.team_targets import requested_team_targets
-        from apm_cli.install.empty_team import removal_migrates
+    staged = publish
+    try:
+        if action == "remove" and not team:
+            from apm_cli.core.team_targets import requested_team_targets
+            from apm_cli.install.empty_team import removal_migrates
 
-        if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
-            _retire_team_outputs(names, original)
+            if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
+                _retire_team_outputs(names, original, publish)
+                publish = None
+        if publish is not None:
+            publish()
+    except TeamSetChangedError as exc:
+        _rich_error(
+            f"{exc}: your save is kept as is and nothing was removed. "
+            f"Run 'apm targets remove {' '.join(names)}' again to remove them."
+        )
+        raise SystemExit(1) from exc
+    if staged is not None and staged.kept_save:
+        from apm_cli.core.remediation import kept_note
+
+        _rich_info(
+            kept_note(
+                "your apm.yml changes",
+                "they were saved while this command ran, so the removal was applied on top",
+            )
+        )
+    if action == "remove":  # after any migration: a refused one put apm.yml back
+        _release_personal(names, team)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
+
+
+def _release_personal(names: tuple[str, ...], team: list[str]) -> None:
+    """A harness the team dropped is this developer's own again, where they chose it.
+
+    Keyed on the final team set, not this run's delta, so a rerun after a failed
+    release still releases (release_team_held writes only on change)."""
+    from apm_cli.core.team_targets import requested_team_targets
+    from apm_cli.install.overlay_choice import release_team_held
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    dropped = [name for name in requested_team_targets(names) if name not in team]
+    try:
+        release_team_held(Path.cwd(), dropped)
+    except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
+        name_unreadable(error)
 
 
 def _restore_issues(issues, project_root: Path) -> tuple[str, str]:
@@ -420,25 +498,40 @@ def _put_manifest_back(original: bytes) -> bool:
     return False
 
 
+# The migration retires the team's records, so the .gitattributes block follows them (G1 S5).
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.TARGETS)
-def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
+def _retire_team_outputs(
+    names: Iterable[str], original: bytes | None, publish: Callable[[], None] | None
+) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
 
-    A refusal puts apm.yml back (*original*), so the team set stays declared and
-    rerunning this removal migrates it; ``apm install`` would not (req-mf-030 (c)).
+    *publish* writes the edited apm.yml right before the lockfile commit (G8 C,
+    #6966), so a kill before that commit leaves apm.yml as it was. A refusal puts
+    apm.yml back (*original*), so the team set stays declared and rerunning this
+    removal migrates it; ``apm install`` would not (req-mf-030 (c)).
     """
     from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.core.team_targets import requested_team_targets
+    from apm_cli.deps.lockfile_write_authority import (
+        forget_lockfile_companion,
+        publish_with_lockfile,
+    )
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
     from apm_cli.install.transaction import ApplyRestoreIncomplete
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
     from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 
     diagnostics = DiagnosticCollector()
+    if publish is not None:
+        publish_with_lockfile(publish)
     try:
-        deleted, kept, hook_files = retire_team_outputs(
-            Path.cwd(), diagnostics, CommandLogger("targets remove")
+        deleted, kept, hook_files, kept_compiled = retire_team_outputs(
+            Path.cwd(), diagnostics, CommandLogger("targets remove"), requested_team_targets(names)
         )
     except BaseException as exc:
+        if publish is not None:
+            forget_lockfile_companion(publish)
         # The migration journal already put every other file back (all or nothing).
         restored = original is None or _put_manifest_back(original)
         if not isinstance(exc, Exception):
@@ -465,9 +558,14 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
             symbol="error",
         )
         raise SystemExit(1) from exc
-    if original is not None:  # a failed lockfile commit puts apm.yml back too
-        from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
+    from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
+    if publish is not None and not unless_lockfile_commits(
+        lambda: forget_lockfile_companion(publish)
+    ):
+        forget_lockfile_companion(publish)  # nothing staged: no commit carries apm.yml
+        publish()
+    if original is not None:  # a failed lockfile commit puts apm.yml back too
         unless_lockfile_commits(lambda: _put_manifest_back(original))
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
 
@@ -484,3 +582,5 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         _rich_warning(
             kept_note(path, "it changed since APM deployed it", "Delete it, or keep it as yours.")
         )
+    for path, why, next_step in kept_compiled:  # Law A: an edited or hand-written file stays
+        _rich_warning(kept_note(path, why, next_step))

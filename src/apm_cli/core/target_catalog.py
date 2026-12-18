@@ -98,6 +98,41 @@ def canonical_target_token(token: str) -> str:
     return DEPRECATED_TARGET_ALIASES.get(token, token)
 
 
+# Target aliases removed from the CLI flags and ``apm config`` in v1.0.0 (#6296).
+# A manifest's singular ``target:`` still admits them (OpenAPM 4.2.1) until that
+# key is removed (#6298).
+REMOVED_FLAG_TARGET_ALIASES: frozenset[str] = frozenset({"agents"})
+
+
+def removed_flag_target_alias(value: object) -> str | None:
+    """Return the first removed alias in a flag or config *value* (str, CSV or list)."""
+    if isinstance(value, str):
+        tokens: Iterable[object] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        tokens = value
+    else:
+        return None
+    for token in tokens:
+        name = str(token).strip().lower()
+        if name in REMOVED_FLAG_TARGET_ALIASES:
+            return name
+    return None
+
+
+def removed_flag_target_alias_message(flag: str = "--target") -> str:
+    """Return the refusal for ``<flag> agents``, naming both replacements.
+
+    *flag* is an option (``--target``) or a command template whose ``{target}``
+    slot takes the value (``apm config set target {target}``).
+    """
+    spell = flag if "{target}" in flag else flag + " {target}"
+    return (
+        f"'{spell.format(target='agents')}' was removed in v1.0.0: it meant 'copilot' "
+        f"(.github/), not '.agents/'. Use '{spell.format(target='copilot')}' for .github/ "
+        f"or '{spell.format(target='agent-skills')}' for .agents/skills/."
+    )
+
+
 def first_deprecated_target_alias(tokens: Iterable[object]) -> str | None:
     """Return the first deprecated target alias in *tokens* (case-insensitive)."""
     for token in tokens:
@@ -567,7 +602,8 @@ def target_help_fragment(command: str) -> str:
         f" '{alias}' is a deprecated alias of '{target}'."
         for alias, target in sorted(DEPRECATED_TARGET_ALIASES.items())
     )
-    return f"Values: {', '.join(sorted(accepted_target_values(command)))}.{deprecated}"
+    values = accepted_target_values(command) - REMOVED_FLAG_TARGET_ALIASES
+    return f"Values: {', '.join(sorted(values))}.{deprecated}"
 
 
 def target_all_exclusion_help() -> str:
@@ -597,7 +633,8 @@ def target_error_values(command: str) -> tuple[str, ...]:
     vocabulary rather than only ``all`` and the deprecated aliases (RA-039).
     """
     served = any(command in capability.commands for capability in TARGET_CAPABILITIES.values())
-    return tuple(sorted(accepted_target_values(command if served else None)))
+    values = accepted_target_values(command if served else None) - REMOVED_FLAG_TARGET_ALIASES
+    return tuple(sorted(values))
 
 
 def target_value_label(value: str) -> str:

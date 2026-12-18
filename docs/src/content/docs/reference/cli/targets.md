@@ -58,8 +58,15 @@ apm targets remove copilot       # remove from apm.yml targets:
 - Removing the last team harness writes `targets: []`: the team commits no
   harness files. It also migrates the lockfile: each team file APM can prove
   it deployed unchanged is deleted, each edited file is kept and named once,
-  and `apm.lock.yaml` keeps the dependencies with no harness output. Editing
-  `apm.yml` to `targets: []` by hand changes no file until you run this.
+  and `apm.lock.yaml` keeps the dependencies with no harness output. The
+  harness's root file `apm compile` wrote (such as `CLAUDE.md`) is deleted
+  while APM's header and Build ID still match; an edited or hand-written one
+  is kept and named. The `.gitattributes` block follows the lockfile, so APM's
+  marking goes too. Editing `apm.yml` to `targets: []` by hand changes no file
+  until you run this. `AGENTS.md` is not a harness file: under `targets: []`,
+  a plain `apm compile` still writes the team's `AGENTS.md` (and no
+  `CLAUDE.md`, `GEMINI.md` or Copilot file); `apm compile --target <harness>`
+  writes only your personal file.
 - With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`
@@ -80,7 +87,8 @@ one in your clone) plus harness folders git tracks, such as `.claude/` or
 `CLAUDE.md`. Every other harness you use is personal, so a checkout with
 neither installs only your personal harnesses. In a new project (no
 `apm.lock.yaml` yet), a harness folder you have not committed stays yours,
-and one `[i]` line says how to share it. If the lock or git cannot be
+and one `[i]` line says how to share it: `apm targets add <harness>`, then
+`apm install`, and commit `apm.yml` and `apm.lock.yaml`. If the lock or git cannot be
 read, one `[!]` line says so and no personal file is written. Declare the
 team with `apm targets add <harness>`.
 
@@ -169,9 +177,9 @@ Code's `CLAUDE.local.md`:
   `--no-links`, `compilation.resolve_links`, `local_only` and `exclude`
   apply, and the constitution leads the section unless `--no-constitution`.
   When nothing is left to render, the section is taken out.
-- The record follows the project, not its path: after you move the project
-  folder, the next compile excludes the file at its new path and drops the
-  old line.
+- The record follows the project, not its path. After moving or renaming a
+  subproject, run `apm install` (or `apm compile`) once so git ignores its
+  personal files at the new path; the old line goes.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
@@ -228,7 +236,11 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
-`apm.yml` as its source.
+`apm.yml` as its source. A harness that is yours in this clone (saved with
+`--local`, or with files a personal install deployed) shows status `personal`
+and source `yours, in this clone (not in apm.yml)`, also under `targets: []`.
+Removing a team harness you had before the team adopted it makes it yours
+again: the next install deploys it for you.
 
 Machine-readable form:
 

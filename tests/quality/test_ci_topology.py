@@ -3782,7 +3782,8 @@ def test_lifecycle_journeys_ref_gate_drift_fails(job_id: str, mutation: str) -> 
     elif mutation == "drop-needs":
         job.pop("needs")
     else:
-        job["steps"][-1]["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
+        last_run = next(step for step in reversed(job["steps"]) if "run" in step)
+        last_run["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
     with pytest.raises(AssertionError):
         _assert_journeys_ref_gate(workflow)
 

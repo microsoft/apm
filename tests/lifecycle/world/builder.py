@@ -219,23 +219,12 @@ def _publish_registry(services: WorldServices, authored, scratch: Path) -> None:
             services.package_registry.publish(f"{ORG}/{name}", version, registry.zip_tree(tree))
 
 
-def _quiet_git_maintenance(config: Path) -> None:
-    """No git call in a world starts a detached auto-maintenance (#6961).
-
-    It writes ``.git/objects/maintenance.lock`` while the state snapshot walks the
-    project tree. The file is the world's own git config, never the host's.
-    """
-    with config.open("a", encoding="utf-8") as handle:
-        handle.write("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
-
-
 def build_template(base: Path) -> World:
     """Author the template world under *base* (which must not exist yet) and start services."""
     base = base.parent.resolve() / base.name
     shared = base.parent / f"shared-{base.name}"
     shared.mkdir()
     isolated = IsolatedApmEnvironment.create(base, base_env=dict(os.environ))
-    _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
     authored = author_packages(isolated.package_root)
     repositories = _publish(shared, isolated.subprocess_env(), authored)
     services = WorldServices(repositories).start(shared / "services")
@@ -252,7 +241,9 @@ def build_template(base: Path) -> World:
     env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
     env["CODEX_HOME"] = str(isolated.home / ".codex")
     env[registry.TOKEN_ENV] = registry.TOKEN
-    azure_config = isolated.home / ".azure"
+    # The hermetic az stub's config and call log live beside HOME, never in it: the log
+    # is the test double's, not the user's, so no law that watches HOME may see it.
+    azure_config = base / "azure-cli"
     env = shim_environment(env, base, azure_config, install_shims(base, azure_config))
     env = services.child_environment(env)
     if os.name == "nt":

@@ -213,6 +213,13 @@ does not exist or `compilation.strategy` is `single-file`.
 
 A nested `AGENTS.md` loads when Claude opens a file in that folder, not in
 sessions that only run shell commands; put guidance needed there at the root.
+
+Under exactly `targets: [claude]`, instructions stay in `.claude/rules/` and
+`AGENTS.md` leaves out each one the committed lock records there, so Claude
+reads each instruction once. After upgrading, a committed `AGENTS.md` from an
+older compile still carries them, so Claude reads them twice until you run
+`apm compile` once (`apm compile --clean` if it names `AGENTS.md` files it no
+longer writes) and commit the result.
 User scope (`apm install -g`) is unchanged: every instruction stays in
 `~/.claude/rules/`. Details: [`apm compile`](../../reference/cli/compile/).
 

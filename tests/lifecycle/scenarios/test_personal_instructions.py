@@ -1124,3 +1124,142 @@ def test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file(
     assert not (bob.project / _LOCAL).exists(), args
     assert exclude_pattern(_LOCAL) not in _exclude_block(bob), args
     assert _LOCAL in result.stdout + result.stderr, args
+
+
+class _In:
+    """*dev* working in the project folder *folder* of its checkout."""
+
+    def __init__(self, dev: Dev, folder: str) -> None:
+        self._dev = dev
+        self.project = dev.project / folder
+
+    def __getattr__(self, name: str):
+        return getattr(self._dev, name)
+
+
+def _subproject_bob(world: TeamWorld) -> Dev:
+    """The team project lives in sub/; bob's personal Claude compiles it there."""
+    from tests.lifecycle import driver
+
+    ana = world.dev("ana", harness="cursor")
+    ana.write("sub/.gitignore", "apm_modules/\n")
+    ana.write("sub/.apm/instructions/team.instructions.md", _INSTRUCTION)
+    ana.write("sub/apm.yml", "name: team\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("sub/CLAUDE.md", "# Team\n")
+    setup = driver.run(_In(ana, "sub"), ("compile",))
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup in sub/")
+    bob = world.dev("bob", harness="claude")
+    bob.env.pop("CI", None)  # a personal compile runs off CI only: never a vacuous pass
+    first = driver.run(_In(bob, "sub"), ("compile",))
+    assert first.returncode == 0, _args(bob, first)
+    assert (bob.project / "sub" / _LOCAL).is_file(), _args(bob, first)
+    return bob
+
+
+def _move(bob: Dev) -> None:
+    """bob moves the team project sub/ to moved/ with git; his personal file moves too."""
+    bob.git("mv", "sub", "moved")
+    bob.git("commit", "--quiet", "-m", "move the project")
+    assert (bob.project / "moved" / _LOCAL).is_file()
+
+
+def _recorded(bob: Dev) -> set[str]:
+    """The worktree paths of the personal instruction record, as stored."""
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    return set(state.get("instructions", {}).get("files", {}))
+
+
+def _staged_personal(dev: Dev) -> list[str]:
+    """What ``git add -A`` would stage of a personal instruction file (dry run)."""
+    staged = dev.git("add", "-A", "--dry-run").stdout.splitlines()
+    return [line for line in staged if _LOCAL in line]
+
+
+def test_a_moved_subproject_keeps_its_personal_file_out_of_git(tmp_path: Path) -> None:
+    """Privacy (#6672 record, rehomed like receipt rows): bob moves the team project
+    sub/ to moved/ with git. The next install, and compile, exclude moved/CLAUDE.local.md
+    and drop the stale /sub/ line; git add -A stages nothing personal. Before any apm
+    command runs, git still holds the old line: the next install or compile fixes it."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    bob = _subproject_bob(world)
+    _move(bob)
+
+    for command in ("install", "compile"):
+        result = driver.run(_In(bob, "moved"), (command,))
+
+        args = _args(bob, result)
+        assert result.returncode == 0, args
+        block = _exclude_block(bob)
+        assert exclude_pattern(f"moved/{_LOCAL}") in block, (command, block, args)
+        assert exclude_pattern(f"sub/{_LOCAL}") not in block, (command, block, args)
+        ignored = bob.git("check-ignore", "-q", f"moved/{_LOCAL}", check=False)
+        assert ignored.returncode == 0, (command, block, args)
+        assert _staged_personal(bob) == [], (command, bob.status(), args)
+
+
+def test_an_unmoved_subproject_keeps_its_exclude_byte_for_byte(tmp_path: Path) -> None:
+    """Control: without a move, the personal file keeps its one exact line, and a second
+    install leaves the exclude file byte for byte."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    bob = _subproject_bob(world)
+    exclude = bob.project / ".git" / "info" / "exclude"
+    first = driver.run(_In(bob, "sub"), ("install",))
+    before = exclude.read_bytes()
+
+    result = driver.run(_In(bob, "sub"), ("install",))
+
+    args = (_args(bob, first), _args(bob, result))
+    assert first.returncode == 0 and result.returncode == 0, args
+    assert exclude.read_bytes() == before, args
+    personal = [line for line in _exclude_block(bob) if _LOCAL in line]
+    assert personal == [exclude_pattern(f"sub/{_LOCAL}")], (personal, args)
+    assert bob.git("check-ignore", "-q", f"sub/{_LOCAL}", check=False).returncode == 0, args
+    assert _staged_personal(bob) == [], (bob.status(), args)
+
+
+def test_a_refused_install_in_a_moved_subproject_only_re_covers_its_personal_file(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Law C with QL's carve-out (#7040): after the move the personal file is already
+    exposed, so a policy-refused install there may re-cover it inside APM's own exclude
+    block, and writes nothing else: the user's exclude lines stay byte for byte and the
+    record is re-keyed only once an install commits (the next one that succeeds)."""
+    import yaml
+
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    bob = _subproject_bob(world)
+    _move(bob)
+    tree = world.root / "policy-src"
+    tree.mkdir()
+    policy = {"name": "p", "version": "1.0", "enforcement": "block"}
+    policy["unmanaged_files"] = {"action": "deny"}
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(policy), encoding="utf-8")
+    world.base.services.publish("policy-moved/.github", tree, tag=None)
+    bob.git("remote", "set-url", "origin", "https://github.com/policy-moved/consumer.git")
+    hand = bob.project / "moved" / ".github" / "instructions" / "hand.instructions.md"
+    hand.parent.mkdir(parents=True)
+    hand.write_text('---\napplyTo: "**"\n---\n\nWritten by hand.\n', encoding="utf-8")
+
+    exclude = bob.project / ".git" / "info" / "exclude"
+    mine = "# my own line\n/mine.txt\n"
+    exclude.write_bytes(exclude.read_bytes() + mine.encode("utf-8"))
+
+    refused = driver.run(_In(bob, "moved"), ("install",))
+
+    args = _args(bob, refused)
+    assert refused.returncode == 1, args
+    assert exclude_pattern(f"moved/{_LOCAL}") in _exclude_block(bob), args
+    assert exclude.read_bytes().decode("utf-8").endswith(mine), args
+    assert "hand.instructions.md" in refused.stdout + refused.stderr, args
+    assert _recorded(bob) == {f"sub/{_LOCAL}"}, args
+    hand.unlink()
+    again = driver.run(_In(bob, "moved"), ("install",))
+    assert again.returncode == 0, _args(bob, again)
+    assert _recorded(bob) == {f"moved/{_LOCAL}"}, _args(bob, again)

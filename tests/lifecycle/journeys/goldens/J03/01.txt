@@ -11,13 +11,13 @@ Usage: apm install [OPTIONS] [PACKAGES]...
 Options:
   --runtime TEXT                  Target a specific runtime only. Legacy alias
                                   for --target (single value only; prefer
-                                  --target). Values: agent-skills, agents,
-                                  agy, all, antigravity, claude, codex,
-                                  copilot, copilot-app, copilot-cowork,
-                                  cursor, gemini, grok-bot, grok-build, grok-
-                                  cloud, hermes, intellij, kiro, openclaw,
-                                  opencode, pi, vscode, windsurf. 'vscode' is
-                                  a deprecated alias of 'copilot'.
+                                  --target). Values: agent-skills, agy, all,
+                                  antigravity, claude, codex, copilot,
+                                  copilot-app, copilot-cowork, cursor, gemini,
+                                  grok-bot, grok-build, grok-cloud, hermes,
+                                  intellij, kiro, openclaw, opencode, pi,
+                                  vscode, windsurf. 'vscode' is a deprecated
+                                  alias of 'copilot'.
   --exclude TEXT                  Exclude one runtime from the resolved
                                   MCP/LSP target set
   --only [apm|mcp]                Install only APM packages or MCP/LSP service
@@ -53,8 +53,8 @@ Options:
   -t, --target TARGET             Target harness(es) to deploy to. Use commas
                                   for multiple targets; repeating the flag
                                   keeps only the last value (use commas
-                                  instead). Values: agent-skills, agents, agy,
-                                  all, antigravity, claude, codex, copilot,
+                                  instead). Values: agent-skills, agy, all,
+                                  antigravity, claude, codex, copilot,
                                   copilot-app, copilot-cowork, cursor, gemini,
                                   grok-bot, grok-build, grok-cloud, hermes,
                                   intellij, kiro, openclaw, opencode, pi,

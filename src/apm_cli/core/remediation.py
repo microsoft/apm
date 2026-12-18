@@ -18,8 +18,9 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from types import MappingProxyType
 
 # What a double-quoted shell string still interprets: a command holding any of these is
@@ -208,6 +209,12 @@ RELEASED_RECORD_MISSING_ROOT = (
     "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
     "Restore {root}, or remove {record} to drop the releases it holds."
 )
+# A -g write meets a link it does not write through (#5578): what makes it one it does.
+LINK_NOT_FOLLOWED_REMEDY = (
+    "Make the link, its target and the target's folder yours, keep the link under a "
+    "harness root and point it outside APM's and any package's files, or replace the "
+    "link with a regular file, then retry."
+)
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
@@ -253,6 +260,17 @@ ORPHANED_PACKAGES = _entry(
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
+# Sharing a harness converges only once the lock records it: install, then commit both.
+TEAM_HARNESS_SHARE = _entry(
+    "team-harness-share",
+    "apm targets add {harnesses}",
+    "record the team's harnesses in apm.yml",
+    then="run 'apm install' and commit apm.yml and apm.lock.yaml",
+)
+# User scope has no team to declare: the run's own selection must hold the enforced one.
+USER_TARGETS_SELECT = _entry(
+    "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
 )
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
@@ -596,6 +614,16 @@ UNINSTALL_EVIDENCE_REINSTALL = _entry(
     "re-establish deployment evidence (once, with access to the package source)",
     before="move aside any listed file that holds your edits",
     then="rerun '{uninstall}'",
+)
+# An uninstall already removed files and edited apm.yml when its lockfile write failed:
+# the next install reconciles the lock with apm.yml in one run (#6966).
+UNINSTALL_LOCK_UNSAVED = _entry(
+    "uninstall-lock-unsaved", "apm install", "bring apm.lock.yaml in line with apm.yml"
+)
+UNINSTALL_LOCK_UNSAVED_GLOBAL = _entry(
+    "uninstall-lock-unsaved-global",
+    "apm install -g",
+    "bring the user-scope apm.lock.yaml in line with its apm.yml",
 )
 UNINSTALL_EVIDENCE_REMOVE = _entry(
     "uninstall-evidence-remove",
@@ -1349,6 +1377,14 @@ ROOT_CONTEXT_HAND_AUTHORED = _entry(
     "regenerate it",
     before="delete or rename the file",
 )
+# A hand-written AGENTS.md is the team's file: name the opt-in, never deletion (#6981).
+AGENTS_MD_HAND_AUTHORED = _entry(
+    "agents-md-hand-authored",
+    "apm compile",
+    "write the team's section into it",
+    before="add '{start}' and '{end}' where APM should write and set "
+    "'compilation.agents_md.mode: managed_section' in apm.yml",
+)
 NESTED_REPOSITORY_SKIPPED = _entry(
     "nested-repository-skipped",
     "apm compile",
@@ -1403,11 +1439,13 @@ CLAUDE_AGENTS_MD_BLOCKED = _entry(
     "retire the .claude/rules/ copies a compiled AGENTS.md already carries",
     before="{fix}",
 )
-CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE = _entry(
-    "claude-directory-instruction-single-file",
-    "apm install",
-    "keep it in .claude/rules/",
-    before="set 'compilation.strategy: single-file' in apm.yml",
+# AGENTS.md omits nothing a .claude/rules/ copy carries (#6981): only a distributed
+# compile writes a directory instruction.
+CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED = _entry(
+    "claude-directory-instruction-distributed",
+    "apm compile",
+    "write it to the AGENTS.md of its directory",
+    before="drop --single-agents and any 'compilation.strategy: single-file' in apm.yml",
 )
 
 # PROXY_REGISTRY_ONLY refuses a direct MCP registry lookup (registry/client.py, #6745).
@@ -1639,6 +1677,37 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 
 # -- end W3 core-models --
 # -- end W3 -------------------------------------------------------------------
+
+
+def runnable_compile(
+    entry: Remediation,
+    project_root: Path,
+    harnesses: Iterable[str] = (),
+    *,
+    personal_outputs: bool = False,
+) -> Remediation:
+    """*entry* as a project compile command that does its work in *project_root*.
+
+    Under an empty team (apm.yml ``targets: []``) a plain ``apm compile`` writes only
+    the team's harness-neutral AGENTS.md (#6981). A remedy whose outputs are a
+    developer's personal harness files (*personal_outputs*) names that harness,
+    ``apm compile --target <harness>``: the first of *harnesses*, else the
+    ``<harness>`` placeholder (G1/J34 S4). Every other remedy keeps the plain command,
+    which does its AGENTS.md work; so does ``-g``, an explicit ``--target`` or a
+    non-compile command.
+    """
+    words = entry.command.split(" ")
+    if not personal_outputs or words[1:2] != ["compile"] or "--target" in words or "-g" in words:
+        return entry
+    from ..models.manifest_targets import read_manifest_target_declaration
+    from .scope import manifest_file
+
+    declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    if declaration is None or not declaration.empty_team:
+        return entry
+    harness = next(iter(harnesses), "<harness>")
+    return entry.with_command(" ".join([*words[:2], "--target", harness, *words[2:]]))
+
 
 # -- install/policy (W4): catalog entries in remediation_install_policy.py --
 # Imported last so registration order is unchanged; re-exported as remediation.NAME.

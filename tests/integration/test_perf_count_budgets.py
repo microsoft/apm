@@ -55,6 +55,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
+    FLOOR_TABLE_PATH,
     JOURNAL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
@@ -65,6 +66,8 @@ from tests.fixtures.perf.count_budgets import (
     TREE_JOURNEYS,
     compare,
     flatten,
+    floor_table_problems,
+    install_phase_buckets,
     load_budgets,
 )
 from tests.fixtures.perf.counters import run_counted as _run_counted
@@ -131,6 +134,10 @@ class TightenNote(UserWarning):
     """A counter is under its budget by more than the slack."""
 
 
+class DuplicateFillNote(UserWarning):
+    """Install workers computed one cache key more than once (a diagnostic, never a waiver)."""
+
+
 class SelfRecordNote(UserWarning):
     """apm's own dist-info RECORD bytes the build identity hashed: reported on every
     row, passing or not, since they no longer count toward fs.hashed_bytes (#7011)."""
@@ -139,6 +146,8 @@ class SelfRecordNote(UserWarning):
 # Each journey's in-process ref listings that ran git instead, by reason: not a
 # budget row, named in an over-budget message so a +1 ls-remote says why.
 _FALLBACKS: dict[str, dict[str, int]] = {}
+_FILLS: dict[str, dict[str, int]] = {}
+_PHASES: dict[str, dict[str, dict[str, int]]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -178,6 +187,7 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             locked = (project / "apm.lock.yaml").is_file()
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
             _FALLBACKS[journey] = counts.get("fallbacks", {})
+            _FILLS[journey] = counts.get("fills", {})
 
         world.clear_cache()
         checkout()
@@ -522,7 +532,9 @@ def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
                 env=env,
                 log=work / f"{journey}.jsonl",
                 calls=True,
+                phases=True,
             )
+            _PHASES[journey] = counts.get("phases", {})
             deployed = len(list(skills.glob("*/SKILL.md")))
             locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == (
                 NEW_SKILLS + 27
@@ -991,6 +1003,30 @@ def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs)
     _assert_within_budget(journey, *plugin_runs[journey])
 
 
+def test_each_install_phase_is_at_its_floor_or_names_a_faster_design(plugin_runs) -> None:
+    """#5838 done-when: each install phase of the 14-plugin journey is at its floor, or
+    its row names why not, the faster design and its cost; counts measured per phase."""
+    table = json.loads(FLOOR_TABLE_PATH.read_text(encoding="utf-8"))
+    journey = table["journey"]
+    assert plugin_runs[journey][1], f"{journey} did not converge"
+    observed = _PHASES[journey]
+    assert observed, f"{journey} recorded no per-phase counts"
+    problems = floor_table_problems(table, observed, install_phase_buckets())
+    measured = {
+        row["phase"]: {
+            counter: sum(observed.get(bucket, {}).get(counter, 0) for bucket in row["buckets"])
+            for counter in row["counters"]
+        }
+        for row in table["rows"]
+    }
+    assert not problems, (
+        "install floor table:\n"
+        + "\n".join(problems)
+        + "\nmeasured per phase: "
+        + json.dumps(measured, sort_keys=True)
+    )
+
+
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
@@ -1050,6 +1086,10 @@ def _assert_within_budget(
     warnings.warn(self_record, SelfRecordNote, stacklevel=1)  # visible on green runs
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
+    fills = _FILLS.get(journey) or {}
+    if fills.get("refills"):
+        # A waiter recomputed after an unshared fill (an error or a rejected result).
+        warnings.warn(f"{journey} duplicate fills: {fills}", DuplicateFillNote, stacklevel=1)
     fallbacks = _FALLBACKS.get(journey)
     if over and fallbacks:
         over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")

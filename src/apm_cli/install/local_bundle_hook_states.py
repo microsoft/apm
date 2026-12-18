@@ -82,6 +82,7 @@ def _merged_hook_states(
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import (
         project_hook_config,
+        read_user_hook_object,
         target_user_scope,
         user_link_target,
     )
@@ -112,7 +113,10 @@ def _merged_hook_states(
                     if sidecar
                     else user_link_target(json_path, root, user_scope=user_scope)
                 )
-                documents.append(None if linked else read_hook_object(path, regular_only=True))
+                # A -g link written through is read in its judged directory (#5578).
+                linked_config = not sidecar and path.is_symlink()
+                reader = read_user_hook_object if linked_config else read_hook_object
+                documents.append(None if linked else reader(path, regular_only=True))
             except (OSError, ValueError, TypeError):
                 documents.append(None)
         yield _MergedHookState(

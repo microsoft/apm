@@ -64,16 +64,41 @@ def _signal_list() -> str:
     )
 
 
+# Signals that never select a harness on their own (#5955): the refusal names each found.
+_WEAK_SIGNALS = ((".github", True), ("AGENTS.md", False), (".mcp.json", False), (".agents", True))
+
+
+def _weak_signals_found(project_root: Path | None) -> str:
+    """The refusal's line naming each weak signal in *project_root*, or nothing."""
+    if project_root is None:
+        return ""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.git_env import trusted_executable
+
+    found = [
+        f"{name}/" if is_dir else name
+        for name, is_dir in _WEAK_SIGNALS
+        if ((project_root / name).is_dir() if is_dir else (project_root / name).is_file())
+    ]
+    # A harness's CLI on PATH is a weak signal too: one lookup per harness (#5955).
+    found += [f"{name} on PATH" for name in sorted(KNOWN_TARGETS) if trusted_executable(name)]
+    if not found:
+        return ""
+    return f"It found {', '.join(found)}, which never select a harness on their own.\n"
+
+
 def render_no_harness_error(project_root: Path | None = None) -> str:
     """Render the 3-section error for 'no signal detected'.
 
-    Convergence item 10: simplified copy with discovery-before-action.
+    Convergence item 10: simplified copy with discovery-before-action. Weak
+    signals found in *project_root* are named, never acted on (#5955).
     """
     return (
         "No harness detected\n"
         "\n"
         f"APM scanned for harness markers ({_signal_list()})"
         " but found none in this project.\n"
+        f"{_weak_signals_found(project_root)}"
         "\n"
         "Previously APM defaulted to copilot; this is now explicit.\n"
         "\n"

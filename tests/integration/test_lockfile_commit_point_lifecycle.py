@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -315,6 +316,38 @@ def _assert_update_left_nothing(
     world.assert_converges()
     assert (world.project / _DELTA_SKILL).is_file()
     assert (world.project / _NEW_ROOT).is_dir()
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["lock-write-fails", "lock-commits"])
+def test_an_update_reclaims_a_dead_runs_backups_only_once_its_lockfile_commits(
+    tmp_path: Path, apm_binary_path: Path, fails: bool
+) -> None:
+    """#6403 (#7004 review): `apm update` completes its install transaction before its
+    lockfile commits (#4664). A dead run's backup of a since-redeployed package is
+    recovery data until then: a failed lockfile write keeps it, root and lock; a
+    committed update reclaims both."""
+    from apm_cli.install.resolution_staging import ResolutionStagingSession
+
+    world, _lock, _before = _declare_delta_and_a_new_target(tmp_path, apm_binary_path)
+    modules = world.project / "apm_modules"
+    live = next(path for path in sorted(modules.rglob("apm.yml")) if ".apm-" not in str(path))
+    package = live.parent
+    dead = ResolutionStagingSession(modules)
+    dead.prepare_path(package)
+    backup = dead._backups[package.resolve()]
+    shutil.copytree(backup, package)  # the rerun before this one redeployed it
+    assert dead._staging_lock is not None
+    dead._staging_lock.release()
+    dead._staging_lock = None
+    dead._staging_lock_path.touch()  # a killed owner leaves its lock file behind
+    root = dead._staging_root
+
+    env = dict(world.env, APM_TEST_FAIL_LOCK_REPLACE="1") if fails else world.env
+    result = world.runner.run(("update", "--yes"), cwd=world.project, env=env)
+
+    assert (result.returncode != 0) is fails, evidence(result)
+    assert root.is_dir() is fails, evidence(result)
+    assert dead._staging_lock_path.is_file() is fails, evidence(result)
 
 
 @pytest.mark.parametrize("interrupt", ["SIGINT", "SIGTERM"])

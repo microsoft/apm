@@ -384,6 +384,10 @@ def run_mcp_install(  # noqa: PLR0913
         dep = MCPDependency.from_string(entry)
     else:
         dep = MCPDependency.from_dict(entry)
+    # Before apm.yml is written: the entry may not carry a removed <VAR> (#6297).
+    from ..removed_placeholders import refuse_removed_placeholder_servers
+
+    refuse_removed_placeholder_servers([dep], where="apm.yml", logger=logger)
 
     prevalidated_registry_servers = None
     if not is_self_defined:

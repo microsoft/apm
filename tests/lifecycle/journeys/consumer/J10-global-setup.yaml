@@ -361,6 +361,27 @@ steps:
     exit: 0
     files: []
     forbidden_lines: ["[x]", "[!]", "rendered by an older apm"]
+  # Step 26 (QL T2): user scope has no team, so an enforce refusal of a -g run names
+  # the user-scope selection holding the enforced harness, never the project's
+  # 'apm targets add'; that remedy runs as printed and deploys claude.
+  - n: 26
+    edit:
+      - replace: $HOME/org-policy.yml
+        old: "enforcement: warn\n"
+        new: "enforcement: block\ncompilation:\n  target:\n    enforce: claude\n"
+    run: [apm install -g --target codex]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install -g --target codex,claude' to select the enforced harness."
+    forbidden_lines: ["apm targets add"]
+    remediate:
+      - advice: apm install -g --target codex,claude
+        outcome: {has: {$HOME/.claude/skills/p-skill/SKILL.md: [p-skill]}}
+    # The refused flag itself states a selection without claude, so the converged
+    # repeat is the remedy's selection.
+    rerun: ["apm install -g --target codex,claude"]
 harness_variants:
   targets: [pi]
   replace:

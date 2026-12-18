@@ -230,6 +230,7 @@ class DistributedAgentsCompiler:
             source_attribution = config.get("source_attribution", True)
             debug = config.get("debug", False)
             clean_orphaned = config.get("clean_orphaned", False)
+            self._personal_compile = bool(config.get("personal_compile", False))
             defer_orphan_cleanup = config.get("defer_orphan_cleanup", False)
             defer_orphan_warnings = config.get("defer_orphan_warnings", False)
             dry_run = config.get("dry_run", False)
@@ -945,7 +946,54 @@ class DistributedAgentsCompiler:
 
             orphaned_files.append(agents_file)
 
-        return orphaned_files
+        return self._without_tracked(orphaned_files)
+
+    def _without_tracked(self, candidates: builtins.list[Path]) -> builtins.list[Path]:
+        """Claim a git-tracked orphan only when APM owns it unchanged (#6975).
+
+        A personal compile never claims a tracked file. A team compile claims one
+        only while it is APM's unmodified output (its Build ID still matches its
+        bytes); ``--clean`` then names the removal for review in git. An edited or
+        foreign tracked file is kept and named with its manual remedy; when git
+        cannot answer, every candidate is treated as tracked. cost: one batched
+        ``git ls-files`` per compile, only when an orphan candidate exists, plus one
+        read per tracked candidate.
+        """
+        if not candidates:
+            return candidates
+        from apm_cli.core.remediation import kept_note
+        from apm_cli.install.overlay_state import TrackingUnknownError, tracked_paths
+
+        relative = {portable_relpath(path, self.base_dir): path for path in candidates}
+        try:
+            tracked = tracked_paths(self.base_dir, relative)
+        except TrackingUnknownError:
+            tracked = frozenset(relative)
+        kept: set[str] = set()
+        for rel_path in sorted(tracked):
+            if not getattr(self, "_personal_compile", False) and self._unmodified_output(
+                relative[rel_path]
+            ):
+                continue
+            kept.add(rel_path)
+            self.warnings.append(
+                kept_note(
+                    rel_path,
+                    "git tracks it, so compile never deletes it",
+                    f"Run 'git rm {rel_path}' if the team no longer needs it.",
+                )
+            )
+        return [path for rel_path, path in relative.items() if rel_path not in kept]
+
+    @staticmethod
+    def _unmodified_output(path: Path) -> bool:
+        """Whether *path* still holds the bytes APM generated (its Build ID matches)."""
+        from .build_id import has_valid_build_id
+
+        try:
+            return has_valid_build_id(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return False
 
     def _generate_orphan_warnings(self, orphaned_files: builtins.list[Path]) -> builtins.list[str]:
         """Generate warning messages for orphaned AGENTS.md files.

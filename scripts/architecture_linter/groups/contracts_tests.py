@@ -19,6 +19,9 @@ from scripts.architecture_linter.checks.contracts_dependency_policy import RULES
 from scripts.architecture_linter.checks.contracts_dependency_replacements import (
     RULES as REPLACEMENT_RULES,
 )
+from scripts.architecture_linter.checks.contracts_edit_seam_writers import (
+    RULES as EDIT_SEAM_WRITER_RULES,
+)
 from scripts.architecture_linter.checks.contracts_governance import RULES as GOVERNANCE_RULES
 from scripts.architecture_linter.checks.contracts_journal_kill_points import (
     RULES as JOURNAL_KILL_POINT_RULES,
@@ -95,6 +98,7 @@ RULES = (
     *LOCK_COMMIT_BACKSTOP_RULES,
     *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
     *JOURNAL_KILL_POINT_RULES,
+    *EDIT_SEAM_WRITER_RULES,
     *YAML_ROUNDTRIP_BOM_RULES,
     *RECREATED_ROOT_GATE_RULES,
 )

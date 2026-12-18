@@ -51,6 +51,7 @@ first failure to skip expensive I/O.
 | `hook-approval-pins` | block | `ci_checks.py` | yes |
 | `includes-consent` | advisory | `ci_checks.py` | yes (advisory; promotable by policy) |
 | `drift` | block | `_check_drift` in `ci_checks.py`, invoked from `commands/audit.py` | yes, unless `--no-drift` |
+| `agents-md-current` | block (`apm audit --ci` only) | `compilation/agents_md_check.py` | only when a team target reads `AGENTS.md`; fails when the APM-owned content (a generated file or its managed section) differs from what `apm compile` writes; a hand-written `AGENTS.md` is never judged; cost: one dry-run compile |
 
 Policy checks (`dependency-allowlist`, `dependency-denylist`,
 `required-packages`, `required-packages-deployed`,

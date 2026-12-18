@@ -1103,18 +1103,28 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${EXAMPLE_KEY}]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${REQ_MODE:-safe}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${{ github.token }}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[env]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[headers]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_leaves_an_installed_project_byte_for_byte"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-013",
       "keyword": "MUST",
       "section": "4.5",
       "status": "active",
-      "test_count": 3,
+      "test_count": 8,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${EXAMPLE_KEY}]",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_supports_local_path_source"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_supports_local_path_source",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${REQ_MODE:-safe}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${{ github.token }}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[env]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[headers]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_leaves_an_installed_project_byte_for_byte"
       ]
     },
     {

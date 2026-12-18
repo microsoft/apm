@@ -245,8 +245,8 @@ def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
     if not writes or set(landing) <= judged or (memo is not None and "pairs" in memo):
         return
     from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
+    from apm_cli.policy.compilation_target import _check_compilation_target
     from apm_cli.policy.install_preflight import emit_check_violations, enforced_entry_policy
-    from apm_cli.policy.policy_checks import _check_compilation_target
 
     user_scope = is_user_scope(ctx.scope)
     root = manifest_root(get_deploy_root(ctx.scope), user_scope=user_scope)

@@ -967,6 +967,10 @@ class LockfileBuilder:
             return
         for refusal in stats.get("refusals", []):
             self.ctx.diagnostics.warn(refusal)
+        if (changed := stats.get("changed_paths")) and hasattr(
+            self.ctx.logger, "dropped_target_hooks"
+        ):
+            self.ctx.logger.dropped_target_hooks(changed, self.ctx.project_root, user_scope=is_user)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""
