@@ -275,8 +275,8 @@ def dedup_rule_instructions(
     shape with any other AGENTS.md reader, and an empty or unknown team
     (``{"agents"}``), keeps every instruction. *skip_instructions* is set only when
     every instruction is native (the AGENTS.md would carry none). With no known team
-    (outside git, no declared targets) the released check of the rules directory on
-    disk still decides (#1730).
+    (outside git, no declared targets), and for every other harness's rules directory
+    (antigravity's ``.agents/rules/``), the released check on disk still decides (#1730).
     """
     import copy
 
@@ -290,7 +290,7 @@ def dedup_rule_instructions(
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"
     dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-    if not team_known:
+    if not team_known or target_key != "copilot":
         skip_instructions = _detect_deployed_instructions(
             base_dir / rules_dir_rel,
             base_dir,
