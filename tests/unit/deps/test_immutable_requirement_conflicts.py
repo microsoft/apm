@@ -617,6 +617,9 @@ def test_a_range_restart_keeps_the_update_scope_the_download_callback_holds(
     assert resolver._update_keys is captured
     assert seen and all(seen), seen
     assert "org/parent" in captured
+    # The re-selection fetched and materialized the lower release.
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
 
 
 @pytest.mark.parametrize("prefix", ["v", ""], ids=["v-tags", "bare-tags"])
