@@ -324,6 +324,18 @@ _DECLARED_WRITES = ("apm.yml", "apm.lock.yaml", ".gitignore", "apm_modules/")
 _VERSION_PIN = re.compile(
     r"apm-version:\s*['\"]?(\d+\.\d+\.\d+)|apm-cli==(\d+\.\d+\.\d+)|microsoft/apm/\S*#v(\d+\.\d+\.\d+)"
 )
+# N3: only the apm-guide ref names the running release; another package's tag
+# that happens to equal it (apm-sample-package#v1.0.0 at APM 1.0.0) stays literal.
+_RELEASE_REF = re.compile(r"(apm-guide ?[#@])" + re.escape(RELEASE_TAG) + r"(?![\w.])")
+# A right-aligned column pads the masked ref by the real tag's width (v0.42.1 vs
+# v1.0.0); O1 compares that one padding run, never its width.
+_RELEASE_PAD = re.compile(r" {2,}(?=apm-guide ?[#@]<RELEASE>)")
+
+
+def _release_padless(lines: list[str]) -> list[str]:
+    return [_RELEASE_PAD.sub("  ", line) for line in lines]
+
+
 _FENCE = re.compile(
     r"^(?P<indent>[ \t]*)```(?P<info>[^\n]*)\n(?P<body>.*?)^(?P=indent)```[ \t]*$", re.M | re.S
 )
@@ -893,12 +905,12 @@ class JourneyRun:
             "<APM_HOME>": world.apm_home,
             "<HOME>": world.home,
             "<TMP>": world.root.parent,
-            "<RELEASE>": RELEASE_TAG,
             **({"<TWINS>": self.twins_root} if self.twins_root else {}),
         }
 
     def _normalize(self, text: str) -> str:
-        return norm.mask_commits(norm.normalize_text(text, self._paths()), self.commits)
+        text = norm.normalize_text(text, self._paths())
+        return norm.mask_commits(_RELEASE_REF.sub(r"\1<RELEASE>", text), self.commits)
 
     def _shell(self, line: str, world=None) -> CommandResult:
         world = world or self.world
@@ -1390,8 +1402,8 @@ class JourneyRun:
         golden = norm.golden_path(self.journey["id"], n)
         if not golden.is_file():
             return [f"no golden {golden.relative_to(REPO).as_posix()}; run regen_goldens.py"]
-        want = golden.read_text(encoding="ascii").splitlines()
-        got = rendered.splitlines()
+        want = _release_padless(golden.read_text(encoding="ascii").splitlines())
+        got = _release_padless(rendered.splitlines())
         facts.record("O1", Evidence(expected=norm.canonical(want), observed=norm.canonical(got)))
         if norm.canonical(want) == norm.canonical(got):
             return []

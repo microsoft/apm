@@ -7,6 +7,14 @@ sidebar:
 
 Editor's draft, not a published version, no guarantee.
 
+> **OpenAPM 1.0.0 is published** at [/apm/specs/openapm-v100/](/apm/specs/openapm-v100/)
+> (exact URL `/spec/v1.0.0`). It was cut on 2026-12-18 from OpenAPM v0.1 and the
+> amendments this page marks adopted for 1.0.0, plus 0.1.87, 0.1.89, 0.1.91,
+> 0.1.92, 0.1.94 to 0.1.96, 0.1.99, 0.1.100, 0.1.103, 0.1.104, 0.1.105, 0.1.107 and 0.1.108 (see the 1.0.0 row of its
+> Appendix D). 0.1.88, 0.1.97 and 0.1.98 were not adopted. The entries below are
+> kept as the record of that cut. New amendments are numbered against the next
+> version and published only in a later version.
+
 This page collects amendments proposed after OpenAPM v0.1 was frozen. Under
 the versioning decision on issue #6299
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7741872899),
@@ -39,7 +47,9 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 | 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; its Cycles rule revised after adoption, #6891, PR #6908); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.104 | #3110 | Substantive, not behavior-neutral (Section 9.2) | [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (clause (d) revised in place), [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (revised in place); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-17, on the CEO ruling relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056); no Section 9.3 panel (review panels are not run before 1.0) |
 | 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.107 | PR #7005 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (clause (a) revised in place; the Section 6.3.1 `deny` row); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
 
 ## Amendment text
 
@@ -450,7 +460,7 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 ### 0.1.93 (proposed): req-mf-016 local-path trust model
 
 Proposed amendment for accepted issue #2818 (scope record
-https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821).
 Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
 2026-12-16. Review panels are not run before 1.0, so no Section 9.3
 panel or public comment period was held for it. OpenAPM v0.1 keeps the
@@ -1486,6 +1496,67 @@ Version skew: a consumer built to v0.1 auto-detects from the registered
 predicates; for a project whose committed lockfile and tracked markers
 name the same harnesses that detection finds, both select the same team.
 
+### 0.1.104: archive links within the archive are materialized as copies (#3110)
+
+Amendment for issue #3110 (scope record
+https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056), by
+editor decision on the CEO ruling of 2026-12-17 that #3110 parity is in 1.0,
+relayed by the Regent. Status: adopted for OpenAPM 1.0.0 final. Review panels
+are not run before 1.0, so no Section 9.3 panel or public comment period was
+held for it. OpenAPM v0.1 keeps its bytes; the OpenAPM 1.0.0 cut carries this
+text. Under Section 9.2 it changes evaluations defined by normative
+statements, so it is an amendment, not errata: an archive refused only for
+in-tree links is now extracted with copies, and escaping, absolute, dangling
+and cyclic links still fail closed. No requirement ID, keyword or statement
+count changes.
+
+**Section 10.5, [req-sc-004](/apm/specs/openapm-v01/#req-sc-004)**, clause (d) reads, at the cut:
+
+(d) extraction MUST refuse any entry whose path would traverse
+outside the destination, any absolute path and any duplicate entry
+path (see also [req-sc-002](/apm/specs/openapm-v01/#req-sc-002)), and MUST NOT create a
+symbolic or hard link: a link entry whose target resolves, within
+the archive's root, to a regular file or directory entry of the same
+archive (a directory implied by another entry's path, as in a `zip`
+without directory entries, counts as an entry) is materialized as a
+copy of that content at the link's path (a directory link expanded
+recursively), and a link whose target is absolute (it starts with
+`/`, or has a drive or UNC prefix such as `C:` or `\\server\share`),
+resolves outside the archive's root, names no entry of the archive,
+or forms a cycle MUST be refused. A consumer MAY also refuse, as
+unresolvable, a link chain longer than 40 hops, a link whose
+materialization would write more than 100,000 entries, link text
+longer than 4,096 bytes, or a target containing `:` or `\`, which
+is not portable to every host. When only a subdirectory of the archive is
+extracted, a link entry outside that subdirectory is not extracted
+and creates nothing, while its path is still checked as above. The
+caps in (b) and (c) count materialized content: each copy adds its
+bytes to the uncompressed size and its entries to the entry count.
+Materialized copies are regular files of the package tree, for
+its `content_hash` ([req-lk-016](/apm/specs/openapm-v01/#req-lk-016)) and for
+[req-sc-015](/apm/specs/openapm-v01/#req-sc-015), as on the git route. The same limit set, (b) through (d), applies identically to
+`tar.gz` and `zip`. Violations MUST fail
+closed, and no entry of a violating archive may remain extracted.
+
+**Section 10.9, [req-sc-002](/apm/specs/openapm-v01/#req-sc-002)** reads, at the cut:
+
+**[req-sc-002]** A conforming **consumer** implementation MUST
+reject any archive entry whose extracted path would contain `..`
+segments or would be absolute, and any symbolic or hard link entry
+that [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) clause (d) does not materialize as a
+copy. Extraction MUST fail closed on such an entry before writing
+it; link entries are resolved together, so the diagnostic names the
+first failing link in path order rather than archive order. Partial
+extractions MUST be cleaned up. The archive container, size, and
+entry-count limits of [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) MUST be enforced
+in addition.
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.104 | 2026-12-17 | Amendment for issue #3110 (registry archive links), by editor decision on the CEO ruling of 2026-12-17 that #3110 parity is in 1.0 ("a spec change before we tag 1.0 is ok ... as long as symlinks are contained within the archive, same as when we are not in a proxy"), relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056). Revised [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (Section 10.5, consumer MUST) clause (d) in place: extraction never creates a symbolic or hard link; a link entry whose target resolves, within the archive's root, to a regular file or directory entry of the same archive is materialized as a copy of that content at the link's path, a directory link expanded recursively (links contained within the archive, as on the non-proxy route, whose copies are regular files of the package tree for its `content_hash` ([req-lk-016](/apm/specs/openapm-v01/#req-lk-016)) and for [req-sc-015](/apm/specs/openapm-v01/#req-sc-015)), for both `tar.gz` and `zip`, and a link whose target is absolute, resolves outside the archive's root, names no entry of the archive, or forms a cycle is refused and fails closed with nothing extracted (absolute includes drive and UNC prefixes; an implied parent directory counts as an entry; a consumer MAY refuse beyond 40 hops, 100,000 materialized entries, 4,096 bytes of link text, or a target containing `:` or `\`). When only a subdirectory of the archive is extracted, a link entry outside it is not extracted and creates nothing, its path still checked. The (b) size and (c) entry caps count materialized content. Revised [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (Section 10.9, consumer MUST) in place to match: it refuses a link entry only when req-sc-004 clause (d) does not materialize it. Under Section 9.2 this changes evaluations defined by normative statements, so it is an amendment, not errata: an archive refused only for in-tree links is now extracted with copies, and a consumer that still refuses it no longer conforms; escaping, absolute, dangling and cyclic links still fail closed. Adopted into 1.0.0 on 2026-12-17 by editor decision, without the Section 9.3 reviewer-panel approval and public comment period (precedents 0.1.70 and 0.1.86). No statement added; the count remains 153 (148 MUST, 5 SHOULD). |
+
 ### 0.1.105: `AGENTS.md` content stays team content under an empty `targets:` list
 
 Amendment for issue #6981 (scope record
@@ -1526,6 +1597,52 @@ personal output under clause (e).
 | Version | Date | Change |
 |---------|------|--------|
 | 0.1.105 | 2026-12-17 | Amendment for accepted issue #6981 (part of epic #6609). Adopted for OpenAPM 1.0.0 final by maintainer decision, together with 0.1.89; no Section 9.3 panel (review panels are not run before 1.0). Appended one sentence to [req-mf-030](#req-mf-030): under `targets: []`, the consumer-owned content of the project-root `AGENTS.md` is harness-neutral team content that a compile without `--target` MUST write; harness-native files stay personal output under clause (e). No requirement ID, keyword or statement count changes. |
+
+### 0.1.107: a policy `deny` also matches the repository coordinate of a virtual-path package
+
+Amendment from PR #7005. Status: adopted for OpenAPM 1.0.0 final by editor
+decision of 2026-12-18. Review panels are not run before 1.0, so no Section
+9.3 panel or public comment period was held for it. OpenAPM v0.1 keeps its
+bytes; the OpenAPM 1.0.0 cut carries this text. No requirement ID, keyword or
+statement count changes.
+
+**Section 6.3.1, [req-pl-018](/apm/specs/openapm-v01/#req-pl-018)**, clause (a) reads, at the cut:
+
+(a) The match subject is the canonical dependency package path, which
+omits the host: its repository coordinate plus any virtual
+in-repository path, with any `#` reference suffix excluded. For a
+`dependencies.deny` pattern, a package at a virtual in-repository path
+has a second match subject, its repository coordinate alone, and the
+pattern matches when it matches either subject, so a deny naming a
+repository denies every package in it. A `dependencies.allow` pattern
+has the full package path as its only match subject. A
+host-qualified pattern additionally constrains the host under clause
+(g); a hostless `allow` or `deny` pattern matches the path on every
+host, and a `require` entry is host-bound under clause (g). A registry
+name is never part of this match subject and is compared literally
+wherever it appears in policy operands. This
+statement governs glob matching for `dependencies.allow` and
+`dependencies.deny`, plus exact identity matching for
+`dependencies.require`. A `require` entry is exact: `*` characters
+are literal, and its package portion is the text before the first
+`#`. Apart from the second `deny` match subject above, this statement
+changes case treatment only; it does not change which subject string
+is matched. Normalization under this statement
+applies at match time only. Policy-chain intersection, union, and
+deduplication under [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)
+compare authored entries byte-exactly.
+
+**Section 6.3.1**, the `dependencies` field table's `deny` row reads, at the cut:
+
+| Field                  | Semantic |
+|------------------------|----------|
+| `deny`                 | Always wins over `allow`; a package at a virtual path is also matched by its repository coordinate per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (a); host-qualified pattern matching per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (g); case treatment per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018). |
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.107 | 2026-12-18 | Policy `deny` also matches the repository coordinate of a virtual-path package. Revised [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (Section 6.3.1, governance MUST) clause (a) in place: a `dependencies.deny` pattern also matches a package at a virtual in-repository path by its repository coordinate alone, so a deny naming a repository denies every package in it; a `dependencies.allow` pattern still matches the full package path only. The Section 6.3.1 `deny` row cites the new subject. Adopted into OpenAPM 1.0.0 on 2026-12-18 by editor decision (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
@@ -1681,19 +1798,23 @@ adopted in 1.0.0".
   closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
   closed), the clause (e) diagnostic and its non-zero exit on a refused
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
-  disclosure, so they carry no deviation text. Each conformance gap still
-  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  disclosure, and PR #6818 (landed) made a frozen install compare a
+  parent-pinned same-repository child's locked commit with its parent's
+  (clause (e)(2)), so they carry no deviation text. Each conformance gap
+  still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
-  - a frozen install does not compare a parent-pinned same-repository
-    child's locked commit with its parent's (clause (e)(2)), until PR
-    #6818 lands.
+  - a frozen install does not recompute a local entry's anchor from its
+    `local_path` and the source directory of its `declaring_parent` (or the
+    root manifest directory when that field is absent), or fail closed,
+    naming the entry, when the anchor cannot be recomputed or differs from
+    the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    #7048.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
   followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
-    (e)(3));
-  - frozen anchor recompute (clause (h)).
+    (e)(3)).
 
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
@@ -1856,9 +1977,9 @@ Seed totals:
 | [req-pr-007](/apm/specs/openapm-v01/#req-pr-007) | MUST | 8.1 | consumer | - | - | carried unchanged |
 | [req-pr-008](/apm/specs/openapm-v01/#req-pr-008) | MUST | 8.3.1 | consumer | - | 0.1.53 (adopted) | carried unchanged |
 | [req-sc-001](/apm/specs/openapm-v01/#req-sc-001) | MUST | 10.4 | consumer | - | - | carried unchanged |
-| [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) | MUST | 10.9 | consumer | - | - | carried unchanged |
+| [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) | MUST | 10.9 | consumer | - | 0.1.104 (adopted) | carried unchanged |
 | [req-sc-003](/apm/specs/openapm-v01/#req-sc-003) | MUST | 10.3 | consumer | - | - | carried unchanged |
-| [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) | MUST | 10.5 | consumer | - | - | carried unchanged |
+| [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) | MUST | 10.5 | consumer | - | 0.1.104 (adopted) | carried unchanged |
 | [req-sc-005](/apm/specs/openapm-v01/#req-sc-005) | MUST | 10.3 | consumer | - | - | carried unchanged |
 | [req-sc-006](/apm/specs/openapm-v01/#req-sc-006) | MUST | 4.2.3 | consumer | - | - | carried unchanged |
 | [req-sc-007](/apm/specs/openapm-v01/#req-sc-007) | MUST | 10.3 | consumer | - | - | carried unchanged |
@@ -2266,3 +2387,64 @@ folded in from PR #6759, which closes unmerged):
 
 Each amendment's Appendix D row cites the same decision in place of a
 panel approval.
+
+### 0.1.108: unmanaged-file exclusions never suppress an ancestor layer's finding (#7084)
+
+Amendment for issue #7084 (scope record
+https://github.com/microsoft/apm/issues/7084#issuecomment-7845466003; maintainer
+decision, option B). Status: adopted for OpenAPM 1.0.0 final, before the tag.
+Review panels are not run before 1.0, so no Section 9.3 panel or public comment
+period was held for it. OpenAPM v0.1 keeps its bytes; the OpenAPM 1.0.0 cut
+carries this text. Class: substantive, not behavior-neutral (Section 9.2): it
+changes a specified evaluation. A child or explicit policy's
+`unmanaged_files.exclude` entries no longer suppress an ancestor layer's
+unmanaged-file finding; an ancestor's own exclusions still suppress, and a
+single-layer policy is unchanged. No requirement ID, keyword or statement
+count changes.
+
+Registry row:
+
+| Number | Issue | Class | Requirement IDs affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.108 | #7084 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) (`unmanaged_files.exclude` row), [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) (clauses (a) and (c) revised in place), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) (clause (a) clarified); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
+
+**Section 6.4, [req-pl-006](/apm/specs/openapm-v01/#req-pl-006)**, the `unmanaged_files.exclude` row reads, at the cut:
+
+| Field family                          | Merge rule |
+|---------------------------------------|------------|
+| `unmanaged_files.exclude`             | Union, deduplicated (byte-exact on each pattern's UTF-8 string), parent order preserved (additive: a child adds exclusions and cannot clear a parent's; `null` and `[]` both preserve the parent list). The union does not relax an ancestor: [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c) also evaluates every layer the policy extends under that layer's own effective unmanaged policy, so a child's exclusions never suppress an ancestor's finding. |
+
+**Section 6.3.5, [req-pl-015](/apm/specs/openapm-v01/#req-pl-015)**, clause (a) reads, at the cut:
+
+(a) It MUST surface every file under a managed primitive target
+directory that is neither recorded in `apm.lock.yaml` nor excluded
+under clause (c).
+
+Clause (c) reads, at the cut:
+
+(c) Each layer of the policy chain, from the root policy to the
+effective policy, is evaluated under its own effective unmanaged
+policy: its `unmanaged_files.action` escalated stricter-wins over
+itself and every layer it extends, and its `unmanaged_files.directories`
+and `unmanaged_files.exclude` each the union over itself and every
+layer it extends ([Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)). An
+explicit policy source ([req-pl-022](/apm/specs/openapm-v01/#req-pl-022)) is a layer that
+extends the discovered effective policy. A path matched by a layer's
+effective exclusions MUST NOT be surfaced for that layer, even when it
+also matches a deny pattern. A path is excluded only when every layer
+whose effective action is not `ignore` and whose effective directories
+cover it excludes it; otherwise it MUST be surfaced, and its result is
+the most severe effective action among the layers that surface it. For
+a policy with a single layer this is the evaluation of its own
+`unmanaged_files` block.
+
+and its closing paragraph's "remains governed by `unmanaged_files.action`
+per the merge table in Section 6.4" reads "audit result remains governed by the effective `unmanaged_files.action` of the layers that surface it, per clause (c) and [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules), so req-pl-015 is not an enforcement claim."
+
+**Section 6.1, [req-pl-022](/apm/specs/openapm-v01/#req-pl-022)** clause (a) reads "...can add constraints but never relax, remove, or replace a discovered one (its `unmanaged_files.exclude` entries never suppress a discovered layer's unmanaged finding, per [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c));".
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.108 | 2026-12-18 | Amendment for issue #7084 (maintainer decision, option B). Revised the [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) `unmanaged_files.exclude` merge row and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clauses (a) and (c) (Section 6.3.5, governance MUST) in place, and clarified [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) clause (a): every layer of the policy chain, an explicit policy source included, is also evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclusions unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-`ignore` action excludes it, and its result is the most severe action among the layers that surface it. A child's exclusions never suppress an ancestor's finding; a single-layer policy is unchanged. Adopted into OpenAPM 1.0.0 on 2026-12-18 (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |

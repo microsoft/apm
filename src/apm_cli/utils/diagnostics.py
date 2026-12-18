@@ -58,6 +58,12 @@ def printable_ascii_text(value: str) -> str:
     return "".join("?" if ord(char) < 0x20 or ord(char) == 0x7F else char for char in ascii_only)
 
 
+def shown_name(value: str, limit: int = 200) -> str:
+    """*value* as one short, printable diagnostic field: escaped, then truncated."""
+    text = printable_ascii_text(value)
+    return text if len(text) <= limit else f"{text[:limit]}...({len(value)} chars)"
+
+
 def terminal_safe_text(value: str, *, multiline: bool = False) -> str:
     """*value* with each control character shown as a visible ``\\xNN`` escape (#5990).
 

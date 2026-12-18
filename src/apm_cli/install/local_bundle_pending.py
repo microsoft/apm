@@ -32,6 +32,14 @@ class BundlePolicySubject:
     case_insensitive_identity_prefix_segments: int
     unique_key: str
     deny_case_insensitive_identity_prefix_segments: int
+    # The in-repository path of a package at a virtual path, so a deny naming its
+    # repository matches it (req-pl-018 (a)).
+    virtual_path: str | None = None
+
+    @property
+    def is_virtual(self) -> bool:
+        """Whether the captured package sits at a virtual path inside its repository."""
+        return self.virtual_path is not None
 
     def get_canonical_dependency_string(self) -> str:
         """Return the canonical identity used by dependency-policy matching."""
@@ -116,7 +124,8 @@ def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[
     """Persist the exact identity semantics emitted by bundle_policy_subjects."""
 
     def serialize(reference: Any) -> dict[str, Any]:
-        return {
+        virtual = {"virtual_path": reference.virtual_path} if reference.is_virtual else {}
+        return virtual | {
             "canonical_ref": reference.get_canonical_dependency_string(),
             "host": reference.policy_host,
             "case_insensitive_identity_prefix_segments": (
@@ -136,6 +145,15 @@ def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[
 
 def _is_prefix(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _derived_virtual_path(canonical_ref: str, deny_prefix: int) -> str | None:
+    """The virtual path of a record written before it was stored: the segments after
+    its repository prefix, read from the record alone on every host."""
+    segments = canonical_ref.split("/")
+    if canonical_ref.startswith("_local/") or not 0 < deny_prefix < len(segments):
+        return None
+    return "/".join(segments[deny_prefix:])
 
 
 def _derived_deny_prefix(canonical_ref: str, host: str | None, prefix_segments: int) -> int | None:
@@ -197,8 +215,17 @@ def _deserialize_policy_subjects(value: Any) -> StoredBundlePolicySubjects | Non
             )
             if not _is_prefix(deny_prefix):
                 return None
+            virtual = (
+                item["virtual_path"]
+                if "virtual_path" in item
+                else _derived_virtual_path(canonical_ref, deny_prefix)
+            )
+            if virtual is not None and (not isinstance(virtual, str) or not virtual):
+                return None
             references.append(
-                BundlePolicySubject(canonical_ref, host, prefix_segments, unique_key, deny_prefix)
+                BundlePolicySubject(
+                    canonical_ref, host, prefix_segments, unique_key, deny_prefix, virtual
+                )
             )
         return tuple(references)
 

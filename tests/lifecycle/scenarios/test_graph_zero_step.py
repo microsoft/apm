@@ -168,6 +168,15 @@ EXPECTED_DELTAS: dict[str, tuple[tuple[str, str], ...]] = {
     for name in ("remote-diamond", "frozen-replay")
 }
 _DROPPED = re.compile(r"^\s*resolved_(at|by):.*\n", re.MULTILINE)
+# The CLI that wrote a lock (main's golden vs this run's version) is metadata, not
+# graph state: each side must carry exactly one top-level apm_version line.
+_APM_VERSION = re.compile(r"^apm_version: .*$", re.MULTILINE)
+
+
+def _graph_only(lock: str) -> str:
+    masked, count = _APM_VERSION.subn("apm_version: <APM>", lock)
+    assert count == 1, lock
+    return masked
 
 
 def _normalized(lock: str, labels: dict[str, str]) -> str:
@@ -224,7 +233,7 @@ def test_restart_reselection_changes_nothing_main_installs(lifecycle_world, name
     for old, new in EXPECTED_DELTAS.get(name, ()):
         assert expected.count(old) == 1, (name, old)
         expected = expected.replace(old, new)
-    assert lock == expected
+    assert _graph_only(lock) == _graph_only(expected)
 
 
 def test_mains_old_diamond_lock_replays_frozen_without_re_resolution(lifecycle_world) -> None:

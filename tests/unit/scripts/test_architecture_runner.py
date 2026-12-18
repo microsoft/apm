@@ -942,6 +942,7 @@ transport-platform-credential-origin-scope
 transport-platform-credential-report-owner
 transport-platform-credential-value-rendering
 transport-platform-deploy-store-verified-reads
+transport-platform-direct-output-sites
 transport-platform-egress-route-policy
 transport-platform-external-executable-owner
 transport-platform-git-cache-identity
@@ -961,6 +962,7 @@ transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-inherited-stdio-children
 transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
@@ -972,6 +974,8 @@ transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
 transport-platform-resolved-ref-display
+transport-platform-resolved-value-registration
+transport-platform-resolved-value-sinks
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod
@@ -980,6 +984,7 @@ transport-platform-self-update-resolution
 transport-platform-sparse-symlink-validation
 transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
+transport-platform-unmasked-output-owner
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
 transport-platform-userinfo-redaction-owner

@@ -2349,3 +2349,57 @@ def _artifact_digest(artifacts: ArtifactSnapshotSet | None) -> str:
         for entry in snapshot.entries:
             digest.update(f"{root_id}:{entry.relative_path}:{entry.fingerprint}\n".encode())
     return "sha256:" + digest.hexdigest()
+
+
+# --- transport parity (#3110) -----------------------------------------------
+
+
+@dataclass(frozen=True)
+class TransportOutcome:
+    """What one transport installed for one package, or why it refused (#3110).
+
+    ``files`` maps each package-relative path to its bytes and executable
+    bit; ``refusal`` is the reason class of a refused link, else None.
+    """
+
+    files: Mapping[str, tuple[bytes, bool]]
+    content_hash: str | None
+    refusal: str | None
+    links_written: tuple[str, ...] = ()
+
+
+_LINK_REFUSAL_CLASSES = (
+    ("resolves outside", "escape"),
+    ("forms a cycle", "loop"),
+    ("is not a tracked file or directory", "broken"),
+    ("expands to more than", "too-large"),
+    ("not portable", "unsafe"),
+)
+
+
+def link_refusal_class(message: str) -> str:
+    """The reason class of a link refusal, worded alike by every transport."""
+    for needle, kind in _LINK_REFUSAL_CLASSES:
+        if needle in message:
+            return kind
+    raise AssertionError(f"unclassified link refusal: {message}")
+
+
+def transport_parity(outcomes: Mapping[str, TransportOutcome]) -> list[str]:
+    """One package through git and every archive container lands the same (#3110).
+
+    Every transport must reach the same outcome class (success, or refusal
+    with the same reason class), deploy the same bytes and executable bits,
+    record the same ``content_hash``, and write no filesystem link.
+    """
+    names = sorted(outcomes)
+    first = outcomes[names[0]]
+    problems = [
+        f"{name} wrote links {o.links_written}" for name, o in outcomes.items() if o.links_written
+    ]
+    for name in names[1:]:
+        other = outcomes[name]
+        for attribute in ("refusal", "content_hash", "files"):
+            if getattr(other, attribute) != getattr(first, attribute):
+                problems.append(f"{name} differs from {names[0]} in {attribute}")
+    return problems

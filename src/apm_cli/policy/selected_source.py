@@ -126,6 +126,24 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
 
 
+def display_policy_source(ref: str) -> str:
+    """*ref* as output names a policy-source value (#6826 review FiEr6).
+
+    A URL renders through the one policy-ref redactor ``apm policy status`` uses
+    (userinfo, query and fragment dropped), and its credential components are
+    declared to the process-output masker so any other sink masks them by value.
+    A local policy file prints as stored: ``#`` and ``?`` belong to its name.
+
+    cost: one urlsplit of the value per printed line; no I/O.
+    """
+    if "://" not in ref:
+        return ref
+    from apm_cli.utils.credential_rendering import note_declared_source
+
+    note_declared_source(ref)
+    return _redact_policy_ref(ref)
+
+
 def selected_source_label(ref: str) -> str:
     """Name the selected source in output: the variable and the redacted ref."""
     return f"{_ORIGIN.get()} {_redact_policy_ref(ref)}"

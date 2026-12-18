@@ -608,7 +608,8 @@ Git-object link writer in memory, and a restored pass. Empty or skipped runs
 fail.
 Account, profile, scratch and any changed Developer Mode value are cleaned up
 independently, with an `always()` cleanup fallback. A restoration failure fails
-the job. This is link-materialization evidence, not archive-symlink support, and
+the job. This is link-materialization evidence for the Git route (archive links
+are covered by `tests/integration/test_archive_link_transport_parity.py`), and
 the job does not change repository protection or replace required SDL scanning.
 
 Plugin sequential-install coverage checks deployed-file removal and lockfile

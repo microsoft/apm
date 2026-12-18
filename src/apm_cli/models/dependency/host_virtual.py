@@ -19,7 +19,7 @@ from ...utils.github_host import (
     parse_artifactory_path,
 )
 from ...utils.path_security import parse_url_path_segments, validate_path_segments
-from .identity import _split_shorthand_host_port
+from .identity import _split_shorthand_host_port, legacy_visualstudio_path
 
 _HOST_QUALIFIED_VIRTUAL_ROOTS: frozenset[str] = frozenset(
     {
@@ -161,15 +161,14 @@ def parse_host_qualified_reference(
     repo_url: str
     virtual_path: str | None = None
     if is_azure_devops_hostname(host):
-        had_git_marker = "_git" in path_segments
+        git_index = path_segments.index("_git") if "_git" in path_segments else None
         ado_segments = _decode_ado_shorthand_segments(
             [segment for segment in path_segments if segment != "_git"]
         )
-        repo_count = (
-            2
-            if is_visualstudio_legacy_hostname(host) and (had_git_marker or len(ado_segments) == 2)
-            else 3
+        ado_segments, org_in_path = legacy_visualstudio_path(
+            host, ado_segments, git_index=git_index
         )
+        repo_count = 2 if is_visualstudio_legacy_hostname(host) and not org_in_path else 3
         if len(ado_segments) < repo_count:
             return None
         repo_url = "/".join(ado_segments[:repo_count])
