@@ -3429,3 +3429,38 @@ def test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_ke
     result = scenario.install()
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+def test_an_authored_empty_ownership_map_is_hands_off_for_audit_and_install(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    edited: bool,
+) -> None:
+    """#6655 re-land (Shard 5, explicit-empty ownership): the user authors
+    ``mcp_target_servers: {}`` while the lock still lists the server and keeps its
+    fingerprinted row, then drops the declaration. APM owns nothing there: audit --ci
+    forecasts no removal and install leaves the entry byte for byte, edited or not.
+    Only a refusal whose install dropped the last declaration is a pending row."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    scenario.declare([{**_http(), "targets": ["claude"]}])
+    _success(scenario.install())
+    if edited:
+        scenario.edit("claude", "notes", {**scenario.servers("claude")["notes"], "url": _PERSONAL})
+    lock_path = scenario.root / "apm.lock.yaml"
+    authored = load_yaml(lock_path)
+    authored["mcp_target_servers"] = {}
+    dump_yaml(authored, lock_path)
+    scenario.declare([])
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    before = scenario.path("claude").read_bytes()
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.install()
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert "the next install removes it" not in reported, reported
+    assert install.returncode == 0, install.stdout + install.stderr
+    assert scenario.path("claude").read_bytes() == before
+    assert "notes" in scenario.servers("claude")

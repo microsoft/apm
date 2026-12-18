@@ -160,6 +160,12 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
     pending: dict[str, set[str]] = {}
     if not lockfile._mcp_target_servers_present:
         return pending
+    # An empty map beside a server the lock still lists as installed is authored
+    # ownership (APM owns nothing here): hands-off, never a pending retirement. A refusal
+    # whose install dropped the last declaration lists no such server (#6655 re-land).
+    hands_off = (
+        set(lockfile.mcp_servers or ()) if not any(lockfile.mcp_target_servers.values()) else set()
+    )
     for record in lockfile.deployment_ledger.records.values():
         locator = record.locator
         if (
@@ -168,6 +174,7 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
             and locator.runtime is not None
             and _is_mcp_entry_hash(record.content_hash) is fingerprinted
             and locator.value not in (lockfile.mcp_target_servers.get(locator.runtime) or ())
+            and locator.value not in hands_off
         ):
             pending.setdefault(locator.runtime, set()).add(locator.value)
     return pending
