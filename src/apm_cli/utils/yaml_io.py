@@ -707,6 +707,7 @@ def drop_sequence_items(
 
     sequence = mapping[key]
     moved: dict[int, list[str]] = {}
+    tails: dict[int, list[str]] = {}
     previous = -1
     kept = [keep(item) for item in sequence]
     for index, keeps in enumerate(kept):
@@ -716,9 +717,13 @@ def drop_sequence_items(
         slot = sequence.ca.items.get(index)
         if slot and slot[0] is not None and slot[0].value:
             moved.setdefault(previous, []).append(slot[0].value)
+        trailing = _mapping_item_trailing_lines(sequence[index])
+        if trailing:
+            tails.setdefault(previous, []).append(trailing)
     for index in reversed(range(len(sequence))):
         if not kept[index]:
             del sequence[index]  # ruamel drops and re-indexes the item comments
+    _place_mapping_tails(sequence, kept, tails, moved)
     sequence.extend(append)
     if not sequence:
         sequence.fa.set_flow_style()
@@ -738,6 +743,49 @@ def drop_sequence_items(
             text += comment[1:] if text and comment.startswith("\n") else comment
         mark = existing.start_mark if existing is not None else CommentMark(0)
         slot[position] = CommentToken(text, mark)  # the kept note keeps its column
+
+
+def _mapping_item_trailing_lines(item: Any) -> str:
+    """The full-line comments ruamel stores on a block-mapping item's last key.
+
+    They follow the item in the file (user text between entries), unlike the
+    end-of-line note before the first line break, which is the entry's own.
+    """
+    comments = getattr(getattr(item, "ca", None), "items", None)
+    if not isinstance(comments, dict) or not len(item):
+        return ""
+    slot = comments.get(list(item.keys())[-1])
+    token = slot[2] if slot and len(slot) > 2 else None
+    value = getattr(token, "value", "") or ""
+    trailing = value.split("\n", 1)[1] if "\n" in value else ""
+    return trailing if trailing.strip() else ""
+
+
+def _place_mapping_tails(
+    sequence: Any, kept: list[bool], tails: dict[int, list[str]], moved: dict[int, list[str]]
+) -> None:
+    """Re-home dropped mapping items' trailing lines (#6993): after the kept mapping
+    before them, else before the first kept item, else after the key's value."""
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    for origin, lines in tails.items():
+        text = "".join(lines)
+        target = sequence[sum(kept[:origin])] if origin >= 0 else None
+        if target is not None and getattr(target, "ca", None) is not None and len(target):
+            last = list(target.keys())[-1]
+            slot = target.ca.items.setdefault(last, [None, None, None, None])
+            existing = slot[2]
+            value = existing.value if existing is not None else "\n"
+            mark = existing.start_mark if existing is not None else CommentMark(0)
+            slot[2] = CommentToken(value + text, mark)
+        elif origin < 0 and len(sequence):
+            slot = sequence.ca.items.setdefault(0, [None, None])
+            if slot[1] is None:
+                slot[1] = []
+            slot[1].append(CommentToken(text, CommentMark(0)))
+        else:
+            moved.setdefault(-1, []).append("\n" + text)
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
