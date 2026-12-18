@@ -12,7 +12,6 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -21,15 +20,6 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-outcome.status_matches_state")]
-
-
-def _summary(logger: InstallLogger) -> str:
-    with (
-        patch("apm_cli.core.command_logger._rich_success") as success,
-        patch("apm_cli.core.command_logger._rich_info") as info,
-    ):
-        logger.install_summary(apm_count=0, mcp_count=0)
-    return " ".join(str(call.args[0]) for call in (*success.call_args_list, *info.call_args_list))
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a POSIX FIFO")
@@ -56,24 +46,32 @@ def test_a_fifo_at_the_lock_path_never_blocks_the_watch_or_the_summary(tmp_path:
     assert done.returncode == 0, done.stderr
 
 
-def test_a_lock_write_this_command_staged_reads_as_an_update(tmp_path: Path) -> None:
+def test_a_lock_write_this_command_staged_reads_as_an_update(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     logger = InstallLogger()
     logger.watching_lockfile(tmp_path)
 
     with lockfile_write_scope(LockfileWriter.INSTALL):
         LockFile().write(tmp_path / "apm.lock.yaml")
-        shown = _summary(logger)
+        logger.install_summary(apm_count=0, mcp_count=0)
+        shown = " ".join(capsys.readouterr().out.split())
 
     assert "Updated apm.lock.yaml" in shown, shown
     assert "No changes" not in shown, shown
+    assert (tmp_path / "apm.lock.yaml").exists()
 
 
-def test_no_lock_write_still_reads_as_no_changes(tmp_path: Path) -> None:
+def test_no_lock_write_still_reads_as_no_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     logger = InstallLogger()
     logger.watching_lockfile(tmp_path)
 
     with lockfile_write_scope(LockfileWriter.INSTALL):
-        shown = _summary(logger)
+        logger.install_summary(apm_count=0, mcp_count=0)
+        shown = " ".join(capsys.readouterr().out.split())
 
     assert "Updated apm.lock.yaml" not in shown, shown
     assert "No changes" in shown, shown
+    assert not (tmp_path / "apm.lock.yaml").exists()
