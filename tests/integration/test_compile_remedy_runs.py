@@ -66,17 +66,22 @@ def _printed_command(sentence: str) -> list[str]:
 
 
 _ORPHAN = "docs/AGENTS.md"
+_USERS = "notes/AGENTS.md"
 _STAGED = "Use the agreed team glossary."
 
 
 def _stage_team_work(project: Path, entry_name: str) -> None:
-    """The AGENTS.md work each remedy promises: an orphan to remove, or staged
-    instructions to merge."""
+    """The AGENTS.md work each remedy promises: an orphan a distributed compile wrote
+    (beside a user's own AGENTS.md it must keep), or staged instructions to merge."""
     if entry_name == "ORPHANED_AGENTS_MD":
-        from apm_cli.compilation.constants import AGENTS_MD_GENERATED_MARKER
+        from apm_cli.compilation.constants import DISTRIBUTED_AGENTS_MD_GENERATED_MARKER
 
         (project / "docs").mkdir()
-        (project / _ORPHAN).write_text(f"{AGENTS_MD_GENERATED_MARKER}\n# old\n", encoding="utf-8")
+        (project / _ORPHAN).write_text(
+            f"{DISTRIBUTED_AGENTS_MD_GENERATED_MARKER}\n# old\n", encoding="utf-8"
+        )
+        (project / "notes").mkdir()
+        (project / _USERS).write_text("# Ours\n\nHand-written.\n", encoding="utf-8")
     if entry_name == "BUNDLE_INSTRUCTIONS_STAGED":
         staged = project / "apm_modules" / "acme" / "tools" / ".apm" / "instructions"
         staged.mkdir(parents=True)
@@ -119,6 +124,7 @@ def test_a_team_agents_md_remedy_under_an_empty_team_runs_as_printed(
     agents_md = project / "AGENTS.md"
     if entry_name == "ORPHANED_AGENTS_MD":
         assert not (project / _ORPHAN).exists(), (printed, result.output)
+        assert (project / _USERS).read_text(encoding="utf-8") == "# Ours\n\nHand-written.\n"
     elif entry_name == "BUNDLE_INSTRUCTIONS_STAGED":
         assert _STAGED in agents_md.read_text(encoding="utf-8"), (printed, result.output)
     else:
