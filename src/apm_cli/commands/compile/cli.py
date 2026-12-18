@@ -1625,6 +1625,17 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
     ),
 )
 @click.option(
+    "--check",
+    "check",
+    is_flag=True,
+    default=False,
+    help=(
+        "Exit non-zero when the APM-owned AGENTS.md content is out of date with "
+        "its sources; writes nothing (like 'uv lock --check'). Hand-written text "
+        "is never judged."
+    ),
+)
+@click.option(
     "--global",
     "-g",
     "global_",
@@ -1658,6 +1669,7 @@ def compile(  # noqa: PLR0913 -- Click handler
     no_dedup,
     root,
     global_,
+    check,
 ):
     """Compile APM context into distributed AGENTS.md files.
 
@@ -1688,6 +1700,11 @@ def compile(  # noqa: PLR0913 -- Click handler
       by matching user rules is removed; edited roots are retained.
     """
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
+
+    if check:
+        from .check import run_check
+
+        sys.exit(run_check(logger, Path.cwd()))
 
     # --all flag: equivalent to --target all, with deprecation path
     if compile_all:

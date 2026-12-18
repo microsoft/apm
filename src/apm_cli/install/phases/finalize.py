@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import (
-    ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
 )
@@ -209,7 +208,9 @@ def _project_compile_hint(target_names: list[str], families: frozenset[str], ver
     """Render the single project-scope ``apm compile`` hint line."""
     targets = ", ".join(target_names)
     outputs = " / ".join(_root_context_outputs(families))
-    advice = ROOT_CONTEXT_COMPILE.bind(outputs=outputs).sentence()
+    from apm_cli.compilation.agents_md_check import root_context_compile_remedy
+
+    advice = root_context_compile_remedy(outputs).sentence()
     return f"Instructions {verb} for {targets}. {advice}"
 
 
