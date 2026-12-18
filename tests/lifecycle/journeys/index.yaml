@@ -4797,3 +4797,948 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J36
+  persona: consumer
+  title: Personal overlay x uninstall, with a teammate pull
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  - reference/cli/uninstall.md
+  fixtures:
+  - 'acme/release-kit tag v1.1.0; acme/live-kit #main'
+  - 'teammate B: a second clone; A: a personal claude (targets add --local)'
+  steps:
+  - n: 1
+    cmd: apm targets add claude --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] Policy: org:policy-deny-pkg/.github'
+    - 'Your harnesses in this clone: claude (not in apm.yml or apm.lock.yaml)'
+    - '[i] Targets: copilot, claude  (source: copilot from apm.yml; claude yours, saved for this clone, not in apm.lock.yaml)'
+    - '|-- 2 personal files -> .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md'
+    - '|-- 2 personal files -> .claude/rules/live.md, .claude/skills/live/SKILL.md'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying
+    - Could not determine org
+    files:
+    - .claude/rules/live.md
+    - .claude/skills/live/SKILL.md
+    - .claude/skills/review/SKILL.md
+    - .claude/skills/triage/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: git status --porcelain
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 3
+    cmd: git clone -q . ../teammate; git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: 'apm install; apm uninstall acme/live-kit; git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit"'
+    argv:
+    - - apm
+      - install
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines:
+    - '  - .github/instructions/live.instructions.md'
+    forbidden_lines:
+    - '[x]'
+    - .claude
+    - Could not determine org
+    files:
+    - apm_modules/
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - .agents/skills/live/SKILL.md
+    - .github/instructions/live.instructions.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: git -C ../project pull -q --ff-only ../teammate main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] Your edited personal file .claude/skills/review/SKILL.md is kept out of git by APM''s exclude block'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying your claude
+    files:
+    - .claude/rules/live.md
+    - .claude/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 7
+    cmd: apm uninstall acme/release-kit
+    argv:
+    - - apm
+      - uninstall
+      - acme/release-kit
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Removed acme/release-kit from dependencies.apm in apm.yml'
+    - '[!] Kept your edited personal file .claude/skills/review/SKILL.md: '
+    forbidden_lines:
+    - '[x]'
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - apm_modules/
+    - .agents/skills/review/SKILL.md
+    - .agents/skills/triage/SKILL.md
+    - .claude/skills/triage/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 8
+    cmd: 'git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "A: drop release-kit"; git ls-files .claude'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - .claude/
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 9
+    cmd: apm list
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 0
+    key_lines:
+    - '- (was release-kit)'
+    - '[+] 0 copies from APM packages checked: 0 locked, 0 modified, 0 missing.'
+    - '[i] 1 edited file kept from a removed package (still excluded from git): delete it, or keep it as yours.'
+    forbidden_lines:
+    - '[x]'
+    - personal:release-kit
+    - 1 copy from APM packages
+    - triage
+    - live
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 10
+    cmd: git init -q --initial-branch=main ../shared; git -C ../shared remote add origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: 'apm init -y --target agent-skills; apm install acme/release-kit#v1.1.0; apm install acme/live-kit#main; git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: agent-skills"'
+    argv:
+    - - apm
+      - init
+      - -y
+      - --target
+      - agent-skills
+    - - apm
+      - install
+      - acme/release-kit#v1.1.0
+    - - apm
+      - install
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files:
+    - '*'
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 12
+    cmd: apm targets add pi --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - pi
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'Your harnesses in this clone: pi (not in apm.yml or apm.lock.yaml)'
+    forbidden_lines:
+    - '[x]'
+    - personal file
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 13
+    cmd: apm uninstall acme/live-kit
+    argv:
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - personal file
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - apm_modules/
+    - .agents/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 14
+    cmd: git clone -q ../project ../ci; git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 15
+    cmd: apm install; apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - .claude
+    - Could not determine org
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J38
+  persona: consumer
+  title: Personal overlay x prune after a teammate removes a dependency
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  - reference/cli/prune.md
+  fixtures:
+  - 'acme/release-kit tag v1.1.0; acme/live-kit #main'
+  - 'teammate B: a second clone that drops a dependency by hand; A: a personal cursor'
+  steps:
+  - n: 1
+    cmd: apm targets add cursor --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] Policy: org:policy-deny-pkg/.github'
+    - '[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)'
+    - '|-- 2 personal files -> .agents/skills/live/SKILL.md, .cursor/rules/live.mdc'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying
+    - Could not determine org
+    files:
+    - .agents/skills/live/SKILL.md
+    - .agents/skills/review/SKILL.md
+    - .agents/skills/triage/SKILL.md
+    - .cursor/rules/live.mdc
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: git status --porcelain
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 3
+    cmd: git clone -q . ../teammate; git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: 'python -c "from pathlib import Path as P; m = P(''apm.yml''); m.write_text(''''.join(l for l in m.read_text().splitlines(True) if ''acme/live-kit'' not in l))"; apm install; git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit by hand"'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Cleaned 2 paths from packages no longer in apm.yml:'
+    forbidden_lines:
+    - '[x]'
+    - .cursor
+    - personal
+    - Could not determine org
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - apm_modules/
+    - .claude/rules/live.md
+    - .claude/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: git -C ../project pull -q --ff-only ../teammate main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: apm prune --dry-run
+    argv:
+    - - apm
+      - prune
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!]   - acme/live-kit (would be removed)'
+    - .agents/skills/live/SKILL.md
+    - .cursor/rules/live.mdc
+    - '[*] Dry run complete - no changes made'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 7
+    cmd: apm prune
+    argv:
+    - - apm
+      - prune
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Removed acme/live-kit'
+    - Kept your edited personal file .cursor/rules/live.mdc
+    - '[*] Pruned 1 orphaned package(s)'
+    forbidden_lines:
+    - '[x]'
+    - Instructions removed for claude
+    files:
+    - apm_modules/
+    - .agents/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - Not deploying your cursor
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 9
+    cmd: git clone -q ../project ../ci; git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm install; apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    - '[+] No drift detected'
+    forbidden_lines:
+    - '[x]'
+    - .cursor
+    - Could not determine org
+    files:
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J37
+  persona: consumer
+  title: User scope target change with MCP
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/choose-harnesses.mdx
+  - consumer/install-mcp-servers.md
+  - reference/manifest-schema.md
+  fixtures:
+  - content twin acme/live-kit#main (one skill, one instruction)
+  - harness homes claude and codex
+  steps:
+  - n: 1
+    cmd: 'write ~/.apm/apm.yml with targets: [claude]; apm install -g acme/live-kit#main'
+    argv:
+    - - apm
+      - install
+      - -g
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+    - I5
+  - n: 2
+    cmd: apm install -g --mcp fetch -- npx -y @modelcontextprotocol/server-fetch
+    argv:
+    - - apm
+      - install
+      - -g
+      - --mcp
+      - fetch
+      - --
+      - npx
+      - -y
+      - '@modelcontextprotocol/server-fetch'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 3
+    cmd: user adds my-srv to Claude's user MCP config; apm install -g (converged)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 4
+    cmd: add codex to ~/.apm/apm.yml targets:; apm install -g (codex skill and MCP entry added, claude kept)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 5
+    cmd: edit the deployed claude skill; drop claude from ~/.apm/apm.yml targets:; apm install -g (the edited skill is kept and named)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 6
+    cmd: apm compile -g twice (the second run converges)
+    argv:
+    - - apm
+      - compile
+      - -g
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 7
+    cmd: 'in the project: apm targets add cursor; apm targets remove cursor (user scope untouched)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - targets
+      - remove
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 8
+    cmd: 'targets: [] in ~/.apm/apm.yml; apm install -g and apm install -g <pkg> are refused before any write'
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - install
+      - -g
+      - acme/release-kit#v1.0.0
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 9
+    cmd: restore targets:; apm uninstall -g acme/live-kit is refused and keeps the edited claude skill
+    argv:
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 10
+    cmd: move the edited claude skill aside; apm install -g; apm uninstall -g acme/live-kit; apm deps list -g (step 9's advice)
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    - - apm
+      - deps
+      - list
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+- id: E08
+  persona: enterprise
+  title: Policy refusals on target changes write nothing
+  golden: false
+  tier: nightly
+  docs:
+  - enterprise/apm-policy.mdx
+  - reference/policy-schema.md
+  - reference/cli/targets.md
+  fixtures:
+  - content twin acme/live-kit#main
+  - contoso/.github serves a target policy (allow copilot, claude; enforce copilot; block)
+  - admin machine policy via APM_TEST_ADMIN_POLICY_FILE
+  steps:
+  - n: 1
+    cmd: publish the target policy; apm policy status --check --json
+    argv:
+    - - apm
+      - policy
+      - status
+      - --check
+      - --json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 2
+    cmd: apm targets add cursor (edits apm.yml); apm install refused before any write; apm audit --ci fails
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 3
+    cmd: apm targets remove cursor; apm install; apm audit --ci
+    argv:
+    - - apm
+      - targets
+      - remove
+      - cursor
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 4
+    cmd: apm targets add cursor --local; apm install refused before any write; apm targets remove cursor --local
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    - - apm
+      - targets
+      - remove
+      - cursor
+      - --local
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 5
+    cmd: apm install --target cursor refused before any write
+    argv:
+    - - apm
+      - install
+      - --target
+      - cursor
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 6
+    cmd: 'team [copilot] + personal claude (--local, then --target): installs not blocked; no left_team record'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - install
+      - --target
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+    - I5
+  - n: 7
+    cmd: apm targets add claude; apm install (claude deploys)
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 8
+    cmd: 'apm targets remove copilot under enforce copilot: install refused, audit fails, both name apm targets add copilot'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - copilot
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O8a
+    - I3
+  - n: 9
+    cmd: 'apm targets remove claude writes targets: []: enforce fails in install and audit (ruling B)'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O8a
+    - I3
+  - n: 10
+    cmd: 'empty team + personal claude only under enforce copilot: install blocked, naming apm targets add copilot (ruling B)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 11
+    cmd: apm targets add copilot; apm install; apm audit --ci --policy org -f sarif -o apm.sarif
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - targets
+      - add
+      - copilot
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+      - --policy
+      - org
+      - -f
+      - sarif
+      - -o
+      - apm.sarif
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O11
+  - n: 12
+    cmd: 'admin policy required: true; apm install --no-policy is refused naming the file'
+    argv:
+    - - apm
+      - install
+      - --no-policy
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 13
+    cmd: apm policy status; apm policy explain acme/live-kit
+    argv:
+    - - apm
+      - policy
+      - status
+    - - apm
+      - policy
+      - explain
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
