@@ -453,6 +453,16 @@ def _hint_filled(advice: str, hint: Mapping) -> str:
     return advice
 
 
+def designed_advice(journey: Mapping, n: int) -> str:
+    """The advice a later step runs for step *n*'s designed partial progress, or ""."""
+    advice = ""
+    for later in journey.get("steps") or ():
+        hint = later.get("hint") or {}
+        if hint.get("from") == n and hint.get("outcome"):
+            advice = _hint_filled(str(hint["advice"]), hint)
+    return advice
+
+
 def _promise_catalog() -> frozenset[str]:
     catalog = HERE.parents[1] / "quality" / "promise-catalog.json"
     return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["promises"])
@@ -950,11 +960,7 @@ class JourneyRun:
         The advice runs twice in place, as the remedy predicate needs, then the world
         is put back, so the later step still runs it on the failed step's state.
         """
-        advice = ""
-        for later in self.journey.get("steps") or ():
-            hint = later.get("hint") or {}
-            if hint.get("from") == step["n"] and hint.get("outcome"):
-                advice = str(hint["advice"])
+        advice = designed_advice(self.journey, step["n"])
         if not advice or command.result.returncode == 0:
             return {}
 
