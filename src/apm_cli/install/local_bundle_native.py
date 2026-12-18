@@ -911,6 +911,19 @@ def retire_bundle_native(
     return True
 
 
+def has_bundle_natives(deploy_root: Path, *, user_scope: bool) -> bool:
+    """Whether *deploy_root*'s receipt records a bundle registration (one stat, one read).
+
+    A native-only bundle records no lockfile bundle path, so this receipt is what
+    tells a re-check there is something to judge. An unreadable receipt counts: the
+    re-check then names it and removes nothing.
+    """
+    try:
+        return bool(_Receipt.load(deploy_root, user_scope=user_scope).plugins)
+    except BundleNativeError:
+        return True
+
+
 def retire_unadmitted_bundle_natives(
     deploy_root: Path,
     allow_provider: Callable[[], Any],

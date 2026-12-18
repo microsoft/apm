@@ -63,9 +63,9 @@ class _World:
             check=False,
         )
 
-    def pack(self) -> tuple[Path, str]:
+    def pack(self, plugin: str = _PLUGIN, server_name: str = _SERVER) -> tuple[Path, str]:
         """A hooked claude-plugin bundle: a skill, a plugin-root hook and MCP server."""
-        source = self.work / "source"
+        source = self.work / ("source" if plugin == _PLUGIN else plugin)
         (source / ".apm" / "skills" / "s").mkdir(parents=True)
         (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
             "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
@@ -80,14 +80,14 @@ class _World:
             json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8"
         )
         server = {
-            "name": _SERVER,
+            "name": server_name,
             "registry": False,
             "transport": "stdio",
             "command": "node",
             "args": [f"{_VARIABLE}/skills/s/server.js"],
         }
         (source / "apm.yml").write_text(
-            f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+            f"name: {plugin}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
             "targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n"
             f"    - {json.dumps(server)}\n",
             encoding="utf-8",
@@ -98,7 +98,7 @@ class _World:
         ):
             result = self.apm(source, *args)
             assert result.returncode == 0, _evidence(result)
-        (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+        (bundle,) = sorted((source / "dist").glob(f"{plugin}-*"))
         info = detect_local_bundle(bundle)
         key = local_bundle_approval_key(
             info.package_id,
@@ -298,6 +298,29 @@ def test_revoking_the_grant_retires_the_registration_and_the_copy(
     after = json.loads(scope.settings.read_text(encoding="utf-8"))
     for section in ("enabledPlugins", "extraKnownMarketplaces"):
         assert after.get(section, {}) == before.get(section, {}), section
+
+
+@_SCOPES
+def test_installing_another_bundle_after_a_revoke_retires_the_first_registration(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """A native-only scope records no lockfile bundle path. Approve and install bundle A,
+    revoke, then install bundle B: the explicit install's re-check still retires A's
+    registration and copy (#6823 trio, recheck_scope_bundle_hooks)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    other, _other_key = scope.world.pack(plugin="other-pack", server_name="other-mcp")
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    scope.grant(None)
+    result = scope.install(other)
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not plugin.exists(), _evidence(result)
 
 
 @_SCOPES

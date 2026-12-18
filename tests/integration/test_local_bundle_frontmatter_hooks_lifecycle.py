@@ -821,6 +821,9 @@ def test_a_user_scope_plugin_root_frontmatter_skip_names_the_user_scope_remedy(
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, user_manifest)
 
+    # A short credential value that is also a word of the skip line (#6826 thread :84).
+    world.env["API_PASSWORD"] = "rewrite"
+
     text = output(world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy"))
 
     assert not (home / ".claude" / "commands" / "run.md").exists(), text
@@ -828,3 +831,4 @@ def test_a_user_scope_plugin_root_frontmatter_skip_names_the_user_scope_remedy(
     assert "Skipped packed bundle file" in flat and "${CLAUDE_PLUGIN_ROOT}" in flat, text
     assert "'apm install -g' without the bundle argument" in flat, text
     assert "in apm.yml, then run 'apm install'." not in flat, text
+    assert "rewrite" not in flat, text  # the whole skip line is masked, not only its command
