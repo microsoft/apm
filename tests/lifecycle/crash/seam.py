@@ -155,10 +155,26 @@ def _apm_test_actor_write():
     # appends its bytes, so the oracle can tell the actor's save from APM's write.
     import json
 
-    for path, text in json.loads(os.environ["APM_TEST_EDIT_WRITES"]):
+    for path, change in json.loads(os.environ["APM_TEST_EDIT_WRITES"]):
         target = os.path.expanduser(path)
-        with open(target, "a", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        if isinstance(change, str):  # append the save, so it is findable byte for byte
+            if not os.path.isfile(target):
+                continue  # a user saves only a file that is still there
+            with open(target, "a", encoding="utf-8", newline="") as handle:
+                handle.write(change)
+            _apm_test_log("wrote " + path)
+            continue
+        # A structured save (an MCP config entry): merge one top-level section.
+        document = {}
+        if os.path.isfile(target):
+            with open(target, encoding="utf-8") as handle:
+                document = json.load(handle)
+        for section, entries in change.items():
+            document.setdefault(section, {}).update(entries)
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2)
+        _apm_test_log("wrote " + path)
 
 
 _apm_test_arm()
@@ -239,6 +255,8 @@ def is_record(key: str) -> bool:
 # reaches disk, whichever journal marker order the engine uses: the rollback has
 # real files to undo that no lock covers.
 _FAILURE = "apm_cli.deps.lockfile_write_authority:_commit"
+# A package hook: an executable a consent (apm approve) must cover.
+_SESSION_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]}}
 # Variables a real runner may set that would send user-scope writes outside the world.
 _PROFILE_SUFFIXES = ("_HOME", "_CONFIG_DIR", "_AGENT_DIR")
 
@@ -392,6 +410,8 @@ def build(root: Path, scenario: str) -> World:
     hooks = {"guard": _GUARD_HOOK} if scenario == "approve" else None
     published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"], hooks=hooks)
     second = sel.publish("pkg2", skills=["gamma"])
+    if scenario in _COMMAND_SCENARIOS:
+        return _command_world(sel, published, scenario)
     if scenario in ("replayable-install", "install-skills"):
         # Skills only: no deployed rule keeps the fast path off, so a record replays.
         skills = sel.project("skills", dependencies=[second.slug], targets=("claude", "copilot"))
@@ -409,15 +429,62 @@ def build(root: Path, scenario: str) -> World:
         sel.repositories.tag(published.repository, "v2.0.0", new, annotated=True)
         dependency = {"git": published.slug, "ref": old.sha}
     project = sel.project("app", dependencies=[dependency], targets=("claude", "copilot"))
-    if scenario == "install":
-        return World(sel, project, ("install",))
-    if scenario == "install-package":
-        return World(sel, project, ("install", "fixture-org/pkg2"), setup=(("install",),))
-    if scenario == "update-revision-pin":
-        return World(sel, project, ("update", "--yes"), setup=(("install",),))
-    if scenario == "install-fails-after-deploy":
-        return World(sel, project, ("install",), faults={"APM_TEST_FAIL_PHASE": _FAILURE})
-    raise ValueError(f"unknown kill-point scenario {scenario!r}")
+    if scenario == "approve":
+        hooked = sel.publish("hooked", skills=["delta"], hooks={"session": _SESSION_HOOK})
+        project = sel.project("app2", dependencies=[hooked.slug], targets=("claude", "copilot"))
+        return World(sel, project, ("approve", "--all"), setup=(("install",),))
+    return _project_world(sel, project, scenario, published.slug)
+
+
+def _project_world(sel: SkillSelectionWorld, project: Path, scenario: str, slug: str) -> World:
+    """The app project's command for *scenario*: (command, setup)."""
+    installed = (("install",),)
+    commands: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]] = {
+        "install": (("install",), ()),
+        "install-package": (("install", "fixture-org/pkg2"), installed),
+        "update-revision-pin": (("update", "--yes"), installed),
+        "install-fails-after-deploy": (("install",), ()),
+        "uninstall": (("uninstall", slug), installed),
+        # Empties the team: the migration and its commit.
+        "targets-remove": (("targets", "remove", "claude", "copilot"), installed),
+    }
+    if scenario not in commands:
+        raise ValueError(f"unknown kill-point scenario {scenario!r}")
+    command, setup = commands[scenario]
+    faults = {"APM_TEST_FAIL_PHASE": _FAILURE} if scenario == "install-fails-after-deploy" else {}
+    return World(sel, project, command, setup=setup, faults=faults)
+
+
+_OVERLAY = ("targets", "add", "--local", "cursor")
+# G8: scenario -> (team targets, setup, command); a personal overlay needs a checkout.
+# ``approve`` reuses the shared "approve" world above (approve --all of a hooked package).
+_COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = {
+    "targets-remove-last": (("claude",), (("install",),), ("targets", "remove", "claude")),
+    "uninstall-with-overlay": (
+        ("claude", "copilot"),
+        (("install",), _OVERLAY),
+        ("uninstall", "fixture-org/pkg"),
+    ),
+    "update-with-overlay": (("claude", "copilot"), (("install",), _OVERLAY), ("update", "--yes")),
+    "targets-add-local": (("claude", "copilot"), (("install",),), _OVERLAY),
+}
+
+
+def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
+    """A G8 world: a git checkout, the team targets, and (update) a newer upstream."""
+    import subprocess
+
+    targets, setup, command = _COMMAND_SCENARIOS[scenario]
+    dependency: object = published.slug
+    project = sel.project("app", dependencies=[dependency], targets=targets)
+    subprocess.run(("git", "init", "-q"), cwd=project, check=True)
+    upstream = None
+    if scenario == "update-with-overlay":  # upstream moves after the install: update deploys it
+
+        def upstream() -> None:
+            sel.republish(published, skills=["alpha", "beta"], revision="2")
+
+    return World(sel, project, command, setup=setup, after_setup=upstream)
 
 
 _GUARD_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo g"}]}]}}

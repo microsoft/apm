@@ -141,8 +141,8 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 # kill leaves an empty .claude/rules after the rerun (#6403, fix #7004). #6998 fixes
 # C's apm.yml window and D's rerun (uninstall); D after its commit still leaves
 # APM's .gitattributes marking for the removed package, which the exit-1 rerun never
-# re-syncs (QL ruling: strict on #7003). Strict, never credited; the ceiling only
-# shrinks.
+# re-syncs (QL ruling: strict on #6970, which folds the re-sync). Strict, never
+# credited; the ceiling only shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
 _B_SIGNATURE = (
     rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
@@ -170,7 +170,7 @@ _RECEIPT_B = KnownFailure(
     "#7007", "a rerun never records the personal overlay receipt", _B_SIGNATURE
 )
 _MARKING_D = KnownFailure(
-    "#7003", "the removed package's .gitattributes marking outlives the commit", _GITATTRIBUTES_D
+    "#6970", "the removed package's .gitattributes marking outlives the commit", _GITATTRIBUTES_D
 )
 _REMOVE_C = KnownFailure("#6403", "an empty .claude/rules is left after the rerun", _C_SIGNATURE)
 COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {

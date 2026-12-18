@@ -32,12 +32,12 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import list_oracle, receipts
+from tests.lifecycle import consent_law, law_c, list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 _REPO_ROOT = Path(__file__).parents[2]
@@ -96,8 +96,13 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
-        "declared as a user write is the user's, not the command's)",
-        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
+        "declared as a user write is the user's, not the command's; Law B: the reference "
+        "is the state before plus the actor's writes during the step, each of which holds)",
+        (
+            "transaction.failed_command_preserves_state",
+            "transaction.committed_command_finishes",
+            "transaction.failed_command_keeps_concurrent_user_edit",
+        ),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract, and no command stops on an "
@@ -113,8 +118,24 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "the deploy root)",
         ("links.scope_policy",),
     ),
+    "I11": OracleLaw(
+        "consent covers deploy: after an install-family step every executable on disk "
+        "(skill bin/, hook, MCP server; enumerated from the filesystem, never from a "
+        "receipt) is disclosed for the package that ships it and approved for it (R4)",
+        ("routing.authorized_targets_only", "outcome.status_matches_state"),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
+    ),
+    "C": OracleLaw(
+        "Law C, a refusal writes nothing at any exit code: after a command that refuses "
+        "(exit code != 0) every observed root is byte-identical "
+        "(project incl. .git/apm and .git/info/exclude, HOME, APM_HOME: manifest, lock, "
+        "receipts, records, deployed files, MCP configs, consent, overlay state). No "
+        "bookkeeping exemption; exempt only per-process files (operation lock, version check, "
+        "device id, the entrypoint verdict store), git's own internals, a requested -o report "
+        "and the I7-X1/I7-X2 contract writes",
+        ("transaction.failed_command_preserves_state",),
     ),
 }
 
@@ -176,6 +197,11 @@ class Observation:
     # I4-X2: (exit code, output) of ``audit --ci`` run right after the step,
     # when a cell the gate does not allow holds only declared user bytes.
     audit_ci: tuple[int, str] | None = None
+    # Law C: APM_HOME captured whole (user manifest and lock, approvals, receipts,
+    # records), wherever it lives; HOME's capture misses it once it is moved out (#6635).
+    apm_home: ArtifactSnapshot | None = None
+    # I11: where the world keeps its stores; None leaves I11 unjudged for the step.
+    consent: consent_law.ConsentRoots | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +234,9 @@ class Operation:
     # compile only: ``--validate`` (renders nothing) and the ``--root DIR`` output root.
     validate_only: bool = False
     output_root: str = ""
+    # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
+    # there while this step ran. I7's reference is the state before plus these writes.
+    actor_writes: Mapping[str, str] = field(default_factory=dict)
     # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
     # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
     # named remedy run twice. Only with a remedy may I7 accept moved state.
@@ -1029,7 +1058,10 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
-    declared = after.user_bytes.get(relative)
+    return _holds_bytes(after, relative, after.user_bytes.get(relative))
+
+
+def _holds_bytes(after: Observation, relative: str, declared: str | None) -> bool:
     path = after.deploy_root / relative
     # A link is never the user's bytes, even to equal content, nor is a file
     # reached through a linked folder (#6668 review).
@@ -1198,9 +1230,14 @@ def _i7_failure_preserves_state(
         return None
     found = []
     kept_writes = _i7_x2_kept_writes(op, result)
+    # Law B: the reference is the state before plus the actor's writes during the step.
+    actor = {rel for rel, sha in op.actor_writes.items() if _holds_bytes(after, rel, sha)}
+    for rel in sorted(set(op.actor_writes) - actor):
+        found.append(Violation("I7", f"failed {op.name} overwrote the user's save of {rel}"))
     moved: list[Violation] = []  # state moves designed partial progress may excuse
     moved_paths: set[str] = set()
-    if after.state.manifest_bytes != before.state.manifest_bytes:
+    manifest_changed = after.state.manifest_bytes != before.state.manifest_bytes
+    if manifest_changed and "apm.yml" not in op.actor_writes:  # a save is judged above
         moved.append(Violation("I7", f"failed {op.name} changed the manifest"))
         moved_paths.add("project:apm.yml")
     if after.state.lockfile_bytes != before.state.lockfile_bytes:
@@ -1226,6 +1263,7 @@ def _i7_failure_preserves_state(
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
         and not _i7_x3_user_write(path, before, after)
+        and not (path.startswith("project:") and path.split(":", 1)[1] in actor)
     ]
     if changed:
         moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
@@ -1236,6 +1274,48 @@ def _i7_failure_preserves_state(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
     return found
+
+
+def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
+    return {
+        f"{root_id}:{entry.relative_path}": f"{entry.kind}:{entry.fingerprint}"
+        for root_id, snapshot in artifacts.snapshots
+        for entry in snapshot.entries
+        if f"{root_id}:{entry.relative_path}" in paths
+    }
+
+
+def _i7_designed_partial_progress(
+    before: Observation,
+    after: Observation,
+    result: CommandResult,
+    op: Operation,
+    moved: list[Violation],
+    moved_paths: set[str],
+) -> list[Violation]:
+    """I7's state moves, unless they are designed partial progress (QL ruling, #6966).
+
+    The predicate sees only the paths I7 found moved (its bookkeeping exemptions
+    stand) and holds only with the remedy the step ran: then the moves are excused.
+    """
+    if not moved or op.remedy is None:
+        return moved
+    # A folder above an owned path is judged by the files under it, each one (QL 23:45).
+    judged = {p for p in moved_paths if not any(own.startswith(p + "/") for own in op.own_writes)}
+    problems = designed_partial_progress(
+        _flat_artifacts(before.artifacts, judged),
+        _flat_artifacts(after.artifacts, judged),
+        own_writes=op.own_writes,
+        edited=[f"project:{rel}" for rel in op.actor_writes],
+        failure_output=result.stdout + result.stderr,
+        remedy=op.remedy,
+    )
+    if not problems:
+        return []
+    return moved + [
+        Violation("I7", f"failed {op.name} is not designed partial progress: {problem}")
+        for problem in problems
+    ]
 
 
 _KEPT_LINE = re.compile(r"\bKept \S.*?: ")
@@ -1351,48 +1431,6 @@ def _designed_progress(before, after, result, model, op, missing: set[str]) -> b
         any(f"project:{path}" == own or f"project:{path}".startswith(own + "/") for own in owned)
         for path in missing
     )
-
-
-def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
-    return {
-        f"{root_id}:{entry.relative_path}": f"{entry.kind}:{entry.fingerprint}"
-        for root_id, snapshot in artifacts.snapshots
-        for entry in snapshot.entries
-        if f"{root_id}:{entry.relative_path}" in paths
-    }
-
-
-def _i7_designed_partial_progress(
-    before: Observation,
-    after: Observation,
-    result: CommandResult,
-    op: Operation,
-    moved: list[Violation],
-    moved_paths: set[str],
-) -> list[Violation]:
-    """I7's state moves, unless they are designed partial progress (QL ruling, #6966).
-
-    The predicate sees only the paths I7 found moved (its bookkeeping exemptions
-    stand) and holds only with the remedy the step ran: then the moves are excused.
-    """
-    if not moved or op.remedy is None:
-        return moved
-    # A folder above an owned path is judged by the files under it, each one (QL 23:45).
-    judged = {p for p in moved_paths if not any(own.startswith(p + "/") for own in op.own_writes)}
-    problems = designed_partial_progress(
-        _flat_artifacts(before.artifacts, judged),
-        _flat_artifacts(after.artifacts, judged),
-        own_writes=op.own_writes,
-        edited=[f"project:{rel}" for rel in before.user_bytes],
-        failure_output=result.stdout + result.stderr,
-        remedy=op.remedy,
-    )
-    if not problems:
-        return []
-    return moved + [
-        Violation("I7", f"failed {op.name} is not designed partial progress: {problem}")
-        for problem in problems
-    ]
 
 
 def _within_retirement(path: str, retirement: frozenset[str]) -> bool:
@@ -1774,6 +1812,114 @@ def _i10_no_removal_through_a_link(
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
 
+def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
+    """Law C's APM_HOME capture for an Observation (None when the world has none)."""
+    return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
+
+
+def refused(result: CommandResult | None) -> bool:
+    """Law C: the command refused (any exit code); see tests/lifecycle/law_c.py."""
+    return law_c.refused(result)
+
+
+def _c_writes(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    homes: tuple[ArtifactSnapshot | None, ArtifactSnapshot | None] = (None, None),
+) -> list[tuple[str, str, str]]:
+    """Every raw entry change across the observed roots, APM_HOME included."""
+    earlier, later = dict(before.snapshots), dict(after.snapshots)
+    if homes[0] is not None and homes[1] is not None:
+        earlier["apm_home"], later["apm_home"] = homes
+    return law_c.writes(earlier, later)
+
+
+def refusal_writes(
+    before: Observation | ArtifactSnapshotSet,
+    after: Observation | ArtifactSnapshotSet,
+    result: CommandResult,
+    op: Operation,
+    model=None,
+) -> list[str]:
+    """Law C: the writes a refusing command made that no exemption covers."""
+    observed = isinstance(before, Observation) and isinstance(after, Observation)
+    homes = (before.apm_home, after.apm_home) if observed else (None, None)
+    report = _requested_report(result.command)
+    kept = _i7_x2_kept_writes(op, result)
+    retirement = _i7_x1_retirement(before, after, model) if observed and model else None
+    if observed and model and retirement is None and kept:
+        retirement = _i7_x2_retirement(before, after, model, kept)
+    captured = dict(_artifacts(after).snapshots)
+    images = law_c.unlocked_local_images(captured)
+    allowed = (
+        law_c.kept_contract(kept)
+        | law_c.empty_apm_dirs(captured)
+        | law_c.marketplace_index(captured, result)
+    )
+    if not law_c.denial(result):
+        allowed |= law_c.content_cache(captured)
+    return [
+        f"{root_id}:{path}"
+        for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
+        if not law_c.exempt(root_id, path, report, change)
+        and f"{root_id}:{path}" not in allowed
+        and not (kept is not None and law_c.kept_receipt(root_id, path))
+        and not any(law_c.within(f"{root_id}:{path}", image) for image in images)
+        and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
+        and not _retirement_record(path, retirement)
+    ]
+
+
+def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
+    """Law C: the I7-X1 retirement's own bookkeeping, only when a retirement happened."""
+    return bool(retirement) and _RETIREMENT_BOOKKEEPING in path
+
+
+def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
+    return law_c.message(op_name, result, writes)
+
+
+def _c_refusal_writes_nothing(
+    before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
+) -> list[Violation] | None:
+    """Law C: a refusal writes nothing, whatever its exit code."""
+    if before is None or after is None or not refused(result) or op.edit_only:
+        return None
+    writes = refusal_writes(before, after, result, op, model)
+    return [Violation("C", _c_message(op.name, result, writes))] if writes else []
+
+
+# Steps that deploy (a deny or revoke defers to the next of them, I4).
+_I11_OPS = frozenset({"install", "update", "bundle-install", "mcp-install"})
+
+
+def _i11_consent_covers_deploy(
+    before: Observation | None,
+    after: Observation | None,
+    result: CommandResult | None,
+    model,
+    op: Operation,
+) -> list[Violation] | None:
+    """CONSENT-COVERS-DEPLOY: every deployed executable is disclosed and approved.
+
+    Judged on a successful install-family step at project scope; a refused one
+    keeps its state (I7), so it deploys nothing I11 has not judged.
+    """
+    del before, model
+    if (
+        after is None
+        or after.consent is None
+        or not op.mutating
+        or op.family not in _I11_OPS
+        or op.scope != "project"
+        or (result is not None and result.returncode != 0)
+    ):
+        return None
+    return [
+        Violation("I11", f"{op.name}: {problem}") for problem in consent_law.problems(after.consent)
+    ]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
@@ -1785,6 +1931,8 @@ _CHECKS: dict[str, _Check] = {
     "I8": _i8_exit_code,
     "I9": _i9_no_noise,
     "I10": _i10_no_removal_through_a_link,
+    "C": _c_refusal_writes_nothing,
+    "I11": _i11_consent_covers_deploy,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 
@@ -1959,11 +2107,20 @@ def check_obligation(
     result: CommandResult | None = None,
     evidence: Evidence,
     scope: str = "project",
+    single_command: bool = True,
 ) -> None:
-    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds."""
+    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
+
+    Law C judges the window only when it brackets *result* alone (*single_command*): a
+    step that runs several commands has each judged in its own window by
+    ``check_cross_cutting`` and the driver, never their sum against the last one."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    if single_command and before is not None and after is not None and refused(result):
+        # Law C runs on every generated step too, not only on machine and row steps.
+        writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
+        problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
     problems += receipts.unexercised_dimensions(cell_id, params)
@@ -1982,6 +2139,12 @@ def check_obligation(
             lane=receipts.current_lane(),
         )
     )
+
+
+def _obligation_op(cell_id: str, result: CommandResult) -> Operation:
+    """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
+    words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
+    return Operation(name=cell_id, command=words[0] if words else "")
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:
