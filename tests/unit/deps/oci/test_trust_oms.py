@@ -74,7 +74,6 @@ def issue(
     curve=None,
     digital_signature: bool = True,
     eku=None,
-    ocsp_url: str | None = None,
     days: int = 365,
 ):
     """Return (cert, key). *issuer* is (cert, key) or None for a self-signed root."""
@@ -112,18 +111,6 @@ def issue(
     )
     if eku:
         b = b.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
-    if ocsp_url:
-        b = b.add_extension(
-            x509.AuthorityInformationAccess(
-                [
-                    x509.AccessDescription(
-                        x509.AuthorityInformationAccessOID.OCSP,
-                        x509.UniformResourceIdentifier(ocsp_url),
-                    )
-                ]
-            ),
-            critical=False,
-        )
     return b.sign(issuer_key, hashes.SHA384()), key
 
 

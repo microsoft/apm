@@ -7,9 +7,7 @@ is unpacked:
   signature over the MANIFEST digest (cosign simple signing, sigstore bundle
   v0.3, Notation JWS), before config or layer are fetched;
 * :func:`apm_cli.deps.oci.trust_oms.verify_oms_payload` checks the OpenSSF
-  Model Signing bundle that travels inside the payload, in memory;
-* :func:`apm_cli.deps.oci.trust_ocsp.check_ocsp` checks a signer certificate's
-  revocation status.
+  Model Signing bundle that travels inside the payload, in memory.
 
 ``cryptography`` is imported lazily, inside functions only, so commands that
 never meet an ``oci://`` dependency never load it. Where it cannot be imported
@@ -185,7 +183,7 @@ def load_crypto() -> Any:
         from cryptography import exceptions, x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
-        from cryptography.x509 import ocsp, verification
+        from cryptography.x509 import verification
     except ImportError as exc:  # no wheel for this platform (review C1)
         if sys.platform == "darwin" and platform.machine() == "x86_64":
             reason = "the 'cryptography' package publishes no macOS x86_64 wheel since 49.0.0"
@@ -197,7 +195,7 @@ def load_crypto() -> Any:
         pass
 
     c = _Crypto()
-    c.x509, c.ocsp, c.verification = x509, ocsp, verification
+    c.x509, c.verification = x509, verification
     c.hashes, c.serialization, c.ec, c.utils = hashes, serialization, ec, utils
     c.padding, c.rsa = padding, rsa
     c.InvalidSignature = exceptions.InvalidSignature

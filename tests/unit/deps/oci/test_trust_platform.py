@@ -21,7 +21,6 @@ from packaging.requirements import Requirement
 from apm_cli.deps.oci.outcomes import OciError, OciOutcome
 from apm_cli.deps.oci.trust import TrustRule
 from apm_cli.deps.oci.trust_manifest import verify_manifest_evidence
-from apm_cli.deps.oci.trust_ocsp import check_ocsp
 from apm_cli.deps.oci.trust_oms import verify_oms_payload
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-SPEC-oci-unsupported-platform")]
@@ -57,7 +56,6 @@ def test_missing_cryptography_on_intel_macos_is_unsupported_platform_not_missing
         b"{}",
         TrustRule("nvcr.io/*", "oms-payload", roots=("sha256:" + "b" * 64,)),
     )
-    revocation = check_ocsp(b"", b"", lambda *a: b"")
 
     for ev in (manifest, oms):
         assert ev.outcome is OciOutcome.UNSUPPORTED_PLATFORM
@@ -66,7 +64,6 @@ def test_missing_cryptography_on_intel_macos_is_unsupported_platform_not_missing
         with pytest.raises(OciError) as err:
             ev.raise_for_outcome()
         assert err.value.pilot_code is None
-    assert revocation.status == "unsupported-platform"
 
 
 def test_verifier_modules_import_cryptography_only_inside_functions():
