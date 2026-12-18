@@ -1388,13 +1388,15 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
         assert after != pin
 
 
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "no-link-control"])
 def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
-    tmp_path: Path,
+    tmp_path: Path, linked: bool
 ) -> None:
     """#6802: the seal never follows a link; the native admission refuses the plugin.
 
     Sealed inside a command's invocation scope (#6825 review FfJl8): outside one
-    nothing binds at all, so the cell could not tell a refusal from no seal.
+    nothing binds at all, so the cell could not tell a refusal from no seal. The
+    no-link control seals the same plugin and binds, so the linked case is a refusal.
     """
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.security.trust_fingerprint import native_seal_members, seal_native_plugin
@@ -1402,11 +1404,16 @@ def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     (tmp_path / "outside.sh").write_text("echo outside\n", encoding="utf-8")
-    (plugin / "linked").symlink_to(tmp_path / "outside.sh")
+    if linked:
+        (plugin / "linked").symlink_to(tmp_path / "outside.sh")
     with invocation_scope():
         seal_native_plugin(plugin)
         hooks = verified_bytes(plugin / "hooks" / "hooks.json")
         members = native_seal_members(plugin)
+    if not linked:
+        assert hooks == (plugin / "hooks" / "hooks.json").read_bytes()
+        assert members
+        return
     assert hooks is None
     assert members is None  # the linked plugin sealed nothing verifiable
     # Nothing was bound or read through the link: the plugin and its target are untouched.
