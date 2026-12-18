@@ -3487,7 +3487,7 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_accepted_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
@@ -3508,10 +3508,10 @@
       "id": "req-tg-008",
       "keyword": "MUST",
       "section": "8.5.3",
-      "status": "partial",
+      "status": "active",
       "test_count": 16,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_accepted_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
@@ -3806,8 +3806,8 @@
   "spec_version": "OpenAPM 1.0.0",
   "summary_by_class": {
     "consumer": {
-      "active": 115,
-      "partial": 3,
+      "active": 116,
+      "partial": 2,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

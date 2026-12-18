@@ -184,34 +184,34 @@ def _write_manifest(root: Path, body: str) -> Path:
 
 
 @pytest.mark.req("req-tg-008")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#6299: deviation ahead of proposed amendment 0.1.89 (#6615, INT R-6613): APM accepts an "
-        "empty targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut "
-        "that adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
-    ),
-)
-def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(
-    tmp_path: Path,
+def test_an_empty_targets_list_is_accepted_in_project_and_dependency_manifests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The ONE cell pinning the deviation (INT R-AHEAD). OpenAPM v0.1 req-tg-008: an empty
-    `targets:` value is rejected. Ahead of amendment 0.1.89 APM accepts it in a project
-    manifest (a declared empty team) and in a dependency package's manifest (no
-    package-side restriction), so this v0.1 cell is a strict xfail until the cut."""
+    """OpenAPM 1.0.0 req-tg-008: an empty `targets:` list is accepted. In a project
+    manifest it declares an empty team (term (a) comes from req-mf-030 clause (e)); in a
+    dependency package's manifest it adds no package-side restriction."""
     from apm_cli.core.target_detection import resolve_manifest_target_decision
 
     project = tmp_path / "project"
     manifest = _write_manifest(project, "targets: []\n")
-    dependency = _write_manifest(tmp_path / "dependency", "targets: []\n")
+    dependency = project / "apm_modules" / "owner" / "empty-team-pkg"
+    dependency_manifest = _write_manifest(dependency, "targets: []\n")
+    monkeypatch.chdir(project)
 
-    with pytest.raises((ValueError, TargetResolutionError)):
-        resolve_manifest_target_decision(
-            project, manifest_path=manifest, explicit_target=None, create_config=False
-        )
-    with pytest.raises((ValueError, TargetResolutionError)):
-        APMPackage.from_apm_yml(dependency, create_config=False)
+    decision = resolve_manifest_target_decision(
+        project, manifest_path=manifest, explicit_target=None, create_config=False
+    )
+    package = APMPackage.from_apm_yml(dependency_manifest, create_config=False)
+    effective = resolve_effective_package_targets(
+        [KNOWN_TARGETS["copilot"], KNOWN_TARGETS["claude"]],
+        None,
+        package,
+        DiagnosticCollector(),
+        "owner/empty-team-pkg",
+    )
 
+    assert decision.value == []
+    assert tuple(target.name for target in effective.targets) == ("copilot", "claude")
     assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
 
 
@@ -222,8 +222,8 @@ def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(
     ids=["null-targets", "empty-string-targets", "empty-singular-list", "empty-singular-string"],
 )
 def test_every_other_empty_target_declaration_is_still_rejected(tmp_path: Path, body: str) -> None:
-    """R-6613 pins the deviation: only an empty `targets:` list is accepted ahead of 0.1.89;
-    a null or empty-string `targets:` and an empty singular `target:` stay rejected (v0.1)."""
+    """OpenAPM 1.0.0 req-tg-008: only an empty `targets:` list is accepted; a null or
+    empty-string `targets:` and an empty singular `target:` stay rejected."""
     from apm_cli.core.target_detection import resolve_manifest_target_decision
 
     project = tmp_path / "project"
