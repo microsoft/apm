@@ -48,6 +48,7 @@ def retire_mcp_claims(
     planned = [run for run, _stale in runs]
     removed: dict[str | None, builtins.set] = {}
     released: builtins.set = set()
+    refusal: Exception | None = None
     try:
         for (runtime, names, run_exclude), releases_edits in runs:
             if not releases_edits:  # a still-declared server: never released
@@ -57,12 +58,32 @@ def retire_mcp_claims(
                     remove(names, runtime, run_exclude)
                 released |= edited
             removed.setdefault(runtime, set()).update(names)
-    except RequiredIntegrationError:
-        on_refusal(removed, planned)
-        raise
-    if released:  # recorded as retired (claims drop), then refused once, naming each
-        on_refusal(removed, planned)
-        raise released_edits_refusal(released)
+    except RequiredIntegrationError as error:
+        refusal = error
+    if refusal is None and not released:
+        return
+    # A refusal, or a release (its claims drop), records what reached disk first.
+    on_refusal(removed, planned)
+    raise refusal if refusal is not None else released_edits_refusal(released)
+
+
+def retire_undeclared_claims(
+    remove: Callable[[builtins.set, str | None, str | None], None],
+    cleanup_owners: dict[str, builtins.set],
+    servers: builtins.set,
+    exclude: str | None,
+) -> builtins.set:
+    """No server is declared any more: retire every runtime's claims (#4864).
+
+    Returns the ``(runtime, name, file)`` of each proven user edit kept and released.
+    """
+    from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
+
+    with keeping_edited_mcp_entries() as released:
+        for runtime, managed in sorted(cleanup_owners.items()):
+            if scoped := set(servers) & managed:
+                remove(scoped, runtime, exclude)
+    return released
 
 
 def kept_edits_note(runtime: str, entries: builtins.set) -> str:

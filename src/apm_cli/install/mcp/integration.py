@@ -932,7 +932,11 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
-            from apm_cli.install.mcp.retirement import stale_claim_remover
+            from apm_cli.install.mcp.retirement import (
+                released_edits_refusal,
+                retire_undeclared_claims,
+                stale_claim_remover,
+            )
 
             # The one install retirement path, so a refusal names the kept remedy (#4864 R).
             remove = stale_claim_remover(
@@ -940,14 +944,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 (project_root, user_scope, scope),
                 (old_mcp_configs, old_native_hashes),
             )
-            from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
-
-            # No server is declared any more: a proven user edit is released (#4864).
-            with keeping_edited_mcp_entries() as released:
-                for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
-                    scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                    if scoped_stale:
-                        remove(scoped_stale, cleanup_runtime, exclude)
+            released = retire_undeclared_claims(remove, cleanup_owners, old_mcp_servers, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,
@@ -959,8 +956,6 @@ def run_mcp_integration(  # noqa: PLR0913
                 stamp_version=translated,
             )
             if released:  # the claims are gone; this install still refuses once, naming them
-                from apm_cli.install.mcp.retirement import released_edits_refusal
-
                 raise released_edits_refusal(released)
         logger.verbose_detail("No MCP dependencies found in apm.yml")
     elif not should_install and old_mcp_servers:
