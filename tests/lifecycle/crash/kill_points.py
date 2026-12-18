@@ -150,8 +150,13 @@ _C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.cl
 _D_SIGNATURE = (
     rf"{_NEITHER}|the rerun exits 1: \[x\] fixture-org/pkg was not found in apm\.yml"
     r"|Uninstall aborted: 1 requested package could not be selected"
+    # With #6970 the killed uninstall leaves its manifest journal record: the rerun
+    # stops on it and names 'apm install' (the record's own remedy).
+    r"|the rerun exits 1: \[x\] An interrupted uninstall \('apm uninstall fixture-org/pkg'\) left"
     r"|one rerun does not converge"
     r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
+    # ... and the next install re-applies apm.yml, which the refused rerun never edited.
+    r"|the next install's stdout differs from the control's: .*Installed 1 APM dependency"
     r"|the next install leaves other bytes than the control's: "
     r"\['differs: project/\.git/apm/harness-overlay\.json'"
 )
