@@ -8694,9 +8694,9 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
     [
         pytest.param(
             "src/apm_cli/policy/policy_checks.py",
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             '    raw_target = (raw_yml or {}).get("target")\n'
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             id="audit-raw-get",
         ),
         pytest.param(

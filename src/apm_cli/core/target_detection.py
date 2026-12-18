@@ -956,6 +956,23 @@ class TargetSplit:
     mode: Literal["declared", "inferred", "legacy"] = "legacy"
 
 
+def audited_team_decision(project_root, manifest) -> EffectiveTargetDecision:
+    """The target decision ``apm audit --ci`` judges against compilation-target policy:
+    the team selection ``apm install`` judges (#6655, ``overlay_policy.team_selection``).
+    apm.yml ``targets:`` when declared (``[]`` included, #6968); without them, a
+    non-empty team inferred from git (the committed lock and tracked markers, through
+    the install team owner ``manifest_split``), so the rule that refuses that team at
+    install fails the CI audit too. Otherwise (legacy, or an empty inferred team):
+    the manifest selection, as before."""
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = manifest_split(project_root, manifest)
+    if split.mode == "inferred" and split.declared:
+        return EffectiveTargetDecision(list(split.declared), "the team inferred from git")
+    return EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
+
+
 def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
     if value is None:
         return ()

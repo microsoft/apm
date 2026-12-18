@@ -146,19 +146,21 @@ ROWS: dict[str, GateRow] = {
         {"targets": ["cursor"]}, {"enforce": "claude"}, passes=False, names=frozenset({"claude"})
     ),
     # A git checkout on a developer's box, no lock: the untracked cursor is the only
-    # candidate, judged and refused rc 1 as in v0.42 (QL, Group B). The row PINS
-    # the released D6 divergence (v0.42 has the same split): audit judges only the
-    # manifest and passes (rc 0) while install refuses (rc 1); either side drifting fails.
+    # candidate, judged and refused rc 1 as in v0.42 (QL, Group B). Nothing infers a
+    # team from git here, so audit still judges the manifest and passes (rc 0) while
+    # install refuses (rc 1); either side drifting fails.
     "auto-detected-target-is-judged-by-install-only": GateRow(
         {}, CLAUDE_COPILOT, passes=True, install_passes=False, dirs=(".cursor",), mode="dev"
     ),
-    # D3 + S111: in CI a committed .cursor/ is judged and refused as in v0.42.
-    "auto-detected-target-is-judged-by-install-only[ci-tracked]": GateRow(
+    # D3 + S111: in CI a committed .cursor/ is judged and refused as in v0.42. The
+    # tracked marker infers the team, so audit judges that team too and fails with the
+    # same rule (#7021, D6: v0.42's audit passed here).
+    "inferred-team-is-judged-by-audit-and-install[ci-tracked]": GateRow(
         {},
         CLAUDE_COPILOT,
-        passes=True,
-        install_passes=False,
+        passes=False,
         dirs=(".cursor",),
+        names=frozenset({"cursor"}),
         mode="ci-tracked",
     ),
     "cli-target-override-is-judged-by-install-only": GateRow(
