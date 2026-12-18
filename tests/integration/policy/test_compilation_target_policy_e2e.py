@@ -226,8 +226,8 @@ def test_vscode_alias_complies_and_uses_the_copilot_mcp_destination(harness, apm
 @pytest.mark.promise("P-OWN-effective-install-target-selection")
 @pytest.mark.parametrize(
     ("ci", "argv"),
-    [(False, ()), (True, ()), (False, ("--target", "claude"))],
-    ids=["local", "ci", "stated-target"],
+    [(False, ()), (True, ()), (False, ("--target", "claude")), (True, ("--target", "claude"))],
+    ids=["local", "ci", "stated-target", "ci-stated-target"],
 )
 def test_install_judges_auto_detected_targets_against_the_allow_list(
     tmp_path: Path, harness, apm_binary_path: Path, ci: bool, argv: tuple[str, ...]
@@ -269,6 +269,14 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
 
     output = result.stdout + result.stderr
     flat = " ".join(output.split())  # whitespace-tolerant: Rich may wrap the line
+    if ci and not argv:
+        # D3 (QL, targets.md:71-74): CI detects no personal harness and the inferred team
+        # is empty, so nothing deploys and no lock is written; the share hint names .claude.
+        assert result.returncode == 0, output
+        assert "claude stays yours" in flat, output
+        assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
+        assert not (project / "apm.lock.yaml").exists(), output
+        return
     assert result.returncode == 1, output
     assert "Policy violation: compilation-target" in flat, output
     assert "Target(s) ['claude'] not in allowed list ['cursor']" in flat, output
