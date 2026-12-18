@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from apm_cli.integration.agent_integrator import KIRO_AGENT_ALLOWED_TOOLS, AgentIntegrator
-from apm_cli.integration.hook_integrator import HookIntegrator
+from apm_cli.integration.hook_integrator import _HOOK_EVENT_MAP, HookIntegrator
 from apm_cli.integration.instruction_integrator import InstructionIntegrator
 from apm_cli.integration.prompt_integrator import PromptIntegrator
 from apm_cli.integration.skill_integrator import SkillIntegrator
@@ -283,6 +283,35 @@ def test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit(
     assert [hook["trigger"] for hook in data["hooks"]] == ["UserPromptSubmit"]
     messages = [str(call.args[0]) for call in warn.call_args_list if call.args]
     assert not [m for m in messages if "may not be recognized" in m]
+
+
+def test_kiro_event_map_adds_only_the_copilot_prompt_submit_alias() -> None:
+    """The fix for #7090 adds one entry; every other Kiro mapping is unchanged."""
+    assert _HOOK_EVENT_MAP["kiro"] == {
+        "PreToolUse": "PreToolUse",
+        "preToolUse": "PreToolUse",
+        "PostToolUse": "PostToolUse",
+        "postToolUse": "PostToolUse",
+        "UserPromptSubmit": "UserPromptSubmit",
+        "userPromptSubmit": "UserPromptSubmit",
+        "promptSubmit": "UserPromptSubmit",
+        "userPromptSubmitted": "UserPromptSubmit",
+        "Stop": "Stop",
+        "stop": "Stop",
+        "AgentStop": "Stop",
+        "agentStop": "Stop",
+        "SessionStart": "SessionStart",
+        "sessionStart": "SessionStart",
+        "PreTaskExecution": "PreTaskExec",
+        "preTaskExecution": "PreTaskExec",
+        "PreTaskExec": "PreTaskExec",
+        "PostTaskExecution": "PostTaskExec",
+        "postTaskExecution": "PostTaskExec",
+        "PostTaskExec": "PostTaskExec",
+        "PostFileCreate": "PostFileCreate",
+        "PostFileSave": "PostFileSave",
+        "PostFileDelete": "PostFileDelete",
+    }
 
 
 def test_kiro_deploys_hook_directory_siblings_and_package_module_type(
