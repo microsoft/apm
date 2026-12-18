@@ -1143,3 +1143,63 @@ def test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments(tmp_pat
     assert result.returncode == 0, f"empty team set refused: {args}"
     assert "targets: []" in after, args
     assert unowned_manifest_bytes_kept(before, after, {"targets"}) == [], (after, args)
+
+
+def test_targets_lists_a_deployed_personal_harness_as_personal_under_an_empty_team(
+    tmp_path: Path,
+) -> None:
+    """D8 (#6976): under targets: [], `apm targets` shows bob's deployed claude as his
+    personal harness, never as inactive, in the table and in --json; the team set stays
+    empty and nothing is written."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    before = bob.snapshot()
+
+    table = bob.apm("targets")
+    listed = bob.apm("targets", "--json")
+
+    args = (_evidence("bob", table), _evidence("bob", listed))
+    assert table.returncode == 0 and listed.returncode == 0, args
+    rows = {row["target"]: row for row in json.loads(listed.stdout)}
+    assert rows["claude"]["status"] == "personal", args
+    assert [name for name, row in rows.items() if row["status"] == "active"] == [], args
+    line = next(line for line in table.stdout.splitlines() if line.split()[:1] == ["claude"])
+    assert "personal" in line and "inactive" not in line, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_harness_the_team_adopts_then_drops_is_personal_again(tmp_path: Path) -> None:
+    """#6976 (D8 family): bob's personal claude is adopted by `apm targets add claude`,
+    installed for the team, then dropped by `apm targets remove claude`. The removal
+    retires the team copies, and bob's next install deploys his own claude again: it is
+    listed as personal and his git status stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    skill = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert skill.is_file()
+    assert bob.apm("targets", "add", "claude").returncode == 0
+    assert bob.apm("install").returncode == 0
+    removed = bob.apm("targets", "remove", "claude")
+    assert removed.returncode == 0, _evidence("bob", removed)
+    bob.git("checkout", "--", "apm.yml", "apm.lock.yaml")  # bob keeps the team's files
+
+    installed = bob.apm("install")
+
+    args = _evidence("bob", installed)
+    assert installed.returncode == 0, args
+    assert skill.is_file(), f"bob's personal claude was not deployed again: {args}"
+    listed = {
+        row["target"]: row["status"] for row in json.loads(bob.apm("targets", "--json").stdout)
+    }
+    assert listed["claude"] == "personal", (listed, args)
+    assert bob.status() == [], (bob.status(), args)

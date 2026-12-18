@@ -232,7 +232,11 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
-`apm.yml` as its source.
+`apm.yml` as its source. A harness that is yours in this clone (saved with
+`--local`, or with files a personal install deployed) shows status `personal`
+and source `yours, in this clone (not in apm.yml)`, also under `targets: []`.
+Removing a team harness you had before the team adopted it makes it yours
+again: the next install deploys it for you.
 
 Machine-readable form:
 
