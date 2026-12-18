@@ -590,9 +590,7 @@ class TestAutoInstallVirtualPackage:
             result = runner._auto_install_virtual_package("owner/repo/file.prompt.md")
 
         assert result is True
-        mock_downloader.download_virtual_file_package.assert_called_once_with(
-            mock_dep, target
-        )
+        mock_downloader.download_virtual_file_package.assert_called_once_with(mock_dep, target)
         mock_add_dep.assert_called_once_with("owner/repo/file.prompt.md")
 
     def test_returns_false_on_exception(self) -> None:
