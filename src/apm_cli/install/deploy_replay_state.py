@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -237,6 +238,16 @@ def apply_through_link(unit: Any, data: bytes) -> None:
         if site.target != unit.path:
             raise OSError(_REPOINTED)
         publish_bytes_at_site(site, data, for_destination(unit.path, unit.mode, unit.copy))
+
+
+def read_no_follow(path: Path) -> bytes:
+    """The bytes of regular file *path*, refusing a symbolic link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return handle.read()
 
 
 def link_inside(inside: Callable[[Any, Path], Path]) -> Callable[[Any, Path], Path]:
@@ -512,12 +523,11 @@ def aborted_commit(header: Mapping[str, Any], abort: Mapping[str, Any], store: P
     The lockfile must be the one the failed commit wrote, or the one it replaced
     (already put back); anything else raises :class:`LockUnknown`.
     """
-    from apm_cli.install.deploy_snapshot import _read_no_follow
 
     recorded, prior = abort.get("prior"), None
     if recorded is not None:
         try:
-            prior = _read_no_follow(store / PRIOR_LOCK)
+            prior = read_no_follow(store / PRIOR_LOCK)
         except OSError as exc:
             raise LockUnknown(f"the journal copy of the lockfile is unreadable: {exc}") from None
         if hashlib.sha256(prior).hexdigest() != recorded:
