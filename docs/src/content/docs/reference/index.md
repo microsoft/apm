@@ -30,11 +30,11 @@ Deprecated surfaces still work. Each row names the replacement, the release that
 | Deprecated | Use instead | Deprecated since | Removal | How APM tells you |
 |---|---|---|---|---|
 | `apm config` key `auto-integrate` | None (it has no effect); remove it | v0.37.0 | not scheduled | Warning |
+| `apm config` key `target` | `apm targets add <harness> --local` (just you) or `apm targets add <harness>` (the team) | unknown | not scheduled | Warning |
 | `vscode` target alias | `copilot` | v0.37.0 | not scheduled | Warning |
-| Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v0.43.0 or later (not before 2027-02-17) | Warning |
+| Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v2.0.0 or later (not before 2027-02-17) | Warning |
 | `compilation.target` in `apm.yml` | None (ignored); delete it | v0.37.0 | not scheduled | Warning |
 | `all` in `apm.yml` `targets:` | Omit the field | unknown | not scheduled | Warning |
-| Context files (`*.context.md`, `*.memory.md`) | Keep files linked from instructions; for skill-only content, use `references/` | v0.40.3 | not scheduled | Warning |
 | `apm compile --target all` | `apm compile --all` | unknown | not scheduled | Warning |
 | `allowExecutables:` in `apm.yml` | `executables.allow` (migrated by `apm approve`/`apm deny`) | v0.22.0 | not scheduled | Warning |
 | `bin_deploy:` in `apm-policy.yml` | `executables` (`deny_all`/`deny`) | v0.22.0 | not scheduled | Warning |
@@ -45,8 +45,6 @@ Deprecated surfaces still work. Each row names the replacement, the release that
 | `apm update --check` | `apm update --dry-run` or `apm self-update --check` | unknown | not scheduled | Warning |
 | Standalone `marketplace.yml` | `marketplace:` block in `apm.yml` (`apm marketplace migrate`) | v0.11.0 | not scheduled | Warning |
 | List or string form of `marketplace.outputs` | Map form (`outputs: {claude: {}}`) | v0.14.0 | not scheduled | Warning |
-| `--target agents` | `--target copilot` or `--target agent-skills` | v0.12.0 | v1.0 | Warning |
-| `<VAR>` placeholders in MCP server config | `${VAR}` | unknown | v1.0 | Warning |
 | Python API `SimpleRegistryClient.get_server_info()` | `SimpleRegistryClient.get_server()` | v0.14.0 | not scheduled | Python `DeprecationWarning` (hidden by default) |
 | `ARTIFACTORY_BASE_URL` | `PROXY_REGISTRY_URL` | v0.8.12 | not scheduled | Python `DeprecationWarning` (hidden by default) |
 | `ARTIFACTORY_APM_TOKEN` | `PROXY_REGISTRY_TOKEN` | unknown | not scheduled | Python `DeprecationWarning` (hidden by default) |

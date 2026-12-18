@@ -737,6 +737,147 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+# https://geminicli.com/docs/hooks/ (the event table in Gemini CLI's docs/hooks/index.md).
+# Update this one list when Gemini CLI documents a new event (#6644). The Gemini entry of
+# _HOOK_EVENT_MAP follows Gemini CLI's own Claude migration (EVENT_MAPPING in
+# packages/cli/src/commands/hooks/migrate.ts): Claude's per-turn Stop is AfterAgent, not
+# the once-per-session SessionEnd. Any other event is skipped (representable_hooks).
+GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "BeforeAgent",
+        "AfterAgent",
+        "BeforeModel",
+        "AfterModel",
+        "BeforeToolSelection",
+        "BeforeTool",
+        "AfterTool",
+        "PreCompress",
+        "Notification",
+    }
+)
+GEMINI_HOOKS_DOC = "https://geminicli.com/docs/hooks/"
+# https://docs.github.com/en/copilot/reference/hooks-reference: the hook types table
+# and each event's VS Code compatible PascalCase name ("sessionStart / SessionStart").
+COPILOT_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "sessionStart",
+        "sessionEnd",
+        "userPromptSubmitted",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "permissionRequest",
+        "errorOccurred",
+        "agentStop",
+        "subagentStart",
+        "subagentStop",
+        "preCompact",
+        "notification",
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "ErrorOccurred",
+        "Stop",
+        "SubagentStop",
+        "PreCompact",
+        "PermissionRequest",  # "Claude-format matchers (PascalCase PermissionRequest)"
+    }
+)
+# https://developers.openai.com/codex/hooks (events; project file .codex/hooks.json).
+CODEX_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "PreModelRequest",
+        "PostModelRequest",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+    }
+)
+# Kiro trigger ids: https://kiro.dev/docs/hooks/types/ and /docs/hooks/actions/
+# (PreTaskExec), with PostFileSave from the hook file schema at /docs/hooks/ and
+# PostFileCreate, PostFileDelete and PostTaskExec from the .kiro/hooks/*.json v1
+# "Available triggers" table at /docs/ide/whats-new-v1/hooks/.
+KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "UserPromptSubmit",
+        "Stop",
+        "SubagentStop",
+        "SessionStart",
+        "SessionEnd",
+        "AgentSpawn",
+        "PreCompact",
+        "PostCompact",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PostFileSave",
+        "PreTaskExec",
+        "PostTaskExec",
+        "PostFileCreate",
+        "PostFileDelete",
+    }
+)
+# https://antigravity.google/docs/hooks ("Supported events"; .agents/hooks.json).
+ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
+    {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
+)
+# Harnesses whose written events are limited to their documented list (the 1.0 hook
+# event contract, #6644): any other event is skipped, with one notice per event per
+# install, instead of written as a key the harness never runs. Claude and Cursor
+# refuse instead (their own fail-closed paths).
+DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
+    "gemini": (GEMINI_HOOK_EVENTS, GEMINI_HOOKS_DOC),
+    "copilot": (
+        COPILOT_HOOK_EVENTS,
+        "https://docs.github.com/en/copilot/reference/hooks-reference",
+    ),
+    "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
+    "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
+    "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
+}
+
+
+def retired_hook_target(name: str) -> bool:
+    """A merge-hook target whose registry profile carries hooks at no scope (Windsurf, #6694).
+
+    Judged on the unscoped profile: a scope that merely lacks hooks (Antigravity
+    at user scope) is an ordinary unsupported primitive, not a retired target.
+    """
+    from apm_cli.integration.hook_integrator import _RETIRED_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(name)
+    return (
+        name in _RETIRED_HOOK_TARGETS and profile is not None and "hooks" not in profile.primitives
+    )
+
+
+def _first_notice(target: str, event: str) -> bool:
+    """Whether this install has not yet named *event* for *target* (always, outside one)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    seen = invocation_memo("undocumented-hook-event-notices")
+    if seen is None:
+        return True
+    if (target, event) in seen:
+        return False
+    seen[(target, event)] = True
+    return True
+
+
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
@@ -810,6 +951,21 @@ def representable_hooks(
                     f"(see {CLAUDE_HOOKS_DOC})",
                 )
             continue
+        documented = DOCUMENTED_HOOK_EVENTS.get(target)
+        if documented is not None and event not in documented[0]:
+            # The harness ignores any other key (a malformed one included), so writing it
+            # would leave a dead hook (#6644). Not kept: the next install retires an entry
+            # an older APM wrote under it, as for any event no longer produced.
+            dropped = "events"
+            if warn_for is not None and _first_notice(target, event):
+                name = _OBJECT_ENTRY_TARGETS[target]
+                article = "an" if name[0] in "AEIOU" else "a"
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not {article} {name} hook event (see {documented[1]})",
+                )
+            continue
         if not isinstance(entries, list):
             result[raw_event] = entries
             continue
@@ -828,6 +984,49 @@ def representable_hooks(
         if kept or not entries:
             result[raw_event] = kept
     return result, dropped
+
+
+def copilot_events(
+    hooks: dict, event_map: dict[str, str], skipped: list[tuple[str, str, int]]
+) -> dict:
+    """Rename events for Copilot and flatten their groups; *skipped* collects the rest."""
+    renamed: dict = {}
+    for raw_event_name, entries in hooks.items():
+        event_name = event_map.get(raw_event_name, raw_event_name)
+        if isinstance(entries, list) and entries:
+            entries = to_copilot_hook_entries(entries, raw_event_name, skipped)
+            if not entries:
+                continue
+        if event_name in renamed and isinstance(renamed[event_name], list):
+            if isinstance(entries, list):
+                renamed[event_name].extend(entries)
+                continue
+        renamed[event_name] = entries
+    return renamed
+
+
+def announce_copilot_skips(
+    package_info: Any,
+    package: str,
+    hook_file: str,
+    skipped: list[tuple[str, str, int]],
+    *,
+    written: bool | None,
+    retiring: bool = False,
+) -> None:
+    """Warn about skipped Copilot groups when the skipped set can have changed (#6261).
+
+    A (re)written or retired Copilot file announces it (#6061). So does a package
+    whose content differs from its apm.lock.yaml row: the skipped set follows the
+    package source, so an unchanged package settles. *written* is ``None`` when
+    every group was skipped and no file is written; the root project (no lock
+    row to compare) then announces every time rather than skip silently.
+    """
+    if not skipped:
+        return
+    matches = getattr(package_info, "matches_lock_row", None)
+    if written or retiring or matches is False or (written is None and matches is None):
+        warn_skipped_copilot_groups(package, hook_file, skipped)
 
 
 def warn_skipped_copilot_groups(

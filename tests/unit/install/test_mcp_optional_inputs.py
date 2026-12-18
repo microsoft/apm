@@ -71,6 +71,11 @@ def test_collect_environment_variables_does_not_prompt_optional_without_value(
                                 "is_required": False,
                             },
                             {
+                                "name": "CAMEL_OPTIONAL",
+                                "description": "v0.1 camelCase optional marker (#6634)",
+                                "isRequired": False,
+                            },
+                            {
                                 "name": "REQUIRED_TOKEN",
                                 "description": "Required token",
                                 "required": True,

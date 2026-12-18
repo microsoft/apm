@@ -29,8 +29,9 @@ _BLOCK = re.compile(
 # Executed installed-CLI proofs: test_area_remediation_clears_the_reported_state.
 EXECUTED = frozenset(
     {
+        "agents-md-hand-authored",
         "claude-agents-md-blocked",
-        "claude-directory-instruction-single-file",
+        "claude-directory-instruction-distributed",
         "orphaned-agents-md",
         "root-context-hand-authored",
     }
@@ -48,10 +49,15 @@ _RANGE_CONFLICT = (
 )
 
 COMPONENT_ONLY: dict[str, str] = {
+    "same-repo-child-unpinned": "needs a remote package whose fetch records no full commit and "
+    "no lock row; every git fetch the installed CLI makes records one; covered by "
+    "tests/unit/deps/test_same_repo_pin.py::test_a_same_repo_file_with_no_knowable_commit_is_refused",
     "frozen-lockfile-stale": "needs a lockfile row hand-edited away from the resolved graph; "
     "covered by the immutable requirements unit tests",
     "immutable-requirements-conflict": _LOCK_CONFLICT,
     "immutable-requirements-conflict-frozen": _LOCK_CONFLICT,
+    "mcp-registry-url-set": "needs PROXY_REGISTRY_ONLY and a proxied MCP registry; executed "
+    "by the E03 journey's refusal step (#6745)",
     "nested-repository-skipped": "needs a nested Git worktree; covered by "
     "test_compile_clean_nested_worktree.py",
     "protocol-fallback-disallowed": "needs a strict clone failure against a real git remote",

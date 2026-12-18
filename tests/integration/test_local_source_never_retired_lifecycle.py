@@ -460,3 +460,368 @@ def test_an_uninstalled_source_that_was_a_deployment_survives_a_later_prune(
         result = world.apm(*command)
         assert result.returncode == 0, _evidence(result)
         assert _tree(deployed) == original, _evidence(result)
+
+
+# -- #6553 follow-up: four paths the first fix missed ---------------------------
+
+
+def test_a_nested_source_released_from_a_stale_directory_claim_survives_a_later_prune(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(1) End-to-end control: the nested declared source kept by a stale parent claim
+    survives undeclaration, prune and install. The directory-only inventory itself is
+    pinned at the owner (test_a_directory_only_stale_claim_retires_the_nested_sources_receipts)."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    (world.root / "packages/review/inner").mkdir()
+    (world.root / "packages/review/inner/SKILL.md").write_bytes(
+        b"---\nname: inner\ndescription: Inner\n---\nInner\n"
+    )
+    world.manifest("claude")
+    world.apm("install")
+    inner = world.root / _SOURCE / "inner"
+    original = _tree(inner)
+    assert original, "the nested skill must be deployed before the switch"
+    (world.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+        f"dependencies:\n  apm:\n    - path: ./packages/review\n    - path: ./{_SOURCE}/inner\n",
+        encoding="ascii",
+    )
+    world.apm("install")
+    world.manifest("copilot", path="./packages/review")
+
+    for command in (("prune",), ("install",)):
+        result = world.apm(*command)
+        assert result.returncode == 0, _evidence(result)
+        assert _tree(inner) == original, _evidence(result)
+
+
+def test_a_new_transitive_local_dependency_keeps_the_folder_it_adopts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(2) packages/review deploys to .claude/skills/review; the switch to copilot also adds
+    packages/parent, whose own apm.yml adopts that folder as a local source."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed before it is adopted"
+    parent = world.root / "packages" / "parent"
+    parent.mkdir()
+    (parent / "apm.yml").write_text(
+        f"name: parent\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ../../{_SOURCE}\n",
+        encoding="ascii",
+    )
+
+    world.manifest("copilot", path="./packages/parent")
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (deployed / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(switched)
+    assert _tree(deployed) == original, _evidence(switched)
+
+
+def test_an_install_root_switch_keeps_a_source_the_working_manifest_adopts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(3) `install --root out`: apm.yml stays in the working directory, the deployment and
+    lock go to out/. The manifest adopts the deployed folder while switching targets."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    out = world.root / "out"
+    out.mkdir()
+    world.manifest("claude")
+    world.apm("install", "--root", str(out))
+    deployed = out / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed under --root before it is adopted"
+
+    world.manifest("copilot", path=deployed.as_posix())
+    switched = world.apm("install", "--root", str(out))
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (deployed / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(switched)
+    assert _tree(deployed) == original, _evidence(switched)
+
+
+def test_a_user_scope_source_behind_a_harness_link_survives_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(4) After an install claims ~/.agents/skills/review, the user links ~/.agents/skills
+    to ~/.claude/skills (the source's home): that claim now names the source."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / _SOURCE
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "notes.txt").write_bytes(b"keep me\n")
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot, cursor, opencode]\n"
+        f"dependencies:\n  apm:\n    - path: ~/{_SOURCE}\n",
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = isolated.subprocess_env()
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    agents = isolated.home / ".agents" / "skills"
+    assert (agents / "review" / "SKILL.md").is_file(), _evidence(installed)
+    shutil.rmtree(agents)
+    agents.symlink_to(isolated.home / ".claude" / "skills", target_is_directory=True)
+    original = _tree(source)
+
+    removed = runner.run(("uninstall", "-g", f"~/{_SOURCE}"), cwd=isolated.work_root, env=env)
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert (source / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(removed)
+    assert _tree(source) == original, _evidence(removed)
+
+
+@pytest.mark.parametrize("command", ["uninstall", "switch"])
+@pytest.mark.parametrize("linked", ["resources", "resources/deep"], ids=["depth-4", "depth-5"])
+def test_a_user_scope_source_behind_a_deep_link_survives(
+    tmp_path: Path, apm_binary_path: Path, linked: str, command: str
+) -> None:
+    """(4) A user link inside the deployed skill folder (ancestor depth 4 or 5, below the
+    harness roots) points into the declared source: no cleanup deletes through it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / _SOURCE
+    (source / "resources" / "deep").mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "resources" / "deep" / "notes.txt").write_bytes(b"keep me\n")
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+
+    def declare(targets: str) -> None:
+        manifest.write_text(
+            f"name: user\nversion: 1.0.0\ntargets: [{targets}]\n"
+            f"dependencies:\n  apm:\n    - path: ~/{_SOURCE}\n",
+            encoding="ascii",
+        )
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = isolated.subprocess_env()
+    declare("claude, copilot, cursor, opencode")
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    copy = isolated.home / ".agents" / "skills" / "review" / linked
+    assert copy.is_dir(), _evidence(installed)
+    shutil.rmtree(copy)
+    copy.symlink_to(source / linked, target_is_directory=True)
+    original = _tree(source)
+
+    if command == "uninstall":
+        argv = ("uninstall", "-g", f"~/{_SOURCE}")
+    else:
+        declare("claude")
+        argv = ("install", "-g", "--no-policy")
+    result = runner.run(argv, cwd=isolated.work_root, env=env)
+
+    assert result.returncode == 0, _evidence(result)
+    assert _tree(source) == original, _evidence(result)
+
+
+@pytest.mark.parametrize("command", ["uninstall", "switch"])
+def test_a_user_source_behind_a_link_in_a_config_dir_outside_home_survives(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """CLAUDE_CONFIG_DIR outside HOME: its claims are absolute. The deployed skill folder
+    there becomes a link to the declared source; no -g cleanup deletes through it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / "src" / "review"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "notes.txt").write_bytes(b"keep me\n")
+    config = tmp_path / "claude-config"
+    config.mkdir()
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+
+    def declare(targets: str) -> None:
+        manifest.write_text(
+            f"name: user\nversion: 1.0.0\ntargets: [{targets}]\n"
+            "dependencies:\n  apm:\n    - path: ~/src/review\n",
+            encoding="ascii",
+        )
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = {**isolated.subprocess_env(), "CLAUDE_CONFIG_DIR": str(config)}
+    declare("claude, copilot")
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    deployed = config / "skills" / "review"
+    assert (deployed / "SKILL.md").is_file(), _evidence(installed)
+    shutil.rmtree(deployed)
+    deployed.symlink_to(source, target_is_directory=True)
+    original = _tree(source)
+
+    if command == "uninstall":
+        argv = ("uninstall", "-g", "~/src/review")
+    else:
+        declare("copilot")
+        argv = ("install", "-g", "--no-policy")
+    result = runner.run(argv, cwd=isolated.work_root, env=env)
+
+    # uninstall -g may refuse the absolute claims outright (no writes); either way the
+    # source is never deleted through the link.
+    assert result.returncode == 0 or command == "uninstall", _evidence(result)
+    assert _tree(source) == original, _evidence(result)
+
+
+def test_a_nested_packages_sibling_dependency_keeps_the_folder_it_adopts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A local package nested in a linked folder declares ``../review``, a deployed folder:
+    its source anchors at the declaring package, not at the project root."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed before it is adopted"
+    outside = tmp_path / "outside" / "parent"
+    outside.mkdir(parents=True)
+    (outside / "apm.yml").write_text(
+        "name: parent\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ../review\n",
+        encoding="ascii",
+    )
+    (tmp_path / "outside" / "review").symlink_to(deployed, target_is_directory=True)
+    (world.root / ".claude" / "skills" / "parent").symlink_to(outside, target_is_directory=True)
+
+    world.manifest("copilot", path=f"./{_SOURCE.rsplit('/', 1)[0]}/parent")
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert _tree(deployed) == original, _evidence(switched)
+
+
+def test_an_install_root_source_dropped_from_the_manifest_survives(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """`install --root out`: the working manifest adopts out/.claude/skills/review, then
+    drops it while another dependency stays. The lock row (relative to the working
+    directory) still names the source, so orphan cleanup keeps it."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    keep = world.root / "packages" / "keep"
+    keep.mkdir()
+    (keep / "SKILL.md").write_bytes(b"---\nname: keep\ndescription: Keep\n---\nKeep\n")
+    out = world.root / "out"
+    out.mkdir()
+    world.manifest("claude")
+    world.apm("install", "--root", str(out))
+    deployed = out / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed under --root before it is adopted"
+
+    def declare(*paths: str) -> None:
+        entries = "".join(f"    - path: {path}\n" for path in paths)
+        (world.root / "apm.yml").write_text(
+            f"name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n{entries}",
+            encoding="ascii",
+        )
+
+    declare(f"./out/{_SOURCE}", "./packages/keep")
+    world.apm("install", "--root", str(out))
+    declare("./packages/keep")
+    dropped = world.apm("install", "--root", str(out))
+
+    assert dropped.returncode == 0, _evidence(dropped)
+    assert _tree(deployed) == original, _evidence(dropped)
+
+
+def _chain_agents_to(root: Path, skills: Path) -> None:
+    """Replace ``root/.agents`` with ``dotfiles/agents`` whose ``skills`` links to *skills*."""
+    agents = root / ".agents"
+    dotfiles = root / "dotfiles" / "agents"
+    dotfiles.mkdir(parents=True)
+    shutil.rmtree(agents)
+    agents.symlink_to(dotfiles, target_is_directory=True)
+    (dotfiles / "skills").symlink_to(skills, target_is_directory=True)
+
+
+def test_a_user_scope_source_behind_chained_links_survives_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g: ~/.agents -> ~/dotfiles/agents, whose skills -> ~/.claude/skills (the source's
+    home): a link to a link to the source. uninstall -g keeps it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / _SOURCE
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "notes.txt").write_bytes(b"keep me\n")
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot, cursor, opencode]\n"
+        f"dependencies:\n  apm:\n    - path: ~/{_SOURCE}\n",
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = isolated.subprocess_env()
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert (isolated.home / _COPY / "SKILL.md").is_file(), _evidence(installed)
+    _chain_agents_to(isolated.home, isolated.home / ".claude" / "skills")
+    original = _tree(source)
+
+    removed = runner.run(("uninstall", "-g", f"~/{_SOURCE}"), cwd=isolated.work_root, env=env)
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _tree(source) == original, _evidence(removed)
+
+
+def test_a_project_source_behind_chained_links_survives_a_switch_away(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Project: .agents -> dotfiles/agents, whose skills -> .claude/skills (the source's
+    home): a link to a link to the source. Switching copilot away keeps it."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest("claude, copilot")
+    world.apm("install")
+    assert (world.root / _COPY / "SKILL.md").is_file()
+    _chain_agents_to(world.root, world.root / ".claude" / "skills")
+    original = world.source()
+
+    world.manifest("claude")
+    switched = world.runner.run(("install", "--no-policy"), cwd=world.root, env=world.env)
+
+    assert _tree(world.root / _SOURCE) == original, _evidence(switched)
+
+
+def test_a_legacy_layout_source_survives_the_skill_path_migration(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``path: ./.github/skills/review`` deployed onto itself by ``--legacy-skill-paths``;
+    the next install without the flag migrates legacy skills to ``.agents/skills`` and
+    must keep the source: the migration deletes through the same source owner."""
+    world = _World(tmp_path, apm_binary_path, ".github/skills/review")
+    world.manifest("copilot")
+    world.apm("install", "--legacy-skill-paths")
+    original = world.source()
+    assert original.get("SKILL.md"), "the source skill must exist before the migration"
+
+    migrated = world.apm("install")
+
+    assert migrated.returncode == 0, _evidence(migrated)
+    assert world.source() == original, _evidence(migrated)
+    assert (world.root / _COPY / "SKILL.md").is_file(), _evidence(migrated)
+
+
+def test_the_skill_path_migration_still_retires_a_deployed_legacy_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: a source outside the harness folders deploys a legacy copy to
+    ``.github/skills/review``; the migration still retires that APM-owned copy."""
+    world = _World(tmp_path, apm_binary_path, "pkgs/review")
+    world.manifest("copilot")
+    world.apm("install", "--legacy-skill-paths")
+    legacy = world.root / ".github" / "skills" / "review"
+    assert (legacy / "SKILL.md").is_file(), "the legacy copy must exist before the migration"
+    original = world.source()
+
+    migrated = world.apm("install")
+
+    assert migrated.returncode == 0, _evidence(migrated)
+    assert not legacy.exists(), _evidence(migrated)
+    assert (world.root / _COPY / "SKILL.md").is_file(), _evidence(migrated)
+    assert world.source() == original, _evidence(migrated)

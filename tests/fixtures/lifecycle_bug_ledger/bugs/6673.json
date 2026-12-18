@@ -1,0 +1,22 @@
+{
+  "issue": 6673,
+  "pr": 6673,
+  "fixed_in": "Unreleased",
+  "summary": "The user-scope remedy MCP skip warnings print (a Codex CLI or Pi argument variable; an Antigravity env, header or args value from the environment) was 'apm install -g', which installs only the user manifest and failed without one declaring the server. One owner (mcp_env_reference.user_scope_remedy) now prints a step that installs it as printed: it names any variable to set, then puts the command alone on its own line: 'apm install -g --mcp <server> --target <harness>' with the declaration's registry:, transport: and version: as flags, or, for a registry: false server, a declaration with any other setting (package:, env:, ...), or a name or value that is not a plain shell word, copy the declaration into the user manifest and 'apm install -g --target <harness>'.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_printed_user_scope_remedy_keeps_the_declared_package",
+    "tests/integration/test_mcp_ci_env_fallback_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server",
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_printed_user_scope_hint_installs_the_server",
+    "tests/unit/test_mcp_env_reference.py::test_a_server_name_that_is_not_a_plain_shell_word_never_reaches_the_command",
+    "tests/unit/test_mcp_env_reference.py::test_the_notice_prints_the_owner_s_command_alone_on_its_last_line"
+  ],
+  "why_missed": "the remedy oracle covered one notice, not every emitter of the same advice; the notice cells asserted the remedy text only, read it from joined lines, and followed it only with the variable set and a plain-string declaration, so a dropped registry:, package: or required variable, a split command, and a server name that is shell syntax all stayed green",
+  "negative_control": "red on main (697c32e9) at c511c401 and for the sibling cell: the printed 'apm install -g' exits 1 with 'No .../.apm/apm.yml found' and the server is never installed (test_mcp_registry_argument_reference_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server[codex|pi], test_mcp_ci_env_fallback_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server)"
+}

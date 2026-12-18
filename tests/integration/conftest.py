@@ -20,6 +20,7 @@ import platform as _platform
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from functools import cache, lru_cache
 from pathlib import Path
@@ -371,3 +372,49 @@ def packaged_sample(
     shorter name used by the pre-hermetic deployed-files and silent-adopt suites.
     """
     return hermetic_packaged_sample
+
+
+@pytest.fixture(scope="session")
+def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The installed ``apm`` of a wheel built from this tree, cached by its source hash.
+
+    Its dependencies are pinned to uv.lock (the counters never drift with an
+    upstream release), resolved offline when the uv cache already holds them.
+    The venv sits in pytest's per-user temp root (the ``pytest-of-*`` ancestor
+    of the basetemp), not in the basetemp itself: xdist adds a worker folder
+    there, and the interpreter's own path calls are counted and grow with
+    depth. One lock serializes the build across workers.
+    """
+    from filelock import FileLock
+
+    from tests.utils.wheel_cache import wheel_cache_key
+
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("building the wheel needs uv")
+    basetemp = tmp_path_factory.getbasetemp()
+    user_root = next(
+        (p for p in (basetemp, *basetemp.parents) if p.name.startswith("pytest-of-")), basetemp
+    )
+    root = Path(os.path.realpath(user_root)) / f"apm-wheel-{wheel_cache_key(_REPO_ROOT)}"
+    venv = root / "venv"
+    script = venv / "bin" / "apm"
+    complete = root / "complete"  # written last: only a finished build is ever reused
+    with FileLock(f"{root}.lock"):
+        if complete.is_file() and script.is_file():
+            return script
+        shutil.rmtree(root, ignore_errors=True)  # a build an earlier run left unfinished
+        dist = root / "dist"
+        pins = root / "constraints.txt"
+        subprocess.run([uv, "build", "--wheel", "-q", "-o", str(dist)], cwd=_REPO_ROOT, check=True)
+        export = [uv, "export", "--frozen", "--no-dev", "--no-hashes", "--no-emit-project"]
+        subprocess.run([*export, "-o", str(pins)], cwd=_REPO_ROOT, check=True)
+        (wheel,) = dist.glob("*.whl")
+        subprocess.run([uv, "venv", "-q", str(venv), "--python", sys.executable], check=True)
+        install = [uv, "pip", "install", "-q", "--python", str(venv / "bin" / "python")]
+        install += ["-c", str(pins), str(wheel)]
+        if subprocess.run([*install, "--offline"], check=False).returncode != 0:
+            subprocess.run(install, check=True)  # a cold cache fetches the same pins
+        assert script.is_file(), f"the wheel installed no apm script in {venv}"
+        complete.write_text(f"{wheel.name}\n", encoding="utf-8")
+    return script

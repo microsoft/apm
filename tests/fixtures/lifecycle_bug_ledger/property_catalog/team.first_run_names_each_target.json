@@ -1,0 +1,6 @@
+{
+  "id": "team.first_run_names_each_target",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A teammate's first install names each target with its source (team or yours), deploys their own harness as personal files ignored only in their clone, says what it withheld from a team-committed file and the fix, and leaves the lockfile, apm.yml and git status untouched."
+}

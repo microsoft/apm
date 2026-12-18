@@ -1,0 +1,34 @@
+# apm journey golden v1: J05 step 2
+$ apm marketplace browse claude-code-plugins
+[exit 0]
+--- stdout
+[>] Fetching plugins from 'claude-code-plugins'...
+[+] 13 plugin(s) in 'claude-code-plugins':
+  agent-sdk-dev@claude-code-plugins
+      Lifecycle twin of the agent-sdk-dev plugin
+  code-review@claude-code-plugins
+      Lifecycle twin of the code-review plugin
+  commit-commands@claude-code-plugins
+      Lifecycle twin of the commit-commands plugin
+  explanatory-output-style@claude-code-plugins
+      Lifecycle twin of the explanatory-output-style plugin
+  feature-dev@claude-code-plugins
+      Lifecycle twin of the feature-dev plugin
+  frontend-design@claude-code-plugins
+      Lifecycle twin of the frontend-design plugin
+  hookify@claude-code-plugins
+      Lifecycle twin of the hookify plugin
+  learning-output-style@claude-code-plugins
+      Lifecycle twin of the learning-output-style plugin
+  plugin-dev@claude-code-plugins
+      Lifecycle twin of the plugin-dev plugin
+  pr-review-toolkit@claude-code-plugins
+      Lifecycle twin of the pr-review-toolkit plugin
+  ralph-loop@claude-code-plugins
+      Lifecycle twin of the ralph-loop plugin
+  security-guidance@claude-code-plugins
+      Lifecycle twin of the security-guidance plugin
+  broken-paths@claude-code-plugins
+      Lifecycle twin of the broken-paths plugin
+[i] Install a plugin: apm install <plugin-name>@claude-code-plugins
+--- stderr

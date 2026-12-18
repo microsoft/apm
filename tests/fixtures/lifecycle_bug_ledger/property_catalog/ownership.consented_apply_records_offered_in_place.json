@@ -1,0 +1,6 @@
+{
+  "id": "ownership.consented_apply_records_offered_in_place",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A consented apm init --discover --apply records in place only what its preview offered: each offered skill is declared in apm.yml and pinned at its own folder through the lock's local_path, and nothing is copied, deployed or fetched; an item the preview did not offer stays unrecorded, a declined preview writes nothing, and apm list shows a recorded skill as its package's and an unrecorded one as not managed."
+}

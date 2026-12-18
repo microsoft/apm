@@ -337,7 +337,12 @@ configuration, runner and lockfile are unchanged.
 records, per owner, its `kill_rate_floor` and its survivors:
 
 - `equivalent_survivors` maps each mutant no test can kill to the reason it
-  behaves like the original code.
+  behaves like the original code. An entry written as
+  `{"reason": ..., "diff_sha256": ...}` also pins the digest of the mutant's diff
+  lines (file headers and line offsets left out). While the digest matches, the
+  survivor leaves the adjusted kill rate that the floor is held against. Once the
+  function changes, the entry is stale, and the survivor counts again until it is
+  re-argued. The report prints both the raw and the adjusted rate.
 - `accepted_survivors` is an unexplained allowlist kept only for the five
   original pilot owners; every other owner must leave it empty.
 
@@ -348,7 +353,7 @@ resolves its source paths against the process working directory, so patch
 `Path.cwd` and `HOME` instead. Mutant numbers shift when a function changes;
 compare old and new diffs before replacing an ID. `--update-baseline` runs
 every owner, keeps recorded reasons, refuses a new owner's survivor that has
-neither a test nor a reason, and resets each floor to the measured rate:
+neither a test nor a reason, and resets each floor to the measured adjusted rate, so losing one kill fails it:
 
 ```bash
 uv run --frozen --extra dev python scripts/run_mutation_pilot.py \
@@ -396,7 +401,15 @@ The check fails when:
 
 Fix a new violation by splitting the function, not by editing the baseline.
 Renaming a grandfathered function, or moving it to another file or class,
-counts as new code. After you bring a grandfathered function within limits,
+counts as new code unless you declare the move. Append
+`{"from": "path::qualname", "to": "path::qualname"}` to
+`tests/quality/complexity_moves.json` (append-only), then run
+`uv run --frozen --extra dev python scripts/check_complexity_ratchet.py --base-ref origin/main --apply-moves`.
+The ratchet proves the move against the base ref: the old function is gone,
+and the moved one has the same Ruff metrics and the same AST (body, docstring,
+decorators); only its name may change. That proof covers complexity only:
+behaviour in the new module is for CI to test. After you bring a grandfathered
+function within limits,
 prune its entry:
 
 ```bash
@@ -537,6 +550,16 @@ python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
   whose "Last working release" line names a release are listed separately as
   candidates and never counted. R confirmed 0 does not mean no regressions:
   a regression without a labelled issue shows only as K.
+- Criterion 7 (#6278): the scorecard prints "oldest untriaged repository
+  advisory: N days" from the repository security advisories in triage state
+  (GitHub repository security advisories API), read when the script runs, so
+  run it at release time. It requests only each advisory's creation date and
+  prints no identifier, title or detail. More than 14 days is not met; no
+  advisory in triage is 0 days; a token that cannot read advisories prints
+  "not measured", never 0. Reports routed to MSRC through `SECURITY.md`
+  follow MSRC's own timeline and are not counted. Its clock starts at the
+  1.0.0 release; criterion 7 is met after 3 consecutive releases from 1.0.0,
+  with no retroactive audit of earlier reports.
 
 After each release, post the `--scorecard` table on #6272. It marks each
 criterion met, not met, pending or not yet measurable, with an evidence link.

@@ -334,6 +334,13 @@ Without a lockfile, nothing proves which skill directories APM deployed, so unin
 
 `--dry-run` keeps the uninstall engine read-only, but `pre-uninstall` lifecycle scripts still run and may have their own side effects. Registry fallback and shared-slot staging are skipped, so marketplace refs not already in the lockfile cannot be previewed and a real shared-slot uninstall can still fail validation; use `owner/repo` notation or re-run without `--dry-run`.
 
+### User scope (`-g`)
+
+`apm uninstall -g` enforces the org policy set with `apm config set policy-source`
+([Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs)).
+When it changes the user lockfile, it keeps the previous `apm.yml` and lockfile in
+`~/.apm/previous/`: see [Roll back a user-scope update](../update/#roll-back-a-user-scope-update).
+
 ## Related
 
 - [`apm install`](../install/) -- the inverse operation.

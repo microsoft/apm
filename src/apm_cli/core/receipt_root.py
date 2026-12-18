@@ -42,16 +42,13 @@ def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
     """Whether receipt *data* still binds after its root identity changed.
 
     The caller has matched version, path, scope and installation identity. A
-    device-only change rebinds (#3421); an inode change rebinds only when every
-    recorded file proves the root is APM's. Bound and device-only receipts hash
-    nothing; the pass costs one ``lstat`` per record and at most one read each.
+    device-only change rebinds (#3421, where the platform reports one); an inode
+    change rebinds, on every OS, only when every recorded file proves the root
+    is APM's (#5611, #6332). Bound and device-only receipts hash nothing; the
+    pass costs one ``lstat`` per record and at most one read each.
     """
     if session._root_device_changed_only(data):
         return True
-    from apm_cli.core import deployment_ledger
-
-    if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
-        return False
     return memoized_proof(session, data, "files", lambda: _recorded_files_hold(session, data))
 
 
@@ -71,7 +68,9 @@ def memoized_proof(
 ) -> bool:
     """*prove* (a *kind* of proof) once per command for the same receipt bytes and root inode.
 
-    It runs only on an inode change.
+    The single recreated-root gate for every receipt kind: it runs only on an
+    inode change, on every OS (Windows included, #6332), whatever the platform
+    reports about device numbers or birth times.
 
     Several sessions of one command bind the same receipt; outside a command
     there is no memo and the proof runs each time. Any error proves nothing.

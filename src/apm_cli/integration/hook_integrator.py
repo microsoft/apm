@@ -75,11 +75,12 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
+    announce_copilot_skips,
+    copilot_events,
     representable_hooks,
     require_claude_native_events,
-    to_copilot_hook_entries,
+    retired_hook_target,
     validate_copilot_payload,
-    warn_skipped_copilot_groups,
 )
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
@@ -93,7 +94,6 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    merge_config_target,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -221,10 +221,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "userPromptSubmitted": "userPromptSubmitted",
         **dict.fromkeys(("SessionStart", "sessionStart"), "sessionStart"),
         **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "agentStop"),
-        "PreTaskExecution": "preTaskExecution",
-        "preTaskExecution": "preTaskExecution",
-        "PostTaskExecution": "postTaskExecution",
-        "postTaskExecution": "postTaskExecution",
     },
     "claude": {
         # Copilot hooks-reference alias pairs -> documented Claude events.
@@ -248,13 +244,15 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
-    "gemini": {
-        # Copilot / Claude -> Gemini
-        "PreToolUse": "BeforeTool",
-        "preToolUse": "BeforeTool",
-        "PostToolUse": "AfterTool",
-        "postToolUse": "AfterTool",
-        "Stop": "SessionEnd",
+    "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
+        **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
+        **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
+        **dict.fromkeys(("UserPromptSubmit", "userPromptSubmit"), "BeforeAgent"),
+        "userPromptSubmitted": "BeforeAgent",
+        **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
+        "sessionStart": "SessionStart",
+        "sessionEnd": "SessionEnd",
+        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "AfterAgent"),
     },
     "kiro": {
         # Portable and legacy spellings -> Kiro v1 PascalCase triggers.
@@ -274,12 +272,8 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "PreTaskExecution": "PreTaskExec",
         "preTaskExecution": "PreTaskExec",
         "PreTaskExec": "PreTaskExec",
-        "PostTaskExecution": "PostTaskExec",
-        "postTaskExecution": "PostTaskExec",
-        "PostTaskExec": "PostTaskExec",
-        "PostFileCreate": "PostFileCreate",
-        "PostFileSave": "PostFileSave",
-        "PostFileDelete": "PostFileDelete",
+        **dict.fromkeys(("PostTaskExecution", "postTaskExecution", "PostTaskExec"), "PostTaskExec"),
+        **{event: event for event in ("PostFileCreate", "PostFileSave", "PostFileDelete")},
     },
 }
 
@@ -395,10 +389,12 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         event_container_key="apm",
         named_containers=True,
     ),
+}
+# Targets APM once merged hooks into but no harness reads (Windsurf, #6694). Only the
+# retirement paths read this table (test_only_retirement_reads_the_retired_hook_table).
+_RETIRED_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
     "windsurf": _MergeHookConfig(
-        config_filename="hooks.json",
-        target_key="windsurf",
-        require_dir=True,
+        config_filename="hooks.json", target_key="windsurf", require_dir=True
     ),
 }
 
@@ -1103,8 +1099,10 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
+            hooks, _ = representable_hooks(
+                rewritten, "copilot", event_map, (package_name, hook_file)
+            )
             # A drift replay keeps a retired renderer's inputs; a no-op elsewhere (#6382).
             note_render_inputs(
                 "copilot",
@@ -1116,20 +1114,13 @@ class HookIntegrator(BaseIntegrator):
             )
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             skipped_groups: list[tuple[str, str, int]] = []
+            skips = (package_info, package_name, hook_file.name, skipped_groups)
+            all_skipped = False  # no handler left: no file, unless the user edited one (#6261)
             if isinstance(hooks, dict):
-                renamed_hooks = {}
-                for raw_event_name, entries in hooks.items():
-                    event_name = event_map.get(raw_event_name, raw_event_name)
-                    if isinstance(entries, list) and entries:
-                        entries = to_copilot_hook_entries(entries, raw_event_name, skipped_groups)
-                        if not entries:
-                            continue
-                    if event_name in renamed_hooks and isinstance(renamed_hooks[event_name], list):
-                        if isinstance(entries, list):
-                            renamed_hooks[event_name].extend(entries)
-                            continue
-                    renamed_hooks[event_name] = entries
-                rewritten["hooks"] = renamed_hooks
+                rewritten["hooks"] = renamed_hooks = copilot_events(
+                    hooks, event_map, skipped_groups
+                )
+                all_skipped = bool(skipped_groups) and not any(renamed_hooks.values())
 
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
@@ -1185,17 +1176,21 @@ class HookIntegrator(BaseIntegrator):
                 target_paths,
                 expected_content=json.dumps(rewritten, indent=2) + "\n",
             ):
+                if all_skipped:  # none, or APM's: cleanup retires it and its lock row
+                    announce_copilot_skips(*skips, written=None, retiring=target_path.exists())
+                    continue
                 # Write rewritten JSON; byte-identical output is unchanged (#4184).
                 if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
-                    # Only a (re)write announces a skipped group; a no-op settles (#6061).
-                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
-                elif not self.receipted_unchanged(target_path):
-                    # A managed file already holding the render is APM's bytes (#3701).
-                    if managed_files and rel_path in managed_files:
-                        self.note_rendered_write(target_path)
-                    scripts_adopted += 1
+                    announce_copilot_skips(*skips, written=True)
+                else:
+                    announce_copilot_skips(*skips, written=False)
+                    if not self.receipted_unchanged(target_path):
+                        # A managed file already holding the render is APM's bytes (#3701).
+                        if managed_files and rel_path in managed_files:
+                            self.note_rendered_write(target_path)
+                        scripts_adopted += 1
                 target_paths.append(target_path)
                 materializations.append(
                     MaterializationResult(
@@ -1211,6 +1206,8 @@ class HookIntegrator(BaseIntegrator):
                         f"{root_dir}/hooks/", target_path.name, hook_file, rewritten
                     )
                 )
+            elif all_skipped:  # kept as the user edited it, with the scripts it runs
+                announce_copilot_skips(*skips, written=None)
 
             copy_result = copy_deployed_hook_bundle(
                 self,
@@ -1248,6 +1245,7 @@ class HookIntegrator(BaseIntegrator):
     # Shared JSON-merge implementation for Claude / Cursor / Codex
     # ------------------------------------------------------------------
 
+    @write_seam.link_site_scope()
     def _integrate_merged_hooks(
         self,
         config: "_MergeHookConfig",
@@ -1335,8 +1333,7 @@ class HookIntegrator(BaseIntegrator):
         json_path = target_dir / config.config_filename
         shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
         keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
-        config_file = merge_config_target(json_path, user_scope=user_scope)
-        json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
+        json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
@@ -1569,8 +1566,10 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:  # An edited entry keeps its claim (R134).
-            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
+        sidecar_changed = config.schema_strict and edits.write_sidecar(
+            json_config[container], sidecar_path, project_root, user_scope
+        )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
@@ -1606,6 +1605,7 @@ class HookIntegrator(BaseIntegrator):
         result.retired_hook_entries = retired_since(  # an event the package dropped (#5541)
             owned_before, owned_after, json_path, bool(changed)
         )
+        result.sidecar_changed = sidecar_changed is True
         return result
 
     def integrate_package_hooks_claude(
@@ -1730,6 +1730,8 @@ class HookIntegrator(BaseIntegrator):
         """
         if dep_targets_active and (not allowed_targets or target.name not in allowed_targets):
             raise AssertionError(f"BUG: target {target.name} bypassed chokepoint filter")
+        if retired_hook_target(target.name):  # The harness never read the file (#6694).
+            return HookIntegrationResult(0, 0, 0, [])
         if target.name == "copilot":
             return self.integrate_package_hooks(
                 package_info,
@@ -1941,9 +1943,7 @@ class HookIntegrator(BaseIntegrator):
             build_hook_reintegration_source_plan,
             merged_hook_state,
         )
-        from apm_cli.models.apm_package import (
-            surviving_dependency_refs_for_reintegration,
-        )
+        from apm_cli.models.apm_package import surviving_dependency_refs_for_reintegration
         from apm_cli.security.executables import closed_exec_map, resolve_project_exec_allow_map
 
         from .targets import resolve_targets
@@ -2000,14 +2000,15 @@ class HookIntegrator(BaseIntegrator):
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
             try:
-                for target in target_selection.targets:
-                    self.integrate_hooks_for_target(
-                        target,
-                        pkg_info,
-                        project_root,
-                        user_scope=user_scope,
-                        source_plan=source_plan,
-                    )
+                with self.survivor_ownership(lockfile, dep_ref.get_unique_key(), project_root):
+                    for target in target_selection.targets:
+                        self.integrate_hooks_for_target(
+                            target,
+                            pkg_info,
+                            project_root,
+                            user_scope=user_scope,
+                            source_plan=source_plan,
+                        )
             except Exception as e:
                 stats["errors"] = stats.get("errors", 0) + 1
                 pkg_id = (

@@ -22,6 +22,9 @@ from apm_cli.utils.path_security import has_symlink_component
 
 LIFECYCLE_LOCK_TIMEOUT = 120.0
 _LIFECYCLE_LOCK_NAME = ".apm-lifecycle.lock"
+# Set in a lifecycle script's environment while the APM command running it
+# holds the lifecycle lock: a nested trust change there can only time out (#6460).
+LIFECYCLE_LOCK_HOLDER_ENV = "APM_LIFECYCLE_LOCK_HOLDER"
 
 _locks: weakref.WeakValueDictionary[tuple[int, Path], FileLock] = weakref.WeakValueDictionary()
 _locks_guard = threading.Lock()
@@ -130,9 +133,17 @@ def _acquire_or_wait(
     validate: Callable[[Path], None],
     *,
     hint: str = "",
+    nested_command: str | None = None,
 ) -> None:
     if _try_acquire(lock, validate):
         return
+    holder = os.environ.get(LIFECYCLE_LOCK_HOLDER_ENV, "").strip()
+    if nested_command and holder:
+        raise LifecycleBusyError(
+            f"An install, update or compile (process {holder}) is running this command from "
+            "one of its lifecycle scripts and holds the lifecycle lock until the script ends. "
+            f"Nothing was changed; run '{nested_command}' again after it finishes."
+        )
     from apm_cli.utils.console import _rich_info
 
     _rich_info(
@@ -281,8 +292,14 @@ def record_owner_alive(record: Path) -> bool:
         os.close(fd)
 
 
-def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> LifecycleLockHandle:
-    """Acquire the deployment-root lock, then the metadata lock, or raise a busy error."""
+def acquire_lifecycle_lock(
+    *, timeout: float = LIFECYCLE_LOCK_TIMEOUT, nested_command: str | None = None
+) -> LifecycleLockHandle:
+    """Acquire the deployment-root lock, then the metadata lock, or raise a busy error.
+
+    With *nested_command*, a lock held by the command whose lifecycle script
+    runs this one is refused at once rather than waited for (#6460).
+    """
     deployment = deployment_root_lock()
     metadata = lifecycle_lock()
     home = Path.home().absolute()
@@ -291,24 +308,83 @@ def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> Lifecy
         timeout,
         lambda path: _reject_symlinked_lock(home, path),
         hint=" This lock is shared by every APM_HOME for the current OS user.",
+        nested_command=nested_command,
     )
     try:
         ensure_apm_home()  # the metadata lock is the first thing APM writes there
-        _acquire_or_wait(metadata, timeout, _validate_lifecycle_lock_path)
+        _acquire_or_wait(
+            metadata, timeout, _validate_lifecycle_lock_path, nested_command=nested_command
+        )
     except BaseException:
         deployment.release()
         raise
     return LifecycleLockHandle(deployment, metadata)
 
 
+# The click context key the CLI's reader gate leaves for the lock owner (#6383): an
+# install that held or awaited the lifecycle lock may have died while this command
+# waited for it, so the gate runs again each time this process holds the lock.
+_LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
+
+
+def lifecycle_recheck() -> Callable[[], None] | None:
+    """The reader gate's check for the running command, else ``None`` (#6383).
+
+    A thread with no Click context (``compile --watch``'s observer) takes it
+    from the command's thread and passes it to :func:`lifecycle_operation`.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    return None if ctx is None else ctx.meta.get(_LIFECYCLE_RECHECK)
+
+
 @contextlib.contextmanager
-def lifecycle_operation() -> Iterator[None]:
-    """Serialize one complete APM state mutation."""
-    lock = acquire_lifecycle_lock()
+def lifecycle_operation(
+    recheck: Callable[[], None] | None = None, *, nested_command: str | None = None
+) -> Iterator[None]:
+    """Serialize one complete APM state mutation, gated again once the lock is held."""
+    lock = acquire_lifecycle_lock(nested_command=nested_command)
     try:
-        yield
+        check = recheck or lifecycle_recheck()
+        if check is not None:
+            check()  # the reader gate again, before anything is captured (#6383)
+        from apm_cli.deps.previous_user_state import captured_for_command
+
+        # Before the command reads or edits state: the pair a -g rollback restores (#6330).
+        with captured_for_command():
+            yield
     finally:
         lock.release()
+
+
+def lifecycle_script_environment() -> dict[str, str]:
+    """Return the lock-holder marker for a lifecycle script this process runs (#6460).
+
+    A process that holds no lock (``apm lifecycle test --execute`` run from a
+    holder's script) passes on the marker it inherited, so its own scripts are
+    still known to run under the holder.
+    """
+    if not deployment_root_lock().is_locked:
+        inherited = os.environ.get(LIFECYCLE_LOCK_HOLDER_ENV, "").strip()
+        return {LIFECYCLE_LOCK_HOLDER_ENV: inherited} if inherited else {}
+    return {LIFECYCLE_LOCK_HOLDER_ENV: str(os.getpid())}
+
+
+def serialized_lifecycle_refusing_nested(
+    command: str,
+) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Serialize a callback; run from a lock holder's own script, refuse at once (#6460)."""
+
+    def decorate(run: Callable[..., _T]) -> Callable[..., _T]:
+        @wraps(run)
+        def wrapped(*args: Any, **kwargs: Any) -> _T:
+            with lifecycle_operation(nested_command=command):
+                return run(*args, **kwargs)
+
+        return wrapped
+
+    return decorate
 
 
 def serialized_lifecycle(run: Callable[..., _T]) -> Callable[..., _T]:

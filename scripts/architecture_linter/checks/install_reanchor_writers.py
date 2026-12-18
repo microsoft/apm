@@ -4,7 +4,8 @@
 install would record for a path the re-anchor re-ranks. Every input comes
 from an existing authority, never a parallel copy:
 
-* the order is install's ``_select_dependency_winners`` (depth, unique key),
+* the order is install's one precedence owner, ``PrecedenceIndex`` in
+  ``install/skill_winners.py`` (depth, declared index, unique key; #6693),
   never replay's repo_url order;
 * the providers come from a full, live audit replay (``_render_locked`` with
   ``records=False``), never a narrower scan;
@@ -21,7 +22,7 @@ from scripts.architecture_linter.models import Violation
 GUARD_REANCHOR_WRITER_PREDICTION = "install-deployment-reanchor-writer-prediction"
 _OWNER = "src/apm_cli/commands/uninstall/local_reanchor_writers.py"
 _REQUIRED = (
-    ("_select_dependency_winners(", "order writers with install's _select_dependency_winners"),
+    ("PrecedenceIndex.from_lock(", "order writers with install's one PrecedenceIndex"),
     ("_render_locked(", "render providers through the audit replay owner"),
     ("records=False", "replay every package live"),
     ("SkillIntegrator.SHARED_PATH_RULE", "take the shared-path rule from the skill owner"),

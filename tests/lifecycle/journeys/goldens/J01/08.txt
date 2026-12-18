@@ -1,0 +1,31 @@
+# apm journey golden v1: J01 step 8
+$ apm list -t claude
+[exit 0]
+--- stdout
+Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for claude, in <PROJECT> (project scope) and ~ (user scope)
+
+./.claude/agents (2 copies)
+  NAME                KIND   SCOPE    STATUS                         PACKAGE@PIN
+  apm-expert.md       agent  project  locked                   apm-guide@<RELEASE>
+  design-reviewer.md  agent  project  locked           apm-sample-package@v1.0.0
+
+./.claude/commands (2 copies)
+  NAME                    KIND     SCOPE    STATUS                   PACKAGE@PIN
+  accessibility-audit.md  command  project  locked     apm-sample-package@v1.0.0
+  design-review.md        command  project  locked     apm-sample-package@v1.0.0
+
+./.claude/rules (1 copy)
+  NAME                 KIND         SCOPE    STATUS                  PACKAGE@PIN
+  design-standards.md  instruction  project  locked    apm-sample-package@v1.0.0
+
+./.claude/skills (3 copies)
+  NAME                 KIND   SCOPE    STATUS                        PACKAGE@PIN
+  apm-usage            skill  project  locked                  apm-guide@<RELEASE>
+  review-and-refactor  skill  project  locked        review-and-refactor@75b925e
+  style-checker        skill  project  locked          apm-sample-package@v1.0.0
+
+[+] 8 copies from APM packages checked: 8 locked, 0 modified, 0 missing.
+    0 untracked (no APM package).
+[>] One name, only claude folders: apm list accessibility-audit -t claude
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr

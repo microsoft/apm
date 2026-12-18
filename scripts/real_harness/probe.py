@@ -98,6 +98,17 @@ SESSION_SECONDS = 45
 # real session: sessionStart once (C1), a "Bash" deny guard on bash only (C2), and
 # nothing of APM's after uninstall while a user's sibling hook file still fires (C5).
 HOOK_ENVS = ("hooks",)
+# #5750: managed-settings policy x install route; strict_cells.py owns the family.
+STRICT_ENVS = (
+    "strict-permissive-apm",
+    "strict-remote-only-apm",
+    "strict-remote-only-vendor",
+    "strict-disabled-apm",
+)
+# #5749 (J29): plugin upgrade and rollback at project scope; upgrade_cells.py owns it.
+UPGRADE_ENVS = ("upgrade",)
+# #5752: the probe plugin packed with apm pack, then installed (packed_cells.py).
+PACKED_ENVS = ("packed",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
 # The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
@@ -191,6 +202,8 @@ def _text(value: object) -> str:
 
 class Cell:
     """One (harness, env, scope) probe under an isolated HOME."""
+
+    session_prompt = TOOL_PROMPT
 
     def __init__(self, out: Path, harness: str, env: str, scope: str) -> None:
         self.harness, self.env, self.scope = harness, env, scope
@@ -637,6 +650,11 @@ class Cell:
         plugins = (init or {}).get("plugins") or []
         return [str(entry.get("path")) for entry in plugins if PLUGIN in str(entry)]
 
+    def drop_harness_cache(self, *homes: Path) -> None:
+        """Delete Copilot's unpacked package (about 180 MB per HOME); evidence never needs it."""
+        for home in homes or (self.home,):
+            shutil.rmtree(home / ".cache" / "copilot", ignore_errors=True)
+
     def reset_markers(self) -> None:
         self.hook_marker.unlink(missing_ok=True)
         self.mcp_marker.unlink(missing_ok=True)
@@ -669,7 +687,7 @@ class Cell:
         if not os.environ.get("COPILOT_GITHUB_TOKEN"):
             self.evidence["blocked"] = "no COPILOT_GITHUB_TOKEN for copilot -p"
             return
-        argv = ["copilot", "-p", TOOL_PROMPT, "--allow-all-tools", "--no-color"]
+        argv = ["copilot", "-p", self.session_prompt, "--allow-all-tools", "--no-color"]
         proc = self.run("headless", argv, cwd, extra_env=self.session_env(), timeout=180)
         self.evidence["headless_tail"] = _tail(proc.stdout + proc.stderr, 2000)
 
@@ -782,6 +800,7 @@ class Cell:
                 self.headless(cwd)
             else:
                 self.interactive(cwd)
+            self.list_agreement(cwd)
         sig = self.signals()
         verdict, reason = self.verdict(sig)
         result = {
@@ -798,9 +817,28 @@ class Cell:
             "steps": self.steps,
             "hook_marker": _read(self.hook_marker),
             "mcp_marker": _read(self.mcp_marker),
+            "list_mismatches": (self.evidence.get("list_agreement") or {}).get("mismatches", []),
+            "list_errors": (self.evidence.get("list_agreement") or {}).get("errors", []),
         }
         _json(self.root / "cell.json", result)
         return result
+
+    def list_agreement(self, cwd: Path) -> None:
+        """#5751: compare ``apm list -f json`` with what the harness reported (list_agreement.py)."""
+        try:
+            from list_agreement import agreement
+        except ImportError:  # imported as scripts.real_harness.probe
+            from .list_agreement import agreement
+        flags = ["-g"] if self.scope == "user" else []
+        apm = os.environ.get("APM_BIN", "apm")
+        proc = self.run("apm-list-json", [apm, "list", "-f", "json", *flags], cwd)
+        result = agreement(proc.stdout, self.harness, self.evidence)
+        if proc.returncode != 0:
+            # A failed list compared nothing: never credit it as agreement.
+            detail = _tail(proc.stderr.strip() or proc.stdout.strip(), 300)
+            result["errors"].insert(0, f"apm list -f json exit {proc.returncode}: {detail}")
+        result["exit"] = proc.returncode
+        self.evidence["list_agreement"] = result
 
 
 def summarize(out: Path) -> str:
@@ -1466,22 +1504,37 @@ def unauthenticated_session(row: dict) -> str | None:
     """Why a Copilot session cell lacks proof of an authenticated session, or None.
 
     Startup signals alone can make a user-scope cell LOADS without any model
-    call, so only the plugin tool's reply proves the session authenticated.
+    call, so only a model reply proves the session authenticated: the plugin
+    tool's reply, or, where a cell records ``session_authenticated`` (strict
+    cells, whose plugin a policy may block), a reply that does not depend on
+    the plugin loading.
     """
     signals = row.get("signals") or {}
-    if "model_reply_tool_ok" not in signals:
+    proof = "session_authenticated" if "session_authenticated" in signals else "model_reply_tool_ok"
+    if proof not in signals:
         return None
     evidence = row.get("evidence") or {}
     output = evidence.get("headless_tail", "") + evidence.get("screen_tail", "")
     auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
     if auth:
         return f"harness auth failed ({auth})"
-    if not signals["model_reply_tool_ok"]:
-        return "no authenticated model reply (RH_PROBE_TOOL_OK)"
+    if not signals[proof]:
+        want = (
+            "the reply word the cell asked for"
+            if proof == "session_authenticated"
+            else ("RH_PROBE_TOOL_OK")
+        )
+        return f"no authenticated model reply ({want})"
     return None
 
 
-def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
+def check(
+    out: Path,
+    expected_path: Path,
+    *,
+    fail_blocked: bool = False,
+    require: tuple[str, ...] = (),
+) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
     BLOCKED (no credential, rate limit) is reported but does not fail, unless
@@ -1490,13 +1543,34 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
     authenticated session fail. Any other divergence fails, including a known
     bug cell that now LOADS: flip its expectation and close the linked issue
     in the fixing PR.
+
+    ``require`` names cell-id prefixes this run must cover: an expected cell
+    with one of those prefixes and no cell.json fails as missing (#5750), so a
+    cell that never ran is never counted as passing.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
+    seen = set()
     for path in sorted(out.rglob("cell.json")):
         row = json.loads(path.read_text(encoding="utf-8"))
         cell, verdict = row["cell"], row["verdict"]
+        seen.add(cell)
+        # The list comparison needs no session token, so BLOCKED never exempts it.
+        problems.extend(
+            f"{cell}: apm list disagrees: {mismatch}"
+            for mismatch in row.get("list_mismatches") or []
+        )
+        problems.extend(
+            f"{cell}: apm list compared nothing: {error}" for error in row.get("list_errors") or []
+        )
         want = expected.get(cell)
+        if want is not None and want.get("reports") is not None:
+            # What apm says needs no harness auth, so a BLOCKED session never exempts it (#6411).
+            got = row.get("apm_reports")
+            if got is None:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, none recorded")
+            elif {key: got.get(key) for key in want["reports"]} != want["reports"]:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, got {got}")
         if verdict == "BLOCKED":
             if fail_blocked:
                 problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
@@ -1515,6 +1589,9 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
             problems.append(
                 f"{cell}: expected {want['verdict']}{issue}, got {verdict}: {row['reason']}"
             )
+    for cell in sorted(expected):
+        if cell not in seen and cell.startswith(require or ("\0",)):
+            problems.append(f"{cell}: missing; expected {expected[cell]['verdict']}, no cell ran")
     return problems
 
 
@@ -1524,7 +1601,15 @@ def main() -> int:
     run = sub.add_parser("run")
     run.add_argument("--harness", choices=HARNESSES, required=True)
     run.add_argument(
-        "--env", choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS, action="append"
+        "--env",
+        choices=ENVS
+        + DIAG_ENVS
+        + COLLISION_ENVS
+        + HOOK_ENVS
+        + STRICT_ENVS
+        + UPGRADE_ENVS
+        + PACKED_ENVS,
+        action="append",
     )
     run.add_argument("--scope", choices=SCOPES, action="append")
     run.add_argument("--out", type=Path, required=True)
@@ -1535,6 +1620,13 @@ def main() -> int:
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
     chk.add_argument(
         "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
+    )
+    chk.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="PREFIX",
+        help="fail when an expected cell with this id prefix has no result",
     )
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
@@ -1547,7 +1639,9 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
+        problems = check(
+            args.out, args.expected, fail_blocked=args.fail_blocked, require=tuple(args.require)
+        )
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0
@@ -1565,10 +1659,30 @@ def main() -> int:
         args.harness != "copilot" or set(args.scope or ()) != {"project"}
     ):
         parser.error("--env hooks runs only with --harness copilot --scope project")
+    if set(args.env or ()) & set(STRICT_ENVS) and args.harness == "pi":
+        parser.error("--env strict-* runs only with --harness claude or copilot")
+    if set(args.env or ()) & set(UPGRADE_ENVS) and (
+        args.harness == "pi" or set(args.scope or ()) != {"project"}
+    ):
+        parser.error("--env upgrade runs only with --harness claude|copilot --scope project")
+    if set(args.env or ()) & set(PACKED_ENVS) and args.harness == "pi":
+        parser.error("--env packed runs only with --harness claude or copilot")
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":
                 kind = PiCell
+            elif env in STRICT_ENVS:
+                from strict_cells import StrictCell
+
+                kind = StrictCell
+            elif env in UPGRADE_ENVS:
+                from upgrade_cells import UpgradeCell
+
+                kind = UpgradeCell
+            elif env in PACKED_ENVS:
+                from packed_cells import PackedCell
+
+                kind = PackedCell
             else:
                 kind = (
                     HooksCell
@@ -1577,8 +1691,9 @@ def main() -> int:
                     if env in COLLISION_ENVS
                     else Cell
                 )
-            result = kind(args.out, args.harness, env, scope).execute()
-            print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
+            results = kind(args.out, args.harness, env, scope).execute()
+            for result in results if isinstance(results, list) else [results]:
+                print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
     return 0
 
 

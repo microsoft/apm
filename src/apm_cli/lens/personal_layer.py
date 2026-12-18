@@ -20,19 +20,22 @@ PROFILE_PREFIX = "personal:"
 
 def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool]:
     """The content of one applied skill folder; a link anywhere on it is unverifiable."""
-    from ..personal.store import file_digest
+    from ..personal.store import file_digest, presence
     from ..utils.path_security import has_symlink_component
 
     folder = project / rel_dir
-    if not os.path.lexists(folder):
+    state = presence(folder)
+    if state == "absent":
         return "missing", False
+    if state == "unknown":
+        return "unverifiable", True  # it cannot be examined, so it is not proven gone
     if has_symlink_component(project, folder) or not folder.is_dir():
         return "unverifiable", True
     members = {rel for rel in applied.paths() if rel.startswith(rel_dir + "/")}
     results: list[Content] = []
     for rel in sorted(members):
         path = project / rel
-        if has_symlink_component(project, path):
+        if has_symlink_component(project, path) or presence(path) == "unknown":
             results.append("unverifiable")
         elif not path.is_file():
             results.append("missing")

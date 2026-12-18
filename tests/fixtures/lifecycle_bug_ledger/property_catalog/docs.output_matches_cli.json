@@ -1,0 +1,6 @@
+{
+  "id": "docs.output_matches_cli",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "The output a docs page shows for a command is what the CLI prints for it."
+}

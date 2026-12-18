@@ -26,7 +26,7 @@ import time
 import types
 from dataclasses import dataclass, field  # noqa: F401
 from pathlib import Path
-from typing import Dict, List, Optional  # noqa: F401, UP035
+from typing import ClassVar, Dict, List, Optional  # noqa: F401, UP035
 from unittest.mock import patch
 
 import pytest
@@ -1538,3 +1538,71 @@ def test_bench_run_measured_counts_a_grandchild(tmp_path: Path) -> None:
     assert log.read_text() == "burned\n"
     assert code == 5
     assert cpu >= 0.3
+
+
+class _ComparedPath(str):
+    """A deployed path that counts every equality check made against it."""
+
+    compared: ClassVar[list[int]] = [0]
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        _ComparedPath.compared[0] += 1
+        return str.__eq__(self, other)
+
+
+class TestLinkedLegacyRetentionScaling:
+    """Keeping -g stale paths in a linked legacy skills root is O(N) (#6848).
+
+    cost: one ``_legacy_folder`` key and one dict lookup per stale path, and one
+    set built from the deployed list; no stale path is compared with every
+    linked folder or every deployed path. Limit: 12x growth for 10x paths, linear
+    with headroom for fixed overhead (observed 9.63x: {50: 365, 500: 3515};
+    quadratic was 92x).
+    """
+
+    def test_retaining_paths_in_a_linked_root_grows_linearly(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from apm_cli.core.invocation_memo import invocation_scope
+        from apm_cli.install.phases import cleanup
+        from apm_cli.install.phases.cleanup import _keep_linked_user_legacy
+
+        counts: dict[int, int] = {}
+        for n in (50, 500):
+            home = tmp_path / f"home-{n}"
+            outside = tmp_path / f"dotfiles-{n}"
+            outside.mkdir()
+            (home / ".config" / "opencode").mkdir(parents=True)
+            # The whole legacy skills root is a link: every skill folder in it is linked.
+            (home / ".config" / "opencode" / "skills").symlink_to(outside)
+            stale = {f".config/opencode/skills/s{i}/SKILL.md" for i in range(n)}
+            for path in stale:
+                (outside / path.split("/")[3]).mkdir()
+            prev = SimpleNamespace(deployed_file_hashes=dict.fromkeys(stale, "sha256:aa"))
+
+            def keep(deployed: list[str], stale=stale, prev=prev, home=home) -> set[str]:
+                ctx = SimpleNamespace(project_root=home, package_cleanup_retained={})
+                with invocation_scope():
+                    return _keep_linked_user_legacy(ctx, stale, deployed, prev, "demo")
+
+            # The first call also runs one-time imports and caches; keep them out of the count.
+            keep([])
+            deployed = [_ComparedPath(f".claude/skills/s{i}/SKILL.md") for i in range(n)]
+            # Retention's own work: lines run in cleanup.py and comparisons with deployed
+            # paths (the link verdicts it asks for are memoized elsewhere and linear).
+            lines = [0]
+            _ComparedPath.compared[0] = 0
+            previous = sys.gettrace()
+            sys.settrace(_counting_lines(cleanup.__file__, lines))
+            try:
+                kept = keep(deployed)
+            finally:
+                sys.settrace(previous)
+            assert kept == stale
+            assert len(deployed) == 2 * n
+            # Retention removes nothing: every linked skill folder is still on disk.
+            assert all((outside / f"s{i}").exists() for i in range(n))
+            counts[n] = lines[0] + _ComparedPath.compared[0]
+        assert counts[50] > 0
+        assert counts[500] / counts[50] <= 12, counts

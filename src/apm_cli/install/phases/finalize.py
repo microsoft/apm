@@ -16,8 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.remediation import ROOT_CONTEXT_COMPILE, USER_ROOT_CONTEXT_COMPILE
-from apm_cli.utils.console import _rich_success
+from apm_cli.core.remediation import (
+    USER_ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_DECLARE,
+)
+from apm_cli.utils.console import _rich_info, _rich_success
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -29,6 +32,9 @@ if TYPE_CHECKING:
 # target names deploy user-scope instructions natively or have no verified
 # user-scope root-context reader, so they should not receive the hint.
 _ROOT_CONTEXT_ONLY_FAMILIES = frozenset({"agents", "claude", "gemini"})
+# Claude loads a path-scoped instruction from its .claude/rules/ copy; it needs
+# ``apm compile`` only for one routed to a compiled AGENTS.md (#3939, G4/G9 S3).
+_RULES_FED_FAMILIES = frozenset({"claude"})
 _ROOT_CONTEXT_HINT_EXCLUDED_TARGETS = frozenset(
     {"antigravity", "copilot", "cursor", "intellij", "kiro", "windsurf"}
 )
@@ -108,10 +114,33 @@ def _warn_unpinned(ctx: Any) -> None:
         )
 
 
+def _declares_empty_team(project_root: Path) -> bool:
+    """Whether apm.yml declares ``targets: []`` (lenient: unreadable means no)."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    except Exception:
+        return False
+    return declaration is not None and declaration.empty_team
+
+
 def _compile_hint_targets(
-    targets: Iterable[object], *, user_scope: bool, scoped_instructions_only: bool = False
+    targets: Iterable[object],
+    *,
+    user_scope: bool,
+    scoped_instructions_only: bool = False,
+    exclude_families: frozenset[str] = frozenset(),
+    project_root: Path | None = None,
 ) -> tuple[list[str], frozenset[str]]:
-    """Return display names and compiler families that need root-context hints."""
+    """Return display names and compiler families that need root-context hints.
+
+    Under an empty team (*project_root*'s ``targets: []``) compile writes only a
+    harness's personal instruction file, so a harness without one is never named:
+    its ``apm compile --target`` would compile nothing (G1/J34 S4).
+    """
+    personal_only = project_root is not None and _declares_empty_team(project_root)
     target_names: list[str] = []
     families: set[str] = set()
     seen: set[str] = set()
@@ -119,9 +148,11 @@ def _compile_hint_targets(
         scoped = target.for_scope(user_scope=user_scope)
         if scoped is None:
             continue
+        if personal_only and not getattr(scoped, "personal_instruction_file", None):
+            continue
         if scoped.name.lower() in _ROOT_CONTEXT_HINT_EXCLUDED_TARGETS:
             continue
-        if scoped.compile_family not in _ROOT_CONTEXT_ONLY_FAMILIES:
+        if scoped.compile_family not in _ROOT_CONTEXT_ONLY_FAMILIES - exclude_families:
             continue
         if scoped_instructions_only and not scoped.include_scoped_in_user_root_context:
             continue
@@ -201,11 +232,29 @@ def _has_dep_instruction_files(ctx: InstallContext) -> bool:
     return any(True for _ in _iter_dep_instruction_files(apm_modules, diagnostics))
 
 
-def _project_compile_hint(target_names: list[str], families: frozenset[str], verb: str) -> str:
-    """Render the single project-scope ``apm compile`` hint line."""
+def _project_compile_hint(
+    target_names: list[str],
+    families: frozenset[str],
+    verb: str,
+    project_root: Path,
+    *,
+    personal_files: tuple[str, ...] = (),
+) -> str:
+    """Render the single project-scope ``apm compile`` hint line (a command that runs:
+    under an empty team it names the harness, G1/J34 S4). With *personal_files*, only
+    those may still carry the instructions, so the line says they may be stale."""
+    from apm_cli.core.remediation import runnable_compile
+
     targets = ", ".join(target_names)
-    outputs = " / ".join(_root_context_outputs(families))
-    advice = ROOT_CONTEXT_COMPILE.bind(outputs=outputs).sentence()
+    outputs = " / ".join(personal_files or _root_context_outputs(families))
+    from apm_cli.compilation.agents_md_check import root_context_compile_remedy
+
+    remedy = runnable_compile(
+        root_context_compile_remedy(outputs), project_root, target_names, personal_outputs=True
+    )
+    advice = remedy.sentence()
+    if personal_files:
+        return f"Instructions {verb} for {targets}; {outputs} may be stale. {advice}"
     return f"Instructions {verb} for {targets}. {advice}"
 
 
@@ -260,15 +309,34 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
     if ctx.installed_count == 0 and not routed_to_agents_md:
         return
 
-    target_names, families = _compile_hint_targets(ctx.targets, user_scope=False)
+    target_names, families = _compile_hint_targets(
+        ctx.targets, user_scope=False, project_root=ctx.project_root
+    )
     if not target_names:
         return
 
-    if not routed_to_agents_md and not _has_dep_instruction_files(ctx):
-        return
+    if not routed_to_agents_md:
+        apm_modules = ctx.apm_modules_dir or (ctx.project_root / "apm_modules")
+        files = frozenset(
+            _iter_dep_instruction_files(apm_modules, getattr(ctx, "diagnostics", None))
+        )
+        if not files:
+            return
+        if not (
+            families & _RULES_FED_FAMILIES and _claude_pending(apm_modules, files, ctx.project_root)
+        ):
+            target_names, families = _compile_hint_targets(
+                ctx.targets,
+                user_scope=False,
+                exclude_families=_RULES_FED_FAMILIES,
+                project_root=ctx.project_root,
+            )
+            if not target_names:
+                return
 
     if ctx.logger:
-        ctx.logger.info(_project_compile_hint(target_names, families, "installed"), symbol="info")
+        hint = _project_compile_hint(target_names, families, "installed", ctx.project_root)
+        ctx.logger.info(hint, symbol="info")
 
 
 @dataclass(frozen=True)
@@ -278,6 +346,13 @@ class CompileInputSnapshot:
     target_names: tuple[str, ...] = ()
     families: frozenset[str] = frozenset()
     instruction_files: frozenset[str] = frozenset()
+    project_root: Path | None = None
+    targets: tuple = ()
+    # Instruction files a compiled AGENTS.md Claude loads carries (G4/G9 S3).
+    claude_carried: frozenset[str] = frozenset()
+    # Your personal instruction files, when they alone carry the instructions (no
+    # team AGENTS.md compile recorded): the removal hint says they may be stale.
+    personal_files: tuple[str, ...] = ()
 
 
 def snapshot_compile_inputs(
@@ -298,12 +373,105 @@ def snapshot_compile_inputs(
         )
     except Exception:
         return CompileInputSnapshot()
-    target_names, families = _compile_hint_targets(targets, user_scope=False)
+    target_names, families = _compile_hint_targets(
+        targets, user_scope=False, project_root=Path(project_root)
+    )
     if not target_names:
         return CompileInputSnapshot()
-    return CompileInputSnapshot(
-        tuple(target_names), families, frozenset(_iter_dep_instruction_files(apm_modules))
+    files = frozenset(_iter_dep_instruction_files(apm_modules))
+    carried, personal_files = (
+        _claude_carried(apm_modules, files, Path(project_root))
+        if families & _RULES_FED_FAMILIES
+        else (frozenset(), ())
     )
+    return CompileInputSnapshot(
+        tuple(target_names),
+        families,
+        files,
+        Path(project_root),
+        tuple(targets),
+        carried,
+        personal_files,
+    )
+
+
+def _dep_instruction_scopes(apm_modules: Path, files: frozenset[str]) -> Iterator[tuple]:
+    """``(relative, (applyTo, body))`` per dependency instruction; ``None`` when unreadable."""
+    from apm_cli.integration.instruction_integrator import InstructionIntegrator
+    from apm_cli.utils.sealed_probe import read_package_text
+
+    for relative in sorted(files):
+        try:
+            metadata, body = InstructionIntegrator._parse_frontmatter(
+                read_package_text(apm_modules / relative)
+            )
+        except Exception:
+            yield relative, None
+            continue
+        yield relative, (metadata.get("applyTo"), body)
+
+
+def _claude_pending(apm_modules: Path, files: frozenset[str], project_root: Path) -> bool:
+    """Whether a compile would add one of *files* to what Claude reads (G4/G9 S3).
+
+    True when a root ``AGENTS.md`` (any author) has no ``CLAUDE.md`` beside it yet:
+    compile writes one that imports it. Otherwise true for an instruction install
+    routes to AGENTS.md that no compiled AGENTS.md Claude loads carries yet,
+    whichever install deployed it; never when a hand-authored root keeps every
+    instruction in ``.claude/rules/``. An unreadable one counts. cost: one frontmatter read per dependency instruction, only when a
+    Claude target is active.
+    """
+    from apm_cli.compilation.claude_agents_md import (
+        CompiledCoverage,
+        claude_agents_md_blocker,
+        routes_to_agents_md,
+    )
+
+    claude_md = project_root / "CLAUDE.md"
+    if (project_root / "AGENTS.md").is_file() and not (
+        claude_md.is_symlink() or claude_md.exists()
+    ):
+        return True  # compile writes the CLAUDE.md that imports it (J34 step 2)
+    cache: dict = {}
+    if claude_agents_md_blocker(project_root, cache) is not None:
+        return False
+    coverage = CompiledCoverage(project_root)
+    for _relative, scope in _dep_instruction_scopes(apm_modules, files):
+        if scope is None:
+            return True
+        apply_to, body = scope
+        if routes_to_agents_md(apply_to, project_root, cache=cache) and not coverage.has(
+            apply_to, body
+        ):
+            return True
+    return False
+
+
+def _claude_carried(
+    apm_modules: Path, files: frozenset[str], project_root: Path
+) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The *files* a compiled file Claude loads may still carry: a routed instruction
+    once APM has compiled an ``AGENTS.md`` here (its recorded version may be older
+    than the installed one), or any one in your personal instruction file, plus those
+    personal files when they alone carry them."""
+    from apm_cli.compilation.claude_agents_md import routes_to_agents_md
+    from apm_cli.compilation.personal_instructions import instruction_paths
+    from apm_cli.core.agents_md_compile_record import read_record
+
+    try:
+        personal = tuple(instruction_paths(project_root))
+    except Exception:  # unreadable personal state: keep the remedy rather than guess
+        personal = ("your personal instruction file",)
+    compiled = bool(read_record(project_root))
+    if personal:
+        return files, () if compiled else personal
+    if not compiled:
+        return frozenset(), ()
+    return frozenset(
+        relative
+        for relative, scope in _dep_instruction_scopes(apm_modules, files)
+        if scope is None or routes_to_agents_md(scope[0])
+    ), ()
 
 
 def hint_compile_after_removal(
@@ -317,9 +485,28 @@ def hint_compile_after_removal(
     """
     if not snapshot.instruction_files:
         return
-    if snapshot.instruction_files <= frozenset(_iter_dep_instruction_files(apm_modules)):
+    removed = snapshot.instruction_files - frozenset(_iter_dep_instruction_files(apm_modules))
+    if not removed:
         return
-    message = _project_compile_hint(list(snapshot.target_names), snapshot.families, "removed")
+    target_names, families = list(snapshot.target_names), snapshot.families
+    if snapshot.targets and not removed & snapshot.claude_carried:
+        # Claude dropped these with their .claude/rules/ copies; no AGENTS.md carries them.
+        target_names, families = _compile_hint_targets(
+            snapshot.targets,
+            user_scope=False,
+            exclude_families=_RULES_FED_FAMILIES,
+            project_root=snapshot.project_root,
+        )
+        if not target_names:
+            return
+    root = snapshot.project_root or apm_modules.parent
+    if snapshot.personal_files and removed & snapshot.claude_carried:
+        # Only your personal file may still carry them (QL, #6993 T2): say so plainly.
+        message = _project_compile_hint(
+            target_names, families, "removed", root, personal_files=snapshot.personal_files
+        )
+    else:
+        message = _project_compile_hint(target_names, families, "removed", root)
     logger.info(message, symbol="info")
 
 
@@ -390,11 +577,57 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     if not target_names:
         return
 
-    if ctx.logger:
-        targets = ", ".join(target_names)
-        advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
-        message = f"Applicable instructions are available. {advice}"
+    covered, undeclared, declaration = _split_by_declaration(target_names, source_root)
+    advice = []
+    if covered:
+        advice.append(USER_ROOT_CONTEXT_COMPILE.bind(targets=", ".join(covered)))
+    if undeclared:
+        from apm_cli.compilation.root_context_protection import _user_display
+        from apm_cli.core.scope import manifest_file
+
+        manifest = _user_display(manifest_file(source_root))
+        targets = ", ".join(undeclared)
+        change: str | None = f"add {targets} to targets:"
+        if declaration is not None and declaration.spelling == "target":
+            # target: and targets: cannot both be declared: the declaration owner
+            # respells it (None: no targets: list deploys the same, so no advice).
+            listed = declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))
+            change = (
+                None if listed is None else f"replace target: with targets: [{', '.join(listed)}]"
+            )
+        if change is not None:
+            advice.append(
+                USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, change=change, manifest=manifest)
+            )
+    for remedy in advice:
+        message = f"Applicable instructions are available. {remedy.sentence()}"
         ctx.logger.info(message, symbol="info")
+
+
+def _split_by_declaration(names: list[str], source_root: Path) -> tuple[list[str], list[str], Any]:
+    """Split hinted targets into those 'apm compile -g' writes and those it skips (#6572).
+
+    ``apm compile -g`` writes only the targets the user manifest declares, or
+    every target when it declares none. A manifest it cannot read leaves the
+    hint unchanged: ``apm compile -g`` then reports the manifest problem itself.
+    Also returns the user manifest's target declaration (``None`` when absent).
+    """
+    import yaml
+
+    from apm_cli.compilation.user_root_context import compile_target_declaration
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models.manifest_io import InvalidManifestError
+
+    try:
+        declared, declaration = compile_target_declaration(source_root)
+    except (OSError, yaml.YAMLError, InvalidManifestError, TargetResolutionError):
+        return names, [], None
+    if declared is None:
+        return names, [], declaration
+    written = {normalize_target_name(name) for name in declared}
+    covered = [name for name in names if normalize_target_name(name) in written]
+    return covered, [name for name in names if name not in covered], declaration
 
 
 def _hint_project_trust(ctx: InstallContext) -> None:
@@ -480,10 +713,29 @@ def run(ctx: InstallContext) -> InstallResult:
         _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
+    _disclose_absolute_anchors(ctx)
 
     from apm_cli.install.outcome import result_from_install_context
 
     return result_from_install_context(ctx)
+
+
+def _disclose_absolute_anchors(ctx: InstallContext) -> None:
+    """One [i] line per absolute anchored_local_path this run writes to the lockfile (#2818 G4)."""
+    refs = getattr(ctx, "deps_to_install", None) or ()
+    if not refs:
+        return
+    from apm_cli.install.service import InstallService
+
+    if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+        return  # a --frozen replay writes no lock entry
+    from apm_cli.deps.local_identity import absolute_anchor_disclosures
+
+    for line in absolute_anchor_disclosures(refs, getattr(ctx, "existing_lockfile", None)):
+        if ctx.logger is not None:
+            ctx.logger.info(line, symbol="info")
+        else:
+            _rich_info(line, symbol="info")
 
 
 def kept_overwrites_fail_install(ctx: InstallContext) -> bool:
@@ -500,6 +752,7 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     """
     if not ctx.kept_overwrites:
         return
+    from apm_cli.core.deployment_personal import personal_edit_refusal
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.base_integrator import kept_edit_message
 
@@ -508,7 +761,10 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     blocking = 0
     for owner, entry in ctx.kept_overwrites:
         kind = kinds.get(entry)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=kind is not None)
+        # Under deny, the one refusal line names the policy (#6608 R17c, E2 7e001634).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=kind is not None
+        )
         if kind == "drift":
             # A user edit with nothing new to deploy: kept and reported, not a failure.
             ctx.diagnostics.warn(message, package=owner)

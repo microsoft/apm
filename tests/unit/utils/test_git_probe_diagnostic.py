@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
+import sys
 import time
 
 import pytest
@@ -205,15 +207,93 @@ _LONG_TOKEN_UNITS = {
 }
 
 
+# Linearity on one long token is judged by growth, never by an absolute time:
+# 10x the token must cost at most 30x (linear is ~10x, quadratic ~100x).
+_GROWTH = 10
+_LIMIT = 30.0
+_FLOOR_NS = 2_000_000  # a base run this long is well above any runner's timer tick
+_QUADRATIC_REGEX = re.compile(r"[^@\s]+@")  # backtracks over the whole token per start
+
+
+def _redact_rescanning_each_prefix(text: str) -> str:
+    """Seeded mutant: a Python scan of every prefix for an ``@``, then the owner."""
+    for end in range(len(text)):
+        for char in text[:end]:
+            if char == "@":
+                break
+    return redact_git_diagnostic(text)
+
+
+def _redact_with_backtracking(text: str) -> str:
+    """Seeded mutant: the owner, then a pass whose regex backtracks quadratically."""
+    return _QUADRATIC_REGEX.sub("***@", redact_git_diagnostic(text))
+
+
+def _traced_lines(redact, text: str) -> int:
+    """The Python lines *redact* runs on *text*, every frame traced."""
+    lines = [0]
+
+    def trace(frame, event, arg):
+        if event == "line":
+            lines[0] += 1
+        return trace
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        redact(text)
+    finally:
+        sys.settrace(previous)
+    return lines[0]
+
+
+def _line_growth(redact, unit: str, count: int = 200) -> float:
+    """Traced Python lines at 10x the token over the base (runner-speed free)."""
+    redact("fatal: " + unit)  # one-time imports and caches stay out of the count
+    base = _traced_lines(redact, "fatal: " + unit * count)
+    assert base > 0
+    return _traced_lines(redact, "fatal: " + unit * count * _GROWTH) / base
+
+
+def _best_ns(redact, text: str) -> int:
+    best = None
+    for _ in range(5):
+        started = time.perf_counter_ns()
+        redact(text)
+        elapsed = time.perf_counter_ns() - started
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def _time_growth(redact, unit: str, count: int) -> float:
+    """Best-of-5 run time at 10x the token over the base, the base above the floor."""
+    for _ in range(8):
+        base = _best_ns(redact, "fatal: " + unit * count)
+        if base >= _FLOOR_NS:
+            break
+        count *= 2
+    assert base >= _FLOOR_NS, (unit, count, base)
+    return _best_ns(redact, "fatal: " + unit * count * _GROWTH) / base
+
+
 @pytest.mark.parametrize("unit", tuple(_LONG_TOKEN_UNITS.values()), ids=tuple(_LONG_TOKEN_UNITS))
 def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
-    text = "fatal: " + unit * 70000
+    """The Python passes do not grow with the token, and the engine's work grows linearly."""
+    text = "fatal: " + unit * 2000
+    assert redact_git_diagnostic(text) == text
 
-    started = time.monotonic()
-    message = redact_git_diagnostic(text)
+    line_growth = _line_growth(redact_git_diagnostic, unit)
+    assert line_growth < 2, f"Python-level redaction grew {line_growth:.1f}x for 10x the token"
+    time_growth = _time_growth(redact_git_diagnostic, unit, 1000)
+    assert time_growth < _LIMIT, f"redaction time grew {time_growth:.1f}x for 10x the token"
 
-    assert time.monotonic() - started < 0.5
-    assert message == text
+
+def test_the_linearity_guards_fail_their_seeded_quadratic_mutants() -> None:
+    """Negative controls: a per-prefix re-scan and a backtracking regex both fail."""
+    unit = _LONG_TOKEN_UNITS["single-quotes"]
+
+    assert _line_growth(_redact_rescanning_each_prefix, unit, count=20) > _LIMIT
+    assert _time_growth(_redact_with_backtracking, unit, 300) > _LIMIT
 
 
 @pytest.mark.parametrize(

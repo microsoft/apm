@@ -66,10 +66,12 @@ RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
-# The wall-clock ratio runs alone in its job, never beside other work (#5804).
+# The wall-clock ratios run alone in their job, one after another, never beside
+# other work (#5804); the second is the Codex config round-trip (#6595).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
+    "tests/perf/test_codex_config_scaling.py",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
 )
@@ -3780,7 +3782,8 @@ def test_lifecycle_journeys_ref_gate_drift_fails(job_id: str, mutation: str) -> 
     elif mutation == "drop-needs":
         job.pop("needs")
     else:
-        job["steps"][-1]["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
+        last_run = next(step for step in reversed(job["steps"]) if "run" in step)
+        last_run["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
     with pytest.raises(AssertionError):
         _assert_journeys_ref_gate(workflow)
 
@@ -4745,6 +4748,19 @@ def test_lint_chain_rejects_non_pypi_lockfile_sources() -> None:
 def test_lint_chain_has_one_owner() -> None:
     workflows = _train_workflows()
     _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])
+
+
+def test_the_known_cells_closing_job_reads_closing_issues_in_every_tier() -> None:
+    """H4's closingIssuesReferences query needs ``issues: read``; ci.yml's job asks for it
+    and each tier1 caller of ci.yml (train, main push) grants it (#6777)."""
+    workflows = _train_workflows()
+    job = workflow_job(workflows["ci.yml"], "known-cells-closing")
+
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    for name in (MERGE_TRAIN_WORKFLOW, "main-push-gate.yml"):
+        tier = workflows[name]["jobs"]["tier1"]
+        assert tier["uses"] == "./.github/workflows/ci.yml", name
+        assert tier["permissions"].get("issues") == "read", name
 
 
 @pytest.mark.parametrize("mutation", ["inline-lint", "inline-guard", "drop-action", "base"])

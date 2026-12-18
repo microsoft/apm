@@ -206,7 +206,7 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     assert _home_state(home) == before, text
     if kind == "loop":  # named once, as a loop, with the way out (#5648, R81a)
         refusal = (
-            "Refusing deployment through a symlinked path component: .claude/settings.json. "
+            f"Refusing deployment through a symlinked path component: .claude/settings.json -> {pointer}. "
             "It is a symlink loop: point it at a real directory or file, or remove it, "
             "then retry."
         )
@@ -586,33 +586,55 @@ def test_user_scope_install_refuses_a_link_another_user_owns(
     assert link.name in text, text
 
 
-def test_foreign_link_refusal_names_the_full_user_path(
-    tmp_path: Path, apm_binary_path: Path
+# Hook targets that still merge a -g config under a nested user root (registry-derived).
+_NESTED_USER_HOOK_TARGETS = sorted(
+    name
+    for name in _MERGE_HOOK_TARGETS
+    if KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+    and "/" in (KNOWN_TARGETS[name].user_root_dir or "")
+)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["empty", "older-apm-entry"])
+def test_a_foreign_link_at_a_nested_user_hook_root_is_never_written_through(
+    tmp_path: Path, apm_binary_path: Path, legacy: bool
 ) -> None:
-    """A foreign-owned -g config link below a nested harness root is named in full,
-    ``~/.codeium/windsurf/hooks.json -> <target>``, never by its last two parts (R81)."""
+    """A foreign-owned -g hook config link below a nested harness root is never written
+    through (R81). No hook target merges under a nested user root today
+    (_NESTED_USER_HOOK_TARGETS is empty), so the cell uses Windsurf's: APM writes no
+    Windsurf hooks (#6694), and retiring what an older APM wrote there must not
+    follow the link either: it names the link once and leaves it."""
+    assert not _NESTED_USER_HOOK_TARGETS, "a nested hook root exists: point the cell at it"
     world, _ = _user_world(tmp_path, apm_binary_path, "windsurf")
     home = world.isolated.home
     profile = KNOWN_TARGETS["windsurf"]
-    rel = f"{profile.user_root_dir or profile.root_dir}/{_MERGE_HOOK_TARGETS['windsurf'].config_filename}"
+    rel = f"{profile.user_root_dir}/hooks.json"
     link = home / rel
     link.parent.mkdir(parents=True)
     real = home / "dotfiles" / link.name
     real.parent.mkdir()
-    real.write_text("{}\n", encoding="utf-8")
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./p.sh"}]}
+    real.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}} if legacy else {}) + "\n")
+    if legacy:  # an older APM's claim on that entry
+        claim = {"PreToolUse": [{**entry, "_apm_source": "p"}]}
+        write(link.parent / "apm-hooks.json", json.dumps(claim))
     os.symlink(real, link)
-    pointer = os.readlink(link)
+    pointer, content = os.readlink(link), real.read_bytes()
     _foreign(world, link)
     before = _home_state(home)
 
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, text
-    assert f"link you do not own: ~/{rel} -> {pointer}" in text, text
-    assert link.is_symlink() and os.readlink(link) == pointer
-    assert real.read_text(encoding="utf-8") == "{}\n"
-    assert _home_state(home) == before, text
+    assert link.is_symlink() and os.readlink(link) == pointer, text
+    assert real.read_bytes() == content, text
+    after = _home_state(home)
+    after.pop(".apm/apm.lock.yaml", None)  # the first -g install records its lockfile
+    assert after == before, text
+    # Retirement is best-effort: the link is kept and named once, never skipped silently (I7).
+    refusal = f"[!] Refusing to write hooks through a link you do not own: ~/{rel} -> {pointer}"
+    assert text.count(refusal) == (1 if legacy else 0), text  # nothing of APM's: no line
+    assert result.returncode == 0, text
 
 
 @pytest.mark.parametrize("kind", _FOREIGN_KINDS)
@@ -805,7 +827,7 @@ def test_user_scope_follows_a_nested_dotfiles_chain(
         assert _home_state(home) == before, text  # nothing written, checked first
         assert not any((dotfiles / "skills").iterdir()), "wrote through a foreign link"
         refusal = (
-            "Refusing deployment through a symlinked path component: .claude/skills. "
+            f"Refusing deployment through a symlinked path component: .claude/skills -> {pointers[1]}. "
             "Replace the symlink with a regular directory or remove it, then retry."
         )
         assert text.count(refusal) == 1, text  # R81 / I9: the refused link, named once
@@ -875,7 +897,7 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
             f".claude/{kind} at a directory without an apm.yml, or install at project scope "
             "(without -g)."
         )
-    refusal = f"Refusing deployment through a symlinked path component: .claude/{kind}. {remedy}"
+    refusal = f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
     assert text.count(refusal) == 1, text
 
 
@@ -933,7 +955,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
-    assert text.count("Refusing deployment through a symlinked path component: .claude.") == 1
+    assert (
+        text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.")
+        == 1
+    )
     remedy = (
         f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
         " at a directory without an apm.yml, or install at project scope (without -g)."
@@ -1078,8 +1103,9 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
         named = _root(target)
     else:
         named = f"{_root(target)}/{_config(target)}"
+    named_target = os.readlink(home / named)
     refusal = (
-        f"Refusing deployment through a symlinked path component: {named}. It is a symlink "
+        f"Refusing deployment through a symlinked path component: {named} -> {named_target}. It is a symlink "
         "loop: point it at a real directory or file, or remove it, then retry."
     )
     assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
@@ -1124,7 +1150,7 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     text = " ".join((result.stdout + result.stderr).split())
     assert "p.sh" in (home / ".claude" / "settings.json").read_text(encoding="utf-8"), text
     assert link.is_symlink() and os.readlink(link) == pointer
-    assert "hooks.json" not in text, text  # nothing named for the target not installed
+    assert ".cursor/hooks.json" not in text, text  # nothing named for the target not installed
     if before is not None:
         assert referent.read_bytes() == before
 

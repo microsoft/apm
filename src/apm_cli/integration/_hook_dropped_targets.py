@@ -43,8 +43,14 @@ from pathlib import Path
 from apm_cli.core.remediation import HOOK_CONFIG_UNREADABLE, HOOK_SIDECAR_UNREADABLE
 from apm_cli.integration import write_seam
 from apm_cli.utils.console import _rich_warning
+from apm_cli.utils.path_security import PathTraversalError
 
 from . import hook_integrator as _hi
+
+
+def retirement_hook_config(name: str):
+    """The merged config a retirement edits: an active merge target's, or a retired one's."""
+    return _hi._MERGE_HOOK_TARGETS.get(name) or _hi._RETIRED_HOOK_TARGETS.get(name)
 
 
 def reconcile_dropped_targets(
@@ -53,14 +59,19 @@ def reconcile_dropped_targets(
     *,
     user_scope: bool = False,
 ) -> dict[str, int]:
-    """Clean merge-hook JSON entries/sidecars for targets no longer declared."""
+    """Clean merge-hook JSON entries/sidecars for targets no longer declared.
+
+    Returns counts (``files_removed``, ``errors``) and ``changed_paths``: every
+    hook config or ownership sidecar the pass rewrote or removed (additive).
+    """
+    from .hook_native_formats import retired_hook_target
     from .hook_ownership import target_user_scope
     from .hook_shared_scope import other_scope_owner
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
     for name in dropped_target_names:
-        config = _hi._MERGE_HOOK_TARGETS.get(name)
+        config = retirement_hook_config(name)
         if config is None:
             continue
         profile = KNOWN_TARGETS.get(name)
@@ -75,19 +86,38 @@ def reconcile_dropped_targets(
 
         if not json_path.exists():
             if sidecar_path.exists():
+                old = _bytes_or_none(sidecar_path)
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
+                if _bytes_or_none(sidecar_path) != old:  # removed: named like the rest (O6)
+                    stats.setdefault("changed_paths", []).append(sidecar_path.as_posix())
             continue
-
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
-        _hi.HookIntegrator._clean_apm_entries_from_json(
-            json_path,
-            stats,
-            container=config.event_container_key,
-            sidecar_path=sidecar_path,
-            defaults=config.top_level_defaults,
-            root=project_root,
-            user_scope=target_user_scope(scoped),
-            shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+        before = {path: _bytes_or_none(path) for path in (json_path, sidecar_path)}
+        try:
+            if retired_hook_target(name):
+                _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
+            _hi.HookIntegrator._clean_apm_entries_from_json(
+                json_path,
+                stats,
+                container=config.event_container_key,
+                sidecar_path=sidecar_path,
+                defaults=config.top_level_defaults,
+                root=project_root,
+                user_scope=target_user_scope(scoped),
+                shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+            )
+        except PathTraversalError as exc:
+            if not retired_hook_target(name):
+                raise
+            # A retired target's config behind a link the user does not own is never
+            # written through; when APM's own entries sit there it is named once (I7).
+            if sidecar_path.exists():
+                stats["errors"] += 1
+                stats.setdefault("refusals", []).append(str(exc))
+            continue
+        # Each config or sidecar this pass rewrote or removed, so a caller names it (O6).
+        stats.setdefault("changed_paths", []).extend(
+            path.as_posix() for path, old in before.items() if _bytes_or_none(path) != old
         )
         # A parse refusal is reported once, as an install error (#5596).
         refused = len(stats.get("refusals", [])) > refused_before
@@ -105,6 +135,22 @@ def reconcile_dropped_targets(
                 json_path,
             )
     return stats
+
+
+def _bytes_or_none(path: Path) -> bytes | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _retire_claimed_bundles(project_root: Path, target, sidecar_path: Path, stats) -> None:
+    """Hand a retired hook target's local-bundle entries to the bundle trust owner."""
+    from apm_cli.install.local_bundle_hook_trust import retire_bundles_on_retired_hook_target
+
+    stats["errors"] += retire_bundles_on_retired_hook_target(project_root, target, sidecar_path)
 
 
 def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) -> None:

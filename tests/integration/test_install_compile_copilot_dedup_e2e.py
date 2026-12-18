@@ -2,7 +2,7 @@
 
 Pins the user-visible promise across the install and compile boundaries:
 after ``apm install --target copilot`` populates ``.github/instructions/``
-with per-instruction files, a subsequent ``apm compile --target agents``
+with per-instruction files, a subsequent ``apm compile --target copilot``
 must omit the instructions content from ``AGENTS.md`` and matching global
 instructions from ``copilot-instructions.md`` so Copilot does not load
 duplicate content into its context window.
@@ -34,9 +34,10 @@ APM_YML = """name: test-copilot-dedup
 version: 1.0.0
 description: Install->compile dedup regression trap for Copilot/AGENTS.md
 author: Test
-targets:
-  - copilot
 """
+# No ``targets:``: the on-disk dedup this file pins is the legacy path. A project
+# that declares targets keeps every instruction in AGENTS.md (#5393, #6981; see
+# tests/unit/compilation/test_agents_md_determinism.py).
 
 INSTRUCTION_BODY = (
     "---\n"
@@ -113,7 +114,7 @@ def test_install_then_compile_skips_duplicated_instructions(
     instr_files = sorted(instructions_dir.glob("*.md"))
     assert instr_files, "install must emit at least one *.md instructions file"
 
-    compile_res = _run(apm_binary_path, proj, "compile", "--target", "agents")
+    compile_res = _run(apm_binary_path, proj, "compile", "--target", "copilot")
     assert compile_res.returncode == 0, (
         f"compile stdout:\n{compile_res.stdout}\ncompile stderr:\n{compile_res.stderr}"
     )
@@ -135,13 +136,13 @@ def test_compile_without_github_instructions_includes_content(
     """
     proj = project_with_instruction
 
-    compile_res = _run(apm_binary_path, proj, "compile", "--target", "agents")
+    compile_res = _run(apm_binary_path, proj, "compile", "--target", "copilot")
     assert compile_res.returncode == 0, (
         f"compile stdout:\n{compile_res.stdout}\ncompile stderr:\n{compile_res.stderr}"
     )
 
     agents_files = sorted(proj.rglob("AGENTS.md"))
-    assert agents_files, "compile --target agents must generate at least one AGENTS.md"
+    assert agents_files, "compile --target copilot must generate at least one AGENTS.md"
 
     all_content = "\n".join(f.read_text(encoding="utf-8") for f in agents_files)
     assert INSTRUCTION_SENTINEL in all_content, (
@@ -248,7 +249,7 @@ def test_compile_cleanup_preserves_root_under_linked_parent(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("compile_target", ["copilot", "agents"])
+@pytest.mark.parametrize("compile_target", ["copilot"])
 def test_compile_after_full_dedup_does_not_warn_about_zero_output(
     tmp_path: Path, apm_binary_path: Path, compile_target: str
 ) -> None:
@@ -264,7 +265,7 @@ def test_compile_after_full_dedup_does_not_warn_about_zero_output(
         INSTRUCTION_BODY, encoding="utf-8"
     )
 
-    installed = runner.run(("install",), cwd=proj, env=env)
+    installed = runner.run(("install", "--target", "copilot"), cwd=proj, env=env)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     assert (proj / ".github" / "instructions" / "style.instructions.md").is_file()
     before = LifecycleStateSnapshot.capture(proj, targets=("copilot",))

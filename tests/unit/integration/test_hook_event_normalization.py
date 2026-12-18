@@ -115,13 +115,14 @@ def test_claude_alias_collisions_merge_in_source_order(tmp_path: Path) -> None:
     ]
 
 
-# R77: Copilot .github/hooks loader ignores unknown events
-# (docs.github.com/en/copilot/reference/hooks-reference; native check CLI 1.0.115-7);
-# passthrough with warning is correct. The Claude twin below is the #5584 flip.
-def test_unknown_event_warns_and_is_not_renamed(
+def test_unknown_copilot_event_is_skipped_with_one_notice(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Supersedes R77's passthrough (QL rule (e)): an event without a documented Copilot
+    equivalent is not written, and one [!] names the hook and the event. Records:
+    #6644 scope (7749419823) "any source event without a documented equivalent in a
+    harness is not written", and #6694 (7750015735) empty KNOWN_UNDOCUMENTED."""
     project = tmp_path / "project"
     package = _package(
         tmp_path,
@@ -134,14 +135,15 @@ def test_unknown_event_warns_and_is_not_renamed(
         project,
     )
 
-    warning = capsys.readouterr().out
-    assert "UnsupportedEvent" in warning
-    assert "may not be recognized" in warning
-    assert "Rename events" in warning
-    assert "then reinstall" in warning
-    target = project / ".github" / "hooks" / "native-event-kit-events.json"
-    hooks = json.loads(target.read_text(encoding="utf-8"))["hooks"]
-    assert list(hooks) == ["UnsupportedEvent"]
+    out = " ".join(capsys.readouterr().out.split())
+    notice = "event 'UnsupportedEvent' is not a GitHub Copilot hook event"
+    assert out.count(notice) == 1, out
+    assert "may not be recognized" not in out, out
+    written = sorted((project / ".github" / "hooks").glob("*.json"))
+    assert not written or all(
+        "UnsupportedEvent" not in json.loads(path.read_text(encoding="utf-8")).get("hooks", {})
+        for path in written
+    ), written
 
 
 def test_unknown_event_is_not_written_for_claude(

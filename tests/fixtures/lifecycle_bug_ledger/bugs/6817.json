@@ -1,0 +1,24 @@
+{
+  "issue": 6817,
+  "pr": 6817,
+  "fixed_in": "Unreleased",
+  "summary": "A reused sealed plugin image could be read past its seal: the hook bundle read a package's package.json raw (shipped v0.40.0 to v0.42.0), so an edit, or a link swapped in during the install, chose deployed hooks' Node module type unverified. It now reads the seal's verified bytes and refuses a changed member; a sealed package.json deleted or left dangling is refused, not read as commonjs.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "integrity.deployed_bytes_verified"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_kept_hook_package_json_tampered_before_integrate_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_hook_package_json_edited_after_the_seal_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_package_json_swapped_for_a_link_to_another_sealed_json_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_package_json_gone_from_the_image_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_primitive_edited_after_the_seal_is_refused_by_the_index",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_primitive_swapped_for_a_link_is_refused_by_the_index",
+    "tests/unit/scripts/test_architecture_sealed_source_reader.py::test_a_package_read_through_the_regular_file_helper_is_counted"
+  ],
+  "why_missed": "no closed-world seal-reader guard existed before #6704, and the #6704 rule didn't count path_security readers (read_regular_file, read_regular_or_none), so a package read through them was invisible to it; and the readers resolved or link-checked a path before asking the seal, so a sealed member swapped for a link was read through it (red-first at 52bfa2ee and 5dddf635)",
+  "negative_control": "tests/unit/integration/test_integrators_read_sealed_members.py::test_an_unsealed_package_json_link_inside_the_package_still_resolves; tests/unit/integration/test_integrators_read_sealed_members.py::test_an_unsealed_primitive_link_still_indexes_its_link_text; tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_image_that_never_had_a_package_json_defaults_to_commonjs (files in no seal, and a seal that never held a package.json, keep their link and containment handling)",
+  "notes": "The primitive index's update-plan digests had the same raw read; that reader never shipped in a release, so it is fixed here without its own row."
+}

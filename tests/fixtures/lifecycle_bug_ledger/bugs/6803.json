@@ -1,0 +1,22 @@
+{
+  "issue": 6803,
+  "pr": 6803,
+  "fixed_in": "Unreleased",
+  "summary": "A re-selection that kept a release's version but moved its commit, or changed a literal selector, deployed the stale staged or cached tree while the lock recorded the new commit; install now fetches exactly the selected commit",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "resolution.deployed_bytes_are_the_locked_commit"
+  ],
+  "why_missed": "no oracle tied the deployed commit to the resolver's pick: _selected_release dropped a pick whose range spelling differed from the lock (so no check ran), and keeps_local_image reused a staged copy by path alone, whatever selector or commit it was fetched for; the commit oracle skipped a deployed file absent from the locked commit (a stale file) instead of reporting it (Copilot commit_oracle:54)",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_same_version_pin_at_another_commit_fetches_that_commit",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_never_reuses_a_staged_copy_for_another_selector",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_planted_mismatch",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_to_a_literal_retires_the_ranges_lock_metadata",
+    "tests/unit/install/test_resolve_spec_drift.py::test_an_established_diamond_pick_is_fetched_by_its_commit_without_a_lock_row",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_planted_mismatch: another release's bytes planted in a deployed skill are named with both hashes"
+}

@@ -1,0 +1,6 @@
+# apm journey golden v1: J02 step 4
+$ apm find --source .claude/skills/style-checker/SKILL.md
+[exit 0]
+--- stdout
+microsoft/apm-sample-package  microsoft/apm-sample-package@v1.0.0
+--- stderr

@@ -1,0 +1,6 @@
+{
+  "id": "config.optional_registry_env_never_demanded",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A registry server environment variable marked optional under any registry spelling (isRequired, is_required or required set to false) generates no prompt, no not-set warning and no runtime config entry when it has no value; a required variable is still named and written."
+}

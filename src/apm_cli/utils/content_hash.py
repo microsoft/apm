@@ -1,15 +1,24 @@
 """Deterministic SHA-256 content hashing for package integrity verification."""
 
+import codecs
+import errno
 import hashlib
 import os
 import stat
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.path_security import PathTraversalError, is_link_stat, open_regular_file
+from apm_cli.utils.path_security import (
+    NotRegularFileError,
+    PathTraversalError,
+    is_link_stat,
+    open_regular_file,
+)
 from apm_cli.utils.paths import relative_to
 
 # Directories excluded from hashing (not relevant to package content)
@@ -225,8 +234,12 @@ def _package_files(
 ) -> list[Path]:
     """Select canonical payload paths without following publisher symlinks."""
     regular_files: list[Path] = []
-    for item in package_path.rglob("*"):
+    walk_budget = _NATIVE_WALK_BUDGET.get() if native else None
+    items = package_path.rglob("*") if walk_budget is None else _entries_as_read(package_path)
+    for item in items:
         rel = relative_to(item, package_path)
+        if walk_budget is not None:
+            _spend_walk(walk_budget, item, rel)
         if (
             _native_excluded(rel, skip_roots)
             if native
@@ -240,6 +253,19 @@ def _package_files(
         if item.is_file() and not (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES):
             regular_files.append(rel)
     return sorted(regular_files, key=lambda path: path.as_posix())
+
+
+def _entries_as_read(root: Path) -> Iterator[Path]:
+    """Every entry under *root*, yielded as each directory is read (never listed whole
+    first, unlike ``Path.rglob``), so a walk budget stops a wide directory early. A
+    linked directory is yielded, never entered, as ``rglob("*")`` does."""
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                yield Path(entry.path)
 
 
 def package_payload_paths(package_path: Path) -> frozenset[str]:
@@ -333,6 +359,24 @@ def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
     return PackageScan(frozenset(payload), file_digests, regular, kept)
 
 
+def framed_package_digests(file_digests: Mapping[str, str]) -> PackageDigests:
+    """Framed package digest of a tree from its files' SHA-256 hex digests, no bytes held.
+
+    *file_digests* maps package-relative POSIX paths of regular files to the
+    SHA-256 of their bytes; payload selection is :func:`package_payload_paths`'s.
+    The legacy stream needs the bytes themselves, so it is left empty.
+    """
+    framed_hasher = hashlib.sha256()
+    for rel in sorted(file_digests):
+        path = PurePosixPath(rel)
+        if _excluded_payload_path(path, _EXCLUDED_DIRS, ()) or (
+            len(path.parts) == 1 and path.name in _EXCLUDED_ROOT_FILES
+        ):
+            continue
+        framed_hasher.update(rel.encode("utf-8") + b"\0" + bytes.fromhex(file_digests[rel]))
+    return PackageDigests("", f"sha256:{framed_hasher.hexdigest()}")
+
+
 def compute_native_bundle_hash(package_path: Path) -> str:
     """Fingerprint all native payload bytes and Git executable bits.
 
@@ -341,7 +385,9 @@ def compute_native_bundle_hash(package_path: Path) -> str:
     """
     if package_path.is_symlink():
         raise PathTraversalError(f"Native bundle integrity refuses symlink: {package_path}")
-    return _hash_native_files(package_path, _package_files(package_path, native=True))
+    return _listed_native_hash(
+        package_path, lambda _root: _package_files(package_path, native=True)
+    )
 
 
 # APM's own normalization output in a materialized plugin, never publisher content.
@@ -377,7 +423,7 @@ def compute_native_plugin_hash(plugin_root: Path) -> str:
     """
     if plugin_root.is_symlink():
         raise PathTraversalError(f"Native plugin integrity refuses symlink: {plugin_root}")
-    return _hash_native_files(plugin_root, native_plugin_files(plugin_root))
+    return _listed_native_hash(plugin_root, native_plugin_files)
 
 
 def compute_native_plugin_pin(plugin_root: Path) -> str:
@@ -390,7 +436,7 @@ def compute_native_plugin_pin(plugin_root: Path) -> str:
     """
     if plugin_root.is_symlink():
         raise PathTraversalError(f"Native plugin integrity refuses symlink: {plugin_root}")
-    return _hash_native_files(plugin_root, native_plugin_files(plugin_root), include_mode=False)
+    return _listed_native_hash(plugin_root, native_plugin_files, include_mode=False)
 
 
 def unpinned_apm_copy(plugin_root: Path) -> str | None:
@@ -437,17 +483,260 @@ def _frame_entry(relative: PurePath, payload: bytes, mode: bytes = b"") -> bytes
     return relative.as_posix().encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
 
 
-def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
-    hasher = hashlib.sha256()
-    for relative in files:
-        path = root / relative
-        mode = b"x" if path.stat().st_mode & stat.S_IXUSR else b"-"
-        hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode else b""))
-    return f"sha256:{hasher.hexdigest()}"
+_NATIVE_READ_BUDGET: ContextVar[list[int] | None] = ContextVar("native_read_budget", default=None)
+# [entries left or None, directory depth limit or None] for the native file listing.
+_NATIVE_WALK_BUDGET: ContextVar[list[int | None] | None] = ContextVar(
+    "native_walk_budget", default=None
+)
 
 
-def _canonical_hash_bytes(raw: bytes) -> bytes:
-    """Return the canonical byte image used for per-file content hashing.
+@contextmanager
+def bounded_native_reads(
+    max_bytes: int, *, max_entries: int | None = None, max_depth: int | None = None
+) -> Iterator[None]:
+    """Bound the bytes, and optionally the listing, the native plugin digests read here.
+
+    Past *max_bytes* in total, past *max_entries* listed entries, or at a
+    directory *max_depth* levels down, the digest raises ``OSError``
+    (``EFBIG``), so a read-only caller (``apm list``) never reads or walks more
+    than it budgeted, even when the tree grows after it was sized.
+    """
+    token = _NATIVE_READ_BUDGET.set([max_bytes])
+    walk = None
+    if max_entries is not None or max_depth is not None:
+        walk = _NATIVE_WALK_BUDGET.set([max_entries, max_depth])
+    try:
+        yield
+    finally:
+        if walk is not None:
+            _NATIVE_WALK_BUDGET.reset(walk)
+        _NATIVE_READ_BUDGET.reset(token)
+
+
+def _spend_walk(budget: list[int | None], item: Path, rel: PurePath) -> None:
+    """Charge one listed entry to the walk budget; ``EFBIG`` once the tree outgrows it."""
+    entries, depth = budget
+    if entries is not None:
+        budget[0] = entries - 1
+        if entries <= 0:
+            raise OSError(errno.EFBIG, f"Native plugin listing is over its entry budget: {item}")
+    if depth is not None and len(rel.parts) >= depth and item.is_dir() and not item.is_symlink():
+        raise OSError(errno.EFBIG, f"Native plugin listing is over its depth budget: {item}")
+
+
+_ANCHORED_OPENS = (
+    os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+)
+
+
+@dataclass(frozen=True)
+class _NativeRoot:
+    """A native root bound to the directory it was listed as: path, identity, open fd."""
+
+    path: Path
+    identity: tuple[int, int]
+    fd: int | None
+    # The open directories of the member path being read, root first: (name, fd).
+    chain: list[tuple[str, int]] = field(default_factory=list, compare=False, repr=False)
+
+
+def _root_identity(root: Path) -> tuple[int, int]:
+    """``(st_dev, st_ino)`` of *root* as listed; a link or non-directory root is refused."""
+    info = root.lstat()
+    if is_link_stat(info) or not stat.S_ISDIR(info.st_mode):
+        raise OSError(errno.ELOOP, "native plugin root is a link or not a directory", str(root))
+    return info.st_dev, info.st_ino
+
+
+@contextmanager
+def _opened_root(path: Path, identity: tuple[int, int]) -> Iterator[_NativeRoot]:
+    """Open *path* once without following a link and require it to be the listed directory.
+
+    A root, or any directory above it, swapped after the file list was taken
+    opens a different directory (or a link), so the digest fails closed. Cost:
+    one ``lstat`` before listing and one ``fstat`` here per digest; members then
+    open relative to this one descriptor, each directory once (:func:`_anchored_dir`).
+    """
+    if not _ANCHORED_OPENS:
+        yield _NativeRoot(path, identity, None)
+        return
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if (info.st_dev, info.st_ino) != identity:
+            raise OSError(errno.ESTALE, "native plugin root changed after it was listed", str(path))
+        root = _NativeRoot(path, identity, descriptor)
+        try:
+            yield root
+        finally:
+            _close_chain(root, 0)
+    finally:
+        os.close(descriptor)
+
+
+def _close_chain(root: _NativeRoot, keep: int) -> None:
+    while len(root.chain) > keep:
+        os.close(root.chain.pop()[1])
+
+
+def _anchored_dir(root: _NativeRoot, parts: tuple[str, ...]) -> int:
+    """The descriptor of ``root/parts``, each directory opened relative to its verified
+    parent (``O_NOFOLLOW``). Members are digested in sorted order, so a directory's
+    members are contiguous: the open chain is reused and each directory is opened
+    once per digest, holding at most one descriptor per level (#6342 perf)."""
+    keep = 0
+    while keep < min(len(parts), len(root.chain)) and root.chain[keep][0] == parts[keep]:
+        keep += 1
+    _close_chain(root, keep)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for part in parts[keep:]:
+        parent = root.chain[-1][1] if root.chain else root.fd
+        root.chain.append((part, os.open(part, flags, dir_fd=parent)))
+    return root.chain[-1][1] if root.chain else root.fd
+
+
+def _anchored_member_fd(root: _NativeRoot, relative: PurePath) -> int:
+    """Open ``root/relative`` read-only, following no link at any component under *root*.
+
+    POSIX opens each directory relative to its verified parent descriptor
+    (``O_NOFOLLOW``), starting at the root's own descriptor. Without ``dir_fd``
+    (Windows) the root's identity and each ancestor are checked by ``lstat``.
+    """
+    parts = relative.parts
+    if root.fd is not None:
+        parent = _anchored_dir(root, tuple(parts[:-1]))
+        return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    if _root_identity(root.path) != root.identity:
+        raise OSError(
+            errno.ESTALE, "native plugin root changed after it was listed", str(root.path)
+        )
+    ancestor = root.path
+    for part in parts[:-1]:
+        ancestor = ancestor / part
+        if is_link_stat(ancestor.lstat()):
+            raise OSError(errno.ELOOP, "native plugin member is under a link", str(ancestor))
+    with open_regular_file(root.path / relative) as handle:
+        return os.dup(handle.fileno())
+
+
+def _read_native_member(root: _NativeRoot, relative: PurePath) -> tuple[bytes, int]:
+    """One native plugin file and its mode, read as a regular file under *root* only.
+
+    A member or any of its directories swapped for a link or a special file
+    after the file list was taken raises ``OSError`` instead of reading
+    outside the plugin root. The bytes are read on the anchored descriptor
+    itself: no second open of it (#6342 perf).
+    """
+    budget = _NATIVE_READ_BUDGET.get()
+    descriptor = _anchored_member_fd(root, relative)
+    where = str(root.path / relative)
+    try:
+        mode = os.fstat(descriptor).st_mode
+        if not stat.S_ISREG(mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", where)
+        limit = None if budget is None else budget[0] + 1
+        chunks: list[bytes] = []
+        size = 0
+        while limit is None or size < limit:
+            chunk = os.read(descriptor, 1 << 16 if limit is None else min(1 << 16, limit - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(descriptor)
+    if budget is not None:
+        budget[0] -= len(data)
+        if budget[0] < 0:
+            raise OSError(errno.EFBIG, "native plugin is over the read budget", where)
+    return data, mode
+
+
+def _hash_native_files(
+    root_path: Path, files: list[Path], *, identity: tuple[int, int]
+) -> dict[bool, str]:
+    """Both digests of *files* under *root_path*, keyed by whether the exec bit is framed,
+    bound to the directory *identity* it was listed as: one anchored walk serves both."""
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    digests = {True: hashlib.sha256(), False: hashlib.sha256()}
+    with _opened_root(root_path, identity) as root:
+        for relative in files:
+            # A plugin sealed for its write is hashed on the bytes that are copied (#6802).
+            sealed = verified_bytes(root_path / relative)
+            if sealed is not None:
+                data, mode = sealed, os.lstat(root_path / relative).st_mode
+            else:
+                data, mode = _read_native_member(root, relative)
+            for include_mode, hasher in digests.items():
+                flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
+                hasher.update(_frame_entry(relative, data, flag))
+    return {
+        include_mode: f"sha256:{hasher.hexdigest()}" for include_mode, hasher in digests.items()
+    }
+
+
+# The last few roots' digest pairs (#6342 perf): a root's integrity hash and approval pin
+# come from one anchored walk. A pair is reused only while the root's identity, its file
+# list and every member's lstat signature (taken BEFORE the walk) are unchanged; never
+# for a sealed member or under a read budget, whose answers are not the plain tree's.
+_DIGEST_PAIRS: dict[tuple, tuple[tuple, dict[bool, str]]] = {}
+_DIGEST_PAIRS_MAX = 8
+
+
+def _listed_native_hash(
+    root: Path, list_files: Callable[[Path], list[Path]], *, include_mode: bool = True
+) -> str:
+    """Take the root's identity, list its files, then digest them bound to that identity."""
+    identity = _root_identity(root)
+    files = list_files(root)
+    if _NATIVE_READ_BUDGET.get() is not None or _any_sealed(root, files):
+        return _hash_native_files(root, files, identity=identity)[include_mode]
+    key = (os.fspath(root), identity, tuple(path.as_posix() for path in files))
+    signature = _members_signature(root, files)
+    held = _DIGEST_PAIRS.pop(key, None)
+    if held is not None and signature is not None and held[0] == signature:
+        _DIGEST_PAIRS[key] = held
+        return held[1][include_mode]
+    digests = _hash_native_files(root, files, identity=identity)
+    if signature is not None:
+        while len(_DIGEST_PAIRS) >= _DIGEST_PAIRS_MAX:
+            _DIGEST_PAIRS.pop(next(iter(_DIGEST_PAIRS)))
+        _DIGEST_PAIRS[key] = (signature, digests)
+    return digests[include_mode]
+
+
+def _members_signature(root: Path, files: list[Path]) -> tuple | None:
+    """Every member's lstat identity and change stamps, and every directory's on the way to
+    it: a directory swapped for a link reads as a link here, so the anchored walk reruns."""
+    directories = sorted({parent for relative in files for parent in PurePath(relative).parents})
+    try:
+        walked = tuple(
+            (st.st_dev, st.st_ino, st.st_mode)
+            for st in (os.lstat(root / directory) for directory in directories)
+        )
+        members = tuple(
+            (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            for st in (os.lstat(root / relative) for relative in files)
+        )
+    except OSError:
+        return None
+    return walked, members
+
+
+def _any_sealed(root: Path, files: list[Path]) -> bool:
+    """Whether a seal binds any member: its bytes come from the seal, not the plain tree."""
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    return registry is not None and any(
+        registry.member_digest(root / relative) is not None for relative in files
+    )
+
+
+def canonical_digest_of_chunks(chunks: Iterable[bytes]) -> str:
+    """Return the sha256 hex of the canonical byte image of the bytes *chunks* yield.
 
     Text content (UTF-8-decodable and free of NUL bytes) is line-ending
     normalized CRLF -> LF, with bare CR preserved, so the deployed-file
@@ -471,19 +760,55 @@ def _canonical_hash_bytes(raw: bytes) -> bytes:
     (Drift-replay additionally strips BOM and build-id markers; this
     per-file integrity hash deliberately does not -- those remain
     hash-visible here.)
+
+    Streaming, in bounded memory, with one hasher: until the first CRLF the raw and
+    the canonical images are the same bytes. Only there does the raw image fork
+    (a copy of the state), kept in case the content later proves binary. A ``\\r``
+    ending one chunk waits for the next. CR and LF never occur inside a UTF-8
+    sequence, so folding the bytes equals folding the decoded text.
+    cost: one hash pass for LF text and binary content; a CRLF file hashes the
+    bytes after its first CRLF twice (CPU only, no extra read).
     """
-    if b"\x00" in raw:
-        return raw
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw
-    return normalize_crlf_to_lf(text).encode("utf-8")
+    text = hashlib.sha256()  # the canonical image; the raw bytes too until a CRLF folds
+    raw = None  # the raw image, forked from text at the first CRLF
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    is_text, carry = True, b""
+    for chunk in chunks:
+        if raw is not None:
+            raw.update(chunk)
+        if not is_text:
+            if raw is None:
+                text.update(chunk)
+            continue
+        try:
+            decoder.decode(chunk)
+            binary = b"\x00" in chunk
+        except UnicodeDecodeError:
+            binary = True
+        data, carry = carry + chunk, b""
+        if binary:
+            is_text = False
+            if raw is None:
+                text.update(data)
+            continue
+        if raw is None and b"\r\n" in data:
+            raw = text.copy()
+            raw.update(data)
+        if data.endswith(b"\r"):
+            data, carry = data[:-1], b"\r"
+        text.update(data.replace(b"\r\n", b"\n"))
+    if is_text:
+        try:
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            is_text = False
+    text.update(carry)
+    return text.hexdigest() if is_text or raw is None else raw.hexdigest()
 
 
 def content_hash_of_bytes(raw: bytes) -> str:
     """Hash *raw* as :func:`compute_file_hash` hashes a file holding it."""
-    return f"sha256:{hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()}"
+    return f"sha256:{canonical_digest(raw)}"
 
 
 def compute_file_hash(file_path: Path) -> str:
@@ -500,7 +825,7 @@ def compute_file_hash(file_path: Path) -> str:
     with ``\\n`` or ``\\r\\n`` (apm#1952). This makes the record side
     (``apm install``) and the verify side (``apm audit``) symmetric by
     construction across operating systems. Binary content (non-UTF-8 or
-    containing a NUL byte) is hashed raw. See :func:`_canonical_hash_bytes`
+    containing a NUL byte) is hashed raw. See :func:`canonical_digest_of_chunks`
     for the security rationale.
 
     Args:
@@ -554,7 +879,7 @@ def text_write_size(data: str, *, lf: bool = False) -> int:
 
 def canonical_digest(raw: bytes) -> str:
     """Return the hex digest :func:`compute_file_hash` records for *raw* bytes."""
-    return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
+    return canonical_digest_of_chunks((raw,))
 
 
 def verify_package_hash(

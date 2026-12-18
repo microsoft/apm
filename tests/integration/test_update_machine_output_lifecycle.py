@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -288,3 +289,328 @@ def test_a_named_update_reports_no_restore_for_an_unselected_stale_copy(
 
     assert named.returncode == 0, _evidence(named)
     assert _document(named)["data"]["cache_restored"] is False, _evidence(named)
+
+
+# -- #6586: the report claims exactly what the lockfile records ----------------
+
+
+def _report_world(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    *,
+    child: bool = False,
+    parent_path: str | None = None,
+    other: bool = False,
+):
+    """moving-pkg (optionally depending on child-pkg) behind local Git rewrites.
+
+    With *parent_path*, moving-pkg lives in that subdirectory of its repository;
+    with *other*, an unrelated other-pkg is served too.
+    """
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    packages = LocalPackageFactory(isolated.package_root)
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    child_dep = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
+    plan = [("child-pkg", ()), ("moving-pkg", (child_dep,))] if child else [("moving-pkg", ())]
+    if other:
+        plan.append(("other-pkg", ()))
+    made = {}
+    for name, deps in plan:
+        source = packages.create(name, version="1.0.0", dependencies=deps)
+        packages.add_skill(source, name, f"---\nname: {name}\ndescription: m\n---\nm\n")
+        tree = source.root
+        if name == "moving-pkg" and parent_path is not None:
+            tree = isolated.package_root / "moving-pkg-tree"
+            shutil.copytree(source.root, tree / parent_path)
+        repo = repos.create(name, source_tree=tree)
+        first = repos.commit(repo, message="first")
+        repos.install_url_rewrite(repo, f"https://github.com/apm-fixture-org/{name}.git")
+        made[name] = (repo, first)
+    project = packages.create("consumer", targets=("claude",))
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project.root, env=env, scenario_id=" ".join(args))
+
+    return project.root, repos, made, apm
+
+
+def _declare(root: Path, ref: str | None, *extra: dict, path: str | None = None) -> None:
+    manifest = load_yaml(root / "apm.yml")
+    entry = {"git": _REMOTE} if ref is None else {"git": _REMOTE, "ref": ref}
+    if path is not None:
+        entry["path"] = path
+    manifest["dependencies"] = {"apm": [entry, *extra]}
+    dump_yaml(manifest, root / "apm.yml")
+
+
+def _locked_row(root: Path, key: str = _KEY) -> dict:
+    lock = load_yaml(root / "apm.lock.yaml")
+    (row,) = [row for row in lock["dependencies"] if row.get("repo_url") == key]
+    return row
+
+
+def test_removing_a_locked_ref_reports_the_lock_entry_it_writes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 1: ref main locked at A, ref removed, default branch at B: the
+    report's target is the written entry (no ref, B), observed applied."""
+    root, repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    repo, _first = made["moving-pkg"]
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    (repo.worktree / "NOTES.md").write_text("second\n", encoding="utf-8")
+    second = repos.commit(repo, message="second")
+    _declare(root, None)
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    row = _locked_row(root)
+    assert (row.get("resolved_ref"), row["resolved_commit"]) == (None, second.sha), row
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["to"] == {"ref": None, "commit": second.sha}, change
+    assert change["observed"] == "applied", change
+
+
+def test_removing_a_locked_ref_at_the_same_commit_is_observed_applied(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 1: ref main locked at A, ref removed, default branch still at A:
+    the lock drops the ref and the report observes that as applied."""
+    root, _repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    _repo, first = made["moving-pkg"]
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    _declare(root, None)
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    row = _locked_row(root)
+    assert (row.get("resolved_ref"), row["resolved_commit"]) == (None, first.sha), row
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["to"] == {"ref": None, "commit": first.sha}, change
+    assert change["observed"] == "applied", change
+
+
+def test_an_unpinned_dependency_locked_without_a_ref_stays_unchanged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: declared and locked without a ref, same commit: no change reported."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path)
+    _declare(root, None)
+    assert apm("install").returncode == 0
+    before = (root / "apm.lock.yaml").read_bytes()
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    data = _document(result)["data"]
+    assert data["outcome"] == "no-changes" and data["plan"]["changes"] == [], data
+    assert (root / "apm.lock.yaml").read_bytes() == before
+
+
+def test_a_ref_only_update_between_masked_refs_is_observed_applied(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 2: two refs that mask alike, same commit: observed matches the
+    lockfile (applied) while the output keeps both refs masked."""
+    root, repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    repo, first = made["moving-pkg"]
+    for name in ("release=2026.01", "release=2026.02"):
+        repos.tag(repo, name, first)
+    _declare(root, "release=2026.01")
+    assert apm("install").returncode == 0
+    _declare(root, "release=2026.02")
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _locked_row(root)["resolved_ref"] == "release=2026.02"
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["observed"] == "applied", change
+    assert "2026.0" not in result.stdout, result.stdout
+
+
+def test_a_named_update_reports_a_restored_transitive_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: updating the parent restores its child's stale copy, and the
+    report says so."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    stale = root / "apm_modules" / "apm-fixture-org" / "child-pkg" / "apm.yml"
+    stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+_CHILD = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
+
+
+def _stale_child(root: Path, name: str = "child-pkg") -> Path:
+    stale = root / "apm_modules" / "apm-fixture-org" / name / "apm.yml"
+    stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    return stale
+
+
+def test_a_named_update_reports_a_restored_child_also_declared_at_the_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: the child is the parent's and the project's, so its lock row
+    names no parent; restoring it under the parent's update is still reported."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main", _CHILD)
+    assert apm("install").returncode == 0
+    stale = _stale_child(root)
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: a subdirectory parent's child records the parent's repository,
+    not its lock key; restoring it under the parent's update is still reported."""
+    root, _repos, _made, apm = _report_world(
+        tmp_path, apm_binary_path, child=True, parent_path="sub"
+    )
+    _declare(root, "main", path="sub")
+    assert apm("install").returncode == 0
+    stale = _stale_child(root)
+
+    result = apm("update", f"{_KEY}/sub", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_a_named_update_reports_a_restored_parent_beside_an_intact_child(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: the named parent's copy is missing, its child is intact and an
+    unrelated copy is stale: the parent is restored and reported, the unrelated
+    copy stays as found."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True, other=True)
+    other = {"git": "https://github.com/apm-fixture-org/other-pkg.git", "ref": "main"}
+    _declare(root, "main", other)
+    assert apm("install").returncode == 0
+    parent = root / "apm_modules" / "apm-fixture-org" / "moving-pkg"
+    shutil.rmtree(parent)
+    unrelated = _stale_child(root, "other-pkg")
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert (parent / "apm.yml").is_file()
+    assert "# edited" in unrelated.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_an_unchanged_named_update_with_intact_copies_reports_no_restore(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: parent and child copies intact, nothing to update: no restore claimed."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _document(result)["data"]["cache_restored"] is False, _evidence(result)
+
+
+_IGNORED_SOURCE = "APM_POLICY_SOURCE does not apply to user-scope (-g) commands"
+
+
+# Every Click spelling of a -g JSON update; "-gf json" groups the flags (#6912).
+_FORMAT_ARGV = {
+    "format-json": ("-g", "--format", "json"),
+    "format-equals-json": ("-g", "--format=json"),
+    "grouped-gf-json": ("-gf", "json"),
+    "text": ("-g", "--format", "text"),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_FORMAT_ARGV))
+def test_the_user_scope_policy_notice_never_breaks_the_json_document(
+    tmp_path: Path, apm_binary_path: Path, spelling: str
+) -> None:
+    """#6659 Copilot (_helpers.py:734): with APM_POLICY_SOURCE set and no user policy
+    source, a -g update notes once that the variable does not apply. Under every
+    Click spelling of JSON output, grouped short flags included (#6912), the note
+    stays off stdout, so stdout is still one JSON document; the text run still
+    shows it exactly once."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text('name: org\nversion: "1.0"\n', encoding="utf-8")
+    env = isolated.subprocess_env()
+    env["APM_POLICY_SOURCE"] = str(policy)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    result = runner.run(
+        ("update", *_FORMAT_ARGV[spelling], "--dry-run"),
+        scenario_id="update-global-policy-notice",
+        cwd=isolated.work_root,
+        env=env,
+    )
+
+    if spelling != "text":
+        _document(result)
+        assert _IGNORED_SOURCE not in result.stdout, _evidence(result)
+        assert result.stderr.count(_IGNORED_SOURCE) == 1, _evidence(result)
+    else:
+        assert (result.stdout + result.stderr).count(_IGNORED_SOURCE) == 1, _evidence(result)
+
+
+def test_a_no_project_json_preview_never_widens_the_user_selection(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6923: the printed preview keeps the user's selection or names a placeholder.
+
+    An unprintable selection never prints the bare all-dependencies preview (its
+    apply step would update every dependency), and an option-like operand keeps
+    its '--', so the printed preview runs as printed and prints itself.
+    """
+    import re
+    import shlex
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    outside = isolated.work_root / "no-project"
+    outside.mkdir()
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    def preview(*args: str) -> list[str]:
+        result = runner.run(args, cwd=outside, env=env, scenario_id=" ".join(args))
+        assert result.returncode == 1, _evidence(result)
+        error = _document(result)["errors"][0]
+        assert error["code"] == "project-scope-required", _evidence(result)
+        command = re.search(r"run '(apm update[^']*)' to preview", error["message"])
+        assert command is not None, _evidence(result)
+        return shlex.split(command.group(1))
+
+    spaced = preview("update", "--format", "json", "acme/my kit")
+    assert spaced == ["apm", "update", "<packages>", "--dry-run", "--format", "json"]
+
+    dashed = preview("update", "--format", "json", "--", "-weird")
+    assert dashed == ["apm", "update", "--dry-run", "--format", "json", "--", "-weird"]
+    assert preview(*dashed[1:]) == dashed
+
+    named = preview("update", "--format", "json", "acme/release-kit")
+    assert named == ["apm", "update", "acme/release-kit", "--dry-run", "--format", "json"]

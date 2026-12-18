@@ -2492,6 +2492,39 @@ class TestMarketplaceRegisteredRefPropagation:
         assert result.canonical.endswith("#v2.0.0")
         assert "feat/my-feature" not in result.canonical
 
+    @pytest.mark.parametrize("proxy_only", [False, True])
+    @patch("apm_cli.marketplace.resolver.fetch_or_cache")
+    @patch("apm_cli.marketplace.resolver.get_marketplace_by_name")
+    def test_a_bare_number_version_lists_no_remote(
+        self, mock_get, mock_fetch, proxy_only, monkeypatch
+    ):
+        """#6702: ``version: "2"`` is a literal ref; resolving it runs no git ls-remote.
+
+        Counted at the subprocess boundary, under any egress policy; the download's
+        own ref resolution names a missing ref (git_reference_resolver).
+        """
+        import subprocess
+
+        if proxy_only:
+            monkeypatch.setenv("PROXY_REGISTRY_URL", "https://proxy.example.invalid/github")
+            monkeypatch.setenv("PROXY_REGISTRY_ONLY", "1")
+        plugin = MarketplacePlugin(name="my-plugin", source="./plugins/my-plugin")
+        mock_get.return_value = self._github_source(ref="main")
+        mock_fetch.return_value = self._manifest(plugin)
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def counting_run(args, *rest, **kwargs):
+            calls.append([str(a) for a in args])
+            return real_run(args, *rest, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", counting_run)
+
+        result = resolve_marketplace_plugin("my-plugin", "my-marketplace", version_spec="2")
+
+        assert result.canonical.endswith("#2")
+        assert [c for c in calls if "ls-remote" in c] == []
+
     @patch("apm_cli.marketplace.resolver.fetch_or_cache")
     @patch("apm_cli.marketplace.resolver.get_marketplace_by_name")
     def test_github_dict_source_registered_ref_not_propagated(self, mock_get, mock_fetch):

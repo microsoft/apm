@@ -32,9 +32,10 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ('return relative.as_posix().encode("utf-8") + b"\\0" + mode', "frame path, NUL, mode"),
         ("hashlib.sha256(payload).digest()", "frame each file by its own digest"),
         ("framed_hasher.update(_frame_entry(rel_path, payload))", "frame the package stream"),
+        ("hasher.update(_frame_entry(relative, data, flag))", "frame native pins"),
         (
-            "hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode",
-            "frame native pins",
+            "data, mode = _read_native_member(root, relative)",
+            "read each native member anchored under its root",
         ),
     ),
     RECORDER: (

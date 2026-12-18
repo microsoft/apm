@@ -1,0 +1,34 @@
+# J31 A project skips a server whose argument its harness cannot reference, nightly
+# (#6617, #6277 lane 3). Schema: test_journeys.py. Twin (twins_consumer_a.py):
+# io.github.apm-fixture/argsrv reads its --key argument from a secret variable.
+schema: 1
+id: J31
+persona: consumer
+title: MCP argument variable at user scope
+docs: [consumer/install-mcp-servers.md]
+world:
+  project: empty
+  setup: ["apm init -y --target codex"]
+steps:
+  # Step 1: Codex expands no reference in a project file's args, so the server
+  # is skipped and the notice prints the user-scope install on its own line (#6673).
+  - n: 1
+    run: [apm install --mcp io.github.apm-fixture/argsrv]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines:
+      - "to install it at user scope, set FOO in the environment, then run:"
+      - "    apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test"
+  # Step 2 sets FOO and runs step 1's user-scope install as printed; it declares the
+  # server in the user manifest and configures it in Codex's user config.
+  - n: 2
+    hint:
+      from: 1
+      advice: apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test
+      outcome:
+        has: {$HOME/.codex/config.toml: ["[mcp_servers.argsrv]", '"@acme/argsrv", "--key"']}
+    scope: user
+    env: {FOO: lifecycle-secret}
+    run: [apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test]
+    exit: 0
+    files: []

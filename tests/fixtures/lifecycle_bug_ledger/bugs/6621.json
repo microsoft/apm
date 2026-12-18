@@ -1,0 +1,23 @@
+{
+  "issue": 6621,
+  "pr": 6621,
+  "fixed_in": "Unreleased",
+  "summary": "The first install after upgrading from 0.41.0 wrote an untracked .gitattributes block into every existing project, so git status went dirty; the block is now created only for a new project or on opt-in.",
+  "failure_modes": [
+    "outcome",
+    "portability"
+  ],
+  "properties": [
+    "upgrade.previous_release_state_accepted"
+  ],
+  "why_missed": "no lifecycle cell installed a released producer's project with the new build; and after #6509's unlisted-claim walk, an unopted project whose claims were all unlisted or empty fell through un-withheld; and the first-lock check read only apm.lock.yaml, so a legacy apm.lock project looked new",
+  "note": "PR-keyed; Refs #3207 (#6355 follow-up, 0.42 blocker)",
+  "regression_tests": [
+    "tests/lifecycle/upgrade/test_gitattributes_upgrade.py::test_an_upgraded_project_gets_no_gitattributes_write",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_existing_project_is_never_given_a_block_unasked",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_an_upgraded_install_with_an_unlisted_claim_stays_silent",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_an_unopted_locked_project_is_never_walked_for_marking",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_legacy_locked_project_upgrades_without_a_block"
+  ],
+  "negative_control": "tests/lifecycle/upgrade/test_gitattributes_upgrade.py::test_a_new_project_is_still_marked"
+}

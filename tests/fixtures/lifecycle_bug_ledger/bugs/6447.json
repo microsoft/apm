@@ -1,0 +1,23 @@
+{
+  "issue": 6447,
+  "pr": [
+    6525,
+    6546
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "With no apm.yml, apm install <pkg> --target <t>, where every requested target was an experimental target with its flag disabled, still discovered and fetched org policy and probed the named package before printing the enable hint. The install-entry preflight now refuses an install that names packages with no manifest too, so it prints only the hint and exits 0 with no request and no write; a bare install keeps its missing-manifest error, and an invalid apm.yml now exits 2 before the package probe instead of after it (exit 1 when the package was unreachable).",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "outcome.local_refusal_before_network"
+  ],
+  "regression_tests": [
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_with_no_manifest_probes_nothing",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target"
+  ],
+  "why_missed": "lifecycle oracles observe filesystem snapshots only, never egress, so a probe that preceded a local refusal was invisible",
+  "negative_control": "mutation: move validation after the probe -> zero-request assertion red"
+}

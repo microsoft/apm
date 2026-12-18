@@ -179,7 +179,7 @@ def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path)
     _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
+    assert rendered.count("p.sh") == 2 and rendered.count(" strict") == 1, rendered
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
 
 

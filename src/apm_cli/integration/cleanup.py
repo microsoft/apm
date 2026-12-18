@@ -105,7 +105,7 @@ from apm_cli.integration.cleanup_support import (
 from apm_cli.integration.cleanup_support import (
     uninstall_evidence_remedies as uninstall_evidence_remedies,
 )
-from apm_cli.integration.protected_sources import protected_source, release_sources, source_receipts
+from apm_cli.integration.protected_sources import keeps, release_sources, source_receipts
 
 AUTHORIZED = "authorized"
 
@@ -147,8 +147,10 @@ class DeploymentEvidence(DisprovedClaims):
         receipts_readable: bool = True,
         locked: LockFile | None = None,
         owned_receipts: Callable[[str], Mapping[str, str]] | None = None,
+        diagnostics=None,
     ) -> None:
         self._deploy_root = deploy_root
+        self._diagnostics = diagnostics
         self._roots = tuple(dict.fromkeys((deploy_root, deploy_root.resolve())))
         self._locked = locked
         self._legacy_claude_rules: dict[Path, dict[str, str]] = {}
@@ -183,6 +185,12 @@ class DeploymentEvidence(DisprovedClaims):
         self._receipt_spellings: SpellingAliasIndex | None = None
         self._consent_refused: dict[str, None] = {}
         self._reported: set[str] = set()
+        self._released: frozenset[str] | None | bool = False  # loaded on first render use
+        self._released_writes = -1  # the record's write count it was loaded at
+
+    def receipted_hashes(self) -> dict[str, str]:
+        """Each receipted physical path (resolved POSIX) and the hash APM wrote there."""
+        return dict(self._receipts)
 
     @classmethod
     def none(cls, deploy_root: Path) -> DeploymentEvidence:
@@ -235,6 +243,7 @@ class DeploymentEvidence(DisprovedClaims):
                 kept=kept,
                 receipts_readable=receipts_readable,
                 owned_receipts=owned_receipts,
+                diagnostics=diagnostics,
             )
         # Freeze the pre-transition lock: callers mutate theirs before rendering.
         locked = copy.deepcopy(lockfile)
@@ -264,6 +273,7 @@ class DeploymentEvidence(DisprovedClaims):
             receipts_readable=receipts_readable,
             locked=locked,
             owned_receipts=owned_receipts,
+            diagnostics=diagnostics,
         )
 
     def receipted_claims(self, owner: str, targets: Iterable[TargetProfile]) -> dict[str, str]:
@@ -685,6 +695,8 @@ class DeploymentEvidence(DisprovedClaims):
         from apm_cli.install.retired_renders import retired_render_owned
         from apm_cli.utils.content_hash import compute_file_hash
 
+        if self._released_source(physical):
+            return UNPROVEN  # a released local source: no render proves it APM's (#6553)
         try:
             if self._rendered_now_match(physical, (claim, rendered_as)):
                 return AUTHORIZED
@@ -705,6 +717,23 @@ class DeploymentEvidence(DisprovedClaims):
         except OSError:
             return UNREADABLE
         return AUTHORIZED if same else EDITED
+
+    def _released_source(self, physical: Path) -> bool:
+        """Whether *physical* lies in a local source a kept folder released (#6553)."""
+        from apm_cli.core.released_sources import (
+            is_released,
+            load_released,
+            record_writes,
+            warn_unreadable,
+        )
+
+        # A release recorded later in the same command (one evidence across phases) is read.
+        if self._released is False or self._released_writes != record_writes():
+            self._released_writes = record_writes()
+            self._released = load_released(self._deploy_root, user_scope=self.user_scope)
+            if self._released is None:
+                warn_unreadable(self._deploy_root, self.user_scope, self._diagnostics)
+        return is_released(self._released, physical)
 
     def _legacy_claude_rule_verdict(self, claim: str, physical: Path) -> str:
         """Prove a ``.claude/rules/`` file a pre-#3939 install deployed.
@@ -868,6 +897,10 @@ class CleanupResult:
     skipped_user_edit: list[str] = field(default_factory=list)
     """Paths skipped because the on-disk content no longer matches the
     hash APM recorded at deploy time -- treated as user-edited."""
+
+    unreadable: list[str] = field(default_factory=list)
+    """The subset of ``skipped_user_edit`` kept because APM could not read the
+    content to verify it: kept, never reported as edited."""
 
     skipped_unmanaged: list[str] = field(default_factory=list)
     """Paths refused by the safety gates (validation failure, directory
@@ -1348,7 +1381,11 @@ def _keep_without_evidence(
         result.unproven.append(stale_path)
     else:
         result.skipped_user_edit.append(stale_path)
-    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
+        if verdict == UNREADABLE:
+            result.unreadable.append(stale_path)
+    named = getattr(diagnostics, "named_elsewhere", None)
+    if not (named and named(stale_path)):  # one line per kept edit (#6972)
+        diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 @write_seam.pinning_deletes
@@ -1436,7 +1473,10 @@ def remove_stale_deployed_files(
     # either empty (safe rmdir) or contains only verified APM-tracked
     # files (safe rmtree).
     _deferred_dirs: list[tuple[str, Path]] = []
-    absent_targets: list[Path] = source_receipts(project_root, result)  # released sources
+    # Released local sources (and nested ones keeps() notes): the only paths recorded
+    # released (#6553); every other absent target only retires its receipts.
+    released_sources: list[Path] = source_receipts(project_root, result)
+    absent_targets: list[Path] = []
     live_paths = list(live_paths)
     live_index = SpellingAliasIndex(live_paths)
     live_set = frozenset(path.replace("\\", "/").rstrip("/") for path in live_paths)
@@ -1453,7 +1493,9 @@ def remove_stale_deployed_files(
 
     def protected(rel_path: str) -> bool:
         live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
-        return live or other(rel_path) or protected_source(project_root, rel_path, user_scope)
+        return (
+            live or other(rel_path) or keeps(project_root, rel_path, user_scope, released_sources)
+        )
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).
@@ -1493,9 +1535,9 @@ def remove_stale_deployed_files(
             try:
                 if not _cowork_root_resolved:
                     from ..utils.path_security import resolve_path
-                    from .copilot_cowork_paths import resolve_copilot_cowork_skills_dir
+                    from .copilot_cowork_paths import cowork_skills_dir
 
-                    _cowork_root_cached = resolve_copilot_cowork_skills_dir()
+                    _cowork_root_cached = cowork_skills_dir()
                     _cowork_root_resolved = True
                     # Pinned once: a root relinked outward mid-backoff must not re-resolve.
                     _cowork_root_real = _cowork_root_cached and resolve_path(_cowork_root_cached)
@@ -1679,8 +1721,25 @@ def remove_stale_deployed_files(
             package=dep_key,
         )
     _name_released_links(result, diagnostics, dep_key)
+    _retire_cleanup_receipts(
+        project_root, result, absent_targets, released_sources, receipt_retirements, user_scope
+    )
+    return result
+
+
+def _retire_cleanup_receipts(
+    project_root: Path,
+    result: CleanupResult,
+    absent_targets: list[Path],
+    released_sources: list[Path],
+    receipt_retirements: list[Path] | None,
+    user_scope: bool,
+) -> None:
+    """Retire the receipts of what a cleanup removed or released, and record the
+    released local sources so no later render proves them APM's (#6553)."""
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
+    absent_targets.extend(released_sources)  # their receipts retire too; only they are recorded
     retired = [*result.deleted_targets, *absent_targets]
     if receipt_retirements is None:
         DeploymentMaterializationSession.retire_removed(
@@ -1688,7 +1747,17 @@ def remove_stale_deployed_files(
         )
     else:
         receipt_retirements.extend(retired)
-    return result
+    if released_sources:
+        from apm_cli.core.released_sources import record_released
+
+        record_released(project_root, released_sources, user_scope=user_scope)
+
+
+def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
+    """Retire the receipts of kept declared sources through the evidence owner, and record
+    them released so no render proves them APM's in a later command (#6553): the one
+    retirement path a cleanup takes, with nothing deleted."""
+    _retire_cleanup_receipts(project_root, CleanupResult(), [], list(sources), None, user_scope)
 
 
 def remove_synced_files(

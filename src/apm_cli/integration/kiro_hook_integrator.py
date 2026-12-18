@@ -116,7 +116,7 @@ def _write_kiro_hook_docs(
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
-    hooks, _ = representable_hooks(rewritten, "kiro", {}, (package_name, hook_file))
+    hooks, _ = representable_hooks(rewritten, "kiro", _KIRO_EVENT_MAP, (package_name, hook_file))
     _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
     per_event_counts: dict[str, int] = {}
     for raw_event_name, entries in hooks.items():

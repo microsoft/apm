@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
@@ -59,6 +59,15 @@ def noted_sleep(seconds):
         Path(marker).write_text("retried", encoding="utf-8")
     original_sleep(seconds)
 file_ops._retry_sleep = noted_sleep
+
+if os.environ.get("APM_TEST_FAIL_LOCK_STAGE") == "1":
+    # ENOSPC at the lockfile write itself, before anything is staged for the commit.
+    import apm_cli.deps.lockfile as lockfile_module
+
+    def failing_write(self, path, *args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device", str(path))
+
+    lockfile_module.LockFile.write = failing_write
 """
 
 
@@ -305,15 +314,49 @@ def test_shared_local_slot_rename_failure_restores_original_until_retry(
     project = project_factory.create("consumer", targets=("copilot",))
     first_path = Path(os.path.relpath(first.root, project.root)).as_posix()
     second_path = Path(os.path.relpath(second.root, project.root)).as_posix()
-    project_factory.replace_apm_dependencies(project, (first_path, second_path))
     runner = ApmLifecycleRunner(apm_command(instrumented=True))
-    install = runner.run(
-        ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
-        scenario_id="shared-slot-install",
-        cwd=project.root,
-        env=env,
-    )
-    assert install.returncode == 0, install.stdout + install.stderr
+    # Install now refuses two local sources on one slot (#6544), so the shared
+    # slot is the state an older APM left: both rows on _local/Shared Package
+    # with no alias, the last declaration's content in the slot and deployed.
+    rows = []
+    for declared in (first_path, second_path):
+        project_factory.replace_apm_dependencies(project, (declared,))
+        install = runner.run(
+            ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
+            scenario_id="shared-slot-install",
+            cwd=project.root,
+            env=env,
+        )
+        assert install.returncode == 0, install.stdout + install.stderr
+        (row,) = load_yaml(project.root / "apm.lock.yaml")["dependencies"]
+        rows.append(row)
+    for key in ("deployed_files", "deployed_file_hashes"):
+        rows[0].pop(key, None)
+    legacy_lock = load_yaml(project.root / "apm.lock.yaml")
+    legacy_lock["dependencies"] = rows
+    dump_yaml(legacy_lock, project.root / "apm.lock.yaml")
+    project_factory.replace_apm_dependencies(project, (first_path, second_path))
+    # Precondition: the world the pre-#6544 two-declaration install produced.
+    legacy_rows = load_yaml(project.root / "apm.lock.yaml")["dependencies"]
+    assert [row["local_path"] for row in legacy_rows] == [first_path, second_path]
+    assert {row["repo_url"] for row in legacy_rows} == {"_local/Shared Package"}
+    assert not any("alias" in row for row in legacy_rows)
+    assert "deployed_files" not in legacy_rows[0]
+    assert legacy_rows[1]["deployed_files"] == [
+        ".agents/skills/second",
+        ".agents/skills/second/SKILL.md",
+    ]
+    assert load_yaml(project.manifest_path)["dependencies"]["apm"] == [first_path, second_path]
+    assert sorted(
+        path.relative_to(project.root).as_posix()
+        for base in ("apm_modules", ".agents")
+        for path in (project.root / base).rglob("*")
+        if path.is_file()
+    ) == [
+        ".agents/skills/second/SKILL.md",
+        "apm_modules/_local/Shared Package/apm.yml",
+        "apm_modules/_local/Shared Package/skills/second/SKILL.md",
+    ]
     local_root = project.root / "apm_modules" / "_local"
     materialized = local_root / first.name
     original_materialized = ArtifactSnapshot.capture(materialized)
@@ -459,6 +502,179 @@ def _installed_skill_world(tmp_path: Path) -> tuple[ApmLifecycleRunner, dict, Pa
     assert installed.returncode == 0, installed.stdout + installed.stderr
     deployed = next((consumer.root / ".agents" / "skills").rglob("SKILL.md"))
     return runner, env, consumer.root, deployed
+
+
+def test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_converges(
+    tmp_path: Path,
+) -> None:
+    """#6966: an uninstall whose lockfile commit fails exits 1 without the false
+    "Uninstall complete" line (S2a), leaves apm.yml and apm.lock.yaml byte for byte
+    as the user had them (its apm.yml edit rides the manifest journal), names the
+    one command that converges (S2b), and that command, run once, reinstalls what
+    the failed run deleted."""
+    runner, env, root, deployed = _installed_skill_world(tmp_path)
+    manifest_before = (root / "apm.yml").read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    failed = runner.run(
+        ("uninstall", "_local/held-package"),
+        scenario_id="lock-commit-fails-uninstall",
+        cwd=root,
+        env={**env, "APM_TEST_FAIL_LOCK_REPLACE": "1"},
+    )
+
+    output = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode == 1, output
+    assert "Uninstall complete" not in output, output
+    assert "Run 'apm install' to bring apm.lock.yaml in line with apm.yml." in output, output
+    assert (root / "apm.yml").read_bytes() == manifest_before, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before, output
+    converged = runner.run(
+        ("install", "--no-policy", "--parallel-downloads", "0"),
+        scenario_id="lock-commit-fails-remedy",
+        cwd=root,
+        env=env,
+    )
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    lock = (root / "apm.lock.yaml").read_text(encoding="utf-8")
+    manifest = (root / "apm.yml").read_text(encoding="utf-8")
+    assert "held-package" in manifest, manifest
+    assert "held-package" in lock, lock
+    assert deployed.exists(), deployed
+
+
+def _converges(runner, env, root, args: tuple[str, ...], cwd: Path | None = None) -> None:
+    """The named remedy, run twice: it succeeds and the second run changes nothing."""
+    cwd = cwd or root
+    first = runner.run(args, scenario_id="lock-stage-remedy", cwd=cwd, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    settled = ((root / "apm.yml").read_bytes(), (root / "apm.lock.yaml").read_bytes())
+    second = runner.run(args, scenario_id="lock-stage-remedy-again", cwd=cwd, env=env)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert ((root / "apm.yml").read_bytes(), (root / "apm.lock.yaml").read_bytes()) == settled
+
+
+def test_a_lock_write_that_fails_before_staging_never_reports_uninstall_complete(
+    tmp_path: Path,
+) -> None:
+    """#6966 on the earlier path: the lockfile write itself fails (nothing staged).
+    The uninstall exits 1 without "Uninstall complete", names apm.lock.yaml, leaves
+    apm.yml and the lock byte for byte, and its deletions are designed progress: the
+    named 'apm install' converges."""
+    runner, env, root, deployed = _installed_skill_world(tmp_path)
+    manifest_before = (root / "apm.yml").read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    failed = runner.run(
+        ("uninstall", "_local/held-package"),
+        scenario_id="lock-stage-fails-uninstall",
+        cwd=root,
+        env={**env, "APM_TEST_FAIL_LOCK_STAGE": "1"},
+    )
+
+    output = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode == 1, output
+    assert "Uninstall complete" not in output, output
+    assert "apm.lock.yaml was not updated" in output, output
+    assert "Run 'apm install' to bring apm.lock.yaml in line with apm.yml." in output, output
+    assert (root / "apm.yml").read_bytes() == manifest_before, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before, output
+    assert not deployed.exists(), output
+    _converges(runner, env, root, ("install", "--no-policy", "--parallel-downloads", "0"))
+    assert deployed.exists(), deployed
+
+
+def test_a_prune_whose_lock_write_fails_before_staging_names_apm_prune(tmp_path: Path) -> None:
+    """The same earlier-path fault on prune: exit 1 naming apm.lock.yaml, no success
+    line, the lock as it was, and the named 'apm prune' converges."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "prune", base_env=os.environ)
+    env = _child_env(isolated)
+    factory = LocalPackageFactory(isolated.work_root)
+    consumer = factory.create("consumer", targets=("copilot",))
+    for name in ("held-package", "kept-package"):
+        package = factory.create(name)
+        factory.add_skill(package, f"{name}-skill", _skill_text(f"{name}-skill", name))
+        factory.add_relative_dependency(consumer, package)
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    root = consumer.root
+    installed = runner.run(
+        ("install", "--no-policy", "--parallel-downloads", "0"),
+        scenario_id="prune-world-install",
+        cwd=root,
+        env=env,
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    manifest = (root / "apm.yml").read_text(encoding="utf-8")
+    kept = [line for line in manifest.splitlines(keepends=True) if "held-package" not in line]
+    (root / "apm.yml").write_text("".join(kept), encoding="utf-8")
+    manifest_before = (root / "apm.yml").read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    failed = runner.run(
+        ("prune",),
+        scenario_id="lock-stage-fails-prune",
+        cwd=root,
+        env={**env, "APM_TEST_FAIL_LOCK_STAGE": "1"},
+    )
+
+    output = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode == 1, output
+    assert "Failed to update apm.lock.yaml" in output, output
+    assert "apm prune" in output, output
+    assert "complete" not in output.lower(), output
+    assert (root / "apm.yml").read_bytes() == manifest_before, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before, output
+    _converges(runner, env, root, ("prune",))
+    assert "held-package" not in (root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("fault", ["APM_TEST_FAIL_LOCK_STAGE", "APM_TEST_FAIL_LOCK_REPLACE"])
+def test_a_failed_user_scope_lock_save_names_the_user_scope_install(
+    tmp_path: Path, fault: str
+) -> None:
+    """'apm uninstall -g' whose user lockfile save fails names 'apm install -g' (not the
+    project's 'apm install'); that remedy, run as printed, converges and is idempotent."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "user", base_env=os.environ)
+    env = _child_env(isolated)
+    factory = LocalPackageFactory(isolated.work_root)
+    package = factory.create("user-package")
+    factory.add_skill(package, "user-skill", _skill_text("user-skill", "User skill"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    elsewhere = isolated.work_root / "elsewhere"
+    elsewhere.mkdir()
+    install = ("install", "-g", "--no-policy", "--parallel-downloads", "0")
+    installed = runner.run(
+        (*install[:2], str(package.root), *install[2:], "--target", "claude"),
+        scenario_id="user-lock-install",
+        cwd=elsewhere,
+        env=env,
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    user_root = isolated.home / ".apm"
+    manifest_before = (user_root / "apm.yml").read_bytes()
+    lock_before = (user_root / "apm.lock.yaml").read_bytes()
+    key = next(
+        line.split("- ", 1)[1].strip()
+        for line in manifest_before.decode("utf-8").splitlines()
+        if "user-package" in line
+    )
+
+    failed = runner.run(
+        ("uninstall", "-g", key),
+        scenario_id="user-lock-fails-uninstall",
+        cwd=elsewhere,
+        env={**env, fault: "1"},
+    )
+
+    output = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode == 1, output
+    assert "Uninstall complete" not in output, output
+    assert "Run 'apm install -g' to bring the user-scope apm.lock.yaml" in output, output
+    assert "Run 'apm install' to" not in output, output
+    assert (user_root / "apm.yml").read_bytes() == manifest_before, output
+    assert (user_root / "apm.lock.yaml").read_bytes() == lock_before, output
+    _converges(runner, env, user_root, install, cwd=elsewhere)
+    assert "user-package" in (user_root / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")

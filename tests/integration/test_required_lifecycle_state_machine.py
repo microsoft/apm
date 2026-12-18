@@ -74,6 +74,7 @@ _GLOBAL_AUDIT_RULES = frozenset(
         "includes-consent",
         "local-bundle-hooks",
         "lockfile-exists",
+        "lockfile-mirror-consistent",
         "lockfile-targets-current",
         "native-mcp-ownership",
         "no-orphaned-packages",
@@ -1636,9 +1637,15 @@ def test_required_target_widen_then_narrow_reconciles_owned_state(
         environment=source.environment,
         scenario_id="target-contraction-install-a-b",
     )
+    # Windsurf never read the hooks file APM wrote, so no phase writes one (#6694).
+    windsurf_hooks = (
+        PurePosixPath(".windsurf/hooks.json"),
+        PurePosixPath(".windsurf/apm-hooks.json"),
+    )
     state_ab = LifecycleStateSnapshot.capture(
         consumer.root,
         targets=("claude", "windsurf"),
+        config_paths=windsurf_hooks,
     )
 
     scenario.consumers.set_targets(consumer, ("claude",))
@@ -1662,6 +1669,7 @@ def test_required_target_widen_then_narrow_reconciles_owned_state(
         config_paths=(
             PurePosixPath(".agents/skills/scope/SKILL.md"),
             PurePosixPath(".windsurf/rules/scope.md"),
+            *windsurf_hooks,
         ),
     )
     _, audit = _audit(
@@ -1677,12 +1685,11 @@ def test_required_target_widen_then_narrow_reconciles_owned_state(
     )
     assert state_ab.file(".agents/skills/scope/SKILL.md").content == _skill("scope").encode()
     assert state_ab.file(".windsurf/rules/scope.md").kind == "file"
-    assert state_ab.file(".windsurf/hooks.json").kind == "file"
-    assert state_ab.file(".windsurf/apm-hooks.json").kind == "file"
+    for path in windsurf_hooks:
+        assert state_ab.file(path.as_posix()).kind == "missing", path
+        assert state_final.file(path.as_posix()).kind == "missing", path
     assert state_final.file(".agents/skills/scope/SKILL.md").kind == "missing"
     assert state_final.file(".windsurf/rules/scope.md").kind == "missing"
-    assert _hook_commands(consumer.root / ".windsurf" / "hooks.json") == []
-    assert state_final.file(".windsurf/apm-hooks.json").kind == "missing"
     assert (
         state_final.file(".claude/skills/scope/SKILL.md").content
         == state_a.file(".claude/skills/scope/SKILL.md").content
@@ -3807,9 +3814,10 @@ def test_required_global_audit_rule_matrix_for_external_roots(
     lock["deployments"][0]["active_owner"] = "missing-owner"
     dump_yaml(lock, lock_path)
     ledger_before_audit = LifecycleStateSnapshot.capture(cwd, external_roots=capture_roots)
+    # The mirror projected from the edited ledger disagrees too (#6609, QL rule (e)).
     ledger_audit = audit_row(
         "global-audit-ledger-owner-fault",
-        failed={"deployment-ledger-owners"},
+        failed={"deployment-ledger-owners", "lockfile-mirror-consistent"},
     )
     ledger_after_audit = LifecycleStateSnapshot.capture(cwd, external_roots=capture_roots)
     assert _check(ledger_audit, "deployed-files-present")["passed"] is True

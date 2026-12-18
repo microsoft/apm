@@ -116,16 +116,13 @@ class LockfileBuilder:
 
     def build_and_save(self) -> None:
         """Assemble lockfile from ctx state and write it (no-op when nothing was installed)."""
-        # Self-heal cache pin markers for remote deps recorded in the
-        # PRE-EXISTING on-disk lockfile whose cached payload survives on
-        # disk. This runs FIRST, before orphan-pruning (#1926) may rewrite
-        # the lockfile to drop deps no longer in the manifest: those deps'
-        # cached directories remain under apm_modules/, and the supply-chain
-        # contract (PR #1137) requires every cached remote dep to carry a
-        # ``.apm-pin`` marker so a later ``apm audit`` drift replay can
-        # fail-closed on a stale cache. Idempotent + best-effort; warnings
-        # for unpinned deps are surfaced by the primary post-build sync, so
-        # this secondary pass stays silent.
+        # Self-heal cache pin markers for remote deps recorded in the PRE-EXISTING on-disk lockfile
+        # whose cached payload survives on disk. This runs FIRST, before orphan-pruning (#1926) may
+        # rewrite the lockfile to drop deps no longer in the manifest: those deps' cached
+        # directories remain under apm_modules/, and the supply-chain contract (PR #1137) requires
+        # every cached remote dep to carry a ``.apm-pin`` marker so a later ``apm audit`` drift
+        # replay can fail-closed on a stale cache. Idempotent + best-effort; warnings for unpinned
+        # deps are surfaced by the primary post-build sync, so this secondary pass stays silent.
         sync_cache_pin_markers_from_existing(self.ctx)
         # Reconcile dropped-target merge-hook JSON/sidecar state (issue
         # #2253) unconditionally, before the early-return below. Whether
@@ -317,6 +314,7 @@ class LockfileBuilder:
         every target's files in the committed lockfile, covered by the audit
         gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
+        from apm_cli.install import empty_team
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
@@ -355,8 +353,6 @@ class LockfileBuilder:
 
             diagnostics = DiagnosticCollector()
         cleanup_retained = getattr(self.ctx, "package_cleanup_retained", {})
-        from apm_cli.core.deployment_state import DeploymentLedger
-
         # `apm lock` (lockfile_only) reconciles the lockfile without touching
         # the working tree: dropped-target files must stay on disk, with the
         # physical prune deferred to the next `apm install` (issue #2296). In
@@ -425,7 +421,8 @@ class LockfileBuilder:
                 current_run_trusted=diagnostics.count_for_package(dep_key, "error") == 0,
                 owner=dep_key,
                 include_ledger=True,
-                apply_disk_deletion=not lockfile_only,
+                # A declared empty team preserves prior team records (req-mf-030 (c)).
+                apply_disk_deletion=not lockfile_only and not empty_team.declared(self.ctx),
                 script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
@@ -438,13 +435,9 @@ class LockfileBuilder:
                 continue
             canonical_records.update(ledger.records)
             authoritative_empty |= completed is not None and not files
-        if canonical_records or authoritative_empty:
-            from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+        from apm_cli.install.team_lock import apply_team_records
 
-            DeploymentLedgerCodec.apply_to_lockfile(
-                DeploymentLedger(records=canonical_records),
-                lockfile,
-            )
+        apply_team_records(self.ctx, lockfile, canonical_records, prior_ledger, authoritative_empty)
         logger = getattr(self.ctx, "logger", None)
         if logger and ghost_count:
             noun = "entry" if ghost_count == 1 else "entries"
@@ -920,16 +913,18 @@ class LockfileBuilder:
                 dep.resolved_tag = prev.resolved_tag
 
     def _write_if_changed(self, lockfile: LockFile, lockfile_path: Path, _LF: type) -> None:
-        # Re-read the on-disk lockfile for the semantic comparison.
-        # This is intentionally a FRESH read (not ctx.existing_lockfile)
-        # because the partial-install merge above may have modified the
-        # in-memory representation.
+        # A FRESH on-disk read (not ctx.existing_lockfile) for the semantic comparison:
+        # the partial-install merge above may have modified the in-memory one.
         existing_lockfile = _LF.read(lockfile_path) if lockfile_path.exists() else None
         if existing_lockfile and lockfile.is_semantically_equivalent(existing_lockfile):
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail("apm.lock.yaml unchanged -- skipping write")
         else:
             persisted = lockfile.save(lockfile_path, existing_lockfile=existing_lockfile)
+            if persisted:
+                from apm_cli.install.skill_winners import announce_committed_winners
+
+                announce_committed_winners(self.ctx, lockfile)  # #6300: committed owners only
             if persisted and self.ctx.logger:
                 self.ctx.logger.record_lockfile_write()
                 self.ctx.logger.verbose_detail(
@@ -969,6 +964,10 @@ class LockfileBuilder:
             return
         for refusal in stats.get("refusals", []):
             self.ctx.diagnostics.warn(refusal)
+        if (changed := stats.get("changed_paths")) and hasattr(
+            self.ctx.logger, "dropped_target_hooks"
+        ):
+            self.ctx.logger.dropped_target_hooks(changed, self.ctx.project_root, user_scope=is_user)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""

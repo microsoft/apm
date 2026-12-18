@@ -9,6 +9,7 @@ counter well under budget into a "tighten" note.
 from __future__ import annotations
 
 import math
+import os
 
 import pytest
 
@@ -19,9 +20,11 @@ from tests.fixtures.perf.count_budgets import (
     compare,
     flatten,
     load_budgets,
+    readers,
     row_problems,
     slack,
 )
+from tests.fixtures.perf.counters import spawn_counter_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
 
@@ -159,3 +162,163 @@ def test_six_percent_over_v0_39_2_path_calls_fails_the_skill_budget(
 
     assert over and over[0].startswith(f"{journey} {counter}: budget "), over
     assert within == []
+
+
+class _CountingDigest:
+    """Counts the bytes a verdict digest is fed (its MAC and keyed tag see the same)."""
+
+    def __init__(self) -> None:
+        self.fed = 0
+
+    def put(self, tag: str, data: bytes) -> None:
+        self.fed += len(tag.encode()) + len(data)
+
+
+def _body_bytes(issued: float, checked: float) -> int:
+    from apm_cli.install import verdict_inputs, verdict_policy, verdict_record
+
+    expiry = issued + verdict_policy._RECORD_MAX_AGE
+    record = {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0,
+        "issued_at": issued,
+        "expires_at": min(expiry, checked + verdict_inputs._NOTICE_PERIOD),
+        "kind": "local",
+        "provenance": None,
+    }
+    digest = _CountingDigest()
+    verdict_record._body(digest, record)
+    return digest.fed
+
+
+def test_the_pinned_clock_hashes_one_width_for_any_reading() -> None:
+    """Rule (e): clock readings and update-check times of different repr() widths hash
+    equal record bytes once pinned (old: 2 bytes per character apart, a flaky row)."""
+    readings = (1765904178.5, 1765904178.1234567)
+    assert len({len(repr(raw)) for raw in readings}) == 2  # the two widths
+    for issued, checked in ((readings, (readings[0],) * 2), ((readings[0],) * 2, readings)):
+        raw = [_body_bytes(issued[run], checked[run] - 60) for run in (0, 1)]
+        assert raw[0] != raw[1], raw  # unpinned: the widths reach the hashed bytes
+    pin = spawn_counter_module().whole_seconds
+    pinned = [_body_bytes(pin(lambda r=r: r)(), pin(lambda r=r: r - 60)()) for r in readings]
+    assert pinned[0] == pinned[1], pinned
+
+
+def _startup_bytes(root, inode: int | None, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Bytes ``verdict_inputs.key_startup`` feeds for *root*, its inode read as *inode*.
+
+    The machine policy-scripts folder it keys reads as an empty folder beside *root*
+    (redirected at the directory-listing boundary), never the host's policy folder.
+    """
+    from apm_cli.core.lifecycle_scripts import _get_policy_scripts_dir
+    from apm_cli.install import verdict_inputs
+
+    machine = os.fspath(_get_policy_scripts_dir())
+    policy = root.parent / "policy.d"
+    policy.mkdir(exist_ok=True)
+    scanned = []
+    real_scandir = os.scandir
+
+    def scandir(path="."):  # the I/O boundary: the machine policy folder only
+        if os.fspath(path) == machine:
+            scanned.append(path)
+            return real_scandir(policy)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    real = os.stat
+
+    def stat(path, *args, **kwargs):  # the I/O boundary: the root's stat only
+        info = real(path, *args, **kwargs)
+        if inode is None or os.fspath(path) != os.fspath(root):
+            return info
+        fields = list(info[:10])
+        fields[1] = inode
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", stat)
+    try:
+        digest = _CountingDigest()
+        verdict_inputs.key_startup(digest, root, "", [])
+    finally:
+        monkeypatch.setattr(os, "stat", real)
+        monkeypatch.setattr(os, "scandir", real_scandir)
+    assert scanned == [machine], scanned  # its one listing read the isolated folder
+    return digest.fed
+
+
+def test_one_project_root_hashes_one_identity_width(tmp_path, monkeypatch) -> None:
+    """Rule (e): the root identity is a verdict input as decimal text, so two roots
+    whose inodes differ in digits hash different bytes (the unpinned control). The
+    host-env oracle therefore replays one root, whose identity hashes the same."""
+    root = tmp_path / "project"
+    root.mkdir()
+    unpinned = [_startup_bytes(root, inode, monkeypatch) for inode in (99999, 100000)]
+    assert unpinned[1] == unpinned[0] + 1, unpinned
+    one_root = [_startup_bytes(root, None, monkeypatch) for _ in range(2)]
+    assert one_root[0] == one_root[1], one_root
+
+
+_CONNECTS_ROW = {
+    "http.connects": {"budget": 4, "measured": 3, "reason": "r", "pr": "#1"},
+    "http.requests": {"budget": 11, "measured": 10, "reason": "r", "pr": "#1"},
+}
+
+
+@pytest.mark.parametrize("connects", [1, 2, 3, 4])
+def test_pooled_connections_inside_their_band_are_neither_over_nor_a_tighten_note(connects):
+    """#6849: keep-alive connections vary with scheduling (CI: 3 or 2 on identical runs);
+    inside 1..min(requests, budget) they pass, and a lucky schedule is no tighten note."""
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, tighten = compare(
+        "update", {"http.connects": connects, "http.requests": 10}, _CONNECTS_ROW
+    )
+
+    assert (over, tighten) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("connects", "requests"),
+    [(5, 10), (3, 2), (0, 10)],
+    ids=["over-budget", "more-connections-than-requests", "requests-without-a-connection"],
+)
+def test_pooled_connections_outside_their_band_are_over(connects, requests):
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, _ = compare(
+        "update", {"http.connects": connects, "http.requests": requests}, _CONNECTS_ROW
+    )
+
+    assert [line for line in over if "http.connects" in line] == [
+        line for line in over if "pooled connections" in line
+    ]
+    assert any("pooled connections" in line for line in over), over
+
+
+def test_an_over_budget_lockfile_read_count_names_who_read_the_lockfile() -> None:
+    """A ``fs.lockfile_reads`` overage names each reader of apm.lock.yaml, so an extra read
+    seen only on some runners is named by the red itself; the attribution is never a
+    budgeted counter (Smoke 4 ``install-g-23-plugins-repass``, 26 against 25)."""
+    counts = {
+        "fs": {
+            "lockfile_reads": 3,
+            "lockfile_read_by.install/service.py:run": 2,
+            "lockfile_read_by.deps/previous_user_state.py:capture": 1,
+        }
+    }
+    observed = flatten(counts, {})
+    rows = {"fs.lockfile_reads": {"budget": 2, "measured": 2, "reason": "r", "pr": "#1"}}
+
+    over, tighten = compare("journey", observed, rows, readers=readers(counts))
+
+    assert len(over) == 1, over
+    assert over[0].startswith("journey fs.lockfile_reads: budget 2, observed 3 (+1)"), over
+    assert over[0].endswith(
+        "; read by: 2x install/service.py:run, 1x deps/previous_user_state.py:capture"
+    ), over
+    assert tighten == []
+    # Attribution never becomes a counter: every flatten() key stays budgetable.
+    assert not [key for key in observed if "lockfile_read_by" in key], sorted(observed)

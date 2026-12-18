@@ -1,0 +1,82 @@
+# The executable fault of each apm list law (#6315), run by
+# tests/lifecycle/fault_executor.py on a built wheel.
+#
+# One row per law: the mutation row of tests/lifecycle/mutations/list.yaml it
+# executes, the replacement inside that row's owner symbol (file and symbol are
+# paths in the installed package), the law's test and the test-function line
+# where the fault must turn it red. A law not listed here has no executed fault
+# yet and stays forwarded.
+schema_version: 1
+faults:
+  - law: list.reflects_lifecycle_state
+    mutation: list-law-reflects-status-flattened
+    file: apm_cli/lens/render.py
+    symbol: status_cell
+    old: "    word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    new: "    word = STATUS_WORDS[\"ok\"]\n"
+    test: tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state
+    step: assert statuses[sorted(copies)[0]] == "modified"
+  - law: list.one_row_per_copy
+    mutation: list-law-one-row-per-item
+    file: apm_cli/lens/render.py
+    symbol: copies
+    old: "        for loc in item.locations:\n            folder_abs, name = _split(item, loc)\n"
+    new: "        for loc in item.locations[:1]:\n            folder_abs, name = _split(item, loc)\n"
+    test: tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder
+    step: doc = list_oracle.document(_listed(run, "list -f json").stdout)
+  - law: list.target_is_filter
+    mutation: list-law-target-widens
+    file: apm_cli/lens/render.py
+    symbol: _in_folders
+    old: "    if any(_is_under(cp.loc.path, root) for root in roots):\n        return True\n"
+    new: "    if roots:\n        return True\n"
+    test: tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list
+    step: assert narrowed == [row for row in every if kept(row)]
+  - law: list.exit_contract
+    mutation: law-exit-on-drift
+    file: apm_cli/commands/list_cmd.py
+    symbol: _run
+    old: "    status = EXIT_NO_MATCH if match is not None and not match.found else EXIT_RENDERED\n"
+    new: "    status = EXIT_NO_MATCH if match is not None and not match.found else EXIT_RENDERED\n    if any(loc.evidence.content == \"modified\" for item in inv.items for loc in item.locations):\n        status = 1\n"
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_the_exit_code_never_depends_on_item_state
+    step: assert scene.apm("list", expect=None).returncode == 0
+  - law: list.audit_is_the_gate
+    mutation: law-audit-ignores-drift
+    file: apm_cli/commands/list_cmd.py
+    symbol: _run
+    old: "    status = EXIT_NO_MATCH if match is not None and not match.found else EXIT_RENDERED\n"
+    new: "    status = EXIT_NO_MATCH if match is not None and not match.found else EXIT_RENDERED\n    if any(loc.evidence.content == \"modified\" for item in inv.items for loc in item.locations):\n        status = 1\n"
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_list_observes_drift_and_audit_gates_it
+    step: listed = scene.apm("list", "-f", "json")
+  - law: list.json_contract
+    mutation: law-error-drops-schema-version
+    file: apm_cli/lens/render.py
+    symbol: json
+    old: "    doc = envelope(ok=True, apm_version=apm_version)\n"
+    new: "    doc = envelope(ok=True, apm_version=apm_version)\n    doc.pop(\"schema_version\")\n"
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document
+    step: doc = list_oracle.document(result)
+  - law: list.text_json_agree
+    mutation: law-text-collapse-differs
+    file: apm_cli/lens/render.py
+    symbol: summary_block
+    old: "    n = counts(cps)\n    from_apm ="
+    new: "    n = counts(list({(cp.kind, cp.name): cp for cp in cps}.values()))\n    from_apm ="
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json
+    step: assert list_oracle.summary(text) == doc["summary"]["copies"]
+  - law: list.honesty_vocabulary
+    mutation: law-state-renamed
+    file: apm_cli/lens/render.py
+    symbol: status_cell
+    old: "    word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    new: "    word = {**STATUS_WORDS, \"ok\": \"active\"}.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word
+    step: assert _words(stream) & BANNED == set(), flags
+  - law: list.read_only
+    mutation: law-read-only-update-check
+    file: apm_cli/cli.py
+    symbol: cli
+    old: "        ctx.invoked_subcommand in _OFFLINE_VERBS\n"
+    new: "        ctx.invoked_subcommand in (\"discover\",)\n"
+    test: tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home
+    step: assert _tree(scene.snapshot()) == before

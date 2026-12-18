@@ -639,7 +639,7 @@ SAMPLE_HOOK_JSON = json.dumps(
         "hooks": {
             "PostToolUse": [
                 {
-                    "matcher": "write_to_file",
+                    "matcher": "Edit",
                     "hooks": [{"type": "command", "command": "echo lint", "timeout": 5}],
                 }
             ]

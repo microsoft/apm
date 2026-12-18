@@ -580,6 +580,9 @@ def test_unknown_manifest_schema_identity_fails_closed(tmp_path: Path) -> None:
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.schema.json"),
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.41.schema.json"),
         ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.48.schema.json"),
+        # Amendment 0.1.89: targets: [] declares no team harness (req-mf-030).
+        ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-v0.1.89.schema.json"),
+        ("https", "microsoft.github.io", "/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json"),
         (
             "https",
             "microsoft.github.io",

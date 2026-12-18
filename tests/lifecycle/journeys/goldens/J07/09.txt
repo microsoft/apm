@@ -1,0 +1,18 @@
+# apm journey golden v1: J07 step 9
+$ apm install -g p-skill@lifecycle-market
+[exit 0]
+--- stdout
+[i] Installing to user scope (<APM_HOME>/)
+[*] Validating 1 package...
+[!] Plugin 'p-skill' also found in marketplace 'lifecycle-mirror'. Verify you are installing from the intended source.
+[+] lifecycle/p-skill#v1.0.0
+[*] Updated apm.yml with 1 new package(s)
+[>] Installing 1 new package...
+[>] Resolving lifecycle/p-skill...
+  [+] <user scope> (local)
+  |-- (files unchanged)
+  [+] lifecycle/p-skill #v1.0.0 @<SHA8>
+  |-- 1 skill(s) integrated -> .agents/skills/
+
+[*] Installed 1 APM dependency in <DUR>.
+--- stderr

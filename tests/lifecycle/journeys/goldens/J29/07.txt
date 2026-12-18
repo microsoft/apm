@@ -1,0 +1,15 @@
+# apm journey golden v1: J29 step 7
+$ apm install --no-frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[>] Resolving acme/release-kit...
+[i] Targets: copilot  (source: apm.yml)
+  [+] acme/release-kit #<SHA40> @<SHA8>
+  |-- 2 skill(s) integrated -> .agents/skills/
+[i] Cleaned 1 deployed file no package in apm.lock.yaml claims:
+  - .agents/skills/triage/SKILL.md
+
+[*] Installed 1 APM dependency (1 stale file cleaned) in <DUR>.
+[i] Updated generated-file marking in .gitattributes
+--- stderr

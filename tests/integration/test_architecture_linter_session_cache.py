@@ -10,8 +10,12 @@ Owner: ``architecture-linter-performance`` (scripts/architecture_linter/session_
   the env gate keeps it out of the time-capped shards. The nightly lane
   splits the replay round-robin with ``APM_ARCH_CACHE_SHARD=INDEX/TOTAL``
   (0-based); the shards together replay every case exactly once (#5475).
-* Guard 2 (parse once): replaying the full mutation matrix in one session
-  builds every ``(path, content)`` exactly once and walks the tree once.
+* Guard 2 (parse once): replaying the full mutation matrix builds every
+  ``(path, content)`` exactly once per session and walks the tree once. The
+  matrix runs as ``_PARSE_ONCE_SLICES`` round-robin slices, one session each,
+  so xdist spreads it over a shard's workers instead of one serial test that
+  nearly fills the merge-time step cap; together the slices replay every case
+  and every per-rule unmutated rerun exactly once.
 
 Both guards replay every case except the two that mutate the cache's own
 source: those prove the cache rules' teeth in the owner matrix, and replaying
@@ -141,23 +145,48 @@ def test_session_cache_findings_match_uncached_runs_full_matrix() -> None:
     )
 
 
+_PARSE_ONCE_SLICES = 4
+
+
+def _parse_once_runs(
+    cases: Sequence[MutationCase],
+) -> list[tuple[MutationCase, dict[str, str] | None]]:
+    """Each case's mutated run, then an unmutated rerun of each rule whose first case is here."""
+    runs: list[tuple[MutationCase, dict[str, str] | None]] = [
+        (case, {case.path: _mutate(case)}) for case in cases
+    ]
+    # An unmutated rerun of a rule reads the same contents: one per rule suffices.
+    first = {case.rule_id: case for case in reversed(_REPLAYED_CASES)}
+    runs += [(case, None) for case in cases if first[case.rule_id] is case]
+    return runs
+
+
 def test_full_matrix_shards_replay_every_case_exactly_once() -> None:
     """Sharding the nightly replay never drops or duplicates a case (#5475)."""
     for total in (1, 2, 4, 7):
         shards = [_shard_cases(_REPLAYED_CASES, f"{index}/{total}") for index in range(total)]
         replayed = sorted(id(case) for shard in shards for case in shard)
         assert replayed == sorted(map(id, _REPLAYED_CASES)), f"{total} shards"
+    # Guard 2's slices together are its one-session run list (#6579 shard cap).
+    whole = _parse_once_runs(_REPLAYED_CASES)
+    sliced = [
+        run
+        for index in range(_PARSE_ONCE_SLICES)
+        for run in _parse_once_runs(_shard_cases(_REPLAYED_CASES, f"{index}/{_PARSE_ONCE_SLICES}"))
+    ]
+    assert sorted((id(case), runs is None) for case, runs in sliced) == sorted(
+        (id(case), runs is None) for case, runs in whole
+    )
     for bad in ("4/4", "1", "a/2", "-1/2", "0/0"):
         with pytest.raises(ValueError):
             _shard_cases(_REPLAYED_CASES, bad)
 
 
-def test_session_parses_each_file_content_at_most_once_over_full_matrix() -> None:
+@pytest.mark.parametrize("index", range(_PARSE_ONCE_SLICES), ids=lambda i: f"slice{i}")
+def test_session_parses_each_file_content_at_most_once_over_full_matrix(index: int) -> None:
     """Guard 2: one session builds each (path, content) once and walks once."""
-    runs = [(case, {case.path: _mutate(case)}) for case in _REPLAYED_CASES]
-    # An unmutated rerun of a rule reads the same contents: one per rule suffices.
-    unmutated = {case.rule_id: case for case in reversed(_REPLAYED_CASES)}
-    runs += [(case, None) for case in _REPLAYED_CASES if unmutated[case.rule_id] is case]
+    runs = _parse_once_runs(_shard_cases(_REPLAYED_CASES, f"{index}/{_PARSE_ONCE_SLICES}"))
+    assert len(runs) > 1, f"slice {index} replays too few runs to prove reuse"
     with linter_session() as session:
         for case, overrides in runs:
             report = run_selected_rules(ROOT, (case.rule_id,), source_overrides=overrides)

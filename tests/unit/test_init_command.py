@@ -13,6 +13,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from tests.utils.terminal_cli_runner import TerminalCliRunner
 
 
 class TestInitCommand:
@@ -181,9 +182,11 @@ class TestInitCommand:
             os.chdir(tmp_dir)
             try:
                 # Simulate user input (includes target prompt: done + confirm empty)
-                user_input = "my-test-project\n1.5.0\nTest description\nTest Author\ny\ndone\ny\n"
+                user_input = (
+                    "my-test-project\n1.5.0\nTest description\nTest Author\ny\ndone\ny\ny\n"
+                )
 
-                result = self.runner.invoke(cli, ["init"], input=user_input)
+                result = TerminalCliRunner().invoke(cli, ["init"], input=user_input)
 
                 assert result.exit_code == 0
                 assert "Setting up your APM project" in result.output
@@ -208,9 +211,9 @@ class TestInitCommand:
             os.chdir(tmp_dir)
             try:
                 # Simulate user input with 'no' to confirmation
-                user_input = "my-test-project\n1.5.0\nTest description\nTest Author\nn\n"
+                user_input = "my-test-project\n1.5.0\nTest description\nTest Author\nn\n\ny\nn\n"
 
-                result = self.runner.invoke(cli, ["init"], input=user_input)
+                result = TerminalCliRunner().invoke(cli, ["init"], input=user_input)
 
                 assert result.exit_code == 0
                 assert "Aborted" in result.output
@@ -227,11 +230,32 @@ class TestInitCommand:
                 Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
 
                 # Simulate user saying 'no' to overwrite
-                result = self.runner.invoke(cli, ["init"], input="n\n")
+                result = TerminalCliRunner().invoke(cli, ["init"], input="n\n")
 
                 assert result.exit_code == 0
                 assert "apm.yml already exists" in result.output
                 assert "Initialization cancelled" in result.output
+            finally:
+                os.chdir(self.original_dir)  # restore CWD before TemporaryDirectory cleanup
+
+    @pytest.mark.promise("P-LAW-outcome.unattended_commands_never_prompt")
+    def test_init_existing_project_with_no_terminal_refuses_instead_of_prompting(self):
+        """No terminal and no --yes: an existing apm.yml is never overwritten on a
+        piped answer; init refuses with the way forward and exits 1."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
+
+                result = self.runner.invoke(cli, ["init"], input="y\n")
+
+                assert result.exit_code == 1, result.output
+                assert "Continue and overwrite?" not in result.output
+                assert (
+                    "apm.yml not overwritten; rerun with --yes to overwrite, or pass a new "
+                    "project name to scaffold into its own directory."
+                ) in " ".join(result.output.split())
+                assert Path("apm.yml").read_text() == "name: existing-project\nversion: 0.1.0\n"
             finally:
                 os.chdir(self.original_dir)  # restore CWD before TemporaryDirectory cleanup
 
@@ -249,8 +273,8 @@ class TestInitCommand:
                 Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
 
                 # Say yes to overwrite, then provide interactive setup input + target prompt
-                user_input = "y\nmy-project\n1.0.0\nA description\nAuthor\ny\ndone\ny\n"
-                result = self.runner.invoke(cli, ["init"], input=user_input)
+                user_input = "y\nmy-project\n1.0.0\nA description\nAuthor\ny\ndone\ny\ny\n"
+                result = TerminalCliRunner().invoke(cli, ["init"], input=user_input)
 
                 assert result.exit_code == 0
                 # The overwrite prompt must appear exactly once
@@ -276,7 +300,7 @@ class TestInitCommand:
                 with patch(
                     "apm_cli.commands.init.click.confirm", return_value=False
                 ) as mock_confirm:
-                    result = self.runner.invoke(cli, ["init"])
+                    result = TerminalCliRunner().invoke(cli, ["init"])
                     mock_confirm.assert_called_once_with("Continue and overwrite?")
                     assert "Initialization cancelled" in result.output
             finally:
@@ -569,10 +593,10 @@ class TestInitProjectNameValidation:
             # First input is invalid (contains '/'), second is valid.
             # In no-argument interactive mode, the prompted name goes into apm.yml
             # but does not create a subdirectory; apm.yml lands in the CWD.
-            result = self.runner.invoke(
+            result = TerminalCliRunner().invoke(
                 cli,
                 ["init"],
-                input="bad/name\nmy-project\n1.0.0\n\n\ny\ndone\ny\n",
+                input="bad/name\nmy-project\n1.0.0\n\n\ny\ndone\ny\ny\n",
                 catch_exceptions=False,
             )
             assert "Invalid project name" in result.output
@@ -581,10 +605,10 @@ class TestInitProjectNameValidation:
     def test_init_interactive_reprompts_on_dotdot_click(self):
         """In interactive mode, '..' triggers re-prompt."""
         with self.runner.isolated_filesystem() as tmp_dir:
-            result = self.runner.invoke(
+            result = TerminalCliRunner().invoke(
                 cli,
                 ["init"],
-                input="..\nmy-project\n1.0.0\n\n\ny\ndone\ny\n",
+                input="..\nmy-project\n1.0.0\n\n\ny\ndone\ny\ny\n",
                 catch_exceptions=False,
             )
             assert "Invalid project name" in result.output
@@ -599,10 +623,10 @@ class TestInitProjectNameValidation:
         string", since APMPackage.from_apm_yml enforces a non-empty name.
         """
         with self.runner.isolated_filesystem() as tmp_dir:
-            result = self.runner.invoke(
+            result = TerminalCliRunner().invoke(
                 cli,
                 ["init"],
-                input=" \nmy-project\n1.0.0\n\n\ny\ndone\ny\n",
+                input=" \nmy-project\n1.0.0\n\n\ny\ndone\ny\ny\n",
                 catch_exceptions=False,
             )
             assert "Invalid project name" in result.output
@@ -657,23 +681,26 @@ class TestInitTargetPrompt:
             assert "claude" in data["targets"]
 
     def test_init_target_prompt_precheck(self):
-        """S2: Create .claude/, verify pre-check state and target in output."""
+        """S2: .claude/ is listed as found, never pre-checked; Enter records no key (T11)."""
         with self.runner.isolated_filesystem():
             Path(".claude").mkdir()
             result = self.runner.invoke(
                 cli,
                 ["init"],
-                input="my-project\n1.0.0\n\n\n\ny\n",
+                input="my-project\n1.0.0\n\n\n\ny\ny\n",
                 catch_exceptions=False,
             )
             assert result.exit_code == 0
+            assert "[ ] claude  (found .claude/)" in result.output
+            assert "[x]" not in result.output
+            assert "Continue without pinning targets?" in result.output
             content = Path("apm.yml").read_text(encoding="utf-8")
             data = yaml.safe_load(content)
-            assert "targets" in data
-            assert "claude" in data["targets"]
+            assert "targets" not in data
 
     def test_init_target_prompt_multi_sig(self):
-        """S3: .claude/ + .cursor/ + copilot-instructions, verify all three pre-checked."""
+        """S3: .claude/ + .cursor/ + copilot-instructions are all listed as found,
+        none pre-checked; Enter records no key (T11)."""
         with self.runner.isolated_filesystem():
             Path(".github").mkdir()
             Path(".github/copilot-instructions.md").touch()
@@ -682,19 +709,20 @@ class TestInitTargetPrompt:
             result = self.runner.invoke(
                 cli,
                 ["init"],
-                input="my-project\n1.0.0\n\n\n\ny\n",
+                input="my-project\n1.0.0\n\n\n\ny\ny\n",
                 catch_exceptions=False,
             )
             assert result.exit_code == 0
+            assert "[ ] copilot  (found .github/copilot-instructions.md)" in (result.output)
+            assert "[ ] claude  (found .claude/)" in result.output
+            assert "[ ] cursor  (found .cursor/)" in result.output
+            assert "[x]" not in result.output
             content = Path("apm.yml").read_text(encoding="utf-8")
             data = yaml.safe_load(content)
-            assert "targets" in data
-            assert "copilot" in data["targets"]
-            assert "claude" in data["targets"]
-            assert "cursor" in data["targets"]
+            assert "targets" not in data
 
     def test_init_yes_autodetect(self):
-        """S4: --yes with copilot signal present, verify targets in output."""
+        """S4: --yes with a copilot signal records no targets and names the found file (T11)."""
         with self.runner.isolated_filesystem():
             Path(".github").mkdir()
             Path(".github/copilot-instructions.md").touch()
@@ -704,10 +732,13 @@ class TestInitTargetPrompt:
                 catch_exceptions=False,
             )
             assert result.exit_code == 0
+            assert (
+                "[i] Found harness folders: .github/copilot-instructions.md. "
+                "No team targets recorded; declare them under 'targets:' in apm.yml"
+            ) in " ".join(result.output.split())
             content = Path("apm.yml").read_text(encoding="utf-8")
             data = yaml.safe_load(content)
-            assert "targets" in data
-            assert "copilot" in data["targets"]
+            assert "targets" not in data
 
     def test_init_yes_no_signals(self):
         """S4b: --yes with no signals, verify NO targets key in apm.yml."""
@@ -823,8 +854,40 @@ class TestInitTargetPrompt:
             assert "claude" in data["targets"]
             assert "cursor" in data["targets"]
 
+    @pytest.mark.parametrize(
+        ("declared", "expected", "unpinned"),
+        [
+            ("[copilot, x-acme-agent]", ["copilot", "x-acme-agent"], ""),
+            ("[copilot, claude]", ["claude", "copilot"], ""),  # negative control: handled only
+            # No handled target is pre-checked, so the prompt asks once more.
+            ("x-acme-agent", ["x-acme-agent"], "y\n"),
+        ],
+        ids=["vendor", "handled-only", "vendor-only"],
+    )
+    def test_init_reinit_of_a_singular_target_keeps_every_declared_target(
+        self, declared, expected, unpinned
+    ):
+        """#6588: re-init rewrites target: to targets: without dropping an x- vendor entry."""
+        with self.runner.isolated_filesystem():
+            Path("apm.yml").write_text(
+                "name: test\nversion: 1.0.0\ndescription: test\n"
+                f"author: test\ntarget: {declared}\n"
+                "dependencies:\n  apm: []\n  mcp: []\n",
+                encoding="utf-8",
+            )
+            result = self.runner.invoke(
+                cli,
+                ["init"],
+                input=f"y\nmy-project\n1.0.0\n\n\n\n{unpinned}y\n",
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.output
+            data = yaml.safe_load(Path("apm.yml").read_text(encoding="utf-8"))
+            assert "target" not in data
+            assert data["targets"] == expected
+
     def test_init_non_tty_skips_prompt(self):
-        """Non-TTY: --yes auto-detects targets without showing prompt."""
+        """--yes shows no prompt, records no targets and names the found folder (T11)."""
         with self.runner.isolated_filesystem():
             Path(".claude").mkdir()
             # With --yes, no interactive prompt is shown
@@ -835,16 +898,19 @@ class TestInitTargetPrompt:
             )
             assert result.exit_code == 0
             assert "Select targets" not in result.output
+            assert (
+                "[i] Found harness folders: .claude/. No team targets "
+                "recorded; declare them under 'targets:' in apm.yml"
+            ) in " ".join(result.output.split())
             content = Path("apm.yml").read_text(encoding="utf-8")
             data = yaml.safe_load(content)
-            assert "targets" in data
-            assert "claude" in data["targets"]
+            assert "targets" not in data
 
     def test_init_non_tty_without_yes_auto_detects(self):
-        """Non-TTY without --yes: skip prompt, auto-detect, emit provenance log.
+        """Non-TTY: skip the prompt, record no targets, name the found folder (T11).
 
-        Real-world scenario: piped stdin in CI / container without --yes.
-        Must NOT block on prompt; must auto-detect and tell the user it did.
+        Real-world scenario: piped stdin in CI / container.
+        Must NOT block on prompt; must not guess the team set, and must say so.
         """
         # Override the class-level isatty=True patch with isatty=False for
         # this test to simulate genuine non-interactive stdin (e.g. piped CI).
@@ -862,10 +928,13 @@ class TestInitTargetPrompt:
                     )
                     assert result.exit_code == 0
                     assert "Select targets" not in result.output
+                    assert (
+                        "[i] Found harness folders: .claude/. No team targets "
+                        "recorded; declare them under 'targets:' in apm.yml"
+                    ) in " ".join(result.output.split())
                     content = Path("apm.yml").read_text(encoding="utf-8")
                     data = yaml.safe_load(content)
-                    assert "targets" in data
-                    assert "claude" in data["targets"]
+                    assert "targets" not in data
         finally:
             # Restore the class-level patch for any subsequent test in the same
             # session (setup_method re-starts it next test, but be defensive).

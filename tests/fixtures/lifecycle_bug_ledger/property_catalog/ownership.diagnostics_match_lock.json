@@ -1,0 +1,7 @@
+{
+  "id": "ownership.diagnostics_match_lock",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "An ownership diagnostic never calls a path the lock records for a package, with its recorded bytes, a local file not managed by APM.",
+  "oracle": "tests/lifecycle/oracles.py::_i5_ownership_claims (law I5-X1)"
+}

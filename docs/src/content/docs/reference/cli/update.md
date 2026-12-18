@@ -17,6 +17,18 @@ apm update [OPTIONS] [PACKAGES...]
 
 `apm update` re-resolves every dependency in your project's `apm.yml` against the newest version or Git ref allowed by its constraint, prints a structured plan -- **added**, **updated**, **removed**, **unchanged** -- and prompts before changing refs. Full-SHA revision pins are refreshed by resolving the latest annotated semver tag from the authoritative upstream, then rewriting the SHA in `apm.yml` with a tag annotation after you accept the plan (for example `# v2.0.0`). Decline the prompt and APM exits cleanly: no manifest rewrite, no lockfile write, no filesystem changes.
 
+For each updated dependency, the plan lists the primitives the new version adds (`+`), removes (`-`) and changes (`~`), one line per kind:
+
+```text
+  [~] acme/toolkit
+      ref: main (0f677d2 -> dabd82c)
+      skills: +new-skill
+      agents: -old-agent
+      instructions: ~rules
+```
+
+A bump that changes no skill, agent, instruction, prompt, hook or MCP server prints `no primitive changes`. APM compares the copy already in `apm_modules/` with the one it just fetched, so the list costs no extra download. APM uses that copy only when it matches the hash `apm.lock.yaml` records. When it is missing (for example a fresh clone) or edited, the names come from `apm.lock.yaml` and the plan says `local copy differs from apm.lock.yaml; listing by name`. `apm.lock.yaml` has no name to match for a hook (it deploys under a target-specific name) or an MCP server (a config entry, not a file), so that listing says `hooks: not compared` or `MCP servers: not compared` instead of naming them. `--verbose` also lists the deployed files.
+
 When every ref is already current but the locked `apm_modules/` cache is empty, `apm update` restores the cache from the same resolved refs without prompting. It uses the normal dependency materialization path without changing `apm.yml` or `apm.lock.yaml`. `--dry-run` remains read-only and does not restore files.
 
 Pass one or more `PACKAGES` to refresh only those dependencies, or `-g/--global` to refresh the user-scope dependencies under the APM home (`$APM_HOME`, default `~/.apm`) instead of the current project. Target files do not move; see the [`APM_HOME` path contract](../../environment-variables/#apm_home-path-contract). With these flags `apm update` is a strict superset of the deprecated [`apm deps update`](../deps/#apm-deps-update).
@@ -58,7 +70,7 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 | `--parallel-downloads N` | `4` | Max concurrent package downloads. `0` disables parallelism. |
 | `--trust-transitive-mcp` | off | Deploy unapproved transitive MCP servers for this run only, as with [`apm install`](../install/). Neither `apm.yml` nor `apm.lock.yaml` carries this consent; to keep a server, run [`apm approve`](../approve/) on its package. |
 | `--policy SOURCE` | none | Also enforce this policy, as with [`apm install --policy`](../install/#policy-and-trust). It combines with auto-discovered org policy and can only add constraints; a source that cannot be loaded fails the command before anything is written. Not valid with `--global`. |
-| `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. |
+| `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. In a git checkout, a `--target` outside `apm.yml targets:` deploys as a personal harness, as with `apm install --target`. |
 | `--legacy-skill-paths` | off | Keep refreshed skills in per-client paths (`.cursor/skills/`, `.github/skills/`, ...) instead of the converged `.agents/skills/`. Pass it when the project was installed with `apm install --legacy-skill-paths`. Env: `APM_LEGACY_SKILL_PATHS=1`. |
 | `--format`, `-f` | `text` | `json` writes one versioned document to stdout; see [JSON output](#json-output). It never prompts: applying still needs `--yes`. |
 
@@ -132,6 +144,24 @@ apm update
 - **No-op and service-only repair.** An accepted update with no dependency ref changes still reconciles missing MCP/LSP config. A manifest with only MCP/LSP dependencies also uses `apm update` as a configuration repair pass; `--dry-run` previews this without writing.
 - **Empty caches are restored.** If the lockfile expects dependencies but `apm_modules/` has no materialized packages, an otherwise unchanged update restores the cache from the same refs and reports `Restored dependency cache without changing refs.` No confirmation is required because dependency refs do not move.
 
+### Roll back a user-scope update
+
+A project rolls back through git: check out the earlier `apm.yml` and
+`apm.lock.yaml`, then run `apm install --no-frozen`. The user scope is usually
+not in git, so when `apm install -g`, `apm update -g` or `apm uninstall -g`
+commits a changed `$APM_HOME/apm.lock.yaml`, APM keeps the pair it started
+from in `$APM_HOME/previous/`. One generation is kept: the next changing
+command replaces it. A failed or unchanged run, and every project command,
+leaves it as it was.
+
+```bash
+cp ~/.apm/previous/apm.yml ~/.apm/previous/apm.lock.yaml ~/.apm/
+apm install -g
+```
+
+The reinstall deploys the earlier locked versions, from the cache when they
+are still there.
+
 ### Missing annotated revision-pin tags
 
 When a revision-pinned dependency has no eligible stable annotated semver tag,
@@ -149,7 +179,7 @@ warnings go to stderr. The envelope matches `apm list -f json` and
 
 ```json
 {
-  "schema_version": 1, "command": "update", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "update", "apm_version": "1.0.0", "ok": true,
   "data": {
     "scope": "project",
     "selected": [],
@@ -187,7 +217,7 @@ executable-approval prompts; the run behaves as if `APM_NON_INTERACTIVE=1`:
 | Situation | Result |
 |---|---|
 | Changes planned, no `--yes` | Exit `1`, `consent-required`, nothing written. Add `--yes` to apply. |
-| No project `apm.yml` | Exit `1`, `project-scope-required`. JSON output never forwards to `apm self-update`. |
+| No project `apm.yml` | Exit `1`, `project-scope-required`. Run `apm update --dry-run --format json` inside a project (or pass `--global`); to apply, remove `--dry-run` and add `--yes`. |
 | `--check`, with or without `--global` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
 | `--global` without `$APM_HOME/apm.yml` | Exit `1`, `manifest-not-found`. |
 | Any other failure, including a refused lockfile | The text-mode exit code, `update-failed`, details on stderr. |
@@ -209,7 +239,7 @@ apm update --yes -f json | jq -e '.ok and ([.data.plan.changes[] | select(.obser
 
 In earlier releases, `apm update` self-updated the **APM CLI binary**. That behavior moved to [`apm self-update`](../self-update/) and `apm update` was repurposed as the dependency updater described above.
 
-For one release after the rename, running `apm update` from a directory **without an `apm.yml`** prints a deprecation banner and forwards to `apm self-update`. This shim is removed in the next minor release. Use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
+Running `apm update` from a directory **without an `apm.yml`** still prints a deprecation banner and forwards to `apm self-update` (deprecated since 0.13.0; no removal is scheduled yet). Do not rely on it: use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
 
 `apm update` never uses an `apm.yml` in or above your home directory from a folder below it, and never forwards that case to `apm self-update`: it exits 1 naming the file and writes nothing. Run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm update -g` for the user scope, or run `apm update` from that file's directory.
 

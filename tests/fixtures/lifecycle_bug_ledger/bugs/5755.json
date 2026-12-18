@@ -1,0 +1,32 @@
+{
+  "issue": 5755,
+  "pr": 6663,
+  "fixed_in": "Unreleased",
+  "summary": "apm init guessed the team's targets from the harness folders it found (pre-checked in the picker, recorded unattended), and with no terminal and no --yes it failed at its first prompt; it now shows the folders it found and asks, with none pre-selected, and unattended it records no targets, names the folders and runs with its defaults.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.init_asks_never_guesses",
+    "outcome.unattended_commands_never_prompt"
+  ],
+  "why_missed": "init asks, never guesses: init cells pinned the guess as the contract; unattended never prompts: init cells always drove prompts through piped stdin, so no-TTY never ran",
+  "regression_tests": [
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell1_unattended_init_on_two_harness_folders_records_none",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell2_interactive_init_records_the_chosen_team_harness",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell3_interactive_init_choosing_none_records_no_key",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell4_interactive_init_on_one_folder_still_asks_with_nothing_selected",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell5_unattended_init_on_one_harness_folder_records_none",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell6_unattended_init_never_records_a_home_harness",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_cell6_interactive_init_never_offers_a_home_harness_as_the_teams",
+    "tests/integration/test_init_team_targets_lifecycle.py::test_init_with_no_terminal_runs_unattended_instead_of_prompting",
+    "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_init_01",
+    "tests/unit/test_init_command.py::TestInitCommand::test_init_existing_project_with_no_terminal_refuses_instead_of_prompting",
+    "tests/integration/test_init_found_harness_folders.py::test_hints_accumulate_every_sighting_of_one_harness",
+    "tests/integration/test_init_found_harness_folders.py::test_the_probe_ignores_ambient_git_dir_and_reads_utf8_names",
+    "tests/unit/commands/test_plugin_init_command.py::TestPluginInitCommand::test_plugin_init_native_with_no_terminal_refuses_existing_outputs",
+    "tests/unit/commands/test_plugin_init_command.py::TestRemovedInitFlags::test_plugin_init_metadata_flags_with_no_terminal_take_the_defaults",
+    "tests/integration/test_init_found_harness_folders.py::test_a_failed_git_listing_names_the_folder_with_no_tracking_claim"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/init.py _perform_init 'unattended = yes or not _stdin_is_tty()' -> 'unattended = yes' -> tests/integration/test_init_team_targets_lifecycle.py::test_init_with_no_terminal_runs_unattended_instead_of_prompting fails on 'EOF when reading a line'; restoring the pre-check of found folders in _resolve_init_targets -> test_cell4_interactive_init_on_one_folder_still_asks_with_nothing_selected fails"
+}

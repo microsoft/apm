@@ -1,0 +1,14 @@
+# apm journey golden v1: E01 step 6
+$ apm install --frozen
+[exit 1]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[i] Run with --verbose for detailed diagnostics
+--- stderr
+[x] Install blocked: no enforceable org policy was resolved (outcome=cache_miss_fetch_fail) and project apm.yml has policy.fetch_failure_default=block (source=org:contoso/.github). Policy fetch failed: HTTP 503 fetching policy from contoso/.github. Run 'apm policy status' to check that the org policy source (org:contoso/.github) is reachable, then retry, or ask your org admin.
+[x] Install failed after <DUR>.
+$ apm audit --ci
+[exit 1]
+--- stdout
+--- stderr
+[x] Policy fetch failed: HTTP 503 fetching policy from contoso/.github (policy.fetch_failure_default=block)

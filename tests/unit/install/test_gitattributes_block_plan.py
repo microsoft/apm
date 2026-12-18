@@ -471,13 +471,15 @@ def test_an_adapter_that_cannot_name_its_config_marks_nothing_new(
     lock = _LOCK.replace(".claude/skills/a", ".vscode")
     (tmp_path / "apm.lock.yaml").write_text(lock, encoding="utf-8")
 
-    (tmp_path / ".gitattributes").write_bytes(b"*.md text\n")
+    # Opted in (#6621): a locked project without the line is never evaluated.
+    opted_in = b"# apm: generated-marking on\n*.md text\n"
+    (tmp_path / ".gitattributes").write_bytes(opted_in)
 
     assert deployed_paths(_lock(".vscode/"), tmp_path) == []
     sync_generated_marking(tmp_path)
 
     # Fail closed: nothing is marked and the file keeps its bytes; audit says why.
-    assert (tmp_path / ".gitattributes").read_bytes() == b"*.md text\n"
+    assert (tmp_path / ".gitattributes").read_bytes() == opted_in
     drift = marking_drift(tmp_path) or ""
     assert drift.startswith(".gitattributes not fully evaluated: the MCP config of "), drift
     assert "vscode" in drift and drift.endswith(" could not be named"), drift
@@ -626,11 +628,36 @@ def test_unrepresentable_paths_are_reported_even_with_nothing_to_mark() -> None:
         "# apm: generated-marking off\n# apm: generated-marking off\n",
         "# BEGIN apm generated files: /\n# apm: generated-marking off\n"
         "# END apm generated files: /\n",
+        "# apm: generated-marking on\n# apm: generated-marking off\n",
+        "# apm: generated-marking on\n# apm: generated-marking on\n",
+        "# apm: generated-marking ON\n",
+        "# BEGIN apm generated files: /\n# apm: generated-marking on\n"
+        "# END apm generated files: /\n",
     ],
 )
 def test_damaged_files_refuse(damaged: str) -> None:
     with pytest.raises(GeneratedMarkingRefused, match=r"\.gitattributes"):
         plan(damaged, key="/", prefix="", paths=["a.md"], path=_PATH)
+
+
+def test_an_existing_project_is_never_given_a_block_unasked() -> None:
+    """0.42 blocker: an upgraded locked project keeps its file byte-identical."""
+    withheld = plan("*.md text\n", key="/", prefix="", paths=["a.md"], path=_PATH, create=False)
+    assert withheld is not None and withheld.withheld and withheld.text == "*.md text\n"
+    # Withheld whatever it would mark: an unlisted or empty set never reaches the warnings.
+    nothing = plan("", key="/", prefix="", paths=[], path=_PATH, create=False)
+    assert nothing is not None and nothing.withheld and nothing.text == ""
+    # Negative controls: a new project and the opt-in line both get the block, and
+    # an existing block is kept fresh even when creation is not allowed.
+    created = plan("", key="/", prefix="", paths=["a.md"], path=_PATH, create=True)
+    assert created is not None and created.created_block
+    opted_in = "# apm: generated-marking on\n"
+    added = plan(opted_in, key="/", prefix="", paths=["a.md"], path=_PATH, create=False)
+    assert added is not None and added.created_block and (added.text or "").endswith(opted_in)
+    assert added.opted_in and not created.opted_in  # the hint replaces the line, never adds 'off'
+    block = created.text or ""
+    fresh = plan(block, key="/", prefix="", paths=["a.md", "b.md"], path=_PATH, create=False)
+    assert fresh is not None and "/b.md linguist-generated" in (fresh.text or "")
 
 
 def test_opt_out_marker_leaves_the_file_alone() -> None:

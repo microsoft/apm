@@ -91,31 +91,73 @@ def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool)
 
 
 def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
-    """At user scope, the file a linked merged hook config points at (#5541).
+    """At user scope, the path cleanup reads and writes for a linked merged hook config.
 
-    Cleanup reads and writes there, so a dotfiles-managed link stays a link
-    and its target is updated in place; project scope refuses links instead.
+    A dotfiles-managed link stays a link and its target is updated in place
+    (#5541); project scope refuses links instead. Under ``-g`` the link itself
+    is returned once judged: its reads and writes bind to the directory its
+    verdict judged (held for an enclosing ``atomic_io.link_site_scope``).
     """
+    return _cleanup_link(json_path, root, user_scope=user_scope)[0]
+
+
+def _cleanup_link(json_path: Path, root: Path | None, *, user_scope: bool) -> tuple[Path, bool]:
+    """(the path cleanup reads and writes, whether it writes through a user's link)."""
     if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
-        return json_path
+        return json_path, False
     from apm_cli.utils.path_security import owned_link_target, user_link_policy_active
 
+    if user_link_policy_active():
+        from apm_cli.utils.atomic_io import hold_link_site
+
+        try:
+            hold_link_site(json_path, followed=False)
+        except OSError:
+            # Another user's link or target, or one into APM's or a package's tree,
+            # is never rewritten or deleted (#5578, #5648).
+            _refuse_unfollowed_cleanup_link(json_path)
+            return json_path, False
+        return json_path, True
     if owned_link_target(json_path) is None:
         # Another user's link or target, or one into APM's or a package's tree, is
         # never rewritten or deleted (#5578, #5648).
-        if user_link_policy_active() and os.path.exists(json_path):
-            if not os.path.isfile(json_path):
-                # The file-type verdict comes first (R125): a FIFO, socket,
-                # device or directory is refused for what it is (#5561).
-                raise PathTraversalError(
-                    special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
-                )
-            raise foreign_link_refusal(json_path)
-        return json_path
+        return json_path, False
     try:
-        return json_path.resolve(strict=True)
+        return json_path.resolve(strict=True), True
     except (OSError, RuntimeError):
-        return json_path
+        return json_path, False
+
+
+def _refuse_unfollowed_cleanup_link(json_path: Path) -> None:
+    """Raise for a -g config link cleanup cannot write through; a dangling one is left."""
+    if not os.path.exists(json_path):
+        return
+    if not os.path.isfile(json_path):
+        # The file-type verdict comes first (R125): a FIFO, socket,
+        # device or directory is refused for what it is (#5561).
+        raise PathTraversalError(
+            special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
+        )
+    raise foreign_link_refusal(json_path)
+
+
+def read_user_hook_object(
+    path: Path, *, shown: str | None = None, regular_only: bool = True
+) -> dict[str, Any]:
+    """A config :func:`user_link_target` named, as :func:`read_hook_object` reads it.
+
+    A ``-g`` link written through is read in the directory its verdict judged;
+    anything else is read as a regular file only (a link refused).
+    """
+    from apm_cli.utils.path_security import user_link_policy_active
+
+    if not (path.is_symlink() and user_link_policy_active()):
+        return read_hook_object(path, regular_only=regular_only, shown=shown)
+    try:
+        raw = _merged_config_bytes(path, user_scope=True)
+    except FileNotFoundError:
+        return {}
+    return user_config.parse_hook_document(raw, path, shown)
 
 
 def foreign_link_refusal(json_path: Path) -> PathTraversalError:
@@ -294,7 +336,9 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
 
     At user scope a config the user linked (a dotfiles-managed
     ``~/.claude/settings.json``) is written through: the link's target is
-    rewritten in place and the link stays a link. A link that resolves to no
+    rewritten in place and the link stays a link. The link itself is returned;
+    its read and write bind to the directory its verdict judged (held for an
+    enclosing ``atomic_io.link_site_scope``). A link that resolves to no
     regular file (dangling, a loop, a directory or a FIFO) is refused and
     named; it is never replaced with a regular file. Project scope refuses
     every link in ``read_merged_hook_config``.
@@ -309,24 +353,46 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         return json_path
     if not user_scope:
         return json_path
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if not publish_sites_supported():  # Windows: the link's target, judged by path
+        return _resolved_merge_target(json_path)
+    from apm_cli.utils.atomic_io import hold_link_site
+
+    try:
+        # Another user's link, or one into APM's or a package's tree, is refused
+        # (#5648); inside a link_site_scope the judged file's directory stays open.
+        hold_link_site(json_path, followed=False)
+    except OSError:
+        if os.path.isfile(json_path):
+            raise foreign_link_refusal(json_path) from None
+        raise _not_regular_merge_link(json_path) from None
+    return json_path
+
+
+def _resolved_merge_target(json_path: Path) -> Path:
+    """The regular file a user-scope config link names, where no directory can be held."""
     try:
         target = json_path.resolve(strict=True)
         usable = target.is_file()
     except (OSError, RuntimeError):
         usable = False
-    if usable:
-        from apm_cli.utils.path_security import owned_link_target
-
-        # Another user's link, or one into APM's or a package's tree (#5648).
-        if owned_link_target(json_path) is None:
-            raise foreign_link_refusal(json_path)
     if not usable:
-        shown = shown_config_path(json_path, None, user_scope=True)
-        raise PathTraversalError(
-            f"Refusing to merge hooks through a linked config that is not a regular file: "
-            f"{shown}. Point the link at a regular file or remove it, then retry."
-        )
+        raise _not_regular_merge_link(json_path)
+    from apm_cli.utils.path_security import owned_link_target
+
+    # Another user's link, or one into APM's or a package's tree (#5648).
+    if owned_link_target(json_path) is None:
+        raise foreign_link_refusal(json_path)
     return target
+
+
+def _not_regular_merge_link(json_path: Path) -> PathTraversalError:
+    shown = shown_config_path(json_path, None, user_scope=True)
+    return PathTraversalError(
+        f"Refusing to merge hooks through a linked config that is not a regular file: "
+        f"{shown}. Point the link at a regular file or remove it, then retry."
+    )
 
 
 def cleanup_config_target(
@@ -338,8 +404,8 @@ def cleanup_config_target(
     and never deleted: removing it would leave the user's link dangling
     (#5541). So a followed link yields no deletion root.
     """
-    target = user_link_target(json_path, root, user_scope=user_scope)
-    return target, (root if target == json_path else None)
+    target, followed = _cleanup_link(json_path, root, user_scope=user_scope)
+    return target, (None if followed else root)
 
 
 def read_cleanup_hook_configs(
@@ -370,7 +436,7 @@ def read_cleanup_hook_configs(
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
     shown = user_config.display_path(json_path, root if project else None, user_scope=user_scope)
-    data = read_hook_object(config, regular_only=True, shown=shown)
+    data = read_user_hook_object(config, shown=shown)
     if container:  # one shape decision for preflight, retire and uninstall (QL)
         user_config.require_object_member(data, container, shown)
     return data, sidecar
@@ -387,11 +453,12 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     """
     if not user_scope and has_symlink_component(project_root, json_path):
         raise linked_config_refusal(project_root, json_path)
+    # A -g link is judged here: its site is held, or (Windows) its target is read.
+    json_path = merge_config_target(json_path, user_scope=user_scope)
     # Never blocks: a FIFO, socket or device (or, at user scope, a link to
     # one) is refused by name instead of read (#5561).
     try:
-        with open_regular_file(json_path, follow_links=user_scope) as handle:
-            raw = handle.read()
+        raw = _merged_config_bytes(json_path, user_scope=user_scope)
     except FileNotFoundError:
         if not (user_scope and json_path.is_symlink()):
             return {}
@@ -409,6 +476,24 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         )
     shown = user_config.display_path(json_path, None if user_scope else project_root)
     return user_config.parse_hook_document(raw, json_path, shown)
+
+
+def _merged_config_bytes(json_path: Path, *, user_scope: bool) -> bytes:
+    """A merged config's bytes; a user-scope link is read in its judged directory."""
+    if user_scope and json_path.is_symlink():
+        from apm_cli.utils.atomic_io import borrowed_link_site, read_at_site
+
+        if not os.path.exists(json_path):
+            raise FileNotFoundError(errno.ENOENT, "a link to a missing file", str(json_path))
+        if not os.path.isfile(json_path):
+            raise NotRegularFileError(str(json_path))
+        try:
+            with borrowed_link_site(json_path, followed=False) as site:
+                return read_at_site(site)
+        except OSError:
+            raise foreign_link_refusal(json_path) from None
+    with open_regular_file(json_path, follow_links=user_scope) as handle:
+        return handle.read()
 
 
 def read_merge_sidecar(path: Path) -> dict:
@@ -1640,7 +1725,7 @@ def _owned_view(
     """The config's hook events with ownership restored from *sidecar*; ``{}`` if unreadable."""
     try:
         config_file = user_link_target(json_path, root, user_scope=user_scope)
-        hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
+        hooks = read_user_hook_object(config_file).get(config.event_container_key)
     except (OSError, ValueError, TypeError, AttributeError):
         return {}  # the retirement reports an unreadable config
     if not isinstance(hooks, dict):

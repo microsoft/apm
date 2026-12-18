@@ -27,6 +27,7 @@ from .store import (
     Record,
     claim_key,
     file_digest,
+    presence,
     write_record,
 )
 
@@ -210,10 +211,10 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
     spellings = SpellingAliasIndex(plan.files())
     retained: dict[str, list[str]] = {}  # stale copies not proven gone: recorded for a retry
     for rel in stale:
-        presence = _presence(project / rel)
-        if presence == "absent":
+        found = presence(project / rel)
+        if found == "absent":
             continue
-        if presence == "unknown":
+        if found == "unknown":
             kept.append((rel, _UNREADABLE))
             retained[rel] = _accepted_digests(previous, rel)
             continue
@@ -305,26 +306,15 @@ def _reset_decisions(
         verdicts = []
         for rel in record.profiles[name].paths():
             if rel not in judged:
-                presence = _presence(project / rel)
-                if presence == "unknown":
+                found = presence(project / rel)
+                if found == "unknown":
                     judged[rel] = (_UNREADABLE, None)  # not proven gone: kept, retried
-                elif presence == "present":
+                elif found == "present":
                     judged[rel] = _judge(project, rel, record.profiles[name], keys)
             if rel in judged:
                 verdicts.append((rel, *judged[rel]))
         decisions.append((name, verdicts))
     return decisions
-
-
-def _presence(path: Path) -> str:
-    """``present``, ``absent`` (ENOENT only) or ``unknown`` (any other lstat failure)."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return "absent"
-    except OSError:
-        return "unknown"
-    return "present"
 
 
 def _identity(path: Path) -> tuple | None:
@@ -358,9 +348,9 @@ def _remove(project: Path, rel: str, judged: tuple | None) -> str | None:
     from ..utils.path_security import has_symlink_component
 
     path = project / rel
-    presence = _presence(path)
-    if presence != "present":
-        return None if presence == "absent" else _UNREADABLE
+    found = presence(path)
+    if found != "present":
+        return None if found == "absent" else _UNREADABLE
     if has_symlink_component(project, path):
         return _LINKED_LATE
     if _identity(path) != judged:

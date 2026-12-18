@@ -60,6 +60,10 @@ def reject_unknown_fields(
 
     Vendor-extension keys (req-ext-001) are ignored, never interpreted (#4260).
     """
+    from ..manifest_contract import unknown_fields_ignored
+
+    if unknown_fields_ignored():
+        return
     unknown = sorted(key for key in set(entry) - set(allowed) if not is_extension_key(key))
     if unknown:
         fields = ", ".join(repr(field) for field in unknown)
@@ -71,7 +75,9 @@ def reject_unknown_git_fields(entry: dict, *, parent: bool) -> None:
     allowed = _PARENT_GIT_DEPENDENCY_FIELDS if parent else _REMOTE_GIT_DEPENDENCY_FIELDS
     dependency_type = "parent git" if parent else "git"
     unknown = set(entry) - set(allowed)
-    if "version" in unknown:
+    from ..manifest_contract import unknown_fields_ignored
+
+    if "version" in unknown and not unknown_fields_ignored():
         raise ValueError(
             "Git dependency field 'version' is unsupported; use 'ref' for a branch, tag, or commit"
         )

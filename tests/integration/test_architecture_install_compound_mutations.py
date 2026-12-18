@@ -274,9 +274,9 @@ MUTATIONS: tuple[CompoundMutation, ...] = (
             ),
             (
                 "_int_result = getattr(_integrator, _entry.integrate_method)(\n"
-                "                    _target, package_info,",
+                "                        _target, package_info,",
                 "_int_result = getattr(_integrator, _entry.integrate_method)(\n"
-                "                    rogue_target, package_info,",
+                "                        rogue_target, package_info,",
             ),
         ),
     ),
@@ -332,18 +332,18 @@ MUTATIONS: tuple[CompoundMutation, ...] = (
         "src/apm_cli/integration/hook_integrator.py",
         (
             (
-                "                for target in target_selection.targets:\n",
-                "                for target in target_selection.targets:\n"
-                "                    if []:\n"
-                "                        self.integrate_hooks_for_target(\n"
-                "                            target, pkg_info, project_root\n"
-                "                        )\n",
+                "                    for target in target_selection.targets:\n",
+                "                    for target in target_selection.targets:\n"
+                "                        if []:\n"
+                "                            self.integrate_hooks_for_target(\n"
+                "                                target, pkg_info, project_root\n"
+                "                            )\n",
             ),
             (
-                "                    self.integrate_hooks_for_target(\n"
-                "                        target,\n",
-                "                    self.integrate_hooks_for_target(\n"
-                "                        rogue_target,\n",
+                "                        self.integrate_hooks_for_target(\n"
+                "                            target,\n",
+                "                        self.integrate_hooks_for_target(\n"
+                "                            rogue_target,\n",
             ),
         ),
     ),
@@ -352,12 +352,12 @@ MUTATIONS: tuple[CompoundMutation, ...] = (
         TARGET_RULE,
         "src/apm_cli/integration/hook_integrator.py",
         _replace(
-            "                        source_plan=source_plan,\n                    )\n",
-            "                        source_plan=source_plan,\n"
-            "                    )\n"
-            "                    self.integrate_hooks_for_target(\n"
-            "                        rogue_target, pkg_info, project_root\n"
-            "                    )\n",
+            "                            source_plan=source_plan,\n                        )\n",
+            "                            source_plan=source_plan,\n"
+            "                        )\n"
+            "                        self.integrate_hooks_for_target(\n"
+            "                            rogue_target, pkg_info, project_root\n"
+            "                        )\n",
         ),
     ),
     CompoundMutation(
@@ -389,15 +389,16 @@ MUTATIONS: tuple[CompoundMutation, ...] = (
         "src/apm_cli/commands/uninstall/engine.py",
         (
             (
-                "            try:\n                integration_result = integrate_package_primitives(\n",
-                "            try:\n"
-                "                if 0:\n"
-                "                    integrate_package_primitives(targets=authorized_targets)\n"
-                "                integration_result = integrate_package_primitives(\n",
+                "                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):\n"
+                "                    integration_result = integrate_package_primitives(\n",
+                "                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):\n"
+                "                    if 0:\n"
+                "                        integrate_package_primitives(targets=authorized_targets)\n"
+                "                    integration_result = integrate_package_primitives(\n",
             ),
             (
-                "                    targets=authorized_targets,\n",
-                "                    targets=rogue_targets,\n",
+                "                        targets=authorized_targets,\n",
+                "                        targets=rogue_targets,\n",
             ),
         ),
     ),
@@ -406,10 +407,11 @@ MUTATIONS: tuple[CompoundMutation, ...] = (
         TARGET_RULE,
         "src/apm_cli/commands/uninstall/engine.py",
         _replace(
-            "            try:\n                integration_result = integrate_package_primitives(\n",
-            "            try:\n"
-            "                integrate_package_primitives(targets=rogue_targets)\n"
-            "                integration_result = integrate_package_primitives(\n",
+            "                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):\n"
+            "                    integration_result = integrate_package_primitives(\n",
+            "                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):\n"
+            "                    integrate_package_primitives(targets=rogue_targets)\n"
+            "                    integration_result = integrate_package_primitives(\n",
         ),
     ),
     CompoundMutation(

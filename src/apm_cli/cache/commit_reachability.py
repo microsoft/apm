@@ -56,6 +56,7 @@ class VerdictStage:
         self._lock = threading.Lock()
         self._scratch: str | None = None
         self._memo: dict[str, object] = {}
+        self._inflight: dict[str, threading.Event] = {}
         # One origin listing per remote for this attempt (see branch_and_tag_refs).
         self.listings: dict = {}
 
@@ -76,13 +77,29 @@ class VerdictStage:
             return Path(self._scratch)
 
     def remember(self, key: str, compute):
-        """*compute()*'s value for digest *key*, computed once per attempt."""
-        with self._lock:
-            if key in self._memo:
-                return self._memo[key]
-        value = compute()
-        with self._lock:
-            return self._memo.setdefault(key, value)
+        """*compute()*'s value for digest *key*, computed once per attempt.
+
+        Single flight: a caller that finds *key* in flight on another worker
+        waits for it instead of computing it again (one git spawn, not one per
+        worker). If that computation raised, the next caller computes it.
+        """
+        while True:
+            with self._lock:
+                if key in self._memo:
+                    return self._memo[key]
+                pending = self._inflight.get(key)
+                if pending is None:
+                    pending = self._inflight[key] = threading.Event()
+                    break
+            pending.wait()
+        try:
+            value = compute()
+            with self._lock:
+                return self._memo.setdefault(key, value)
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            pending.set()
 
     def commit(self) -> None:
         """Write the staged verdicts (best effort: a missing one is re-checked)."""
@@ -617,11 +634,16 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
 
     Raises:
         CommitNotReachableError: The commit is not admitted.
+        UnsupportedObjectFormatError: The commit is a SHA-256 object id (#6503).
     """
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    refuse_unsupported_object_id(sha)
     if sha and len(sha) in (40, 64) and _COMMIT_RE.match(sha):
         _require_at_origin(downloader, dep_ref, sha.lower())
         return
     commit, fresh_tip = _resolved_commit(downloader, dep_ref, resolved)
+    refuse_unsupported_object_id(commit)
     hex_name = bool(sha) and bool(_COMMIT_RE.match(sha))
     if commit is None:
         if hex_name:
@@ -655,6 +677,16 @@ def _list_origin_once(downloader, dep_ref) -> None:
 
 
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
+    """Return what to fetch for *ref* (see :func:`_admit_fetch_ref`), refusing a
+    SHA-256 repository before any cache, bare or clone fetch (#6503)."""
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    admitted = _admit_fetch_ref(downloader, dep_ref, ref)
+    refuse_unsupported_object_id(admitted)
+    return admitted
+
+
+def _admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
     """Admit *ref*'s commit and return what to fetch: any named ref by its commit.
 
     A branch or tag can move after admission, and ``git clone --branch``

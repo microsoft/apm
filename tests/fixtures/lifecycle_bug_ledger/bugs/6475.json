@@ -1,0 +1,29 @@
+{
+  "issue": 6475,
+  "pr": 6657,
+  "fixed_in": "Unreleased",
+  "summary": "A repeat apm install replayed the last policy verdict after a local policy file reached through a remote policy (a discovered org policy extending a local file, or APM_POLICY_SOURCE local -> remote repo -> local file) was edited or removed: the replay record keyed the remote policy's cache and only local ancestors up to the first remote parent, and a cached merged policy kept the old local parent. policy/opened_files.py now owns the set of policy files the loader opened; the record keys exactly that set by content and a cached merged policy is served only while its local chain files are unchanged, including the local files of a GitLab namespace policy served flattened from cache during discovery.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the #5547 cells keyed only a selected local chain with local parents; no cell put a remote policy between the leaf and a local file, and the record's own ancestor walk stopped at the first URL or repository parent; the first fix recorded only files opened by the chain walk, missing a namespace cache read during GitLab discovery (QL fold on #6657); the govern contract encoded the deleted leaf's cached composition as correct warm behaviour; file leaves keyed by the ref as typed, which equals the remote discovery key",
+  "regression_tests": [
+    "tests/integration/test_verdict_record_attested_world.py::test_a_local_policy_behind_a_remote_one_is_a_live_input",
+    "tests/integration/test_verdict_record_attested_world.py::test_no_policy_in_use_keys_no_policy_file",
+    "tests/unit/policy/test_opened_files.py::test_a_cached_parent_carries_its_local_files_into_the_outer_cache",
+    "tests/unit/policy/test_opened_files.py::test_a_cache_written_before_local_file_tracking_is_a_miss",
+    "tests/unit/policy/test_opened_files.py::test_a_policy_file_over_the_cap_is_never_replayable",
+    "tests/integration/test_policy_gitlab_ancestry_local_files.py::test_a_prewarmed_gitlab_namespace_keys_its_local_files_into_the_ancestry_cache",
+    "tests/unit/policy/test_opened_files.py::test_two_oversize_reads_differ_even_on_one_clock_tick",
+    "tests/unit/policy/test_opened_files.py::test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake",
+    "tests/integration/test_govern_core_contract.py::test_real_govern_core_contract",
+    "tests/unit/policy/test_opened_files.py::test_org_discovery_never_serves_a_file_leaf_composed_under_its_ref",
+    "tests/unit/policy/test_opened_files.py::test_a_policy_ref_naming_both_a_file_and_a_repo_is_refused",
+    "tests/unit/policy/test_opened_files.py::test_a_cache_entry_from_the_previous_format_is_ignored",
+    "tests/integration/test_policy_ref_kind_lifecycle.py::test_a_policy_ref_naming_a_local_file_and_a_repository_fails_with_one_error"
+  ],
+  "negative_control": "mutation: src/apm_cli/policy/discovery.py _load_from_file '_opened_files.note_opened(path)' -> 'pass' -> tests/integration/test_verdict_record_attested_world.py::test_a_local_policy_behind_a_remote_one_is_a_live_input[selected-edit] fails on 'assert hits == [], stderr' ([i] verdict record: hit); mutation: src/apm_cli/policy/discovery.py _resolve_and_persist_chain local_files 'identities([*(discovery_opened or ()), *opened])' -> 'identities(opened)' -> tests/integration/test_policy_gitlab_ancestry_local_files.py::test_a_prewarmed_gitlab_namespace_keys_its_local_files_into_the_ancestry_cache fails: the #ancestry entry on disk records no local_files for the namespace's local ancestor, so an edit to it serves the stale composed policy; mutation: src/apm_cli/policy/opened_files.py content_identity 'oversize:{uuid.uuid4().hex}' -> 'oversize:{time.time_ns()}' -> tests/unit/policy/test_opened_files.py::test_two_oversize_reads_differ_even_on_one_clock_tick fails with time.time_ns pinned (two oversize reads share one identity, as on a coarse Windows clock); mutation: src/apm_cli/policy/discovery.py _resolve_and_persist_chain drops a file leaf's own file from local_files -> tests/unit/policy/test_opened_files.py::test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake fails on the warm read: ('block', True, []) != ('warn', False, ['acme/policy-repo']) (the deleted local file's composition is enforced under the remote ref, unfetched) Pre-fix replay of the lifecycle cells: with the fix commit f47fe11b's src diff reverse-applied on main 6bc5a94b, tests/integration/test_verdict_record_attested_world.py::test_a_local_policy_behind_a_remote_one_is_a_live_input fails at line 353 ('[i] verdict record: hit' after the local policy file changed) for [discovered-edit], [discovered-deep-edit], [selected-edit] and [discovered-delete]. The controls [discovered-none] and test_no_policy_in_use_keys_no_policy_file pass before and after the fix."
+}

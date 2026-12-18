@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from apm_cli.core.target_detection import EffectiveTargetDecision
+from apm_cli.install.harness_overlay import SOURCE_FLAG
 from apm_cli.install.phases.policy_gate import PolicyViolationError
 from apm_cli.install.phases.policy_target_check import run
 from apm_cli.policy.models import CheckResult, CIAuditResult
@@ -234,13 +235,34 @@ class TestWithFixtures:
             manifest_target="claude",  # from fixture
         )
 
-        run(ctx)  # should NOT raise
+        # A team checkout (Option B): the --target outside the team is personal.
+        with patch("apm_cli.install.overlay_state.in_git_checkout", return_value=True):
+            run(ctx)  # should NOT raise
 
         # Verify the override was passed through
         call_kwargs = mock_checks.call_args
-        assert call_kwargs[1]["effective_target"] == ("copilot",)
+        assert call_kwargs[1]["effective_target"] == ("claude",)  # the team (#6968)
+        assert call_kwargs[1]["effective_deployed_targets"] == ("copilot",)
 
 
 # =====================================================================
 # Test: no logger (defensive)
 # =====================================================================
+
+
+def test_a_personal_harness_is_judged_by_the_target_policy_like_a_team_one() -> None:
+    # #6608 review: a requested (--target) personal cursor must not slip past allow=[claude].
+    # A home-detected one is withheld instead (#5955 clause 8).
+    policy = ApmPolicy(
+        name="p",
+        version="1",
+        enforcement="block",
+        compilation=CompilationPolicy(target=CompilationTargetPolicy(allow=("claude",))),
+    )
+    ctx = _make_ctx(manifest_target="claude", policy_fetch=_FakePolicyFetch(policy=policy))
+    run(ctx)  # the team set alone is allowed
+
+    ctx.personal_targets = ("cursor",)
+    ctx.personal_source = SOURCE_FLAG
+    with pytest.raises(PolicyViolationError):
+        run(ctx)

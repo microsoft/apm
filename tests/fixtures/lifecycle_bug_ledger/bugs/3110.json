@@ -1,18 +1,45 @@
 {
   "issue": 3110,
+  "pr": 6944,
   "fixed_in": "Unreleased",
-  "summary": "Behind PROXY_REGISTRY_URL, an archive the proxy served but extraction refused (a symlink member) was reported as the HTTP 404 of a later fallback URL; apm install now reports the refused archive, its URL and reason, writes nothing, keeps the registry token out of the output, and a valid archive at a later URL still installs. A refused or failed proxy download now keeps the previously installed copy byte-for-byte (the archive is staged beside the target and promoted only on success), and a link refusal names the member relative to the package with one action to take.",
+  "summary": "Behind PROXY_REGISTRY_URL a repository with an in-repository symbolic link (the reporter's root AGENTS.md -> CLAUDE.md) could not be installed: every archive link member was refused, first reported as a later HTTP 404 (fixed in #3375, #4661, #6103 with a truthful refusal and a kept previous install). Proxy and registry archives (zip and tar.gz) now install each link member, symbolic or hard, as a copy of its in-archive target resolved by the resolver git installs use, so the same commit gives the same files, executable bits and content_hash on both transports; escaping, absolute, broken and looping links refuse the archive before any write, naming the member, with the destination and lockfile unchanged; copies count toward the size and entry limits; a path: dependency resolves only links inside its subdirectory; bundles still refuse links. Every zip entry, left-out links included, is judged by its stored name (a NUL refuses); traversal and link refusals print names escaped and truncated; a tar link's text is bounded at 4,096 bytes like zip; a hard-link refusal names the hard link and its stored target; the refusal's only remedy is the author repairing the link, since git refuses the same link (no direct-git or path: hint).",
   "failure_modes": [
     "outcome"
   ],
   "properties": [
     "outcome.status_matches_state",
+    "outcome.transport_parity",
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
     "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_rejected_proxy_archive_is_reported_instead_of_later_404",
     "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_fallback_to_a_valid_proxy_archive_still_installs",
     "tests/unit/test_artifactory_support_io.py::TestArtifactoryArchiveDownload::test_archive_rejection_not_masked_by_later_404",
-    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_refused_link_update_keeps_the_installed_copy"
-  ]
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_refused_link_update_keeps_the_installed_copy",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_skill_by_folder_installs_past_a_root_link",
+    "tests/unit/utils/test_archive.py::test_link_in_or_on_the_selected_subtree_still_refuses",
+    "tests/unit/utils/test_archive.py::test_link_outside_the_selected_subtree_is_not_written",
+    "tests/unit/utils/test_archive.py::test_a_left_out_link_still_passes_the_name_checks",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_skills_subset_installs_the_link_as_a_copy",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_escaping_link_in_the_selected_folder_refuses_and_keeps_the_install",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_package_matches_the_git_install",
+    "tests/integration/test_archive_link_transport_parity.py::test_every_transport_lands_the_same_package",
+    "tests/unit/utils/test_archive.py::test_link_bomb_counts_expanded_bytes_and_fails_closed",
+    "tests/unit/utils/test_archive.py::test_directory_link_fan_out_counts_expanded_entries",
+    "tests/unit/utils/test_archive.py::test_a_link_free_archive_extracts_the_same_with_materialization",
+    "tests/unit/utils/test_archive.py::test_bundle_extraction_still_refuses_links",
+    "tests/integration/test_archive_link_transport_parity.py::test_a_selected_subfolder_lands_the_same_package",
+    "tests/unit/utils/test_archive.py::test_tar_hard_link_resolves_from_the_archive_root_wherever_the_process_runs",
+    "tests/unit/utils/test_archive.py::test_a_duplicate_link_member_is_refused",
+    "tests/unit/utils/test_archive.py::test_a_duplicate_tar_link_member_is_refused",
+    "tests/unit/utils/test_archive.py::test_tar_link_copies_decompress_the_archive_once",
+    "tests/unit/utils/test_archive.py::test_a_link_target_cannot_forge_an_output_line",
+    "tests/unit/utils/test_archive.py::test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused",
+    "tests/unit/utils/test_archive.py::test_a_tar_link_target_longer_than_the_bound_is_refused_with_a_short_line",
+    "tests/unit/utils/test_archive.py::test_a_hard_link_refusal_names_the_hard_link_and_its_stored_target",
+    "tests/unit/utils/test_archive.py::test_a_traversal_refusal_cannot_forge_an_output_line"
+  ],
+  "why_missed": "link handling specified and tested per transport (git materialized, archive refused) with no cross-transport parity oracle",
+  "security_cost": "no filesystem link is ever written; a link resolves against the archive member table only (no filesystem walk), contained at the archive root and never at the process working directory, through the bounded git resolver (40 hops, 100,000 planned writes); escaping, absolute, broken, looping and duplicate links fail closed before any write, with the link and target shown control-character safe; per package each in-tree link costs one content copy read from the already-extracted target (one decompression per archive), charged with its expanded entries to the req-sc-004 size and entry limits at plan time and again by the streamed byte cap, so at most 10,000 entries and the size limit; link text over 4,096 bytes is refused for zip and tar alike; every entry is judged by its stored name and every diagnostic prints names escaped and truncated; bundles and local bundles still refuse links",
+  "negative_control": "mutation: materialize_links=False on the proxy path (every link refuses, as at 9935b31d) -> test_reporter_skills_subset_installs_the_link_as_a_copy and test_reporter_package_matches_the_git_install[skills-subset] fail on the AGENTS.md refusal. Mutation: _LinkTable.expand skips the size charge -> test_link_bomb_counts_expanded_bytes_and_fails_closed fails. Mutation: plan_member_links omits implied parent trees (an archive without directory entries) -> test_directory_link_fan_out_counts_expanded_entries fails. Mutation: a left-out link skips the member name checks -> test_a_left_out_link_still_passes_the_name_checks fails. Mutation: link_outside_subtree forgets ancestors of the subtree -> test_link_in_or_on_the_selected_subtree_still_refuses[pkg] fails. Mutation: a tar hard link's text is normalized with posixpath.relpath against the working directory -> the hard-link-escape parity shape (run from /) fails. Mutation: links outside a selected subfolder are left out of the member table -> test_a_selected_subfolder_lands_the_same_package fails. Mutation: the resolver echoes the raw link target -> test_a_link_target_cannot_forge_an_output_line fails. Mutation: a left-out link skips the stored-name NUL check -> test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused fails. Mutation: the tar link-text bound is skipped -> test_a_tar_link_target_longer_than_the_bound_is_refused_with_a_short_line fails. Mutation: hard links are worded as symlinks with synthesized text -> test_a_hard_link_refusal_names_the_hard_link_and_its_stored_target fails. Mutation: traversal diagnostics print the raw member name -> test_a_traversal_refusal_cannot_forge_an_output_line fails. Mutation: the refusal adds a direct-git route -> test_rejected_proxy_archive_is_reported_instead_of_later_404 fails. Architecture guard mutations (tests/integration/test_architecture_owner_rule_mutations.py): a link written as an OS link, link copies skipping the size cap, and links planned outside the git resolver each make transport-platform-archive-extraction-limits report."
 }

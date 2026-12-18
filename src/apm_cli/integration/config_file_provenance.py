@@ -28,7 +28,7 @@ import secrets
 import stat
 import unicodedata
 from collections.abc import Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
@@ -861,46 +861,60 @@ def recorded_config_write(
     plus empty containers) after (#5038, #5067). A link or other non-regular
     path is never recorded. Recording failures never fail the write.
     """
-    path = _write_target(Path(path))
     if _replaying.get():
         # A replay render into private scratch is not a deployment: nothing to record.
         yield
         return
-    linked = os.path.lexists(path) and not _regular(path)
-    try:
-        before = None if linked else _regular_bytes(path)
-    except OSError:
-        linked = True
-    origin = None
-    if not linked:
-        origin = _plan_write(path, before, Path(manifest_root) if manifest_root else None)
-    yield
-    if linked:
-        return
-    try:
-        after = _regular_bytes(path)
-        if after is not None:
-            _note(path, before, after, origin, skeleton or {})
-    except (OSError, ValueError):
-        _log.debug("Could not record the creation of %s", path, exc_info=True)
+    with _write_site(Path(path)) as site:
+        target = site.target if site is not None else Path(path)
+        linked = site is None and os.path.lexists(target) and not _regular(target)
+        try:
+            before = None if linked else _target_bytes(target, site)
+        except OSError:
+            linked = True
+        origin = None
+        if not linked:
+            origin = _plan_write(target, before, Path(manifest_root) if manifest_root else None)
+        yield
+        if linked:
+            return
+        try:
+            after = _target_bytes(target, site)
+            if after is not None:
+                _note(target, before, after, origin, skeleton or {})
+        except (OSError, ValueError):
+            _log.debug("Could not record the creation of %s", target, exc_info=True)
 
 
-def _write_target(path: Path) -> Path:
-    """The file a write to *path* changes: a followed -g user link's target (#5578).
+@contextmanager
+def _write_site(path: Path) -> Iterator[Any]:
+    """The held site of a followed -g user link *path* (#5578), else ``None``.
 
-    Recording it there lets crash recovery vouch for undoing a write through the
-    user's link; any other link stays unrecorded, as before.
+    Recording at its target lets crash recovery vouch for undoing a write through
+    the user's link; the write inside reuses this site, so the record and the
+    bytes name one verified file. Any other link stays unrecorded, as before.
     """
     from apm_cli.utils.path_security import user_link_policy_active
 
     if not (user_link_policy_active() and path.is_symlink()):
-        return path
-    from apm_cli.utils.atomic_io import publish_target
+        yield None
+        return
+    from apm_cli.utils.atomic_io import holding_link_site
 
-    try:
-        return publish_target(path)
-    except (OSError, ValueError):
-        return path
+    with ExitStack() as stack:
+        try:
+            site = stack.enter_context(holding_link_site(path))
+        except (OSError, ValueError):
+            site = None
+        yield site
+
+
+def _target_bytes(target: Path, site: Any) -> bytes | None:
+    if site is None:
+        return _regular_bytes(target)
+    from apm_cli.utils.atomic_io import read_at_site
+
+    return read_at_site(site)
 
 
 def recorded_install_write(

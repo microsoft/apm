@@ -25,6 +25,12 @@
       "sha256": "efcd0a891ee7a2f5e4567579654588f04678eb052df8af1605b40d765bf1f186",
       "url": "https://files.pythonhosted.org/packages/9e/84/d0f4a7793036969bb61bbc8d475d3e2dfdc42dad29478c0fb95a36af540e/apm_cli-0.40.3-py3-none-any.whl",
       "uploaded": "2026-12-14T12:03:00Z"
+    },
+    "0.41.0": {
+      "filename": "apm_cli-0.41.0-py3-none-any.whl",
+      "sha256": "db1d1de6d34b7677ed72669112a364522388c2c70983a3b11ae35f637047b73b",
+      "url": "https://files.pythonhosted.org/packages/f1/a8/d5eb4ec8aa0c51b7cba7263ec71036ebad40c9c197ee6f7a3c3831885854/apm_cli-0.41.0-py3-none-any.whl",
+      "uploaded": "2026-12-15T08:21:17Z"
     }
   }
 }

@@ -1,0 +1,19 @@
+{
+  "issue": 6774,
+  "pr": 6774,
+  "fixed_in": "Unreleased",
+  "summary": "every apm.yml rewrite (install <pkg>, uninstall, install --mcp, adopt) dropped a leading UTF-8 byte order mark the user's editor wrote.",
+  "why_missed": "no cell rewrote a BOM-prefixed manifest: the manifest-write tests started from BOM-free apm.yml, and the BOM cells covered only frontmatter and harness JSON configs.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_manifest_bom_rewrite_lifecycle.py::test_install_and_uninstall_keep_the_manifest_bom",
+    "tests/unit/utils/test_yaml_roundtrip_bom.py::test_a_rewrite_re_emits_exactly_the_bom_the_file_carries",
+    "tests/unit/utils/test_yaml_roundtrip_bom.py::test_a_new_file_gets_no_bom"
+  ],
+  "negative_control": "mutation: src/apm_cli/utils/yaml_io.py yaml_roundtrip_for return text unconditionally -> tests/integration/test_manifest_bom_rewrite_lifecycle.py::test_install_and_uninstall_keep_the_manifest_bom 'assert installed.startswith(BOM)' fails (the pre-fix behaviour, red at 00495436)"
+}

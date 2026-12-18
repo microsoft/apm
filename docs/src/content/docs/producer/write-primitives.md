@@ -147,7 +147,7 @@ relative to the hook file.
 APM merges it into `.claude/settings.json` for Claude Code, writes
 `.github/hooks/<package>-format.json` for Copilot, and copies
 `scripts/format.sh` where each harness can run it. Event names are renamed per
-harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
+harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode and Windsurf get no hooks.
 Each entry under an event must be an object: a bare string such as
 `"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
 each target with one warning and deploys the rest. The exception is a hook-only package
@@ -156,9 +156,11 @@ so a bare-string entry fails its install with `Invalid hook descriptor <file>`; 
 entry as an object. Claude Code gets only the events its
 [hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
-punctuation) fails the install before anything is written.
+punctuation) fails the install before anything is written. Every other hook harness likewise
+gets only the events its docs list: an unknown event is skipped for that harness with one
+warning, never written as a hook it would not run.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
-APM prints hook commands as their program, flags, script paths and hosts, with values masked.
+APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. A relative Windows path (`hooks\check.py`) prints like its `/` spelling; a drive or UNC path is absolute and prints as `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.

@@ -30,16 +30,18 @@ _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
 # variable handling, so existing _INPUT_VAR_RE call sites are unaffected.
 _ENV_VAR_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
 
-# Superset of _ENV_VAR_RE that also matches the legacy ``<VAR>`` syntax
-# (uppercase identifier only). Used as the single-pass translation target so
-# resolved values are NOT re-scanned -- a literal value whose text happens to
-# contain ``${...}`` does not get recursively expanded. ``${input:...}`` is
-# intentionally not matched here so input-variable handling stays disjoint.
-_ENV_PLACEHOLDER_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>|" + _ENV_VAR_RE.pattern)
+# ``<UPPER>`` text in a value an MCP registry returns. apm.yml no longer
+# accepts ``<VAR>`` (#6297): the install entry refuses a project's and the MCP
+# view holds back a dependency's, so only registry-provenance values reach the
+# translation below, which keeps today's registry behaviour.
+_REGISTRY_ANGLE_PLACEHOLDER_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
 
-# Detects the legacy ``<VAR>`` placeholder syntax only. Used to aggregate
-# deprecation warnings across all servers in a single install run.
-_LEGACY_ANGLE_VAR_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+# Superset of _ENV_VAR_RE that also matches registry ``<UPPER>`` text. Used as
+# the single-pass translation target so resolved values are NOT re-scanned --
+# a literal value whose text happens to contain ``${...}`` does not get
+# recursively expanded. ``${input:...}`` is intentionally not matched here so
+# input-variable handling stays disjoint.
+_ENV_PLACEHOLDER_RE = re.compile(_REGISTRY_ANGLE_PLACEHOLDER_RE.pattern + "|" + _ENV_VAR_RE.pattern)
 _RUNTIME_TEMPLATE_VARIABLE_RE = re.compile(r"(?<!\$)\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 # MCP Registry v0.1 names the container registry type ``oci``; the adapters
@@ -204,11 +206,6 @@ class _MCPLauncherArgumentGroup:
     values: tuple[str, ...]
 
 
-def registry_field_is_required(field: dict[str, Any]) -> bool:
-    """Return True unless registry metadata explicitly marks a field optional."""
-    return field.get("required", field.get("is_required", True)) is not False
-
-
 def _translate_env_placeholder(value):
     """Pure-textual translation of env-var placeholders to the canonical
     ``${VAR}`` runtime-substitution syntax.
@@ -222,7 +219,7 @@ def _translate_env_placeholder(value):
     Translations:
         ``${env:VAR}``     -> ``${VAR}``     (strip ``env:`` prefix)
         ``${VAR}``         -> ``${VAR}``     (no-op)
-        ``<VAR>``          -> ``${VAR}``     (legacy syntax migration)
+        ``<VAR>``          -> ``${VAR}``     (registry values only, #6297)
         ``${VAR:-default}``-> passthrough    (regex doesn't match)
         ``$VAR`` (bare)    -> passthrough    (regex doesn't match)
         ``${input:foo}``   -> passthrough    (regex doesn't match)
@@ -241,21 +238,9 @@ def _translate_env_placeholder(value):
     return _ENV_PLACEHOLDER_RE.sub(_to_brace, value)
 
 
-def _extract_legacy_angle_vars(value):
-    """Return the set of legacy ``<VAR>`` names present in *value*.
-
-    Used to aggregate deprecation warnings across all servers in a single
-    install run, so authors see one helpful list instead of one warning per
-    occurrence.
-    """
-    if not isinstance(value, str):
-        return set()
-    return set(_LEGACY_ANGLE_VAR_RE.findall(value))
-
-
 def _has_env_placeholder(value):
     """True if *value* is a string containing any recognised env-var
-    placeholder syntax (``${VAR}``, ``${env:VAR}``, or legacy ``<VAR>``).
+    placeholder syntax (``${VAR}``, ``${env:VAR}``, or registry ``<UPPER>``).
 
     Used to distinguish placeholder-sourced env values (which translate)
     from hardcoded literal defaults (which stay literal).
@@ -437,12 +422,10 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         self.user_scope = user_scope
         self.written_mcp_hashes: dict[str, str] = {}
         # Per-server tracking populated by the env-resolution helpers and
-        # consumed by ``configure_mcp_server`` for the post-install summary
-        # and the aggregated legacy-syntax deprecation warning. Defined on
-        # the base so every adapter has the attributes regardless of which
-        # subclass path constructed it.
+        # consumed by ``configure_mcp_server`` for the post-install summary.
+        # Defined on the base so every adapter has the attribute regardless of
+        # which subclass path constructed it.
         self._last_env_placeholder_keys: set[str] = set()
-        self._last_legacy_angle_vars: set[str] = set()
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return the target runtime's env-var placeholder syntax for *name*."""
@@ -853,6 +836,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             ValueError: If registry argument metadata is malformed or a required
                 variable cannot be resolved.
         """
+        from ...mcp_required_marker import registry_required_marker
+
         if arguments is None:
             return []
         if not isinstance(arguments, list):
@@ -870,10 +855,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             if arg_type not in ("", "positional", "named"):
                 raise ValueError("MCP package argument type must be 'positional' or 'named'")
 
-            required_marker = entry.get(
-                "is_required",
-                entry.get("isRequired", entry.get("required")),
-            )
+            required_marker = registry_required_marker(entry)
             if required_marker is not None and not isinstance(required_marker, bool):
                 raise ValueError("MCP package argument required marker must be a boolean")
             required = True if required_marker is None else required_marker
@@ -1549,6 +1531,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             dict: ``{name: value}`` -- placeholder string in translate
             mode, literal value in legacy mode.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         # ---- translate mode, dict shape (self-defined stdio in apm.yml) ----
         if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
             # Value type is intentionally untyped: most entries are translated
@@ -1566,7 +1550,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 if isinstance(raw_value, TrustedEnvLiteral):
                     translated[name] = raw_value
                 elif _has_env_placeholder(raw_value):
-                    self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(raw_value))
                     translated[name] = self._translate_env_placeholder_for_runtime(raw_value)
                     placeholder_keys.extend(
                         m.group(1) for m in _ENV_VAR_RE.finditer(translated[name])
@@ -1628,7 +1611,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             return resolved
 
         # ---- legacy mode, registry list shape ----
-        from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
@@ -1650,7 +1632,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description := env_var.get("description", ""):
                     prompt_text += f" ({description})"
-                value = Prompt.ask(prompt_text, password=True)
+                from apm_cli.utils import interactive
+
+                value = interactive.rich_prompt(prompt_text, password=True)
 
             if value and value.strip():
                 resolved[name] = value
@@ -1678,14 +1662,10 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_overrides: Pre-collected overrides (ignored in translate mode).
         """
         if self._supports_runtime_env_substitution:
-            legacy_keys = _extract_legacy_angle_vars(value)
-            self._last_legacy_angle_vars.update(legacy_keys)
-            self._last_env_placeholder_keys.update(legacy_keys)
+            self._last_env_placeholder_keys.update(_REGISTRY_ANGLE_PLACEHOLDER_RE.findall(value))
             for match in _ENV_VAR_RE.finditer(value):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
-
-        from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
@@ -1698,7 +1678,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_name = match.group(1) or match.group(2)
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
-                env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
+                from apm_cli.utils import interactive
+
+                env_value = interactive.rich_prompt(f"Enter value for {env_name}", password=True)
             config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
@@ -1736,7 +1718,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             return resolve_launcher_argument(
                 self, processed, resolved_env, runtime_vars, host_environment
             )
-        self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
         processed = self._translate_env_placeholder_for_runtime(processed)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative
@@ -2004,6 +1985,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             (empty string when unresolvable). *sources*, when given, gets the
             names whose value came from an override, the environment or a prompt.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         env_overrides = env_overrides or {}
         resolved: dict = {}
         mark = sources.add if sources is not None else (lambda _name: None)
@@ -2073,15 +2056,15 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             required = registry_field_is_required(env_var)
 
             if not skip_prompting and required:
-                from rich.prompt import Prompt
-
                 description = env_var.get("description", "")
                 prompt_text = f"Enter value for {name}"
                 if description:
                     prompt_text += f" ({description})"
                 # A value with no registry default is usually a credential: never echo it.
                 is_secret = "token" in name.lower() or "key" in name.lower()
-                user_input = Prompt.ask(
+                from apm_cli.utils import interactive
+
+                user_input = interactive.rich_prompt(
                     prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input

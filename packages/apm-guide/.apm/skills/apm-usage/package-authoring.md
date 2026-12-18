@@ -80,6 +80,12 @@ forms in both dependency blocks while retaining alias and connection checks.
 The older v0.1 and 0.1.41 URLs keep their bytes and their erroneous rejections.
 Omit `$schema` for APM's current working draft; do not silently assign this
 subset to schema-less manifests. Unknown identities still fail closed.
+OpenAPM 1.0.0-rc.1 uses
+`https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json`
+(the 0.1.48 constraints; no compatibility guarantee). A `$schema` naming a later
+version of the same major installs with one `[i]` line under the newest version
+APM knows, unknown fields ignored and kept; an unknown major fails before any
+write; `0.x` identities match only exactly.
 
 Populate both descriptions when you ship a HYBRID package. `apm pack`
 warns when `apm.yml.description` is missing so listings do not
@@ -328,16 +334,22 @@ documented Claude alias (for example `errorOccurred`, `subagentStart`, or
 `stop`) fails
 the install for that package before `.claude/settings.json` changes; limit
 the package to targets that support it. PascalCase names absent from the
-table pass to Claude unchanged. For Copilot, names absent from the table are
-preserved; an unmapped name whose casing conflicts with the target convention
-emits an install warning. Equivalent spellings of one binding are written
+table pass to Claude unchanged. Gemini CLI gets its own event names (`BeforeTool`,
+`AfterTool`, `BeforeAgent` for prompt submit, `AfterAgent` for `Stop`, `PreCompress`
+for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with one warning.
+Copilot, Codex, Kiro and Antigravity likewise write only the events their docs
+list (see the targets matrix); Windsurf gets no hooks, because it never read the
+file APM wrote.
+For Copilot, a documented name absent from the table is
+kept as written and an undocumented one is skipped with one warning; an unmapped
+name whose casing conflicts with the target convention emits an install warning. Equivalent spellings of one binding are written
 once; bindings with different matchers (for example `Bash` and `*`) stay
 separate.
 
 When a hook command references a script inside `hooks/` or `.apm/hooks/`,
 APM deploys that hook source bundle so sibling helper files resolve at
-runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini,
-Antigravity, and Windsurf), Copilot, and Kiro receive the same bundle.
+runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini and
+Antigravity), Copilot, and Kiro receive the same bundle.
 
 For portable hook scripts, quote the complete package-relative path:
 `"${PLUGIN_ROOT}/scripts/my hook.sh"`. A split-quoted path such as
@@ -358,7 +370,7 @@ background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
 `npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
 path they run is checked like any script path.
 Name hook scripts without `$` or backticks: Claude rejects such a path;
-Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+Copilot, Cursor and Gemini render it single-quoted after an
 interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
 run directly as the program skip the entry with a warning.
 
@@ -438,7 +450,8 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | `targets: [all]` | Legacy; treated as omitted (auto-detect) |
 | `targets: [all, claude]` | Legacy compatibility treats the field as omitted and warns; remove `all` and list intended canonical targets |
 | `targets:` and `target:` both set | **Parse error** -- pick one |
-| `targets: []`, `targets: ""`, or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
+| `targets: []` | The team commits no harness files: install locks dependencies and deploys nothing for the team; a plain `apm compile` still writes the team's `AGENTS.md` (harness-neutral team content); in a dependency, no restriction. Needs the first APM release that implements req-mf-030 |
+| `targets: ""` or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
 | `target: null` | Legacy omission spelling; adds no package restriction |
 | `target: []` or `target: ""` | **Parse error** -- remove the line if you meant auto-detect |
 | `targets:`/`target:` omitted | Resolution falls through to auto-detect from filesystem signals (`.github/copilot-instructions.md`, `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/`, `.claude/`, `CLAUDE.md`, `.grok/`, `.cursor/`, `.cursorrules`, `.codex/`, `.gemini/`, `GEMINI.md`, `.opencode/`, `.windsurf/`, `.kiro/`, `.pi/`). For MCP, this makes lockfile runtime ownership intentionally machine-dependent; declare targets for portable ownership. |
@@ -585,14 +598,18 @@ temperature: 0.7
 ---
 ```
 
-### 3. Context (`*.context.md`, deprecated)
+### 3. Reference files (`*.context.md`, `*.memory.md`)
 
-Context files (`*.context.md`, `*.memory.md`) are deprecated but still work;
-removal is postponed until a migration preserves relative links. `apm compile`
-and `apm install` warn once per run. Do not author new ones. Leave a context
-file in place if instructions link to it. For content used only by a skill,
-you can move the text into that skill's `references/` folder and link it from
-`SKILL.md` as `references/<file>.md`.
+Reference files that instructions link to, kept in `.apm/context/` (or
+`.apm/memory/`). Link them by a path relative to the instruction, for example
+`[architecture](../context/arch.context.md)`. `apm compile` resolves each link
+from its own instruction: the instruction's own package wins over a same-name
+file elsewhere. A bare name resolves only when exactly one package ships it;
+otherwise compile warns and leaves the link as written. A path that names no
+file never falls back to another package's copy. A link that leaves its
+package (`../` or a symlink) is left as written and named. Qualified
+`package:file` names are not supported. For content used only by a skill, use
+the skill's `references/` folder.
 
 ### 4. Prompt / Agent Workflow (`*.prompt.md`)
 
@@ -630,6 +647,10 @@ Review ${input:pr_url} focusing on ${input:focus_areas}.
 When installed as a Claude Code slash command, APM maps `input:` to
 Claude's `arguments:` frontmatter and converts `${input:name}` to `$name`
 placeholders. An `argument-hint` is auto-generated unless one is already set.
+For OpenCode commands, `${input:name}` becomes positional `$1..$n` in
+`input:` order, with no `arguments:` key. If the body also uses native `$1` or
+`$ARGUMENTS`, or the target has no argument placeholders (for example Cursor),
+the text is kept and APM warns.
 Claude commands also keep `when_to_use`, `disable-model-invocation`,
 `user-invocable`, `disallowed-tools`, `effort`, `context`, `agent`,
 `background`, `shell`, and an authored `arguments` when there is no `input:`.

@@ -387,13 +387,31 @@ class CanvasIntegrator(BaseIntegrator):
             )
             return "skipped"
 
+        # The one same-name claim gate (#6693): a bundle another package already claims
+        # is skipped whole, even under --force, so the lock records the bytes on disk.
+        lost = [
+            rel
+            for src, dest, rel in planned
+            if self._lost_same_name_claim(
+                dest,
+                rel,
+                diagnostics,
+                contested=not (dest.is_file() and self.is_content_identical_to_source(dest, src)),
+            )
+        ]
+        if lost:
+            return "skipped"
+
         # Atomic collision pre-pass: a single unmanaged collision skips the
         # entire bundle unless force is set.
         collision = next(
             (
                 rel
                 for _src, dest, rel in planned
-                if dest.exists() and rel not in managed and not force
+                if dest.exists()
+                and rel not in managed
+                and not force
+                and not self.survivor_owns(rel)
             ),
             None,
         )

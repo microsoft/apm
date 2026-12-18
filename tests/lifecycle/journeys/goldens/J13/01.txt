@@ -2,14 +2,14 @@
 $ apm run --list
 [exit 0]
 --- stdout
-           Available Scripts
-+-------------------------------------+
-|     | Script       | Command        |
-|-----+--------------+----------------|
-| [>] | start        | cat [REDACTED] |
-|     | review       | cat [REDACTED] |
-|     | publish      | cat [REDACTED] |
-+-------------------------------------+
+              Available Scripts
++-------------------------------------------+
+|     | Script       | Command              |
+|-----+--------------+----------------------|
+| [>] | start        | cat review.prompt.md |
+|     | review       | cat review.prompt.md |
+|     | publish      | cat [REDACTED]       |
++-------------------------------------------+
 
  [>] = default script (runs when no script name specified)
 --- stderr

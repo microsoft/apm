@@ -587,14 +587,11 @@ def _resolve_diff_targets(
     directory does not exist, silently hiding their findings. Skills
     keep the layout recorded in *lockfile*, as in the replay (#3773).
     """
-    from ..core.target_detection import read_manifest_target
-    from ..integration.skill_layout import recorded_deployed_paths, resolve_reintegration_targets
+    from ..integration.targets import resolve_audit_targets
 
-    return resolve_reintegration_targets(
-        project_root,
-        explicit_target=read_manifest_target(project_root),
-        recorded_paths=recorded_deployed_paths(lockfile),
-    )
+    # The replay's own resolution (drift.py), so a declared targets: [] stays
+    # declared and an undeclared team is the one install infers (#6968).
+    return resolve_audit_targets(project_root, lockfile=lockfile)
 
 
 @click.command(
@@ -709,6 +706,7 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError
     from ..install.errors import PolicyViolationError
 
     config = ReplayConfig(project_root=project_root, lockfile_path=lockfile_path)
@@ -718,7 +716,12 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
     except CacheMissError as exc:
         logger.error(f"Cannot replay the locked install: {exc}")
         sys.exit(1)
-    except (LocalResolutionError, NotImplementedError, PolicyViolationError) as exc:
+    except (
+        LocalResolutionError,
+        NotImplementedError,
+        PolicyViolationError,
+        ServedDestinationChangedError,
+    ) as exc:
         logger.error(f"Drift replay failed: {exc}")
         sys.exit(1)
 
