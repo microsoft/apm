@@ -488,3 +488,26 @@ def _skill_at(folder, name: str) -> None:
     folder.mkdir(parents=True)
     text = f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n"
     (folder / "SKILL.md").write_text(text, encoding="ascii")
+
+
+def test_pack_accepts_an_install_whose_every_skill_was_excluded(lifecycle_world: World) -> None:
+    from tests.lifecycle.world.scopes import use_registry
+
+    world = lifecycle_world
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest.update(targets=["claude"], license="MIT", description="Consumer.")
+    manifest["dependencies"] = {
+        "apm": [{"id": "lifecycle/p-skill", "version": "1.0.0", "skills": {"exclude": ["p-skill"]}}]
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_registry(world)
+    use_policy(world, "allow")
+    installed = driver.run(world, ("install",))
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert not (world.project / _SKILLS / "p-skill").exists()
+
+    packed = driver.run(world, ("pack", "--format", "claude", "--output", "./build"))
+    text = packed.stdout + packed.stderr
+    assert packed.returncode == 0, text
+    assert "stale or partial" not in text
+    assert [p for p in (world.project / "build").rglob("SKILL.md")] == []
