@@ -570,7 +570,7 @@ requirements:
     keyword: MUST
     section: "8.5.11"
     conformance_class: consumer
-    notes: "a consumer that natively activates writes enable true only when an implementation-defined, disclosed approval bound to the req-na-002 root digest covers the plugin root and the req-tg-013 admission gates (lock integrity, req-sc-015 scan, executable authorization) admit it for every plugin format; an update to uncovered content keeps the previous lock entry, root and entries with a diagnostic, or retires them in the lock write's rollback unit; the lock never pins undeployed content; otherwise not deployed under the profile root, not declared, never declared disabled, with a default-visible diagnostic; never replace a deployed root with uncovered content"
+    notes: "a consumer that natively activates writes enable true only when an implementation-defined, disclosed approval bound to the req-na-005 approval digest (the req-na-002 file set with the executable-bit byte omitted, distinct from the root digest) covers the plugin root and the req-tg-013 admission gates (lock integrity, req-sc-015 scan, executable authorization) admit it for every plugin format; an update to uncovered content keeps the previous lock entry, root and entries with a diagnostic, or retires them in the lock write's rollback unit; the lock never pins undeployed content; otherwise not deployed under the profile root, not declared, never declared disabled, with a default-visible diagnostic; never replace a deployed root with uncovered content"
   - id: req-na-006
     keyword: MUST
     section: "8.5.11"
