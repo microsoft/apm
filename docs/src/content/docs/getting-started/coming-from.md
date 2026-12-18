@@ -34,12 +34,12 @@ apm init --discover
 ```text frame="none"
 [i] Discovery (project): /work/my-project
 [i] supported: .claude/skills/review -- Existing local package; only a dependency will be added.
-[i] unsupported: CLAUDE.md -- Native context stays in place and is not adopted as an APM package; it remains valid for its tool. Copies outside known target directories such as .claude/ are not inventoried.
 [i] apm.yml dependencies.apm: path: ./.claude/skills/review
 [i] Read-only preview. Use --apply to add these dependencies after confirmation.
 ```
 
-`supported` folders can become dependencies; `unsupported` files stay where they are. Add
+`supported` folders can become dependencies. Files APM cannot adopt, such as a hand-written
+`CLAUDE.md`, are listed as `unsupported` and stay where they are. Add
 `--format json` or `--format yaml` to hand the same report to a script. Add `-g` to inventory
 your home folder instead and declare packages in your user manifest (then install with
 `apm install -g`).
