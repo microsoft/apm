@@ -231,7 +231,6 @@ def _edited_update(tmp_path: Path, lifecycle_world, targets: str, *, edit: bool)
 
 
 @pytest.mark.parametrize("targets", ["[copilot]", "[]"], ids=["declared", "empty"])
-@_EDITED_WITHHOLDS_HARNESS.mark()
 def test_an_edited_personal_skill_withholds_only_itself(
     tmp_path: Path, lifecycle_world, targets: str
 ) -> None:
@@ -284,7 +283,6 @@ def _pull_with_apm_home(tmp_path: Path, lifecycle_world, *, wiped: bool):
     return ana, ana.apm("install")
 
 
-@_WIPED_HOME_DELETES.mark()
 def test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file(
     tmp_path: Path, lifecycle_world
 ) -> None:
@@ -350,7 +348,6 @@ _LAST_DEP_PROVENANCE = KnownFailure(
 )
 
 
-@_LAST_DEP_PROVENANCE.mark()
 def test_dropping_the_last_dependency_keeps_the_empty_team_source(
     tmp_path: Path, lifecycle_world
 ) -> None:
