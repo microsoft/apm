@@ -14,15 +14,15 @@ Copilot or Claude Code.
 
 <Steps>
 
-1. **Pick the agents you use.**
+1. **Pick your team's harnesses.**
 
    ```bash frame="terminal"
    apm init -y --target copilot,claude
    ```
 
    This writes `apm.yml`, the manifest that lists what your agents load. `--target` names the
-   agent tools (harnesses) APM writes for: `.github/` for GitHub Copilot, `.claude/` for Claude
-   Code.
+   team's harnesses (the agent tools APM writes files for, which you commit): `.github/` for
+   GitHub Copilot, `.claude/` for Claude Code.
 
 2. **Install a skill**, the same way `npx skills add` does.
 
@@ -152,6 +152,12 @@ Copilot or Claude Code.
    - apm_modules/ not committed
    </FileTree>
 
+   <Aside type="tip" title="Teammate on another tool?">
+   Run `apm targets add cursor --local`, then `apm install`. Cursor gets the same skills in
+   this clone only; `apm.yml` and `apm.lock.yaml` do not change.
+   [Adopt APM in a mixed-tool team](../consumer/mixed-tool-teams/).
+   </Aside>
+
 7. **Check the files against the lockfile.**
 
    ```bash frame="terminal"
@@ -186,4 +192,5 @@ See [How APM works](../concepts/how-apm-works/).
 <CardGrid>
   <LinkCard title="Run in CI" description="Fail the build when the files and the lockfile disagree." href="/apm/consumer/run-in-ci/" />
   <LinkCard title="Add MCP and LSP servers" description="Registry servers, your own servers, secrets and transports." href="/apm/consumer/install-mcp-servers/" />
+  <LinkCard title="Adopt APM in a mixed-tool team" description="Teammates on Cursor or Codex keep their tool; the lockfile stays shared." href="../consumer/mixed-tool-teams/" />
 </CardGrid>

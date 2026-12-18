@@ -112,7 +112,7 @@ envelope as `apm list -f json` (`schema_version` `1`, `command` `deps list`,
 
 ```json
 {
-  "schema_version": 1, "command": "deps list", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "deps list", "apm_version": "1.0.0", "ok": true,
   "data": {
     "filters": {"insecure": false},
     "complete": true,
@@ -214,7 +214,7 @@ apm deps update [PACKAGES...] [OPTIONS]
 |---|---|
 | `-v, --verbose` | Show detailed update information. |
 | `--force` | Overwrite locally-authored files on collision. |
-| `-t, --target` | Force deployment to specific targets. Comma-separated. Values: `agent-skills`, `all`, `antigravity`, `claude`, `codex`, `copilot`, `cursor`, `gemini`, `grok-bot`, `grok-build`, `hermes`, `intellij`, `kiro`, `opencode`, `windsurf`. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0; use `copilot`. Experimental targets (`copilot-app`, `copilot-cowork`, `grok-cloud`, `openclaw`) are also accepted when their feature flags are enabled. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, experimental targets, and `intellij`. |
+| `-t, --target` | Force deployment to specific targets. Comma-separated. Values: `agent-skills`, `all`, `antigravity`, `claude`, `codex`, `copilot`, `cursor`, `gemini`, `grok-bot`, `grok-build`, `hermes`, `intellij`, `kiro`, `opencode`, `pi`, `windsurf`. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0; use `copilot`. Experimental targets (`copilot-app`, `copilot-cowork`, `grok-cloud`, `openclaw`) are also accepted when their feature flags are enabled. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, experimental targets, and `intellij`. |
 | `--parallel-downloads N` | Max concurrent downloads. Default `4`. `0` disables parallelism. |
 | `-g, --global` | Update user-scope dependencies under `$APM_HOME` (default `~/.apm`). |
 | `--legacy-skill-paths` | Deploy skill files to per-client paths (`.cursor/skills/`, etc.) instead of the shared `.agents/skills/` directory. Env: `APM_LEGACY_SKILL_PATHS=1`. |

@@ -49,7 +49,7 @@ Exact paths per harness: [Targets matrix](../../reference/targets-matrix/).
 
 ## Native plugins
 
-New in 0.37. APM installs a plugin whole for Claude Code and GitHub Copilot,
+APM installs a plugin whole for Claude Code and GitHub Copilot,
 in your project or, with `-g`, for your user account:
 
 ```bash frame="terminal"
@@ -107,7 +107,7 @@ dependencies:
   marketplace name; the per-repository name keeps repositories apart.
 - **Enabled only when approved.** One approval, pinned to the plugin's file paths and
   bytes, covers the whole plugin, including its hooks, MCP servers, LSP servers and
-  `bin/`. Run `apm approve <package>` (from `~/.apm` for `-g`), then install
+  `bin/`. Run `apm approve <package>` (`apm approve -g <package>` for `-g`), then install
   again. Until then the plugin is parked: not deployed, not declared, one
   warning, exit code 0.
 - **`bin/` stays in the plugin.** It deploys inside the plugin folder, not under
@@ -276,7 +276,7 @@ Work down this list:
    at user scope), and `apm deps list` reports
    `N native plugin(s) activated from .agents/plugins`. If it is missing, the
    plugin may be parked (step 3), or `false` in `enabledPlugins` turned it off.
-3. **Is something parked?** Run `apm approve --pending` (from `~/.apm` for user-scope
+3. **Is something parked?** Run `apm approve --pending` (add `-g` for user-scope
    plugins). Parked items need `apm approve <package>` and another install.
 4. **Did Claude Code load the change?** Start it from the repository root
    ([a subdirectory session loads none](#start-claude-code-at-the-project-root)),

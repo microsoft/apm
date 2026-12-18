@@ -147,6 +147,7 @@ Sample table output:
 ```
 APM Policy Status
 -----------------
+  Scope            project
   Outcome          found
   Source           org:acme-corp/apm-policies
   Enforcement      block

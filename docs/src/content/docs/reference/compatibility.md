@@ -1,9 +1,12 @@
 ---
 title: Compatibility
-description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and what each kind of release may change.
+description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and the upgrade order.
 sidebar:
   order: 4
 ---
+
+> **Contract:** the lockfile rules on this page are part of the
+> [APM 1.x compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` records two versions:
 
@@ -85,33 +88,18 @@ evaluates. See [`apm audit`](../cli/audit/).
 
 ## Versions and deprecations
 
-From 0.41.0, APM releases follow these rules on its documented, non-experimental
-surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
-`apm.lock.yaml`, primitive file formats, what APM writes into each harness, and
-`apm-policy.yml`.
-
-- **A patch release (0.41.x) carries fixes only.** It adds no feature, removes
-  nothing and changes no documented behaviour, except to restore it.
-- **Breaking changes land only in a minor release**, after the old behaviour has
-  printed a deprecation warning, naming its replacement, in at least two earlier
-  minor releases. A warning first shipped in 0.42.0 keeps working through 0.43
-  and stops in 0.44.0 at the earliest.
-- **Deprecations announced before 0.41.0 keep their removal targets only if
-  their release conditions are met.** The [deprecations table](../#deprecations)
-  lists the current schedule. [Context files](../primitive-types/#reference-files)
-  are reference files again and are not scheduled for removal.
-
-APM's release tooling enforces both rules: from 0.41.0, a patch release
-refuses new features, removals, breaking changes and upgrade notes, and a
-release refuses to remove a deprecation that has not warned for two minor
-releases.
+From APM 1.0.0, releases follow Semantic Versioning: a patch carries fixes
+only, a minor only adds, and only a major removes a deprecated surface, after
+it has warned. [Compatibility guarantees](../compatibility-guarantees/) states
+the rules, the surfaces they cover and the checks behind them. The
+[deprecations table](../#deprecations) lists what is deprecated today.
 
 ## Newer OpenAPM manifest versions
 
 `apm.yml` can name its OpenAPM version in `$schema`. For OpenAPM 1.0.0-rc.1
 and later:
 
-- **A later version of a major APM reads installs.** For example,
+- **A later version of a major this APM reads still installs.** For example,
   `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.1. APM prints one
   `[i]` line naming the newer version and reads the file under the newest
   version it knows. It ignores, and keeps, fields it does not know, and still

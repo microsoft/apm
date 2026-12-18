@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-> **Normative reference:** This page describes the CLI's v0.2 working draft. [OpenAPM v0.1, Section 5](../../specs/openapm-v01/#5-lockfile-format-apmlockyaml) defines the normative contract; its unratified 0.1.46 and 0.1.60 amendments select [`lockfile-v0.1.60.schema.json`](/apm/specs/schemas/lockfile-v0.1.60.schema.json), adding manifest extensions and per-edge subset pairings without changing earlier schema bytes. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Contract:** this page states the `apm.lock.yaml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` is the pinned record of every resolved dependency and every
 file APM deployed into the workspace. It is the source of truth for
@@ -20,7 +20,7 @@ APM keeps using the recorded commits until you run `apm update`, `apm lock
 
 ## Purpose
 
-This is a **Working Draft**. A new or promoted lockfile whose packages record a
+A new or promoted lockfile whose packages record a
 `content_hash` uses version `"4"`; otherwise ordinary projects use `"1"` (plain Git projects)
 or `"2"` (projects with at least one registry-sourced dependency or Git
 semver-resolved dependency). The bump is opportunistic; see
@@ -99,7 +99,7 @@ for target-owned files.
 
 ```yaml
 lockfile_version: "4"
-apm_version: "0.37.0"
+apm_version: "1.0.0"
 dependencies:
   - repo_url: https://github.com/acme-corp/security-baseline
     resolved_commit: a1b2c3d4e5f6789012345678901234567890abcd
@@ -161,9 +161,9 @@ lsp_target_servers:
 lsp_config_provenance:
   pyright: "project:."
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
+  .agents/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
 deployments:
   - kind: project-relative
     target: copilot
@@ -603,11 +603,11 @@ dependencies:
       - code-review
       - test-writing
     deployed_files:
-      - .github/skills/code-review/SKILL.md
-      - .github/skills/test-writing/SKILL.md
+      - .agents/skills/code-review/SKILL.md
+      - .agents/skills/test-writing/SKILL.md
     deployed_file_hashes:
-      .github/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-      .github/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+      .agents/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      .agents/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 mcp_servers:
   - github
 mcp_configs:
@@ -616,9 +616,9 @@ mcp_configs:
     command: docker
     args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server"]
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
+  .agents/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
 ```
 
 ## See also

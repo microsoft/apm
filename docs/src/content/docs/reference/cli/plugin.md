@@ -59,7 +59,7 @@ apm plugin init my-skill --target copilot,claude --yes
 
 ### Single-plugin repo
 
-One repo, one plugin. Author publishes a git tag; consumers reference it as `owner/repo@version`.
+One repo, one plugin. Author publishes a git tag; consumers reference it as `owner/repo#v0.1.0`.
 
 ```bash
 mkdir my-skill && cd my-skill

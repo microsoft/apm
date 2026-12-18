@@ -26,8 +26,8 @@ turns on when any of these holds:
 
 Once on, a dependency's executables are **parked**: not deployed until someone approves
 them. In CI or any non-interactive run, `apm install` still succeeds and lists what it
-parked; in a terminal it asks whether to trust each package, and a yes deploys on the
-next install. Every decision follows one
+parked; in a terminal it asks whether to trust each package, and a yes deploys it in
+the same run. Every decision follows one
 ladder, and deny wins: org deny, user deny, project deny, project allow, user allow, org
 recommend, else parked.
 
@@ -83,7 +83,7 @@ team reviewed.
 line in a pull request. Personal grants (`apm approve --user`, or a yes at the install
 prompt) stay in that machine's APM config, and `apm audit` ignores them.
 
-## Approvals pin content <Badge text="New in 0.37" variant="note" />
+## Approvals pin content
 
 From APM 0.37, `apm approve` pins each hook file and each MCP server definition to a
 SHA-256 fingerprint, and a native plugin to one fingerprint over its whole folder. If a
