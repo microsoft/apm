@@ -1148,6 +1148,12 @@ def _classify_primitive_type(rel_path: str) -> str | None:
     return None
 
 
+_FLOOR_NOTE = (
+    "A parent policy still checks files a child policy's unmanaged_files.exclude lists: "
+    "an exclusion only narrows its own policy. Move it into the parent policy to apply it."
+)
+
+
 def _check_unmanaged_files(
     project_root: Path,
     lock: LockFile | None,
@@ -1221,10 +1227,13 @@ def _check_unmanaged_files(
     from .unmanaged_scan import absolute_claims
 
     absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
+
+    def _claimed(rel: str, file_path: Path) -> bool:
+        claim = rel in deployed or rel.startswith(dir_prefix_tuple) or rel in absolute
+        return claim and file_path.is_file()
+
     for rel, file_path in scan.files:
-        if (
-            rel in deployed or rel.startswith(dir_prefix_tuple) or rel in absolute
-        ) and file_path.is_file():
+        if _claimed(rel, file_path):
             continue
         if first_matching_pattern(rel, exclude) is not None:
             continue
@@ -1237,8 +1246,13 @@ def _check_unmanaged_files(
     ):
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
+    own_count = len(details)
+    floor_only = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged)
+    for rel in sorted(floor_only):
+        deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
+        details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     unmanaged_count = len(details)
-    notes = tuple(scan.notes)
+    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only else ())
 
     if not details and not scan.refused:
         return CheckResult(
@@ -1255,11 +1269,12 @@ def _check_unmanaged_files(
     details[:0] = scan.refused
     refusal = scan.refused[0] if scan.refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
-    hits = value_hits(
-        len(scan.refused) + unmanaged_count, "unmanaged_files.action", policy.effective_action
-    )
+    # Each file carries the strictest action of the layers that flag it (#7084).
+    actions = [policy.effective_action] * (len(scan.refused) + own_count)
+    actions += [floor_only[rel] for rel in sorted(floor_only)]
+    hits = tuple(value_hit(i, "unmanaged_files.action", a) for i, a in enumerate(actions))
 
-    if policy.effective_action == "warn":
+    if "deny" not in actions:
         return CheckResult(
             name="unmanaged-files",
             passed=True,
