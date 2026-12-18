@@ -188,7 +188,6 @@ from ..install.mcp.command import (
 )
 from ..install.mcp.registry import resolve_registry_url as _resolve_registry_url
 from ..install.mcp.registry import validate_mcp_dry_run_entry as _validate_mcp_dry_run_entry
-from ..install.oci_wiring import oci_override_options
 from ..marketplace.reconcile import reconcile_user_marketplaces_or_exit
 from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests patch commands.install._rich_success
     _rich_echo,
@@ -198,6 +197,7 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    oci_install_options,
     trust_transitive_mcp_option,
 )
 
@@ -874,7 +874,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 )
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed installation information")
 @trust_transitive_mcp_option
-@oci_override_options
+@oci_install_options
 @click.option(
     "--parallel-downloads",
     type=int,

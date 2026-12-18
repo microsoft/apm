@@ -385,8 +385,8 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         "trust",
         "apm_cli.commands.trust",
         "trust",
+        "Pin the keys and roots that may sign OCI dependencies.",
         None,
-        "Pin the keys and roots that may sign OCI dependencies",
         False,
     ),
     (

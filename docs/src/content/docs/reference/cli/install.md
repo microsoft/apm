@@ -142,6 +142,7 @@ recorded hashes. See
 | `--override CODE` | none | OCI pilot ([`apm trust`](../trust/)): waive one status outcome, `withdrawn` or a genuine `unknown`, for one `oci://` digest in this install. Needs `--digest` and `--reason`; the receipt (who, when, digest, why) is written to `.apm-local/oci-receipts.jsonl` before anything is installed, and the install fails if it cannot be written. Never waives a digest mismatch, missing signature evidence or an untrusted signer. |
 | `--digest SHA256` | none | The `sha256:<64 hex>` manifest digest `--override` applies to. |
 | `--reason TEXT` | none | Why the `--override` is needed; recorded in the receipt. |
+| `--offline` | off | OCI pilot: make no network request for `oci://` dependencies or their status. Status is reported `unknown` with problem `offline`; a remembered withdrawal still blocks. Other dependency sources are not affected. |
 
 ### Cache and network
 

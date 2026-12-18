@@ -32,64 +32,24 @@ import click
 
 RECEIPTS_FILE = "oci-receipts.jsonl"
 OUTCOMES_FILE = "oci-outcomes.json"
-_META_KEY = "apm.oci.override"
+OCI_OPTIONS_META_KEY = "apm.oci.options"
 _lock = threading.Lock()
 
 
 # --------------------------------------------------------------------------- CLI options
+# The click options live in commands/_helpers.py (oci_install_options) so the
+# install verb does not import this module; they store their values here.
 
 
-def _remember(ctx: click.Context, param: click.Parameter, value: Any) -> Any:
-    ctx.meta.setdefault(_META_KEY, {})[param.name] = value
-    return value
-
-
-def oci_override_options(func):
-    """``--override CODE --digest D --reason TEXT`` for ``apm install`` (stored in ctx.meta)."""
-    for opt in reversed(
-        (
-            click.option(
-                "--override",
-                "oci_override",
-                type=click.Choice(["withdrawn", "unknown"]),
-                expose_value=False,
-                callback=_remember,
-                help="Waive one OCI status outcome (withdrawn or unknown) for one digest; recorded locally.",
-            ),
-            click.option(
-                "--digest",
-                "oci_override_digest",
-                metavar="SHA256",
-                expose_value=False,
-                callback=_remember,
-                help="The sha256 digest the --override applies to.",
-            ),
-            click.option(
-                "--reason",
-                "oci_override_reason",
-                metavar="TEXT",
-                expose_value=False,
-                callback=_remember,
-                help="Why the --override is needed (written to the audit receipt).",
-            ),
-            # Never given on the command line, so click processes it after the
-            # three above and it can validate them together (exit 2 on misuse).
-            click.option(
-                "--oci-override-check",
-                hidden=True,
-                expose_value=False,
-                callback=lambda ctx, _p, _v: requested_overrides(ctx),
-            ),
-        )
-    ):
-        func = opt(func)
-    return func
+def oci_option_values(ctx: click.Context | None = None) -> dict[str, Any]:
+    """The ``--override/--digest/--reason/--offline`` values of the current command."""
+    ctx = ctx or click.get_current_context(silent=True)
+    return (ctx.find_root().meta if ctx else {}).get(OCI_OPTIONS_META_KEY) or {}
 
 
 def requested_overrides(ctx: click.Context | None = None) -> tuple[Any, ...]:
     """The validated ``--override`` of the current command, or ``()``."""
-    ctx = ctx or click.get_current_context(silent=True)
-    meta = (ctx.find_root().meta if ctx else {}).get(_META_KEY) or {}
+    meta = oci_option_values(ctx)
     code = meta.get("oci_override")
     digest, reason = meta.get("oci_override_digest"), meta.get("oci_override_reason")
     if not code and not digest and not reason:
@@ -118,7 +78,7 @@ def _settings(ctx: Any):
     from ..deps.oci.config import load_oci_settings
 
     settings = load_oci_settings(
-        offline=bool(getattr(ctx, "offline", False)), overrides=requested_overrides()
+        offline=bool(oci_option_values().get("oci_offline")), overrides=requested_overrides()
     )
     with contextlib.suppress(AttributeError):  # slotted or frozen test doubles
         ctx._oci_settings = settings

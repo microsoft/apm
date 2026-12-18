@@ -45,6 +45,7 @@ Commands:
   search        Search plugins in a marketplace (QUERY@MARKETPLACE)
   self-update   Update the APM CLI binary itself to the latest version.
   targets       Show resolved targets for the current project.
+  trust         Pin the keys and roots that may sign OCI dependencies.
   uninstall     Remove packages by manifest entry or locked key
   unpack        [Deprecated] Extract an APM bundle into the current project.
   update        Refresh APM dependencies to the latest matching refs
