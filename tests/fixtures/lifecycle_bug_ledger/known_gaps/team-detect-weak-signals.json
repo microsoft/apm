@@ -1,9 +1,0 @@
-{
-  "id": "team-detect-weak-signals",
-  "summary": "With only weak harness signals (AGENTS.md, .mcp.json, .agents/), detection never selects a harness, but the NoHarnessError refusal does not yet name the weak signals it found.",
-  "properties": [
-    "team.detect_weak_signals_named_only"
-  ],
-  "bounded_by": "tests/integration/test_detect_engine_rows.py::test_detect_weak_signals_are_named_in_the_refusal",
-  "next_decision": "Name the weak signals in the NoHarnessError refusal (#5955); the cell then turns XPASS and this gap becomes a bugs/ row."
-}
