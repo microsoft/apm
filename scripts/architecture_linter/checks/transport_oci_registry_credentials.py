@@ -30,6 +30,7 @@ _AUTH = "src/apm_cli/core/auth.py"
 _OWNER = "src/apm_cli/deps/oci/credentials.py"
 _SETTINGS = "src/apm_cli/deps/oci/config.py"
 _CLIENT = "src/apm_cli/deps/oci/client.py"
+_VERDICT_RECORD = "src/apm_cli/install/verdict_record.py"
 
 _CLOSED_WORLD: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (
@@ -39,7 +40,8 @@ _CLOSED_WORLD: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     ),
     (
         re.compile(r"DOCKER_CONFIG"),
-        frozenset({_OWNER}),
+        # The verdict record only names it as a replay-key input; it never reads it.
+        frozenset({_OWNER, _VERDICT_RECORD}),
         "DOCKER_CONFIG is read only by deps/oci/credentials.py",
     ),
     (
