@@ -515,6 +515,47 @@ def replay_failure_check(
     return CheckResult(name=name, passed=False, message=f"{label}; see details", details=[error])
 
 
+def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None:
+    """Why a locked ``skills: {exclude}`` row disagrees with the declaration (#3203).
+
+    The declared intent must equal the lock's ``skill_exclude``, and the locked
+    ``skill_subset`` must be exactly the package's skills minus that intent.
+    """
+    declared = selection.skill_exclude
+    recorded = locked_dep.skill_exclude
+    if declared is None or recorded is None:
+        return (
+            f"declared skills {'exclude ' + str(list(declared)) if declared is not None else 'selection'}"
+            f" != lockfile skill_exclude {recorded}"
+        )
+    if sorted(declared) != sorted(recorded):
+        return f"declared skills exclude {sorted(declared)} != lockfile skill_exclude {sorted(recorded)}"
+    from types import SimpleNamespace
+
+    from ..integration.skill_integrator import SkillIntegrator
+    from ..models.validation import PackageType
+
+    dep_ref = locked_dep.to_dependency_ref()
+    try:
+        package_type = PackageType(locked_dep.package_type) if locked_dep.package_type else None
+        info = SimpleNamespace(
+            install_path=dep_ref.get_install_path(modules_root), package_type=package_type
+        )
+        found = SkillIntegrator.exclusion_candidates(info)
+    except (OSError, RuntimeError, ValueError):
+        return "skills exclusion unverified -- the package tree could not be read"
+    if found is None:
+        return "skills exclude cannot apply to a package that is a single skill"
+    excluded = set(recorded)
+    expected = sorted(f for f, keys in found.items() if not excluded & keys)
+    if expected != sorted(locked_dep.skill_subset or ()):
+        return (
+            f"skills exclude {sorted(recorded)} keeps {expected} != lockfile skill_subset "
+            f"{sorted(locked_dep.skill_subset or ())}"
+        )
+    return None
+
+
 def _check_skill_subset_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -587,6 +628,17 @@ def _check_skill_subset_consistency(
                 f"{key}: selection unverified -- the manifests that declare it could "
                 "not all be read"
             )
+            continue
+        if selection.mode == "exclude" or locked_dep.skill_exclude is not None:
+            problem = _exclusion_mismatch(selection, locked_dep, modules_root)
+            if problem:
+                mismatches.append(f"{key}: {problem}")
+                continue
+            if lock_targets != expected_targets:
+                mismatches.append(
+                    f"{key}: declared targets {expected_targets} != lockfile target_subset "
+                    f"{lock_targets}"
+                )
             continue
         if lock_skills != expected_skills:
             mismatches.append(

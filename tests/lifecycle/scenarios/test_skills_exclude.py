@@ -158,3 +158,166 @@ def test_editing_the_exclusion_is_replayed_by_update_install(lifecycle_world: Wo
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert _deployed(world) == ["build", "lint"]
     assert _locked_lib(world)["skill_exclude"] == ["review"]
+
+
+def _installed(world: World, skills: str = "{exclude: [lint]}") -> None:
+    _declare(world, skills)
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_audit_ci_accepts_an_exclusion_and_flags_a_deleted_kept_skill(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _installed(world)
+    clean = driver.run(world, ("audit", "--ci"))
+    assert clean.returncode == 0, (clean.stdout, clean.stderr)
+
+    import shutil
+
+    shutil.rmtree(world.project / _SKILLS / "build")
+    broken = driver.run(world, ("audit", "--ci"))
+    assert broken.returncode != 0, (broken.stdout, broken.stderr)
+    assert "build" in broken.stdout + broken.stderr
+
+
+def test_pack_ships_what_the_exclusion_kept(lifecycle_world: World) -> None:
+    from tests.lifecycle.world.scopes import use_registry
+
+    world = lifecycle_world
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest.update(targets=["claude"], license="MIT", description="Consumer.")
+    manifest["dependencies"] = {
+        "apm": [{"id": "lifecycle/p-kit", "version": "1.0.0", "skills": {"exclude": ["p-kit"]}}]
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_registry(world)
+    use_policy(world, "allow")
+    installed = driver.run(world, ("install",))
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert not (world.project / _SKILLS / "p-kit").exists()
+
+    packed = driver.run(world, ("pack", "--format", "claude", "--output", "./build"))
+    assert packed.returncode == 0, (packed.stdout, packed.stderr)
+    shipped = [p.as_posix() for p in (world.project / "build").rglob("SKILL.md")]
+    assert shipped == [], shipped
+
+
+def test_uninstall_removes_exactly_the_kept_skills(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _installed(world)
+    foreign = world.project / _SKILLS / "lint"
+    foreign.mkdir(parents=True)
+    (foreign / "SKILL.md").write_text("mine\n", encoding="ascii")
+    result = driver.run(world, ("uninstall", "../lib"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["lint"]
+    assert (foreign / "SKILL.md").read_text(encoding="ascii") == "mine\n"
+
+
+def test_widening_the_exclusion_prunes_the_newly_excluded_skill(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _installed(world, "{exclude: []}")
+    assert _deployed(world) == ["build", "lint", "review"]
+    _declare(world, "{exclude: [lint, review]}")
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["build"]
+    assert _locked_lib(world)["skill_subset"] == ["build"]
+
+
+def test_narrowing_the_exclusion_deploys_the_released_skill(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _installed(world, "{exclude: [lint, review]}")
+    _declare(world, "{exclude: [lint]}")
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["build", "review"]
+
+
+def test_upstream_adding_a_skill_deploys_it_and_removing_an_excluded_one_fails(
+    lifecycle_world: World,
+) -> None:
+    import shutil
+
+    world = lifecycle_world
+    _installed(world)
+    lib = world.project.parent / "lib"
+    _skill(lib, "extra")
+    result = driver.run(world, ("install", "--update"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["build", "extra", "review"]
+    assert _locked_lib(world)["skill_exclude"] == ["lint"]
+
+    shutil.rmtree(lib / ".apm" / "skills" / "lint")
+    gone = driver.run(world, ("install", "--update"))
+    assert gone.returncode != 0
+    assert "lint" in gone.stdout + gone.stderr
+    assert _deployed(world) == ["build", "extra", "review"]
+
+
+def _native(world: World, name: str, skills: str, scope: str = "project") -> None:
+    root = world.project if scope == "project" else world.apm_home
+    manifest = yaml.safe_load((root / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude" if "claude" in name else "codex"]
+    manifest["dependencies"] = {
+        "apm": [{"path": world.packages[name].spec, "skills": yaml.safe_load(skills)}]
+    }
+    (root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+
+
+def test_claude_native_plugin_exclusion_matches_the_positive_selection_posture(
+    lifecycle_world: World,
+) -> None:
+    """Project scope deploys the kept skills loose, as `skills: [..]` does today."""
+    world = lifecycle_world
+    _native(world, "p-native-claude", "{exclude: [nothing-here]}")
+    bad = driver.run(world, ("install",))
+    assert bad.returncode != 0
+    assert "nothing-here" in bad.stdout + bad.stderr
+    assert not (world.project / "apm.lock.yaml").exists()
+
+
+def test_claude_native_plugin_at_user_scope_is_parked_not_filtered(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _native(world, "p-native-claude", "{exclude: [p-native-claude]}", scope="user")
+    result = driver.run(world, ("install", "-g"), scope="user")
+    text = result.stdout + result.stderr
+    assert "skills: selection cannot be honored" in text, text
+    assert not (world.apm_home / ".claude" / "skills" / "p-native-claude").exists()
+
+
+def test_codex_native_plugin_exclusion_is_refused_whole(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _native(world, "p-native-codex", "{exclude: [p-native-codex]}", scope="user")
+    result = driver.run(world, ("install", "-g", "--target", "codex"), scope="user")
+    text = result.stdout + result.stderr
+    assert result.returncode != 0, text
+    assert "native plugin" in text and "exclude" in text, text
+
+
+def test_registry_route_applies_the_exclusion_and_replays_it(lifecycle_world: World) -> None:
+    from tests.lifecycle.world.scopes import use_registry
+
+    world = lifecycle_world
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest["dependencies"] = {
+        "apm": [{"id": "lifecycle/p-kit", "version": "1.0.0", "skills": {"exclude": ["p-kit"]}}]
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_registry(world)
+    use_policy(world, "allow")
+    result = driver.run(world, ("install",))
+    text = result.stdout + result.stderr
+    assert result.returncode == 0, text
+    assert not (world.project / _SKILLS / "p-kit").exists()
+    (row,) = [d for d in _lock(world)["dependencies"] if d.get("source") == "registry"]
+    assert row["skill_exclude"] == ["p-kit"]
+    assert not row.get("skill_subset")
+    frozen = driver.run(world, ("install", "--frozen"))
+    assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)

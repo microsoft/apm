@@ -846,6 +846,8 @@ class SkillIntegrator(BaseIntegrator):
         package_path = package_info.install_path
         if (package_path / "SKILL.md").is_file():
             return None
+        if getattr(getattr(package_info, "package", None), "codex_plugin", None) is not None:
+            return None  # a Codex compatibility bundle registers whole
         found: dict[str, frozenset[str]] = {}
         for folder, path in SkillIntegrator.skill_source_paths(
             package_path, package_info.package_type, package_info
