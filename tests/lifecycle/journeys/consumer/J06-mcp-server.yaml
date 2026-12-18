@@ -64,4 +64,3 @@ steps:
     note: removing the entry from apm.yml and installing removes the server from every harness config
     files: [apm.lock.yaml, .mcp.json]
     key_lines: ["[i] Removed stale MCP server 'filesystem' from .mcp.json"]
-known_cells:

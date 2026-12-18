@@ -175,4 +175,3 @@ steps:
     files: [apm.lock.yaml]
     key_lines: ["check(s) passed"]
     forbidden_lines: ["[x]"]
-known_cells:

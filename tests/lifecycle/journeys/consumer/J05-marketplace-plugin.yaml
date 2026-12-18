@@ -116,4 +116,3 @@ steps:
       - "Edits not tracked (project-scope plugins): commit-commands"
       - "0 untracked (no APM package)."
     forbidden_lines: [Traceback]
-known_cells:

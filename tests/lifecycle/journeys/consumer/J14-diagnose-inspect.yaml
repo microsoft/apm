@@ -76,4 +76,3 @@ steps:
       - "    files: only copy"
       - "[>] Copies compared by content: apm list -v"
     forbidden_lines: ["[x]"]
-known_cells:

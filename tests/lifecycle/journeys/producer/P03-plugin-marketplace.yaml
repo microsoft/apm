@@ -124,4 +124,3 @@ steps:
     files: [second-plugin/apm.yml, second-plugin/plugin.json]
     key_lines: ["[*] APM project initialized successfully!"]
     forbidden_lines: ["[x]"]
-known_cells:

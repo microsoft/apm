@@ -51,4 +51,3 @@ steps:
     key_lines:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
-known_cells:

@@ -61,4 +61,3 @@ steps:
     files: [apm.lock.yaml, .agents/skills/review/SKILL.md]
     key_lines: ["[*] Installed 1 file(s) from local bundle", "[*] All 16 check(s) passed"]
     forbidden_lines: ["[x]"]
-known_cells:

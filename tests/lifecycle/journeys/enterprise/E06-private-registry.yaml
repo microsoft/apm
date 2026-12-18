@@ -54,4 +54,3 @@ steps:
         outcome:
           has: {$APM_HOME/config.json: ['"registries": true']}
     rerun: [apm install --frozen]
-known_cells:

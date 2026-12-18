@@ -78,8 +78,3 @@ steps:
       - "lifecycle/p-exec#1.0.0: 1 hook(s), 1 MCP server(s), 1 bin executable(s)"
       - "verdict: blocked"
       - "(layer: project-deny)"
-known_cells:
-  # The install deletes the retired hook file but never names it; it instead
-  # warns that historical claims were retained (the --verbose list names the
-  # deleted .github/hooks/p-exec-session.json as retained).
-

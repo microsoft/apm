@@ -166,4 +166,3 @@ steps:
     files: []
     key_lines: ["[+] All dependencies already at their latest matching refs."]
     forbidden_lines: ["[x]", "resolve to the same Git source"]
-known_cells:

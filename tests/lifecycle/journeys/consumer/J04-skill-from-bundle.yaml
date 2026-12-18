@@ -89,4 +89,3 @@ steps:
     key_lines:
       - "[i] Cleaned 10 stale deployed paths for vercel-labs/agent-skills:"
       - "[i] Removed vercel-labs/agent-skills from dependencies.apm in apm.yml"
-known_cells:

@@ -74,4 +74,3 @@ steps:
       - advice: "apm config set mcp-registry-url <url>"
         values: {"<url>": "https://mcp-registry.lifecycle.test"}
     rerun: [apm install --mcp io.github.lifecycle/p-registry]
-known_cells:
