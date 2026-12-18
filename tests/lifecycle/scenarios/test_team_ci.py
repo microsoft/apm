@@ -279,7 +279,7 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
 
 
 _SHARE_REMEDY_LEAVES_CI_RED = KnownFailure(
-    "#6609",
+    "#7008",
     "following the printed share remedy leaves the CI frozen install red",
     r"following the printed share remedy leaves CI frozen red",
 )
