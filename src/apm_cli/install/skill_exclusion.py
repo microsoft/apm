@@ -24,7 +24,6 @@ def exclusion_candidates(package_info: Any) -> dict[str, frozenset[str]] | None:
     which an exclusion cannot filter.
     """
     from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
-    from apm_cli.integration.skill_integrator import SkillIntegrator
 
     enforce_agent_plugin_deployment_boundary(package_info)
     package_path = package_info.install_path
@@ -33,14 +32,31 @@ def exclusion_candidates(package_info: Any) -> dict[str, frozenset[str]] | None:
     if getattr(getattr(package_info, "package", None), "codex_plugin", None) is not None:
         return None
     found: dict[str, frozenset[str]] = {}
-    for folder, path in SkillIntegrator.skill_source_paths(
-        package_path, package_info.package_type, package_info
-    ).items():
+    for folder, path in _package_skill_sources(package_info, package_path).items():
         keys = {folder}
         with contextlib.suppress(ValueError):
             keys.add(path.relative_to(package_path).as_posix())
         found[folder] = frozenset(keys)
     return found
+
+
+def _package_skill_sources(package_info: Any, package_path: Any) -> dict[str, Any]:
+    """Every skill the package ships, whatever a lock row already narrowed to.
+
+    A lock row of a walked bundle records only the kept skills; an exclusion is
+    validated against the complete membership of the pinned package, which a
+    read-only walk reports, so a frozen replay never reads an unchanged excluded
+    name as unknown. The deployment itself still follows the lock.
+    """
+    from pathlib import Path
+
+    from apm_cli.integration.skill_discovery import discover_skills, walks_bundle
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    if walks_bundle(package_info):
+        root = Path(package_path)
+        return {skill.folder_name: root / skill.subpath for skill in discover_skills(root).skills}
+    return SkillIntegrator.skill_source_paths(package_path, package_info.package_type, package_info)
 
 
 def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
