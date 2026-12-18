@@ -1,0 +1,202 @@
+# J37 User scope (-g) x a user target change, with MCP, and project isolation (G6, NEW-5).
+# 'apm targets' has no -g option, so a user-scope target change is an edit of
+# ~/.apm/apm.yml followed by 'apm install -g' (consumer/choose-harnesses.mdx).
+# Twin (twins_consumer_a.py): acme/live-kit ships one skill and one instruction.
+# Schema: test_journeys.py.
+schema: 1
+id: J37
+persona: consumer
+title: User scope target change with MCP
+docs: [consumer/choose-harnesses.mdx, consumer/install-mcp-servers.md, reference/manifest-schema.md]
+world:
+  project: empty
+  setup: ["apm init -y --target copilot"]
+  home_harnesses: [claude, codex]
+steps:
+  # Step 1: the user manifest (the world seeds copilot) declares claude; the package deploys to ~/.claude only.
+  - n: 1
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "targets:\n- copilot\n", new: "targets:\n  - claude\n"}
+    run: [apm install -g acme/live-kit#main]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] Installing to user scope (<APM_HOME>/)"
+      - "[+] acme/live-kit #main @<SHA8>"
+      - "|-- 1 skill(s) integrated -> .claude/skills/"
+    forbidden_lines: ["[!]", "[x]", .agents/skills]
+    outcome:
+      has: {$HOME/.claude/skills/live/SKILL.md: [live], $APM_HOME/apm.yml: [acme/live-kit]}
+      absent: [$HOME/.agents/skills/live]
+  # Step 2: a self-defined stdio MCP server at user scope reaches Claude only (J10:2 shape).
+  - n: 2
+    run: [apm install -g --mcp fetch -- npx -y @modelcontextprotocol/server-fetch]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] Targets: claude  (source: apm.yml)"
+      - "[+]  fetch -> Claude Code (configured)"
+      - "[+] Added MCP server 'fetch'"
+    forbidden_lines: ["[!]", "[x]", Codex CLI]
+    outcome:
+      has: {$HOME/.claude/.claude.json: ['"fetch"', "@modelcontextprotocol/server-fetch"]}
+      absent: [$HOME/.codex/config.toml]
+  # Step 3: the user adds their own server to Claude's user config; the converged
+  # user install writes nothing and leaves it alone (Law A on MCP, #6655 class).
+  - n: 3
+    edit:
+      - replace: $HOME/.claude/.claude.json
+        old: "\"mcpServers\": {\n"
+        new: "\"mcpServers\": {\n    \"my-srv\": {\n      \"command\": \"my-srv\"\n    },\n"
+    run: [apm install -g]
+    scope: user
+    converged: true
+    exit: 0
+    files: []
+    key_lines: ["[+] acme/live-kit #main @<SHA8> (cached)"]
+    forbidden_lines: ["[!]", "[x]", integrated]
+    outcome:
+      has: {$HOME/.claude/.claude.json: ['"my-srv"', '"fetch"']}
+  # Step 4: codex joins the user targets. The install deploys the codex skill and the
+  # codex MCP entry and keeps both Claude entries (I5 across harnesses, Law A).
+  - n: 4
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "  - claude\n", new: "  - claude\n  - codex\n"}
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] Targets: claude, codex  (source: apm.yml)"
+      - "[+]  fetch -> Codex CLI (configured)"
+      - "|-- 1 skill(s) integrated -> .agents/skills/"
+    forbidden_lines: ["[!]", "[x]"]
+    outcome:
+      has:
+        $HOME/.agents/skills/live/SKILL.md: [live]
+        $HOME/.codex/config.toml: ["[mcp_servers.fetch]"]
+        $HOME/.claude/.claude.json: ['"my-srv"', '"fetch"']
+        $HOME/.claude/skills/live/SKILL.md: [live]
+  # Step 5: the user edits the deployed Claude skill, then drops claude from the user
+  # targets. APM's Claude files and its Claude MCP entry retire; the edited skill
+  # and the user's own server stay (Law A, I7: the kept file is named).
+  - n: 5
+    edit:
+      - {append: $HOME/.claude/skills/live/SKILL.md, text: "\nMy own note.\n"}
+      - {replace: $APM_HOME/apm.yml, old: "  - claude\n  - codex\n", new: "  - codex\n"}
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] Targets: codex  (source: apm.yml)"
+      - "[i] Cleaned 1 stale deployed file for acme/live-kit:"
+      - "  - ~/.claude/rules/live.md"
+      - "[i] Removed stale MCP server 'fetch' from <HOME>/.claude/.claude.json"
+      - "[!] [acme/live-kit] Kept .claude/skills/live/SKILL.md: edited since APM deployed it."
+    # A dropped target is not a --target-narrowed run: no "stale skill copy" refresh
+    # that re-adds claude (#6979). Step 10 follows the kept-file remedy above.
+    forbidden_lines: ["[x]", Kept stale skill copy]
+    outcome:
+      has:
+        $HOME/.claude/skills/live/SKILL.md: [My own note.]
+        $HOME/.claude/.claude.json: ['"my-srv"']
+        $HOME/.agents/skills/live/SKILL.md: [live]
+        $HOME/.codex/config.toml: ["[mcp_servers.fetch]"]
+      lacks:
+        $HOME/.claude/.claude.json: ['"fetch"']
+  # Step 6: compiling the user scope converges after the second run.
+  - n: 6
+    run: [apm compile -g, apm compile -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[i] No user-scope root context files changed."]
+    forbidden_lines: ["[x]"]
+  # Step 7: a project target change never touches user scope (I5: the project
+  # command's HOME write set is the receipts only).
+  - n: 7
+    run: [apm targets add cursor, apm targets remove cursor]
+    exit: 0
+    files: [apm.yml]
+    key_lines: []
+    forbidden_lines: ["[x]"]
+  # Step 8: an empty list in ~/.apm/apm.yml is refused before any write, also when
+  # the command adds a package (reference/manifest-schema.md; Law C). The refusal
+  # is a usage error (exit 2) whose advice step 9 follows: name the harnesses.
+  - n: 8
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "targets:\n  - codex\n", new: "targets: []\n"}
+    run: [apm install -g, apm install -g acme/release-kit#v1.0.0]
+    scope: user
+    exit: 2
+    files: []
+    key_lines:
+      - "Error: 'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, which has no meaning at user scope."
+      - "[i] apm.yml restored to its previous state."
+    forbidden_lines: [changed while this command ran, "[+] acme/release-kit #v1.0.0"]
+    outcome:
+      has: {$HOME/.agents/skills/live/SKILL.md: [live], $HOME/.codex/config.toml: ["[mcp_servers.fetch]"]}
+  # Step 9: uninstall keeps the user's edited Claude skill: it refuses, names the file
+  # and changes nothing (Law A; I7: a refused command preserves state).
+  - n: 9
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "targets: []\n", new: "targets:\n  - codex\n"}
+    run: [apm uninstall -g acme/live-kit]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them."
+      - "[x]   - .claude/skills/live/SKILL.md: edited since APM deployed it; kept even with --trust-lockfile"
+    outcome:
+      has:
+        $HOME/.claude/skills/live/SKILL.md: [My own note.]
+        $HOME/.agents/skills/live/SKILL.md: [live]
+        $APM_HOME/apm.yml: [acme/live-kit]
+  # Step 10 follows step 9's advice: move the edited file aside, run 'apm install -g',
+  # then rerun the uninstall; the user's note and my-srv survive, APM's files go.
+  - n: 10
+    run:
+      - "python -c \"import pathlib, shutil; h = pathlib.Path.home(); shutil.move(str(h / '.claude/skills/live/SKILL.md'), str(h / 'live-note.md'))\""
+      - apm install -g
+      - apm uninstall -g acme/live-kit
+      - apm deps list -g
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] Cleaned 1 stale deployed path for acme/live-kit:"
+      - "  - ~/.claude/skills/live/"
+      - "[+] acme/live-kit - found in apm.yml"
+      - "  - ~/.agents/skills/live/"
+    forbidden_lines: ["[x]", "| acme/live-kit", Kept stale skill copy]
+    outcome:
+      has: {$HOME/live-note.md: [My own note.], $HOME/.claude/.claude.json: ['"my-srv"']}
+      lacks: {$APM_HOME/apm.yml: [acme/live-kit], $HOME/.codex/config.toml: [live]}
+      absent: [$HOME/.agents/skills/live, $HOME/.claude/skills/live/SKILL.md]
+known_cells:
+  # Fix group G-SKILL-COUNT (#6973; #6979).
+  # A harness added to the targets gets its own skill copy, but the package line
+  # says "(files unchanged)": the change count reads the first target's skill dir
+  # only (skill_integrator.py, skills_changed; #6973).
+  - id: added-harness-skill-copy-unannounced
+    law: KEY
+    tracking: "#6973"
+    step: 4
+    match: "key line not printed: '\\|-- 1 skill\\(s\\) integrated -> \\.agents/skills/'"
+  # A target dropped from the manifest is reported as "not part of this install",
+  # with a refresh that re-adds it (skill_adoption.py, #4692 path; #6979).
+  - id: dropped-target-stale-copy-refresh-advice
+    law: FORBID
+    tracking: "#6973"
+    step: 5
+    match: "forbidden 'Kept stale skill copy' printed"
+  # The same check then warns "Kept stale skill copy" in the install that cleans it.
+  - id: dropped-target-cleaned-copy-reported-kept
+    law: FORBID
+    tracking: "#6973"
+    step: 10
+    match: "forbidden 'Kept stale skill copy' printed"
