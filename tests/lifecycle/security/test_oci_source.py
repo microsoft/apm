@@ -31,7 +31,6 @@ from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.deps.oci.install import Override
 from apm_cli.deps.oci.outcomes import OciOutcome
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.security import _oci_kit as kit
 from tests.lifecycle.world import World
 from tests.lifecycle.world.clone import clone
