@@ -171,10 +171,14 @@ _NOTICE_TRIGGERS = {
 
 def _fingerprint(value: object, depth: int = 0) -> object:
     """A comparable, name-free and type-free picture of one module global's state."""
+    import weakref
     from contextvars import ContextVar
 
     if isinstance(value, (str, bytes, int, float, bool, type(None))):
         return value
+    if isinstance(value, (weakref.WeakValueDictionary, weakref.WeakKeyDictionary, weakref.WeakSet)):
+        # A weak container cannot be a once-latch: its entries vanish on collection.
+        return ("weak", type(value).__name__)
     if depth > 5:
         return ("deep", type(value).__name__, id(value))
     if isinstance(value, ContextVar):
@@ -200,10 +204,16 @@ def _fingerprint(value: object, depth: int = 0) -> object:
 
 
 def _apm_globals() -> dict[str, object]:
-    """Every non-callable, non-module global of every loaded apm_cli module."""
+    """Every non-callable, non-module global of every loaded apm_cli module.
+
+    Collected garbage first: a weak container (a WeakValueDictionary of locks) loses
+    entries whenever the collector runs, which is no probe's doing.
+    """
+    import gc
     import inspect
     import sys
 
+    gc.collect()
     return {
         f"{module_name}.{name}": _fingerprint(value)
         for module_name, module in list(sys.modules.items())
@@ -253,6 +263,31 @@ def test_the_probe_changes_no_apm_global(
     from apm_cli.install.removed_placeholders import _authored_mcp_entries
 
     assert _changed_globals(tmp_path, monkeypatch, trigger, _authored_mcp_entries) == []
+
+
+def test_the_oracle_counts_no_collected_weak_entry_as_a_probe_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lifecycle lock held only by a reference cycle stays in locking._locks (a
+    WeakValueDictionary) until the collector runs; a collection inside the probe window
+    is no probe mutation (D5 21e97b0e, B&T shard 2)."""
+    import gc
+
+    from apm_cli.install import locking
+
+    def collecting_probe(manifest: Path) -> None:
+        gc.collect()
+
+    gc.disable()
+    try:
+        holder: dict[str, object] = {"lock": locking._process_lock(tmp_path / "cycle.lock")}
+        holder["self"] = holder
+        del holder
+        changed = _changed_globals(tmp_path, monkeypatch, "vendor-target", collecting_probe)
+    finally:
+        gc.enable()
+
+    assert changed == []
 
 
 @pytest.mark.parametrize("trigger", ["newer-openapm", "legacy-all", "every-notice"])
