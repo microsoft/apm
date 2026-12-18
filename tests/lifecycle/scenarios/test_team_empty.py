@@ -1203,3 +1203,57 @@ def test_a_harness_the_team_adopts_then_drops_is_personal_again(tmp_path: Path) 
     }
     assert listed["claude"] == "personal", (listed, args)
     assert bob.status() == [], (bob.status(), args)
+
+
+_HELD_WRITE_FAILS = """
+import apm_cli.install.overlay_choice as _choice
+
+_real = _choice._write_state
+
+
+def _fail_held(project_root, key, value):
+    if key == "team_held":
+        raise OSError(28, "No space left on device")
+    return _real(project_root, key, value)
+
+
+_choice._write_state = _fail_held
+"""
+
+
+def test_a_rerun_removal_still_releases_a_harness_the_team_no_longer_has(tmp_path: Path) -> None:
+    """#6976 (PGM review, QL fold): the release of a harness the team dropped fails after
+    apm.yml committed (the held-state write raises). Rerunning `apm targets remove claude`
+    releases it, so bob's next install deploys his own claude again, and a second rerun
+    changes nothing."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    assert bob.apm("targets", "add", "claude").returncode == 0  # claude is held
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    plain = dict(bob.env)
+    bob.env = {**plain, "APM_TEST_PRELOAD_FAULT": "1"}  # an injected fault (Law C marker)
+    try:
+        failed = driver.run(bob, ("targets", "remove", "claude"), preload=_HELD_WRITE_FAILS)
+    finally:
+        bob.env = plain
+    assert failed.returncode != 0, _evidence("bob", failed)
+    assert "claude" not in (bob.project / "apm.yml").read_text("utf-8"), _evidence("bob", failed)
+
+    rerun = bob.apm("targets", "remove", "claude")
+
+    args = _evidence("bob", rerun)
+    assert rerun.returncode == 0, args
+    released = state.read_bytes()
+    again = bob.apm("targets", "remove", "claude")
+    assert again.returncode == 0 and state.read_bytes() == released, _evidence("bob", again)
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    listed = {r["target"]: r["status"] for r in json.loads(bob.apm("targets", "--json").stdout)}
+    assert listed["claude"] == "personal", (listed, args)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args

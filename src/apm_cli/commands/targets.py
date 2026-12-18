@@ -435,18 +435,21 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
             )
         )
     if action == "remove":  # after any migration: a refused one put apm.yml back
-        _release_personal(names, unchanged)
+        _release_personal(names, team)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
 
-def _release_personal(names: tuple[str, ...], unchanged: list[str]) -> None:
-    """A harness the team dropped is this developer's own again, where they chose it."""
+def _release_personal(names: tuple[str, ...], team: list[str]) -> None:
+    """A harness the team dropped is this developer's own again, where they chose it.
+
+    Keyed on the final team set, not this run's delta, so a rerun after a failed
+    release still releases (release_team_held writes only on change)."""
     from apm_cli.core.team_targets import requested_team_targets
     from apm_cli.install.overlay_choice import release_team_held
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    dropped = [name for name in requested_team_targets(names) if name not in unchanged]
+    dropped = [name for name in requested_team_targets(names) if name not in team]
     try:
         release_team_held(Path.cwd(), dropped)
     except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
