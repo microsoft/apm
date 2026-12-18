@@ -1590,15 +1590,16 @@ adopted in 1.0.0".
   still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
   - a frozen install does not recompute a local entry's anchor from its
-    declaring_parent and fail closed, naming the entry, when it differs
-    from the recorded anchored_local_path (clause (h)).
+    `local_path` and its `declaring_parent`, or fail closed, naming the
+    entry, when the anchor cannot be recomputed or differs from the
+    recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    #7048.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
   followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
-    (e)(3));
-  - frozen anchor recompute (clause (h)).
+    (e)(3)).
 
 req-mf-030 (0.1.89) is partial for a different reason: APM falls short of
 the amendment's own text rather than shipping ahead of it. If 0.1.89 is
