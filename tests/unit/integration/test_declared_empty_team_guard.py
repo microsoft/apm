@@ -79,3 +79,14 @@ def test_the_team_selection_keeps_a_declared_empty_team(tmp_path: Path, declarat
     )
 
     assert team_selection(ctx) == expected
+
+
+@pytest.mark.parametrize(("declared", "expected"), [(True, False), (False, True)])
+def test_pack_routes_claude_rules_only_for_a_team_that_deploys_claude(
+    tmp_path: Path, declared: bool, expected: bool
+) -> None:
+    """Plugin-format `apm pack`: a declared empty team ships no synthesized Claude rules,
+    even with a personal .claude/ folder; an undeclared one keeps its detection."""
+    from apm_cli.bundle.claude_routed_rules import _producer_deploys_claude
+
+    assert _producer_deploys_claude(_project(tmp_path, declared=declared)) is expected

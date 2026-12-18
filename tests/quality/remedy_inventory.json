@@ -6306,10 +6306,10 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
-      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add {missing[0]}",
-      "command": "apm targets add {missing[0]}",
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add {names}",
+      "command": "apm targets add {names}",
       "placeholders": [
-        "{missing[0]}"
+        "{names}"
       ],
       "step": "J15:15",
       "outcome": "apm.yml targets: gains cursor"

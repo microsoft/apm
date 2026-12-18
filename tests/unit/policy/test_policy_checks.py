@@ -1206,3 +1206,16 @@ class TestEnforceAndAllowAreJudgedIndependently:
         result = _check_compilation_target(_decision_targets(["claude", "copilot"]), policy)
 
         assert result.passed
+
+
+def test_an_enforce_all_miss_names_every_missing_target_in_one_add() -> None:
+    """#6968 review: under `enforce: all`, the remedy adds every enforced target, so
+    running it clears the verdict (naming only the first never converged)."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    result = _check_compilation_target(_decision_targets([]), _target_policy(enforce="all"))
+    required = EffectiveTargetDecision("all", "policy").canonical_targets
+
+    assert not result.passed
+    assert result.next_step.count("apm targets add ") == 1
+    assert all(name in result.next_step for name in required), result.next_step

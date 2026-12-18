@@ -133,7 +133,8 @@ def _enforce_failure(
     """The enforce verdict, naming the add that declares the missing target (#6968)."""
     from ..core.remediation import TEAM_TARGETS_DECLARE
 
-    remedy = (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {missing[0]}"),)
+    names = " ".join(missing)  # every missing target, so running it clears enforce
+    remedy = (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {names}"),)
     return CheckResult(
         name="compilation-target",
         passed=False,
