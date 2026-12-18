@@ -13,7 +13,10 @@ import pytest
 
 from scripts.architecture_linter.runner import run_selected_rules
 
-pytestmark = [pytest.mark.component]
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-LAW-transaction.failed_command_keeps_concurrent_user_edit"),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 RULE = "contracts-tests-edit-seam-writers"
