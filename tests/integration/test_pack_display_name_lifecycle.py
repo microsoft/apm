@@ -89,7 +89,9 @@ def test_a_display_name_reaches_each_host_field_and_nothing_else(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world, display_name=True)
 
-    packed = output(world.apm(producer, "pack"))
+    result = world.apm(producer, "pack")
+    packed = output(result)
+    assert result.returncode == 0, packed
 
     assert _UNKNOWN_KEY not in packed, packed
     documents = {rel: json.loads(data) for rel, data in _json_outputs(producer).items()}
@@ -108,7 +110,9 @@ def test_without_a_display_name_every_output_is_byte_identical(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world, display_name=False)
 
-    packed = output(world.apm(producer, "pack"))
+    result = world.apm(producer, "pack")
+    packed = output(result)
+    assert result.returncode == 0, packed
 
     manifest = json.dumps(_IDENTITY, indent=2).encode()
     assert _json_outputs(producer) == {
