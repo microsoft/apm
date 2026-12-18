@@ -76,6 +76,14 @@ def note_committed_revisions(project_root: Path, *, deployed: frozenset[str], pe
     _save(project_root, {key: rev for key, rev in table.items() if rev is not None})
 
 
+def drop_dead_notes(project_root: Path, alive: set[str]) -> None:
+    """Forget the note of every package the lock no longer installs (G9): prune and
+    uninstall drop it with the package, so the next install has nothing to clean."""
+    held = _rendered(project_root)
+    if held and held.keys() - alive:
+        _save(project_root, {key: rev for key, rev in held.items() if key in alive})
+
+
 def rendered_revision(project_root: Path, key: str) -> str | None:
     """The revision this clone's personal files for package *key* were rendered at."""
     return _rendered(project_root).get(key)
