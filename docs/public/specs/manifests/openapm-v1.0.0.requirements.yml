@@ -293,6 +293,7 @@ requirements:
     keyword: MUST
     section: "6.4"
     conformance_class: governance
+    notes: "Revised by amendment 0.1.108: the unmanaged_files.exclude union does not relax an ancestor; req-pl-015 (c) also evaluates every layer the policy extends."
   - id: req-pl-007
     keyword: MUST
     section: "6.3.1"
@@ -330,6 +331,7 @@ requirements:
     keyword: MUST
     section: "6.3.5"
     conformance_class: governance
+    notes: "Revised by amendment 0.1.108 (clauses (a) and (c)): each policy layer, an explicit policy source included, is evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclude unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-ignore action excludes it, and its result is the most severe action among the layers that surface it; a single-layer policy is unchanged."
   - id: req-pl-016
     keyword: MUST
     section: "6.8"
@@ -361,7 +363,7 @@ requirements:
     keyword: MUST
     section: "6.1"
     conformance_class: governance
-    notes: "Amendment 0.1.75, adopted 2026-11-21 (CEO sign-off D5, #1925): an explicit install/update policy source composes tighten-only with discovered policy; an unloadable explicit source fails closed whatever policy.fetch_failure_default says."
+    notes: "Amendment 0.1.75, adopted 2026-11-21 (CEO sign-off D5, #1925): an explicit install/update policy source composes tighten-only with discovered policy; an unloadable explicit source fails closed whatever policy.fetch_failure_default says. Clarified by amendment 0.1.108: an explicit source's unmanaged_files.exclude entries never suppress a discovered layer's unmanaged finding (req-pl-015 (c))."
   - id: req-rs-001
     keyword: MUST
     section: "7.2"
