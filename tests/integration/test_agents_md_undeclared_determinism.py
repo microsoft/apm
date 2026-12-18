@@ -40,7 +40,12 @@ def _git(root: Path, *args: str) -> None:
 
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
-    subprocess.run(["git", *identity, *args], cwd=root, env=env, check=True, capture_output=True)
+    # No detached `git maintenance run --auto` after a commit: the clones copy origin's
+    # .git, and a background maintenance writing it mid-copy tore a clone (N6, xdist).
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+    subprocess.run(
+        ["git", *identity, *quiet, *args], cwd=root, env=env, check=True, capture_output=True
+    )
 
 
 def _committed_project(root: Path, tracked: dict[str, str]) -> Path:
