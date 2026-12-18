@@ -732,3 +732,131 @@ def test_the_consent_and_team_oracles_never_open_a_fifo(tmp_path) -> None:
     assert blocked == [], f"blocked on a FIFO: {blocked}"
     assert results["consent_sha256"][1] != regular
     assert results["team_committed"][1]["hook.sh"].startswith(b"special:")
+
+
+_TRACKED_MINE = ".agents/skills/review/SKILL.md"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "args", "rule"),
+    [
+        # A NON-force command writing the team's render over a tracked user file.
+        (
+            _state({_TRACKED_MINE: _MINE}, tracked=[_TRACKED_MINE]),
+            _state(
+                {_TRACKED_MINE: _TEAM}, tracked=[_TRACKED_MINE], team={_TRACKED_MINE: _sha(_TEAM)}
+            ),
+            (),
+            "A1 rewrote user-owned",
+        ),
+        # A forced PERSONAL write over a tracked user file: no lock claims it after.
+        (
+            _state({_TRACKED_MINE: _MINE}, tracked=[_TRACKED_MINE]),
+            _state(
+                {_TRACKED_MINE: _TEAM},
+                tracked=[_TRACKED_MINE],
+                personal={_TRACKED_MINE: _sha(_TEAM)},
+            ),
+            ("--force",),
+            "A1 rewrote user-owned",
+        ),
+        # A forced write the lock claims with OTHER bytes than it wrote.
+        (
+            _state({_TRACKED_MINE: _MINE}, tracked=[_TRACKED_MINE]),
+            _state(
+                {_TRACKED_MINE: _TEAM + b"drift\n"},
+                tracked=[_TRACKED_MINE],
+                team={_TRACKED_MINE: _sha(_TEAM)},
+            ),
+            ("--force",),
+            "A1 rewrote user-owned",
+        ),
+        # A forced REMOVAL of a tracked user file, even one the lock still names.
+        (
+            _state({_TRACKED_MINE: _MINE}, tracked=[_TRACKED_MINE]),
+            _state({}, tracked=[_TRACKED_MINE], team={_TRACKED_MINE: _sha(_TEAM)}),
+            ("--force",),
+            "A1 removed user-owned",
+        ),
+        # An EDITED dual file (tracked, personal and lock claims, other bytes) removed.
+        (
+            _state(
+                {_TRACKED_MINE: _TEAM + b"my edit\n"},
+                tracked=[_TRACKED_MINE],
+                team={_TRACKED_MINE: _sha(_TEAM)},
+                personal={_TRACKED_MINE: _sha(_TEAM)},
+            ),
+            _state({}),
+            (),
+            "A1 removed dual-owned",
+        ),
+    ],
+    ids=[
+        "non-force-lock-claimed",
+        "forced-personal",
+        "forced-other-bytes",
+        "forced-removal",
+        "edited-dual-removed",
+    ],
+)
+def test_a_tracked_file_the_team_render_does_not_own_stays_red(before, after, args, rule) -> None:
+    """QL 13:09 rulings 1 and 2, negative controls: --force releases a tracked user file
+    only into a render the team lock claims with exactly its bytes, and the lock wins a
+    dual claim only on its own recorded bytes."""
+    found = law_a.judge(before, after, args)
+
+    assert any(item.startswith(rule) for item in found), found
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "args"),
+    [
+        # QL #6608 F-E: a team target's --force overwrites a tracked unmanaged file.
+        (
+            _state({_TRACKED_MINE: _MINE}, tracked=[_TRACKED_MINE]),
+            _state(
+                {_TRACKED_MINE: _TEAM}, tracked=[_TRACKED_MINE], team={_TRACKED_MINE: _sha(_TEAM)}
+            ),
+            ("--force",),
+        ),
+        # QL t5a: the lock wins its own unedited render that a personal record also claims.
+        (
+            _state(
+                {_TRACKED_MINE: _TEAM},
+                tracked=[_TRACKED_MINE],
+                team={_TRACKED_MINE: _sha(_TEAM)},
+                personal={_TRACKED_MINE: _sha(_TEAM)},
+            ),
+            _state({}),
+            (),
+        ),
+    ],
+    ids=["forced-team-render", "lock-wins-unedited"],
+)
+def test_the_team_render_a_ruling_releases_is_silent(before, after, args) -> None:
+    assert law_a.judge(before, after, args) == []
+
+
+def test_a_subproject_reads_only_its_own_receipt_rows(tmp_path) -> None:
+    """QL ruling 4 (#6683): the personal receipt is the checkout's, keyed from its root;
+    a subproject owns only the rows under its own prefix, never a sibling's."""
+    import json
+
+    clone = tmp_path / "moved"
+    (clone / ".git" / "apm").mkdir(parents=True)
+    (clone / "api").mkdir()
+    rows = {
+        "api/.agents/skills/api-kit/SKILL.md": {"sha256": _sha(_TEAM)},
+        "web/.agents/skills/web-kit/SKILL.md": {"sha256": _sha(_TEAM)},
+    }
+    (clone / ".git" / "apm" / "harness-overlay.json").write_text(
+        json.dumps({"receipt": {"files": rows}}), encoding="utf-8"
+    )
+
+    personal = law_a._personal(clone / "api")
+
+    assert personal == {".agents/skills/api-kit/SKILL.md": _sha(_TEAM)}
+    sibling = ".agents/skills/web-kit/SKILL.md"
+    before = _state({sibling: _TEAM, **dict.fromkeys(personal, _TEAM)}, personal=personal)
+    found = law_a.judge(before, _state({}), ())
+    assert found == [f"A1 removed user-owned {sibling}"], found

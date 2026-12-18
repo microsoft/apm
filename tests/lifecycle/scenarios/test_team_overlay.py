@@ -2563,6 +2563,9 @@ def test_a_crash_before_the_publish_leaves_every_personal_file_excluded(
         bob.env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(hook), plain.get("PYTHONPATH", "")) if p
         )
+        # The preload injects a fault (os._exit(3)): it declares itself, so Law C leaves
+        # the crash to I7 and the crash oracles (law_c.FAULT_SWITCHES).
+        bob.env["APM_TEST_PRELOAD_FAULT"] = "1"
     # The injected os._exit(3) after the writes is the crash itself, so that one run
     # bypasses the global output hook, as _kit._drive does for a known output cell.
     hooks = list(driver.OUTPUT_HOOKS)
@@ -6250,12 +6253,62 @@ def test_an_uninstall_whose_lock_save_fails_retires_no_personal_file(
     assert _personal_state(bob, rel) == before, args
 
 
+# The abort exits 1 after the team cleanup committed, so the driver's Law C check
+# reports it first: exactly these writes (the receipt is named by its root's digest).
+_7029_WROTE = (
+    "^"
+    + re.escape(
+        "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
+        "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
+        "'project:.gitattributes', 'project:apm_modules/_local', "
+        "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
+        "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+        "'project:apm.yml', 'home:.apm/deployment-receipts/"
+    )
+    + "[0-9a-f]{64}"
+    + re.escape(".json']")
+    + "$"
+)
 _RELEASE_NONFATAL = KnownFailure(
     "#7029",
     "a personal-record write failure while releasing a tracked personal claim aborts "
     "the team's uninstall cleanup",
-    r"Integration cleanup did not finish",
+    _7029_WROTE,
 )
+
+
+@pytest.mark.parametrize(
+    ("line", "matches"),
+    [
+        (
+            "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
+            "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
+            "'project:.gitattributes', 'project:apm_modules/_local', "
+            "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
+            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
+            True,
+        ),
+        # One more write (the team's .claude/rules) is a different failure.
+        (
+            "Law C: refused uninstall (exit 1) wrote ['project:.claude/rules', "
+            "'project:.claude/skills', 'project:.claude/skills/review', "
+            "'project:.claude/skills/review/SKILL.md', 'project:.gitattributes', "
+            "'project:apm_modules/_local', 'project:apm_modules/_local/review', "
+            "'project:apm_modules/_local/review/SKILL.md', "
+            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
+            False,
+        ),
+        ("Law C: refused uninstall (exit 1) wrote ['project:apm.yml']", False),
+        ("Integration cleanup did not finish", False),
+    ],
+    ids=["exact", "one-more-write", "other-writes", "old-signature"],
+)
+def test_the_7029_known_cell_matches_only_its_exact_refusal(line: str, matches: bool) -> None:
+    """QL 13:09: #7029 stays a strict known cell keyed to its exact Law C line; any other
+    write list (or the pre-Law-C message) fails the cell instead of passing as known."""
+    assert bool(re.search(_RELEASE_NONFATAL.match, line)) is matches, line
 
 
 @_RELEASE_NONFATAL.mark()

@@ -768,3 +768,17 @@ def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
     assert ("git-info:exclude" not in left) is repaired, left
     assert "git-apm:harness-overlay.json" in left
     assert law_c.exclude_text(roots) == after
+
+
+@pytest.mark.parametrize(("declared", "refusal"), [(False, True), (True, False)])
+def test_a_preload_crash_is_a_refusal_unless_it_declares_its_fault(
+    tmp_path: Path, declared: bool, refusal: bool
+) -> None:
+    """QL 13:09 ruling 3: a sitecustomize preload that kills the run (os._exit(3)) is a
+    Law C refusal unless it declares APM_TEST_PRELOAD_FAULT; declared, I7 judges it."""
+    env = {"PYTHONPATH": str(tmp_path / "hook")}
+    if declared:
+        env["APM_TEST_PRELOAD_FAULT"] = "1"
+    crashed = CommandResult(("apm", "install"), 3, "", "", tmp_path)
+
+    assert law_c.judged(crashed, law_c.injected_fault(env)) is refusal

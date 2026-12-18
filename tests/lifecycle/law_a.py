@@ -374,8 +374,19 @@ def _profiles(project: Path, files: Mapping[str, bytes]) -> dict[str, str]:
     return found
 
 
+def _enclosing(project: Path) -> tuple[Path, str]:
+    """(the checkout root holding *project*, *project*'s ``a/b/`` prefix under it)."""
+    for root in (project, *project.parents):
+        if (root / ".git").exists():
+            rel = project.relative_to(root).as_posix()
+            return root, "" if rel == "." else rel + "/"
+    return project, ""
+
+
 def _personal(project: Path) -> dict[str, str]:
-    state = _git_dirs(project)[0] / "apm" / "harness-overlay.json"
+    # The receipt is the checkout's, keyed from its root: a subproject reads its own rows.
+    root, prefix = _enclosing(project)
+    state = _git_dirs(root)[0] / "apm" / "harness-overlay.json"
     try:
         data = json.loads(world_bytes(state).decode("utf-8"))
     except (OSError, ValueError):
@@ -383,7 +394,11 @@ def _personal(project: Path) -> dict[str, str]:
     files = (data.get("receipt") or {}).get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
-    return {p: str(r.get("sha256")) for p, r in files.items() if isinstance(r, dict)}
+    return {
+        p[len(prefix) :]: str(r.get("sha256"))
+        for p, r in files.items()
+        if isinstance(r, dict) and p.startswith(prefix)
+    }
 
 
 def _git_dirs(project: Path) -> tuple[Path, Path]:
@@ -579,7 +594,9 @@ def owner(state: Ownership, path: str) -> str:
     data = state.files.get(path, b"")
     if path in state.personal:
         if path in state.tracked:
-            return "dual"
+            # QL t5a: the lock wins. A tracked path the team lock claims with its recorded
+            # bytes is a TEAM record even when the personal receipt also claims it.
+            return "team" if _team_owned(state, path, data) else "dual"
         return "personal" if _same(data, state.personal[path]) else "user"
     return "team" if _team_owned(state, path, data) else "user"
 
@@ -811,7 +828,13 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
         if before.scripts and name in before.scripts:
             continue  # contract: the user's own declared lifecycle script wrote it
         who = owner(before, path)
-        if who == "dual" or (who == "user" and not (forced and path not in before.tracked)):
+        # --force releases an untracked user file, and a tracked one only into a render
+        # the team lock then claims (QL #6608 F-E: a team target's --force, as on main);
+        # a forced removal of a tracked file is never released.
+        released = forced and (
+            path not in before.tracked or (later is not None and owner(after, path) == "team")
+        )
+        if who == "dual" or (who == "user" and not released):
             verb = "removed" if later is None else "rewrote"
             found.append(f"A1 {verb} {who}-owned {path}")
     shared = {_spelled(p) for p in before.tracked} | {_spelled(p) for p in before.team}
