@@ -64,9 +64,9 @@ from .lockfile_support import (  # noqa: F401
     _declared_target_names,
     _exclude_list,
     _ledger_without_owner,
-    _locked_skill_fields,
     _normalize_exec_allowed_types,
     _normalized_mcp_provenance,
+    _recorded_skills,
     _replay_pairing,
     _replayed,
     index_marketplace_labels,
@@ -389,7 +389,7 @@ class LockedDependency:
     is_insecure: bool = False  # True when the locked source was http://
     allow_insecure: bool = False  # True when the manifest explicitly allowed HTTP
     skill_subset: list[str] = field(default_factory=list)  # Sorted skill names for SKILL_BUNDLE
-    skill_exclude: list[str] | None = None  # ``skills: {exclude}`` intent; [] = none
+    skill_exclude: list[str] | None = None
     target_subset: list[str] = field(default_factory=list)  # Audit-only consumer target subset
     # Exact per-edge skills x targets pairing (req-rs-018), recorded only when
     # skill_subset x target_subset would over-select. Decode via ``selection()``.
@@ -740,7 +740,7 @@ class LockedDependency:
             source_digest=data.get("source_digest"),
             is_insecure=data.get("is_insecure", False),
             allow_insecure=data.get("allow_insecure", False),
-            **_locked_skill_fields(data),
+            **_recorded_skills(data),
             # Locks written before canonical recording may hold ``vscode``.
             target_subset=canonical_target_subset(data.get("target_subset")),
             subset_pairings=copy_subset_pairings(data.get("subset_pairings")),
@@ -928,7 +928,7 @@ class LockedDependency:
             is_dev=is_dev,
             is_insecure=dep_ref.is_insecure,
             allow_insecure=dep_ref.allow_insecure,
-            **_locked_skill_fields(dep_ref),
+            **_recorded_skills(dep_ref, from_reference=True),
             target_subset=canonical_target_subset(dep_ref.target_subset)
             if isinstance(getattr(dep_ref, "target_subset", None), list)
             else [],
@@ -1034,10 +1034,9 @@ class LockedDependency:
         Raises ``ValueError`` for malformed ``subset_pairings`` or records
         that disagree with the flat fields (invalid lock state, req-rs-018).
         """
+        skills = _replayed(self.skill_subset, self.skill_exclude)
         return SkillTargetSelection.from_lock_fields(
-            _replayed(self.skill_subset, self.skill_exclude),
-            self.target_subset,
-            self.subset_pairings,
+            skills, self.target_subset, self.subset_pairings
         )
 
     def matches_replacement(self, dep: DependencyReference) -> bool:

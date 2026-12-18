@@ -9,7 +9,7 @@ import os
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from ..core.deployment_state import DeploymentLedger
 from ..models.dependency.subsets import (
@@ -37,21 +37,30 @@ def _replayed(skill_subset: list[str], skill_exclude: list[str] | None) -> list[
     return [SKILL_SELECT_NONE] if skill_exclude else None
 
 
-def _locked_skill_fields(source: Any) -> dict[str, list[str] | None]:
-    """``skill_subset`` and ``skill_exclude`` of a lock row built from *source*.
+class _RecordedSkills(TypedDict):
+    skill_subset: list[str]
+    skill_exclude: list[str] | None
 
-    *source* is a parsed lock mapping or a ``DependencyReference``. The explicit-zero
-    sentinel of an exclusion that removed every skill is never recorded.
+
+def _recorded_skills(source: Any, *, from_reference: bool = False) -> _RecordedSkills:
+    """``skill_subset`` and ``skill_exclude`` of a lock row.
+
+    *source* is a parsed lock mapping, or with *from_reference* a ``DependencyReference``,
+    whose explicit-zero sentinel (an exclusion that removed every skill) is not recorded.
     """
+    if not from_reference:
+        return {
+            "skill_subset": list(source.get("skill_subset") or []),
+            "skill_exclude": _exclude_list(source.get("skill_exclude")),
+        }
     from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
 
-    get = source.get if isinstance(source, dict) else lambda key: getattr(source, key, None)
-    subset = get("skill_subset")
-    kept = [n for n in sorted(subset or ()) if n != SKILL_SELECT_NONE]
-    exclude = get("skill_exclude")
-    if isinstance(source, dict):
-        return {"skill_subset": list(subset or []), "skill_exclude": _exclude_list(exclude)}
-    return {"skill_subset": kept, "skill_exclude": _exclude_list(exclude, sort=True)}
+    subset = getattr(source, "skill_subset", None)
+    names = sorted(subset) if isinstance(subset, list) else []
+    return {
+        "skill_subset": [name for name in names if name != SKILL_SELECT_NONE],
+        "skill_exclude": _exclude_list(getattr(source, "skill_exclude", None), sort=True),
+    }
 
 
 def _exclude_list(value: Any, *, sort: bool = False) -> list[str] | None:
