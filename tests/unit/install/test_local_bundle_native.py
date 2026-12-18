@@ -515,6 +515,7 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
             allow_executables=None,
             user_scope=True,
             logger=logger,
+            deploy_root=tmp_path,
         )
 
     assert sealed == []

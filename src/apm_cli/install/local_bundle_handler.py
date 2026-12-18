@@ -291,6 +291,7 @@ def install_local_bundle(  # noqa: PLR0913
             allow_executables=allow_executables,
             user_scope=global_,
             logger=logger,
+            deploy_root=project_root,
         )
 
         deploy = functools.partial(
