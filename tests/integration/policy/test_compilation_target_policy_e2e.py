@@ -282,3 +282,63 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
     assert "Target(s) ['claude'] not in allowed list ['cursor']" in flat, output
     assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
     assert not (project / "apm.lock.yaml").exists(), output
+
+
+@pytest.mark.promise("P-OWN-effective-install-target-selection")
+@pytest.mark.parametrize("world", ["declared-empty", "committed-lock"])
+def test_a_refused_personal_harness_with_no_team_refuses_on_every_run(
+    tmp_path: Path, harness, apm_binary_path: Path, world: str
+) -> None:
+    """D2 (QL ruling 2): with nothing team to install (apm.yml ``targets: []``, or an
+    inferred team that a committed lock records as empty) and every detected harness
+    refused by a block policy, install refuses rc 1 before any write, on a later run
+    too; withholding with rc 0 applies only while a team set is installed."""
+    _isolated, env = harness
+    project = tmp_path / "later"
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "rule.instructions.md").write_text(_INSTRUCTION)
+    manifest = {"name": "later", "version": "1.0.0"}
+    if world == "declared-empty":
+        manifest["targets"] = []
+    dump_yaml(manifest, project / "apm.yml")
+    _git(("git", "init", "--initial-branch=main"), cwd=project, env=env)
+    lock = project / "apm.lock.yaml"
+    if world == "committed-lock":
+        lock.write_text("lockfile_version: '4'\ndependencies: []\n", encoding="utf-8")
+        _git(("git", "add", "apm.yml", "apm.lock.yaml"), cwd=project, env=env)
+        _git(
+            ("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "team"),
+            cwd=project,
+            env=env,
+        )
+    (project / ".claude").mkdir()
+    before = lock.read_bytes() if lock.exists() else None
+    policy = tmp_path / "cursor-only.yml"
+    dump_yaml(
+        {
+            "name": "cursor-only",
+            "version": "1",
+            "enforcement": "block",
+            "compilation": {"target": {"allow": ["cursor"]}},
+        },
+        policy,
+    )
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    run_env = {k: v for k, v in env.items() if k not in CI_ENV_VARS}
+    run_env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = _runner(apm_binary_path).run(
+        ("install", "--parallel-downloads", "0"),
+        scenario_id=f"no-team-refused-{world}",
+        cwd=project,
+        env=run_env,
+    )
+
+    output = result.stdout + result.stderr
+    flat = " ".join(output.split())
+    assert result.returncode == 1, output
+    assert "Policy violation: compilation-target" in flat, output
+    assert "Not deploying personal harness" not in flat, output
+    assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
+    assert (lock.read_bytes() if lock.exists() else None) == before, output
