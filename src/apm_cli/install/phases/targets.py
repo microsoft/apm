@@ -145,6 +145,7 @@ def _create_target_dirs(
     project_root: Path,
     explicit: str | None,
     logger: Any = None,
+    created: list[Path] | None = None,
 ) -> list[Path]:
     """Create root_dir for each target when auto_create=True or explicit is set.
 
@@ -152,7 +153,9 @@ def _create_target_dirs(
     are skipped: their directories live outside the project tree and are
     created by the integrator's deploy logic, not here.
 
-    Returns the list of directories actually created.
+    Returns the list of directories actually created. Given *created* (the
+    transaction's live list), each directory is appended as it is made, so an
+    error part way never discards the record a rollback reads.
     """
     from apm_cli.integration.targets import make_target_root
     from apm_cli.utils.path_security import refuse_unusable_link
@@ -163,7 +166,7 @@ def _create_target_dirs(
     # before any root is created, so a refusal leaves no directory behind.
     for _t in targets:
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
-    created: list[Path] = []
+    created = [] if created is None else created
     for _t in targets:
         if not _t.auto_create and not explicit:
             continue
@@ -390,8 +393,8 @@ def _resolve_targets_by_scope(
                     "No global targets resolved -- nothing will be "
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
-        ctx.created_target_roots.extend(
-            _create_target_dirs(targets, ctx.project_root, explicit, ctx.logger)
+        _create_target_dirs(
+            targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
         )
         return targets
 
