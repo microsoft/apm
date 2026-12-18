@@ -496,3 +496,62 @@ def test_pack_keeps_packing_a_package_whose_own_targets_exclude_claude(
         assert "apm_modules/guard-kit is missing" not in output, output
         (bundle,) = [path for path in out.iterdir() if path.is_dir()]
         assert not (bundle / _RULE).exists(), sorted(_files(bundle))
+
+
+def _codex_compile(scenario, consumer, environment):
+    _run_success(scenario, consumer, _INSTALL_ARGS, environment=environment, scenario_id="install")
+    return _run_success(
+        scenario, consumer, ("compile",), environment=environment, scenario_id="compile"
+    )
+
+
+def test_compile_names_the_instruction_a_same_name_winner_dropped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G-COMPILE-CONFLICT-NAMED: with targets [codex] compile is the only writer, so
+    the instruction it skips must be named, as install names it (primitive-types.md:
+    "report which source wins"); the exit code is unchanged (0)."""
+    scenario = _new_scenario(tmp_path / "codex-collision", apm_binary_path)
+    first = _publish(scenario, "guard-kit", instruction="guard")
+    second = _publish(
+        scenario,
+        "python-kit",
+        instruction="guard",
+        instruction_content=_instruction("guard", apply_to="**/*.py"),
+    )
+    consumer = scenario.consumers.create(
+        "codex-consumer", dependencies=(first.dependency, second.dependency), targets=("codex",)
+    )
+    environment = scenario.repositories.url_rewrite_subprocess_env_many(
+        ((first.repository, first.remote_url), (second.repository, second.remote_url))
+    )
+
+    compiled = _codex_compile(scenario, consumer, environment)
+
+    output = " ".join((compiled.stdout + compiled.stderr).split())
+    line = (
+        "guard-kit and python-kit both ship an instruction named 'guard'; kept guard-kit's "
+        "(declared first), skipped python-kit's. Rename one of the instruction files, then "
+        "run 'apm compile' to compile both."
+    )
+    assert line in output, output
+    assert output.count("both ship an instruction named 'guard'") == 1, output
+
+
+def test_compile_names_nothing_without_a_same_name_instruction(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: two packages, two distinct instruction names: no line."""
+    scenario = _new_scenario(tmp_path / "codex-distinct", apm_binary_path)
+    first = _publish(scenario, "guard-kit", instruction="guard")
+    second = _publish(scenario, "python-kit", instruction="python")
+    consumer = scenario.consumers.create(
+        "codex-consumer", dependencies=(first.dependency, second.dependency), targets=("codex",)
+    )
+    environment = scenario.repositories.url_rewrite_subprocess_env_many(
+        ((first.repository, first.remote_url), (second.repository, second.remote_url))
+    )
+
+    compiled = _codex_compile(scenario, consumer, environment)
+
+    assert "both ship an instruction named" not in compiled.stdout + compiled.stderr
