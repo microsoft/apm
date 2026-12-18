@@ -894,26 +894,30 @@ def test_the_printed_approve_command_grants_inline_manifest_hooks(
     assert shipped.get("hooks"), shipped
 
 
-@_SCOPES
-def test_unmanaged_files_policy_judges_the_native_writes_before_anything_is_written(
-    tmp_path: Path, apm_binary_path: Path, scope_name: str
-) -> None:
-    """A Claude-only native bundle writes settings, catalog and copy: the deny judges them (#6826)."""
-    world = _World(tmp_path / "world", apm_binary_path)
-    scope = _Scope(world, scope_name)
-    bundle, key = world.pack()
-    scope.grant(key)
+def _deny_unmanaged(scope: _Scope, tmp_path: Path, directory: str) -> None:
+    """An org policy that denies unmanaged files under *directory*, at either scope."""
     policy = tmp_path / "org-policy.yml"
     policy.write_text(
         "name: org\nversion: '1.0'\nenforcement: block\nunmanaged_files:\n"
-        "  action: deny\n  directories: ['.claude/settings.json']\n",
+        f"  action: deny\n  directories: ['{directory}']\n",
         encoding="utf-8",
     )
     if scope.user:  # APM_POLICY_SOURCE does not apply to -g commands
         configured = scope.apm("config", "set", "policy-source", str(policy))
         assert configured.returncode == 0, _evidence(configured)
     else:
-        world.env["APM_POLICY_SOURCE"] = str(policy)
+        scope.world.env["APM_POLICY_SOURCE"] = str(policy)
+
+
+@_SCOPES
+def test_unmanaged_files_policy_judges_the_native_writes_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """A Claude-only native bundle writes settings, catalog and copy: the deny judges them (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    _deny_unmanaged(scope, tmp_path, ".claude/settings.json")
     before = scope.settings.read_bytes() if scope.settings.exists() else None
 
     result = scope.apm("install", *scope.flags, "--target", "claude", str(bundle))
@@ -1045,3 +1049,39 @@ def test_a_refused_install_keeps_a_pre_existing_bundle_plugins_catalog(
     assert result.returncode != 0, _evidence(result)
     assert catalog.read_bytes() == b'{"name": "mine", "plugins": []}\n', _evidence(result)
     assert not scope.receipt().exists(), _evidence(result)
+
+
+@_SCOPES
+def test_a_deny_inside_the_plugin_copy_refuses_a_first_native_install(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """The preflight judges each file the copy writes, not the plugin root (#6826 GSPpj)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    _deny_unmanaged(scope, tmp_path, f".agents/bundle-plugins/{_PLUGIN}/skills")
+
+    result = scope.apm("install", *scope.flags, "--target", "claude", str(bundle))
+
+    assert result.returncode != 0, _evidence(result)
+    assert f".agents/bundle-plugins/{_PLUGIN}/skills/s/SKILL.md" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert _registered(scope.settings) is None
+    assert not scope.receipt().exists()
+
+
+def test_a_deny_on_a_withheld_file_never_refuses_the_native_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """MCP not granted: .mcp.json is not copied, so a deny on it judges nothing (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+    _deny_unmanaged(scope, tmp_path, f".agents/bundle-plugins/{_PLUGIN}/.mcp.json")
+
+    result = scope.apm("install", "--target", "claude", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(result)
+    assert not (plugin / ".mcp.json").exists()

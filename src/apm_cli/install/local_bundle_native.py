@@ -84,6 +84,8 @@ class NativeBundlePlan:
     declared: bool = False
     """apm.yml declares the same native plugin: the declared route wins."""
     files: dict[str, str] = field(default_factory=dict)
+    source: Path | None = None
+    """The bundle directory the projection reads (preflight and publication alike)."""
 
 
 # -- planning ----------------------------------------------------------------
@@ -159,7 +161,9 @@ def plan_bundle_native(
                 f"Skipped bundle {exec_type.upper()} from {slug} in native plugin '{name}'. "
                 + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
             )
-    return NativeBundlePlan(slug, name, approval_key, approved, withheld, loose, False, files)
+    return NativeBundlePlan(
+        slug, name, approval_key, approved, withheld, loose, False, files, Path(source)
+    )
 
 
 def _refuse_rebound_alias(slug: str, name: str, *, user_scope: bool, logger: Any) -> None:
@@ -528,9 +532,9 @@ def native_projected_writes(
 ) -> tuple[str, ...]:
     """The files :func:`publish_bundle_native` writes, as ``unmanaged_files`` judges them.
 
-    The plugin copy, its catalog, the Claude settings declaration and, at
-    project scope, the Copilot suppression. Nothing for a declared plugin,
-    which this route only retires.
+    Every file of the plugin copy (the list publication writes), its catalog,
+    the Claude settings declaration and, at project scope, the Copilot
+    suppression. Nothing for a declared plugin, which this route only retires.
     """
     if plan is None or plan.declared:
         return ()
@@ -539,8 +543,10 @@ def native_projected_writes(
     from apm_cli.native_plugins.scopes import COPILOT, settings_path
 
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
+    retained = _retained_files(plan, plan.source) if plan.source is not None else []
     paths = [
-        root / plan.name,
+        # Each file the copy writes, so a rule on a path inside the plugin sees it.
+        *(root / plan.name / relative for relative in retained or [""]),
         root / CATALOG_RELATIVE,
         _settings_file(deploy_root, user_scope=user_scope),
     ]
@@ -646,11 +652,9 @@ class _Undo:
             prune_empty(self.root)
 
 
-def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) -> None:
-    """Write the projection into *staging* from verified bytes only."""
-    from apm_cli.utils import sealed_files
-    from apm_cli.utils.sealed_probe import verified_bytes
-
+def _retained_files(plan: NativeBundlePlan, source: Path) -> list[str]:
+    """The bundle files the projection copies, in order: the one list the unmanaged-files
+    preflight judges and publication writes (#6826)."""
     manifest = _json(source / ".claude-plugin" / "plugin.json") or {}
     hook_files = _hook_files(plan.files, manifest)
     withheld_files: set[str] = set()
@@ -675,11 +679,22 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
             withheld_files.add(lsp_file)
     if _CANVAS in plan.withheld:
         withheld_files.update(_canvas_files(plan.files))
+    return [
+        relative
+        for relative in sorted(plan.files)
+        if relative not in _NEVER_COPIED and relative not in withheld_files
+    ]
+
+
+def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) -> None:
+    """Write the projection into *staging* from verified bytes only."""
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    retained = _retained_files(plan, source)
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")
     try:
-        for relative in sorted(plan.files):
-            if relative in _NEVER_COPIED or relative in withheld_files:
-                continue
+        for relative in retained:
             try:
                 data = verified_bytes(source / relative)
             except sealed_files.SealedImageChangedError as exc:
