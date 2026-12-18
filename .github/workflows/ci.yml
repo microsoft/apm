@@ -694,7 +694,7 @@ jobs:
     - name: Run tests with coverage
       run: |
         uv run python -m pytest @shard-files.txt \
-          -n auto --dist worksteal \
+          -n auto --dist worksteal -o faulthandler_timeout=600 \
           --cov --cov-report= --cov-fail-under=60
 
     - name: Rename coverage data for shard
