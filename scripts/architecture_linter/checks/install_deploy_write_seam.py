@@ -142,7 +142,7 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
 _FOREIGN_LINK_REFUSERS = {
     ("src/apm_cli/compilation/output_writer.py", "write_many"): "refuse_foreign_user_link",
     # The walk closest to every atomic publish; seam writers that publish skip theirs.
-    ("src/apm_cli/utils/atomic_io.py", "publish_target"): "refuse_foreign_user_link",
+    ("src/apm_cli/utils/atomic_io.py", "_link_site"): "refuse_foreign_user_link",
     # compile -g resolves the root first: the logical path goes to the same owner.
     (
         "src/apm_cli/compilation/user_root_context.py",
@@ -316,6 +316,24 @@ def _foreign_link_violations(tree: ast.Module, rule_id: str) -> list[Violation]:
     return found
 
 
+def _held_site_body(body: list[ast.stmt]) -> list[ast.stmt]:
+    """*body* with a ``with atomic_io.holding_link_site(...)`` block read as its body.
+
+    Holding a followed link's site only opens its verified directory (#5578);
+    the writer still records its path before anything inside writes.
+    """
+    flat: list[ast.stmt] = []
+    for item in body:
+        held = isinstance(item, ast.With) and all(
+            isinstance(entry.context_expr, ast.Call)
+            and isinstance(entry.context_expr.func, ast.Attribute)
+            and entry.context_expr.func.attr == "holding_link_site"
+            for entry in item.items
+        )
+        flat.extend(_held_site_body(item.body) if held else [item])
+    return flat
+
+
 def _seam_violations(provider: FactsProvider, rule_id: str) -> list[Violation]:
     """Every seam writer records its path before its first other call."""
     text, _error = provider.source_cache.read(_SEAM)
@@ -345,7 +363,7 @@ def _seam_violations(provider: FactsProvider, rule_id: str) -> list[Violation]:
             )
         calls = [
             item.value.func
-            for item in node.body
+            for item in _held_site_body(node.body)
             if isinstance(item, ast.Expr) and isinstance(item.value, ast.Call)
         ]
         first = calls[0] if calls else None

@@ -1,0 +1,23 @@
+{
+  "issue": 0,
+  "fixed_in": "Unreleased",
+  "summary": "A -g write through a user's link could land outside the file its verdict judged: the link was judged, then re-resolved by path for the write, the hook merge read, cleanup and journal replay; each now binds to the judged file's directory by descriptor (fstatat identity and owner checked) or refuses naming the link",
+  "failure_modes": [
+    "ownership",
+    "routing"
+  ],
+  "properties": [
+    "links.scope_policy"
+  ],
+  "why_missed": "deletes were checked at the descriptor, writes were re-resolved by path; every link cell judged a route that stayed still, and none moved the route (or a directory on it) between the verdict and the write",
+  "regression_tests": [
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_user_scope_mcp_writes_through_a_linked_config",
+    "tests/unit/utils/test_link_publish_site.py::test_a_write_through_a_user_link_never_lands_outside_the_judged_directory",
+    "tests/unit/utils/test_link_publish_site.py::test_a_hook_merge_never_reads_a_config_outside_the_judged_directory",
+    "tests/unit/utils/test_link_publish_site.py::test_a_hook_cleanup_never_rewrites_a_config_outside_the_judged_directory",
+    "tests/unit/utils/test_link_publish_site.py::test_a_replay_never_restores_a_link_target_outside_the_judged_directory",
+    "tests/unit/utils/test_link_publish_site.py::test_without_descriptor_writes_only_a_followed_link_write_is_refused",
+    "tests/unit/utils/test_link_publish_site.py::test_no_writer_writes_through_a_parent_link_user_scope_rejects"
+  ],
+  "negative_control": "the sweep cells replay each operation once per I/O call with the route moved at that call (swap, flip, component); they were red at 478f611d (atomic write 10, seam write 42, in-place write 27 interleavings landed in the other directory; the merge read returned the other file) and an unmoved control run must write the judged file"
+}

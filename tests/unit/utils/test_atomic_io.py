@@ -578,3 +578,20 @@ def test_a_write_left_alone_is_credited_to_the_write(tmp_path: Path) -> None:
 
     assert len(credited) == 1
     assert credited[0].st_ino == os.stat(target).st_ino
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows leg")
+def test_windows_follows_no_user_link_and_writes_as_before(tmp_path: Path) -> None:
+    """#5578 platform gate: Windows enters no link roots, so no write binds a link site."""
+    from apm_cli.utils.path_security import (
+        following_user_links,
+        publish_sites_supported,
+        user_link_policy_active,
+    )
+
+    target = tmp_path / "settings.json"
+    with following_user_links([tmp_path]):
+        assert not user_link_policy_active()
+        assert not publish_sites_supported()
+        atomic_write_text(target, '{"a": 1}\n')
+    assert target.read_text(encoding="utf-8") == '{"a": 1}\n'

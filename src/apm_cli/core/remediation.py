@@ -200,6 +200,12 @@ RELEASED_RECORD_MISSING_ROOT = (
     "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
     "Restore {root}, or remove {record} to drop the releases it holds."
 )
+# A -g write meets a link it does not write through (#5578): what makes it one it does.
+LINK_NOT_FOLLOWED_REMEDY = (
+    "Make the link, its target and the target's folder yours, keep the link under a "
+    "harness root and point it outside APM's and any package's files, or replace the "
+    "link with a regular file, then retry."
+)
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
