@@ -21,7 +21,6 @@ import yaml
 
 from apm_cli.install.harness_overlay import load_receipt, state_path
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -278,19 +277,11 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
     oracles.ci_team_only(before, ci.snapshot(), ["claude"], args=args)
 
 
-_SHARE_REMEDY_LEAVES_CI_RED = KnownFailure(
-    "#7008",
-    "following the printed share remedy leaves the CI frozen install red",
-    r"following the printed share remedy leaves CI frozen red",
-)
-
-
-@_SHARE_REMEDY_LEAVES_CI_RED.mark()
 def test_ci_frozen_passes_once_ana_follows_the_printed_share_remedy(tmp_path: Path) -> None:
-    """TEAM-INFERENCE remedy (D2, QL triage): Ana's first install runs before CLAUDE.md
-    is tracked, so claude stays hers and she is told to commit the folder to share it.
-    Once she does, a fresh CI install must pass frozen, name its source once, and never
-    tell CI to move aside a team file her own share remedy committed."""
+    """TEAM-INFERENCE remedy (D2, QL triage; fixed by #7008 O8a): Ana's first install runs
+    before CLAUDE.md is tracked, so claude stays hers and one line says how to share it.
+    Once she runs every command it prints and commits, a fresh CI install must pass, name
+    its source once, and never tell CI to move aside a team file her share committed."""
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -302,8 +293,13 @@ def test_ci_frozen_passes_once_ana_follows_the_printed_share_remedy(tmp_path: Pa
         "dependencies:\n  apm:\n    - path: ./packages/review\n",
     )
     first = ana.apm("install")
-    assert first.returncode == 0 and "commit the folder" in first.stdout, _args(ana, first)
-    ana.git("add", "-f", ".claude")
+    hints = [line for line in first.stdout.splitlines() if "stays yours" in line]
+    assert first.returncode == 0 and len(hints) == 1, _args(ana, first)
+    commands = oracles.quoted_apm_commands(hints[0])
+    assert commands, hints
+    for command in commands:  # every command the hint prints, as printed
+        ran = ana.apm(*command.split()[1:])
+        assert ran.returncode == 0, (hints, _args(ana, ran))
     ana.commit_push("team setup, sharing claude as the install advised")
     ci = world.ci()
 
