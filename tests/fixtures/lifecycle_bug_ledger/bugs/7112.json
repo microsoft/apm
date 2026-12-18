@@ -1,6 +1,6 @@
 {
   "issue": 7112,
-  "pr": null,
+  "pr": 7115,
   "fixed_in": "Unreleased",
   "summary": "After a 0.42 upgrade, a lockfile still recording a root self-defined MCP server's legacy <VAR> values was rewritten to the manifest's ${VAR} by the next plain apm install, which printed '[i] No changes -- install state already up to date': the install summary only knew about the lockfile phase's own write (record_lockfile_write), not a write by another writer such as the MCP integrator. The install logger now notes apm.lock.yaml's bytes before the command and the summary reports 'Updated apm.lock.yaml' whenever they changed, whichever writer changed them.",
   "failure_modes": [
