@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 874,
+  "unmapped_ceiling": 873,
   "ceiling_history": [
     {
       "from": 848,
@@ -2062,7 +2062,9 @@
       "command": "apm targets remove {...}",
       "placeholders": [
         "{...}"
-      ]
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run again once apm.yml holds the user's save, retires the team files: .claude/skills/live/SKILL.md is gone and apm.yml declares no team targets"
     },
     {
       "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
