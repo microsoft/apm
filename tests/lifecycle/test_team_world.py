@@ -398,8 +398,10 @@ def test_every_isolated_environment_quiets_git_maintenance(tmp_path: Path) -> No
     Control: the same git without the environment's config reports both unset.
     The probes run outside any repository (cwd=tmp_path): a CI checkout's local
     gc.auto=0 (actions/checkout writes it) would answer them otherwise, as the
-    CI-shaped control shows."""
-    env = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ)).subprocess_env()
+    CI-shaped control shows. GIT_CEILING_DIRECTORIES stops repository discovery
+    above tmp_path, so no enclosing checkout can answer either."""
+    created = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = {**created.subprocess_env(), "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
     bare = {**env, "GIT_CONFIG_GLOBAL": os.devnull}
     checkout = tmp_path / "checkout"
     subprocess.run(("git", "init", "-q", str(checkout)), env=env, check=True)
@@ -417,9 +419,19 @@ def test_every_isolated_environment_quiets_git_maintenance(tmp_path: Path) -> No
         )
         return read.returncode, read.stdout.strip()
 
+    outside = subprocess.run(
+        ("git", "rev-parse", "--is-inside-work-tree"),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert outside.returncode != 0, outside.stdout
     for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
         assert probe(key, env, tmp_path) == (0, wanted), key
         assert probe(key, bare, tmp_path) == (1, ""), key
     # CI-shaped control: inside a checkout with a local gc.auto=0, the /dev/null
-    # control no longer reads unset, so it could not prove create's keys there.
+    # control no longer reads unset, so it could not prove create's keys there
+    # (its .git is below the ceiling, so discovery still finds it).
     assert probe("gc.auto", bare, checkout) == (0, "0")
