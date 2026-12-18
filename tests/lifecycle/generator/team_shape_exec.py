@@ -127,6 +127,8 @@ FAULTS: Mapping[str, str | None] = {
     "personal-save": PERSONAL_SAVE_FAULT,
 }
 PERSONAL_FAULTS = ("personal-init", "personal-save")
+# Law C's closed list of injected-fault switches names this preload marker.
+FAULT_MARKER = "APM_TEST_PRELOAD_FAULT"
 _REMOVED = re.compile(r"^\s*(?:\[.\]\s*)?Removed (?P<path>[^\s:]+)", re.MULTILINE)
 _UNCHANGED_CLAIM = "apm.yml unchanged"
 _COMPLETE = re.compile(r"^\s*\[[*+]\] [^\n]*\bcomplete\b", re.MULTILINE | re.IGNORECASE)
@@ -187,6 +189,21 @@ def is_noop_edit(row: TsRow) -> bool:
 
 
 # --- laws: pure checks, each returns its violation lines -----------------------
+
+
+EXCLUDE = ".git/info/exclude"
+
+
+def state(dev: Dev) -> dict[str, str]:
+    """The checkout snapshot plus APM's managed block in .git/info/exclude, the one file
+    under .git APM writes for the personal layer (Dev.snapshot skips .git)."""
+    import hashlib
+
+    files = dev.snapshot()
+    exclude = dev.project / EXCLUDE
+    if exclude.is_file():
+        files[EXCLUDE] = hashlib.sha256(exclude.read_bytes()).hexdigest()
+    return files
 
 
 def changed(before: Snapshot, after: Snapshot) -> list[str]:
@@ -427,7 +444,7 @@ def _failed_state(ana, row, exit_code, states, output, lock_before, outcome) -> 
     if not held:
         return []
     remedy = named_remedy(output)
-    rerun = run_remedy(remedy, run=lambda argv: ana.apm(*argv), snapshot=ana.snapshot)
+    rerun = run_remedy(remedy, run=lambda argv: ana.apm(*argv), snapshot=lambda: state(ana))
     if rerun is not None:
         outcome.asserted.append(f"named remedy apm {' '.join(rerun.argv)} converges")
     progress = designed_partial_progress(
@@ -446,11 +463,17 @@ def execute(world: TeamWorld, tmp_path: Path, row: TsRow) -> TsOutcome:
     ana = build_team(world, tmp_path, row)
     _given(ana, row, outcome)
     manifest, lockfile = ana.project / "apm.yml", ana.project / "apm.lock.yaml"
-    before, yml_before = ana.snapshot(), manifest.read_bytes()
+    before, yml_before = state(ana), manifest.read_bytes()
     lock_before = lockfile.read_text(encoding="utf-8") if lockfile.is_file() else None
     outcome.argv = measured_argv(row)
-    result = driver.run(ana, outcome.argv, preload=FAULTS[row.cell["FAULT"]])
-    after, yml_after = ana.snapshot(), manifest.read_bytes()
+    fault = FAULTS[row.cell["FAULT"]]
+    if fault is not None:  # an injected fault is I7's to judge, not a refusal (Law C)
+        ana.env[FAULT_MARKER] = "1"
+    try:
+        result = driver.run(ana, outcome.argv, preload=fault)
+    finally:
+        ana.env.pop(FAULT_MARKER, None)
+    after, yml_after = state(ana), manifest.read_bytes()
     outcome.exit_code = result.returncode
     output = result.stdout + result.stderr
     outcome.evidence = f"argv={outcome.argv} exit={result.returncode}\n{output[-1500:]}"
@@ -480,10 +503,10 @@ def execute(world: TeamWorld, tmp_path: Path, row: TsRow) -> TsOutcome:
     rerun_ok = row.cell["OP"] != "uninstall" or outcome.given == [(("install",), 0)]
     if result.returncode == 0 and rerun_ok:
         rerun = ("install",) if row.cell["OP"] == "uninstall" else outcome.argv
-        settled = ana.snapshot()
+        settled = state(ana)
         again = ana.apm(*rerun)
         outcome.asserted.append("I2 rerun no-op")
-        drift = changed(settled, ana.snapshot())
+        drift = changed(settled, state(ana))
         if again.returncode != 0 or drift:
             outcome.problems.append(
                 f"I2: rerun {rerun} exited {again.returncode} and changed {drift[:10]}"
