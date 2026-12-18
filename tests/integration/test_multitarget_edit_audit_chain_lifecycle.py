@@ -119,8 +119,7 @@ def test_multi_target_edit_compile_audit_narrow_uninstall_chain(
     _assert_user_files(project)
 
     # 6. narrow targets with one edited cursor rule: unchanged output of dropped
-    #    targets is removed; the edited file is kept, named, and released from the lock
-    #    (a dropped harness's kept edit is no longer APM's: bugs/6979.json, #6973).
+    #    targets is removed, the edited file is kept and stays tracked for audit.
     edited_cursor = project / ".cursor/rules/py.mdc"
     edited_cursor.write_text(edited_cursor.read_text("ascii") + "EDIT\n", encoding="ascii")
     manifest = (project / "apm.yml").read_text("ascii")
@@ -140,15 +139,21 @@ def test_multi_target_edit_compile_audit_narrow_uninstall_chain(
     ):
         assert not (project / gone).exists(), gone
     remaining = deployed_files(project)
-    assert ".cursor/rules/py.mdc" not in remaining
+    assert ".cursor/rules/py.mdc" in remaining
     assert not any(path.startswith((".kiro/", ".codex/", ".opencode/")) for path in remaining)
     _assert_user_files(project)
-    audit = scenario.run("audit", "--ci", "--no-policy", cwd=project)
-    assert ".cursor/rules/py.mdc" not in output(audit)
+    audit = scenario.run("audit", "--ci", "--no-policy", cwd=project, expect=1)
+    assert ".cursor/rules/py.mdc" in output(audit)
 
-    # 7. uninstall removes only APM files; the released user edit and user files survive.
+    # 7. uninstall fails closed on the edited file and names it; user files survive.
+    failed = scenario.run("uninstall", "../pkg", cwd=project, expect=1)
+    assert ".cursor/rules/py.mdc" in output(failed)
+    assert edited_cursor.exists()
+    _assert_user_files(project)
+
+    # 8. after the user resolves the edit, uninstall completes and removes only APM files.
+    edited_cursor.unlink()
     scenario.run("uninstall", "../pkg", cwd=project)
-    assert edited_cursor.read_text("ascii").endswith("EDIT\n")
     for path in (".github/agents/rev.agent.md", ".claude/rules/global.md"):
         assert not (project / path).exists(), path
     assert "../pkg" not in (project / "apm.yml").read_text("ascii")
