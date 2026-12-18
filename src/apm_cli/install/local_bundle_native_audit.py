@@ -32,6 +32,8 @@ def audit_bundle_natives(
     from apm_cli.native_plugins.record import is_safe_plugin_name
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
+    if _Receipt.none_recorded():  # no receipt store: nothing registered, nothing to judge
+        return []
     try:
         receipt = _Receipt.load(deploy_root, user_scope=user_scope)
         # Every name is gated before any path is built from it: never a folder outside
