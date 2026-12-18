@@ -33,6 +33,7 @@ from apm_cli.models.dependency.reference_support import WebSourceInManifestError
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import assert_changes, changed_paths
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.hermetic_git import QUIET_GIT, hermetic_git_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -60,8 +61,9 @@ INSTALL_WRITES = (
 
 def _git(*args: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
-        ["git", "-c", "user.name=APM Test", "-c", "user.email=apm@example.com", *args],
+        ["git", "-c", "user.name=APM Test", "-c", "user.email=apm@example.com", *QUIET_GIT, *args],
         cwd=cwd,
+        env=hermetic_git_env(),
         check=True,
         capture_output=True,
         text=True,
