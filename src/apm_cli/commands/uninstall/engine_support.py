@@ -26,18 +26,9 @@ class KeptEditedMcpEntries(RuntimeError):
     """User-edited MCP entries a removal kept in their file and released (#4864)."""
 
     def __init__(self, runtime: str, names: set[str]) -> None:
-        from apm_cli.core.remediation import kept_note
+        from apm_cli.install.mcp.retirement import kept_edits_note
 
-        shown = ", ".join(f"'{name}'" for name in sorted(names))
-        many = len(names) > 1
-        super().__init__(
-            kept_note(
-                f"your edited MCP server{'s' if many else ''} {shown} "
-                f"entr{'ies' if many else 'y'} in the {runtime} config",
-                f"{'they are' if many else 'it is'} yours now and APM no longer manages "
-                f"{'them' if many else 'it'}",
-            ).rstrip(".")
-        )
+        super().__init__(kept_edits_note(runtime, names).rstrip("."))
 
 
 class MCPUninstallCleanupError(RuntimeError):

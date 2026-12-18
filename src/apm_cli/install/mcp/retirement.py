@@ -33,6 +33,7 @@ def retire_mcp_claims(
     ``(stale_servers, cleanup_owners, exclude)`` for servers no longer declared.
     """
     from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
 
     stale_servers, cleanup_owners, exclude = stale
     retirements: list[Retirement] = [(target, names, None) for target, names in deselected.items()]
@@ -42,13 +43,52 @@ def retire_mcp_claims(
     ]
     planned = [(runtime, set(names), exclude) for runtime, names, exclude in retirements if names]
     removed: dict[str | None, builtins.set] = {}
+    stale_runs = len(planned) - sum(1 for _target, names in deselected.items() if names)
+    released: builtins.set = set()
     try:
-        for runtime, names, exclude in planned:
-            remove(names, runtime, exclude)
+        for index, (runtime, names, exclude) in enumerate(planned):
+            if index < len(planned) - stale_runs:  # a still-declared server: never released
+                remove(names, runtime, exclude)
+            else:
+                with keeping_edited_mcp_entries() as edited:
+                    remove(names, runtime, exclude)
+                released |= edited
             removed.setdefault(runtime, set()).update(names)
     except RequiredIntegrationError:
         on_refusal(removed, planned)
         raise
+    if released:  # recorded as retired (claims drop), then refused once, naming each
+        on_refusal(removed, planned)
+        raise released_edits_refusal(released)
+
+
+def kept_edits_note(runtime: str, names: builtins.set) -> str:
+    """The kept line for user-edited MCP entries released from APM's claim (#4864)."""
+    from apm_cli.core.remediation import kept_note
+
+    many = len(names) > 1
+    shown = ", ".join(f"'{name}'" for name in sorted(names))
+    return kept_note(
+        f"your edited MCP server{'s' if many else ''} {shown} "
+        f"entr{'ies' if many else 'y'} in the {runtime} config",
+        f"{'they are' if many else 'it is'} yours now and APM no longer manages "
+        f"{'them' if many else 'it'}",
+    )
+
+
+def released_edits_refusal(released: builtins.set) -> Exception:
+    """The one refusal for user-edited entries a retirement kept and released (#4864).
+
+    The claim is gone, so the next command converges; this one still exits 1.
+    """
+    from apm_cli.install.errors import MCPEditsReleasedError
+
+    by_runtime: dict[str, set[str]] = {}
+    for runtime, name in released:
+        by_runtime.setdefault(runtime, set()).add(name)
+    return MCPEditsReleasedError(
+        " ".join(kept_edits_note(runtime, names) for runtime, names in sorted(by_runtime.items()))
+    )
 
 
 def stale_claim_remover(

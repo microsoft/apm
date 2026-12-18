@@ -940,10 +940,14 @@ def run_mcp_integration(  # noqa: PLR0913
                 (project_root, user_scope, scope),
                 (old_mcp_configs, old_native_hashes),
             )
-            for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
-                scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                if scoped_stale:
-                    remove(scoped_stale, cleanup_runtime, exclude)
+            from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
+
+            # No server is declared any more: a proven user edit is released (#4864).
+            with keeping_edited_mcp_entries() as released:
+                for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
+                    scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
+                    if scoped_stale:
+                        remove(scoped_stale, cleanup_runtime, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,
@@ -954,6 +958,10 @@ def run_mcp_integration(  # noqa: PLR0913
                 fail_on_write_error=True,
                 stamp_version=translated,
             )
+            if released:  # the claims are gone; this install still refuses once, naming them
+                from apm_cli.install.mcp.retirement import released_edits_refusal
+
+                raise released_edits_refusal(released)
         logger.verbose_detail("No MCP dependencies found in apm.yml")
     elif not should_install and old_mcp_servers:
         # --only=apm: APM install regenerated the lockfile and dropped

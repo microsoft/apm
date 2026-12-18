@@ -61,10 +61,19 @@ def _restore_after_failed_write(ctx: InstallContext, error: Exception) -> None:
 
 
 def _keeps_writes(error: BaseException | None) -> bool:
-    """A collision preserves the user's entry and keeps the other writes."""
-    from apm_cli.install.errors import LSPUserEntryConflictError, MCPNativeConflictError
+    """A collision preserves the user's entry and keeps the other writes; a released
+    user edit keeps them too, with the release (#4864)."""
+    from apm_cli.install.errors import (
+        LSPUserEntryConflictError,
+        MCPEditsReleasedError,
+        MCPNativeConflictError,
+    )
 
-    return isinstance(error, MCPNativeConflictError | LSPUserEntryConflictError)
+    if isinstance(getattr(error, "__cause__", None), MCPEditsReleasedError):
+        return True  # rendered, then re-raised by the service integration
+    return isinstance(
+        error, MCPNativeConflictError | LSPUserEntryConflictError | MCPEditsReleasedError
+    )
 
 
 def native_registration_allowed(ctx: InstallContext) -> bool:
