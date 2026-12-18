@@ -15,11 +15,6 @@ from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
-from apm_cli.install.skill_exclusion import (
-    SkillExclusionError,  # noqa: F401
-    reject_cli_skill_over_exclusion,
-    resolve_skill_exclusion,
-)
 from apm_cli.models.dependency.reference_support import (
     WebSourceUrl,
     parse_web_source_url,
@@ -519,7 +514,9 @@ def effective_dependency_selection(
         return EffectiveDependencySelection(None, None)
     if not receives_cli_skill_overlay(dep_ref, ctx):
         ctx = None  # the CLI --skill overlay targets the named packages only
-    if package_info is not None:
+    if package_info is not None and getattr(dep_ref, "skill_exclude", None) is not None:
+        from apm_cli.install.skill_exclusion import resolve_skill_exclusion
+
         resolve_skill_exclusion(dep_ref, package_info)
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
@@ -580,6 +577,8 @@ def apply_cli_skill_pin(
     """
     identity = dep_ref.get_identity()
     if cli_subset or skill_subset_from_cli:
+        from apm_cli.install.skill_exclusion import reject_cli_skill_over_exclusion
+
         reject_cli_skill_over_exclusion(
             current_deps, identity, dependency_reference_cls=dependency_reference_cls
         )
