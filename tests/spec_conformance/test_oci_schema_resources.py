@@ -150,10 +150,18 @@ def test_one_repository_on_two_hosts_is_accepted() -> None:
 
 
 def test_a_resolved_hash_mismatch_is_left_to_the_consumer() -> None:
-    """req-oci-005: JSON Schema cannot compare two fields; APM refuses it (pipeline cell)."""
-    doc = load_yaml_fixture("lockfile", "oci-v5-resolved-hash-mismatch.yml")
+    """req-oci-005: JSON Schema cannot compare two fields; APM's reader refuses it."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_fields import oci_row_inconsistency
 
-    assert _errors("lockfile-oci-v1.schema.json", doc) == []
+    path = fixture_path("lockfile", "oci-v5-resolved-hash-mismatch.yml")
+    minimal = fixture_path("lockfile", "oci-v5-minimal.yml")
+
+    problem = oci_row_inconsistency(LockFile.from_yaml(path.read_text(encoding="utf-8")))
+
+    assert _errors("lockfile-oci-v1.schema.json", yaml.safe_load(path.read_text())) == []
+    assert problem is not None and "differs from the digest in its resolved_url" in problem
+    assert oci_row_inconsistency(LockFile.from_yaml(minimal.read_text(encoding="utf-8"))) is None
 
 
 def test_a_non_default_port_is_kept_in_the_identity() -> None:

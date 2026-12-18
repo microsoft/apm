@@ -190,7 +190,8 @@ def _load_lockfile(ctx: InstallContext) -> None:
     # ------------------------------------------------------------------
     # 1. Lockfile loading
     # ------------------------------------------------------------------
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+    from apm_cli.deps.lockfile_fields import oci_row_inconsistency
 
     lockfile_path = get_lockfile_path(ctx.apm_dir)
     ctx.lockfile_path = lockfile_path
@@ -200,6 +201,8 @@ def _load_lockfile(ctx: InstallContext) -> None:
         existing_lockfile = ctx.early_lockfile
     elif lockfile_path.exists():
         existing_lockfile = LockFile.read(lockfile_path)
+    if existing_lockfile and (problem := oci_row_inconsistency(existing_lockfile)):
+        raise LockfileFormatError(problem)  # req-oci-005: before any request (#6989)
     if existing_lockfile and existing_lockfile.dependencies:
         lockfile_count = len(existing_lockfile.dependencies)
         if ctx.logger:

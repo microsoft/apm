@@ -413,7 +413,9 @@ class CachedDependencySource(DependencySource):
 
         display_name = str(dep_ref) if dep_ref.is_virtual else dep_ref.repo_url
         _rref = getattr(dep_ref, "resolved_reference", None)
-        if _rref and getattr(_rref, "ref_name", None):
+        if dep_ref.source == "oci":  # the declared digest is the one verified (#6989)
+            _ref = dep_ref.reference
+        elif _rref and getattr(_rref, "ref_name", None):
             _ref = header_ref(_rref, dep_ref, dep_locked_chk)
         elif dep_locked_chk and getattr(dep_locked_chk, "resolved_ref", None):
             _ref = dep_locked_chk.resolved_ref

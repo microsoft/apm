@@ -197,3 +197,33 @@ def needs_v5(lock: Any) -> bool:
     selection here. Without one, the lock is written as "4" again.
     """
     return any(getattr(dep, "source", None) == "oci" for dep in lock.dependencies.values())
+
+
+def oci_row_inconsistency(lock: Any) -> str | None:
+    """Why a ``source: oci`` entry disagrees with its own ``resolved_url``, else ``None``.
+
+    req-oci-005: ``resolved_hash`` must equal the digest in ``resolved_url``, and
+    ``host``, ``port`` and ``repo_url`` its origin. Checked before any request.
+    """
+    rows = [d for d in lock.dependencies.values() if getattr(d, "source", None) == "oci"]
+    if not rows:
+        return None
+    from .oci.reference import InvalidOciReference, parse_oci_reference
+
+    for dep in rows:
+        key = dep.get_unique_key()
+        try:
+            url = parse_oci_reference(dep.resolved_url or "")
+        except InvalidOciReference:
+            return f"apm.lock.yaml entry {key} has no valid oci:// resolved_url"
+        if url.digest != dep.resolved_hash:
+            return (
+                f"apm.lock.yaml entry {key}: resolved_hash {dep.resolved_hash} differs from "
+                f"the digest in its resolved_url ({url.digest})"
+            )
+        if (url.host, url.port, url.repository) != (dep.host, dep.port, dep.repo_url):
+            return (
+                f"apm.lock.yaml entry {key}: host, port and repo_url differ from the origin "
+                f"in its resolved_url ({url.origin})"
+            )
+    return None

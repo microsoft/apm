@@ -679,8 +679,12 @@ def lockfile_satisfies_manifest(
     """
     from apm_cli.drift import detect_ref_change, revision_pin_mismatch
 
+    from apm_cli.deps.lockfile_fields import oci_row_inconsistency
+
     marketplace_index = lockfile.marketplace_index()
     reasons: list[str] = []
+    if problem := oci_row_inconsistency(lockfile):  # req-oci-005, before any request (#6989)
+        reasons.append(f"  - {problem}")
     for dep in manifest_deps:
         key = _dep_ref_key(dep)
         display = dep.get_display_name() if dep.is_marketplace else key

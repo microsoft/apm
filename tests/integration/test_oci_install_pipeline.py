@@ -1169,11 +1169,12 @@ def test_a_new_declared_digest_is_drift_a_plain_install_fetches_and_relocks(
     """Spec round 2 F38: a non-frozen install fetches the declared digest and rewrites."""
     project, rewrapped, _before = _drifted(tmp_path, monkeypatch, registry)
 
-    result = _apm("install", "--verbose", "--target", "copilot,claude")
+    result = _apm("install", "--target", "copilot,claude")
 
     (row,) = _lock(project)["dependencies"]
     assert result.exit_code == 0, result.output
     assert (row["resolved_hash"], row["resolved_url"].rsplit("@", 1)[1]) == (rewrapped, rewrapped)
+    assert f"#{rewrapped}" in result.output and f"#{DIGEST}" not in result.output
     assert any(f"/manifests/{rewrapped}" in r for r in registry.requests)
 
 
@@ -1197,3 +1198,30 @@ def test_audit_reports_a_declared_digest_that_differs_from_the_lock(
     result = _apm("audit", "--ci")
 
     assert result.exit_code != 0, result.output
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+@pytest.mark.parametrize("frozen", [False, True], ids=["install", "frozen"])
+@pytest.mark.parametrize("field", ["resolved_hash", "host"])
+def test_a_self_inconsistent_oci_lock_entry_is_refused_before_any_request(
+    tmp_path, monkeypatch, registry, frozen, field
+):
+    """Spec round 2 F38 (req-oci-005): the lock entry must agree with its own resolved_url."""
+    import yaml
+
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    lock = _lock(project)
+    lock["dependencies"][0][field] = "sha256:" + "b" * 64 if field == "resolved_hash" else "evil.io"
+    (project / "apm.lock.yaml").write_text(yaml.safe_dump(lock, sort_keys=False))
+    before = (project / "apm.lock.yaml").read_bytes()
+    registry.requests.clear()
+
+    argv = ("install", "--frozen") if frozen else ("install",)
+    result = _apm(*argv, "--target", "copilot,claude")
+
+    assert result.exit_code == 1, result.output
+    assert "differ" in result.output and "resolved_url" in result.output
+    assert registry.requests == []
+    assert (project / "apm.lock.yaml").read_bytes() == before
