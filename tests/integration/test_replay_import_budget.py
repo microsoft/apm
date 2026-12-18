@@ -45,14 +45,14 @@ print(json.dumps([why, sorted(m for m in sys.modules if m.startswith(prefixes))]
 """
 
 
-def _probe(source: str, *args: str, cwd: Path) -> list:
+def _probe(source: str, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     # A developer's run: no admin seam, and not CI (CI skips the team notice check).
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith("APM_TEST_ADMIN_POLICY") and k not in CI_ENV_VARS
     }
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", source, *args],
         capture_output=True,
         text=True,
@@ -61,12 +61,13 @@ def _probe(source: str, *args: str, cwd: Path) -> list:
         timeout=120,
         check=False,
     )
-    assert result.returncode == 0, result.stderr[-2000:]
-    return json.loads(result.stdout.splitlines()[-1])
 
 
 def test_the_admin_policy_key_without_an_admin_file_loads_no_parser(tmp_path: Path) -> None:
-    assert _probe(_ADMIN_KEY_PROBE, cwd=tmp_path) == []
+    result = _probe(_ADMIN_KEY_PROBE, cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout.splitlines()[-1]) == []
 
 
 def test_the_personal_check_without_personal_state_loads_no_overlay_owner(tmp_path: Path) -> None:
@@ -77,4 +78,7 @@ def test_the_personal_check_without_personal_state_loads_no_overlay_owner(tmp_pa
         "name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
     )
 
-    assert _probe(_PERSONAL_PROBE, str(project), cwd=project) == [None, []]
+    result = _probe(_PERSONAL_PROBE, str(project), cwd=project)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout.splitlines()[-1]) == [None, []]
