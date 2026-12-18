@@ -311,3 +311,60 @@ def test_a_user_scope_run_is_judged_by_what_it_deploys(tmp_path: Path) -> None:
     assert result.returncode == 1, args
     assert "Enforced target 'claude'" in result.stdout + result.stderr, args
     assert not list((bob.home / ".copilot").rglob("*.md")), args
+
+
+_ALLOW_CLAUDE = (
+    'name: allow-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n"
+)
+
+
+def _inferred_empty_team(tmp_path: Path, policy_text: str) -> Dev:
+    """An undeclared project whose committed lock records no harness (an empty inferred
+    team); Bob's untracked .claude/ makes claude his personal harness."""
+    world = TeamWorld(tmp_path / "team")
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL_TEXT)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.write("apm.lock.yaml", "lockfile_version: '4'\ndependencies: []\n")
+    ana.commit_push("team setup")
+    bob = world.dev("bob")
+    (bob.project / ".claude").mkdir()
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(policy_text, encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    return bob
+
+
+def test_an_empty_inferred_team_is_judged_by_enforce_like_a_declared_one(tmp_path: Path) -> None:
+    """#6968 (CEO ruling B): an empty inferred team plus a personal claude deploys {claude};
+    enforce: copilot judges it like a declared `targets: []` and refuses before any write,
+    and audit --ci is red on the same case."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_COPILOT)
+    before = bob.snapshot()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "Enforced target 'copilot'" in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+    audit = bob.apm("audit", "--ci")
+    assert audit.returncode != 0, _args(bob, audit)
+
+
+def test_control_an_empty_inferred_team_without_enforce_deploys_personally(
+    tmp_path: Path,
+) -> None:
+    """Control: with no enforce and claude allowed, the same world deploys claude for Bob."""
+    bob = _inferred_empty_team(tmp_path, _ALLOW_CLAUDE)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args

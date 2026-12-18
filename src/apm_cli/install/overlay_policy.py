@@ -120,19 +120,24 @@ def team_selection(ctx) -> list[str] | None:
     else:
         selected = package_target_selection(package) if package is not None else None
         if selected is None:
-            selected = _inferred_team(ctx) or run
+            team = _inferred_team(ctx)
+            selected = run if team is None else team
     if selected is None:
         return None
     return [selected] if isinstance(selected, str) else list(selected)
 
 
 def _inferred_team(ctx) -> list[str] | None:
-    """This run's inferred team when it names one (team mode, undeclared), else ``None``."""
+    """This run's inferred team (team mode, undeclared), else ``None``. An empty inferred
+    team is judged as ``[]`` once this run deploys a personal harness, like a declared
+    ``targets: []`` (#6968): ``enforce`` is never skipped for what deploys."""
     from apm_cli.install.team_split import team_split
 
     split = team_split(ctx)
-    if split is None or split.mode != "inferred" or not split.declared:
+    if split is None or split.mode != "inferred":
         return None
+    if not split.declared:
+        return [] if getattr(ctx, "personal_targets", ()) else None
     return list(split.declared)
 
 
