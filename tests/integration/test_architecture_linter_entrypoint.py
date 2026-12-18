@@ -25,6 +25,7 @@ catalog.
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import re
@@ -32,6 +33,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 from typing import NamedTuple
@@ -67,6 +69,39 @@ SHELL_SCRIPT = ROOT / "scripts" / "lint-architecture-boundaries.sh"
 # wall cap only bounds a blocked one, well inside the shard step's 25 minutes.
 _FULL_RUN_CPU_SECONDS = 780
 _FULL_RUN_WALL_CAP = 900
+
+
+# Each fixture's full lint gets its own measured faulthandler budget, not the shard-wide
+# 600 s faulthandler_timeout (#7122). Measured on 2026-12-18 from the --durations setup
+# times of 21 Integration shard runs (-n 4, --cov): mutated_report min 377 s, p50 545 s,
+# p95 701 s, max 709 s (7 of 21 over 600 s); clean_shell_run min 291 s, p50 400 s, p95
+# 535 s, max 536 s. Each budget is p95 x 1.25, rounded up. A run past its budget fails
+# naming it, so a slower linter shows up as a named cost, never as a crashed worker.
+_MUTATED_RUN_BUDGET_S = 876
+_CLEAN_RUN_BUDGET_S = 670
+
+
+def _arm_full_run_budget(config: pytest.Config, budget: int) -> float:
+    """Re-arm this test's faulthandler timer with *budget*; return the start time."""
+    timeout = float(config.getini("faulthandler_timeout") or 0.0)
+    if 0 < timeout < budget:
+        from _pytest.faulthandler import fault_handler_stderr_fd_key
+
+        faulthandler.dump_traceback_later(
+            budget,
+            file=config.stash[fault_handler_stderr_fd_key],
+            exit=bool(config.getini("faulthandler_exit_on_timeout")),
+        )
+    return time.monotonic()
+
+
+def _within_full_run_budget(started: float, budget: int, what: str) -> None:
+    spent = time.monotonic() - started
+    if spent > budget:
+        pytest.fail(
+            f"{what} took {spent:.0f} s, over its {budget} s budget (#7122): re-measure "
+            "the budget from CI durations or cut the full lint's work"
+        )
 
 
 def _cpu_capped() -> None:
@@ -122,7 +157,9 @@ def _python3_shim(shim_dir: Path, body: str) -> dict[str, str]:
 
 
 @pytest.fixture(scope="module")
-def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
+def clean_shell_run(
+    tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
+) -> CleanShellRun:
     """Run the stable wrapper once against the real repo and keep its metrics.
 
     The wrapper accepts no arguments and always lints its own repository. The
@@ -140,6 +177,7 @@ def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
         f'exec {shlex.quote(sys.executable)} "$@" '
         f"--metrics-json {shlex.quote(str(metrics_path))}",
     )
+    started = _arm_full_run_budget(pytestconfig, _CLEAN_RUN_BUDGET_S)
     inventory_before = build_inventory(ROOT).files
     result = subprocess.run(
         ["bash", str(SHELL_SCRIPT)],
@@ -156,6 +194,7 @@ def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
     # Snapshot the tree right after the run: tests on other xdist workers keep
     # creating files, so a re-walk minutes later can drift from the linted tree.
     inventory_after = build_inventory(ROOT).files
+    _within_full_run_budget(started, _CLEAN_RUN_BUDGET_S, "The clean full lint")
     metrics_text = metrics_path.read_text(encoding="ascii")
     metrics = json.loads(metrics_text)
     return CleanShellRun(
@@ -177,7 +216,9 @@ class MutatedRun(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def mutated_report(tmp_path_factory: pytest.TempPathFactory) -> MutatedRun:
+def mutated_report(
+    tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
+) -> MutatedRun:
     """Lint a corrupted copy of the real repo exactly once, via the Python API.
 
     Two independent, real, broadly-referenced source files are corrupted
@@ -189,6 +230,7 @@ def mutated_report(tmp_path_factory: pytest.TempPathFactory) -> MutatedRun:
     invariant (file-content corruption surfaces as violations, not as
     rules failing to run).
     """
+    started = _arm_full_run_budget(pytestconfig, _MUTATED_RUN_BUDGET_S)
     copy_root = tmp_path_factory.mktemp("mutated-repo") / "repo"
     shutil.copytree(ROOT, copy_root, ignore=shutil.ignore_patterns(*EXCLUDED_ROOTS))
 
@@ -202,8 +244,48 @@ def mutated_report(tmp_path_factory: pytest.TempPathFactory) -> MutatedRun:
     )
 
     report = runner.run(copy_root)
+    _within_full_run_budget(started, _MUTATED_RUN_BUDGET_S, "The mutated full lint")
     corrupted = ("src/apm_cli/utils/console.py", "src/apm_cli/models/apm_package.py")
     return MutatedRun(report, copy_root, corrupted)
+
+
+def test_a_full_lint_fixture_owns_its_faulthandler_budget(tmp_path: Path) -> None:
+    """#7122: a full-lint fixture re-arms the shard's faulthandler timer with its own
+    measured budget, so the shard-wide timeout never dumps (and crashes) its worker
+    mid-lint. Control: a test that does not re-arm dumps at the shard timeout. A run
+    past its budget fails naming the budget."""
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(
+        "import time\n"
+        "from tests.integration.test_architecture_linter_entrypoint import (\n"
+        "    _arm_full_run_budget,\n"
+        ")\n\n"
+        "def test_rearmed(pytestconfig):\n"
+        "    _arm_full_run_budget(pytestconfig, 5)\n"
+        "    time.sleep(2.5)\n\n"
+        "def test_not_rearmed():\n"
+        "    time.sleep(2.5)\n",
+        encoding="ascii",
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    done = subprocess.run(
+        [
+            *(sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist"),
+            *("-q", "-o", "faulthandler_timeout=1", "--rootdir", str(tmp_path), str(probe)),
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=env,
+    )
+    said = done.stdout + done.stderr
+    assert done.returncode == 0, said
+    assert "in test_not_rearmed" in said, said
+    assert "in test_rearmed" not in said, said
+    with pytest.raises(pytest.fail.Exception, match=r"over its 5 s budget \(#7122\)"):
+        _within_full_run_budget(time.monotonic() - 6, 5, "A full lint")
 
 
 # ---------------------------------------------------------------------------
