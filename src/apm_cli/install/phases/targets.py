@@ -158,7 +158,7 @@ def _create_target_dirs(
     error part way never discards the record a rollback reads.
     """
     from apm_cli.integration.targets import make_target_root
-    from apm_cli.utils.path_security import refuse_unusable_link
+    from apm_cli.utils.path_security import refuse_foreign_user_link, refuse_unusable_link
 
     targets = [_t for _t in targets if _t.resolved_deploy_root is None]
     # A linked root (or its merged hook config) that loops or resolves to nothing
@@ -177,6 +177,10 @@ def _create_target_dirs(
         _root = _t.root_dir
         _target_dir = project_root / _root
         if not _target_dir.exists():
+            # AUD G1 preflight (QL ruling on #7022): a missing -g root below a foreign
+            # link refuses here, as its eager mkdir did, before any root is written
+            # and even when nothing would be; the write seam checks again per write.
+            refuse_foreign_user_link(_target_dir)
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
                 make_target_root(_target_dir, created)
