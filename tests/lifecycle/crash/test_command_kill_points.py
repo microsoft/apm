@@ -25,6 +25,17 @@ from tests.lifecycle.crash.kill_points import (
 )
 from tests.lifecycle.crash.seam import KILLED, law_problems, run_kill_cell
 
+
+def _settled_markers(found: list[str]):
+    """A ``before_next`` hook: the settled markers (#7007) the rerun left in APM_HOME.
+    The crash snapshots skip install-snapshots/, so the cells read it here."""
+
+    def record(home: Path) -> None:
+        found.extend(path.name for path in home.rglob("settled-*"))
+
+    return record
+
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
@@ -56,9 +67,14 @@ def test_a_kill_in_a_command_without_kill_points_leaves_pre_or_converged_state(
     personal overlay, approve and targets add --local, killed on both sides of
     each journal phase or commit write they reach."""
     point = COMMAND_KILL_POINTS[key]
-    cell = run_kill_cell(tmp_path, point, side)
+    markers: list[str] = []
+    overlay = key.startswith("update-with-overlay/")
+    cell = run_kill_cell(
+        tmp_path, point, side, before_next=_settled_markers(markers) if overlay else None
+    )
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.control.returncode == 0, cell.control.stdout + cell.control.stderr
+    assert not markers, f"the rerun left a settled marker: {markers}"
     problems = law_problems(cell)
     if problems:
         raise AssertionError(
@@ -106,9 +122,17 @@ def test_a_plain_install_after_a_killed_overlay_update_commit_finishes_it(
         for k in COMMAND_KILL_POINTS
         if k.startswith("update-with-overlay/") and "mark_commit" in k
     ]
-    cell = run_kill_cell(tmp_path, COMMAND_KILL_POINTS[key], side, rerun_command=("install",))
+    markers: list[str] = []
+    cell = run_kill_cell(
+        tmp_path,
+        COMMAND_KILL_POINTS[key],
+        side,
+        rerun_command=("install",),
+        before_next=_settled_markers(markers),
+    )
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    assert not markers, f"the rerun left a settled marker: {markers}"
     problems = law_problems(cell)
     assert not problems, "\n".join(problems)
 
@@ -130,8 +154,16 @@ def test_a_recovery_killed_before_it_publishes_still_leaves_the_run_to_finish(
     second = (
         "apm_cli.install.transaction:replay_before_install_entry:after"  # settled, nothing more
     )
-    cell = run_kill_cell(tmp_path, COMMAND_KILL_POINTS[key], side, second_kill=second)
+    markers: list[str] = []
+    cell = run_kill_cell(
+        tmp_path,
+        COMMAND_KILL_POINTS[key],
+        side,
+        second_kill=second,
+        before_next=_settled_markers(markers),
+    )
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    assert not markers, f"run 3 left a settled marker: {markers}"
     problems = law_problems(cell)
     assert not problems, "\n".join(problems)
