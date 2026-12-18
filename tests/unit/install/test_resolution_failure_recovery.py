@@ -486,6 +486,7 @@ def _dead_run_backing_up(modules: Path) -> tuple[ResolutionStagingSession, Path]
     assert dead._staging_lock is not None
     dead._staging_lock.release()
     dead._staging_lock = None
+    dead._staging_lock_path.touch()  # a killed owner leaves it; Windows release() unlinks it
     return dead, live
 
 
@@ -524,6 +525,37 @@ def test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups(tmp_path: Pat
     assert not dead._staging_lock_path.exists()
     assert ResolutionStagingSession(modules).remove_abandoned_roots() == []
     assert (live / "marker").read_bytes() == b"rev 2"
+
+
+def test_a_reclaim_whose_delete_fails_keeps_the_root_and_its_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6403 (#7004 review): an obsolete root whose delete fails stays, and so does its
+    activity lock, so the next committed sweep reclaims both instead of naming a lockless
+    legacy backup forever."""
+    import shutil
+
+    modules = tmp_path / "apm_modules"
+    dead, live = _dead_run_backing_up(modules)
+    live.mkdir()
+    (live / "marker").write_bytes(b"rev 2")
+    real_rmtree = shutil.rmtree
+
+    def blocked(path, *args, **kwargs):
+        if Path(path) == dead._staging_root:
+            raise PermissionError(errno.EACCES, "denied", str(path))
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", blocked)
+    failed = ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True)
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+
+    assert [reason.split(":")[0] for _, reason in failed] == ["could not remove backup"]
+    assert dead._staging_root.is_dir()
+    assert dead._staging_lock_path.is_file()
+    assert ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True) == []
+    assert not dead._staging_root.exists()
+    assert not dead._staging_lock_path.exists()
 
 
 def _dead_run_of_a_removed_package(tmp_path: Path, *, locked: bool, marked: bool) -> Path:
