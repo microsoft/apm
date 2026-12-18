@@ -264,15 +264,54 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     except BaseException as error:
         if active.scope is not None:
             if active.scope.changed_state and _commits(error):
-                _commit_or_abandon(active.scope)
+                try:
+                    _commit_or_abandon(active.scope)
+                except LockfileCommitError as failed:
+                    reported = _reported_failure(error)
+                    _report_commit_failure(failed, continuation=reported)
+                    if not reported:
+                        raise
             else:
                 _abandon(active.scope)
         raise
     else:
         if active.scope is not None:
-            _commit_or_abandon(active.scope, seam=True)
+            try:
+                _commit_or_abandon(active.scope, seam=True)
+            except LockfileCommitError as failed:
+                _report_commit_failure(failed, continuation=False)
+                raise
     finally:
         _active_writer.reset(token)
+
+
+def _reported_failure(error: BaseException) -> bool:
+    """Whether the command already reported its failure and exits non-zero."""
+    if isinstance(error, SystemExit):
+        return error.code not in (0, None)
+    return isinstance(error, _click_exit()) and error.exit_code != 0
+
+
+def _report_commit_failure(error: LockfileCommitError, *, continuation: bool) -> None:
+    """Name a failed lockfile commit once, ending with its catalog remedy.
+
+    After a command that already reported its own failure (the scope-exit retry,
+    #6383), one continuation line follows that report and the command keeps its
+    exit code. Otherwise the commit error itself is the failure: an ``[x]`` line,
+    then the remedy, and the CLI's last-resort handler prints nothing more.
+    """
+    from ..core.remediation import LOCKFILE_COMMIT_FAILED
+    from ..utils.console import _rich_echo, _rich_error
+    from ..utils.diagnostics import printable_ascii_text
+
+    remedy = LOCKFILE_COMMIT_FAILED.sentence()
+    message = printable_ascii_text(str(error))
+    if continuation:
+        _rich_echo(f"{message}. {remedy}", err=True)
+    else:
+        _rich_error(message, symbol="error")
+        _rich_echo(remedy, err=True)
+    error.reported = True
 
 
 _seam_held = False
@@ -616,7 +655,12 @@ def discard_staged_lockfile_writes() -> None:
 
 
 class LockfileCommitError(OSError):
-    """The commit point could not write a staged lockfile; names the file."""
+    """The commit point could not write a staged lockfile; names the file.
+
+    ``reported`` is set once the writer scope has printed it with its remedy.
+    """
+
+    reported = False
 
 
 def flush_lockfile_writes() -> None:

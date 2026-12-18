@@ -3,8 +3,8 @@
 prune fails after removing a package and prints its remedy; the writer scope then
 retries the lockfile commit (#6383), which fails again. The command keeps its exit
 code and its last line is a remedy, never a bare ``Error:`` line. uninstall and
-``targets remove`` reach the fault at their success-path commit instead: pinned,
-they keep their single lockfile error line and their exit code.
+``targets remove`` reach the fault at their success-path commit instead: they exit 1,
+name the failed commit once and end with the same catalog remedy.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -28,11 +27,6 @@ pytestmark = [
 ]
 
 _FAULT = {"APM_TEST_FAIL_LOCK_REPLACE": "1"}
-_RETRY_ENDS_BARE = KnownFailure(
-    tracking="#6976",
-    reason="a failed lockfile retry after a reported failure ends on a bare Error line",
-    match=r"bare Error line",
-)
 
 
 def _project(tmp_path: Path, targets: tuple[str, ...]):
@@ -59,7 +53,15 @@ def _stderr_lines(result) -> list[str]:
     return [line for line in result.stderr.splitlines() if line.strip()]
 
 
-@_RETRY_ENDS_BARE.mark()
+def _ends_with_the_commit_remedy(result) -> None:
+    from apm_cli.core.remediation import LOCKFILE_COMMIT_FAILED
+
+    lines = _stderr_lines(result)
+    evidence = (result.returncode, result.stdout, result.stderr)
+    assert not any(line.startswith("Error:") for line in lines), f"bare Error line: {evidence}"
+    assert " ".join(" ".join(lines).split()).endswith(LOCKFILE_COMMIT_FAILED.sentence()), evidence
+
+
 def test_a_prune_whose_lockfile_retry_fails_ends_with_a_remedy(tmp_path: Path) -> None:
     consumer, environment, runner = _project(tmp_path, ())
     manifest = load_yaml(consumer.manifest_path)
@@ -72,18 +74,14 @@ def test_a_prune_whose_lockfile_retry_fails_ends_with_a_remedy(tmp_path: Path) -
         ("prune",), cwd=consumer.root, env={**environment, **_FAULT}, scenario_id="retry-prune"
     )
 
-    lines = _stderr_lines(failed)
     evidence = (failed.returncode, failed.stdout, failed.stderr)
     assert failed.returncode == 1, evidence
     assert "Failed to update apm.lock.yaml" in failed.stderr, evidence
-    assert not any(line.startswith("Error:") for line in lines), f"bare Error line: {evidence}"
-    assert lines and "run 'apm " in lines[-1], f"the last line is not a remedy: {evidence}"
+    _ends_with_the_commit_remedy(failed)
 
 
-def test_an_uninstall_whose_lockfile_commit_fails_keeps_its_one_error_line(
-    tmp_path: Path,
-) -> None:
-    """Pinned: uninstall reaches the fault at its success-path commit, not a retry."""
+def test_an_uninstall_whose_lockfile_commit_fails_ends_with_a_remedy(tmp_path: Path) -> None:
+    """uninstall reaches the fault at its success-path commit, not a retry."""
     consumer, environment, runner = _project(tmp_path, ())
 
     failed = runner.run(
@@ -95,12 +93,13 @@ def test_an_uninstall_whose_lockfile_commit_fails_keeps_its_one_error_line(
 
     evidence = (failed.returncode, failed.stdout, failed.stderr)
     assert failed.returncode == 1, evidence
-    named = [line for line in _stderr_lines(failed) if "apm.lock.yaml" in line]
+    named = [line for line in _stderr_lines(failed) if "Could not generate apm.lock.yaml" in line]
     assert len(named) == 1, evidence
+    _ends_with_the_commit_remedy(failed)
 
 
-def test_a_targets_remove_whose_lockfile_commit_fails_restores_silently(tmp_path: Path) -> None:
-    """Pinned: targets remove's journal and apm.yml restore add no line and keep exit 1."""
+def test_a_targets_remove_whose_lockfile_commit_fails_ends_with_a_remedy(tmp_path: Path) -> None:
+    """targets remove's journal and apm.yml restore still put every byte back."""
     consumer, environment, runner = _project(tmp_path, ("copilot",))
     manifest = consumer.manifest_path.read_bytes()
     lock = (consumer.root / "apm.lock.yaml").read_bytes()
@@ -114,7 +113,8 @@ def test_a_targets_remove_whose_lockfile_commit_fails_restores_silently(tmp_path
 
     evidence = (failed.returncode, failed.stdout, failed.stderr)
     assert failed.returncode == 1, evidence
-    named = [line for line in _stderr_lines(failed) if "apm.lock.yaml" in line]
+    named = [line for line in _stderr_lines(failed) if "Could not generate apm.lock.yaml" in line]
     assert len(named) == 1, evidence
+    _ends_with_the_commit_remedy(failed)
     assert consumer.manifest_path.read_bytes() == manifest, evidence
     assert (consumer.root / "apm.lock.yaml").read_bytes() == lock, evidence

@@ -1173,6 +1173,8 @@ def main():
         # the current directory's file names (#4407). APM never wants that.
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
+        if getattr(e, "reported", False):  # already printed with its remedy
+            sys.exit(1)
         from apm_cli.commands._helpers import ERROR, RESET
         from apm_cli.utils.credential_rendering import redact_embedded_urls
 

@@ -3433,6 +3433,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/deps/lockfile_write_authority.py::_report_commit_failure | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-commit-failed"
+      ]
+    },
+    {
       "id": "src/apm_cli/deps/registry/feature_gate.py::<module> | apm experimental enable {DISPLAY_NAME}",
       "command": "apm experimental enable {DISPLAY_NAME}",
       "placeholders": [

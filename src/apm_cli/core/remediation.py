@@ -247,6 +247,13 @@ TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target out
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
+# The lockfile commit point could not write apm.lock.yaml (a full disk, a read-only file).
+LOCKFILE_COMMIT_FAILED = _entry(
+    "lockfile-commit-failed",
+    "apm install",
+    "bring apm.lock.yaml in line with apm.yml",
+    before="free disk space or make apm.lock.yaml and its folder writable",
+)
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
 LOCK_MIRROR_REWRITE_FROZEN = _entry(
     "lock-mirror-frozen",
