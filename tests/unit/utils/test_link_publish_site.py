@@ -683,3 +683,20 @@ def test_a_resolved_path_write_under_a_followed_parent_link_is_the_known_residua
             elsewhere[when] = landed.read_bytes()
     assert elsewhere
     assert set(elsewhere.values()) == {b"console.log('guard')\n"}
+
+
+def test_without_descriptor_writes_a_user_scope_hook_config_link_is_read_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path)
+    monkeypatch.setenv("HOME", str(world.home))
+    monkeypatch.delenv("APM_HOME", raising=False)
+    without_rename = frozenset(f for f in os.supports_dir_fd if f.__name__ != "rename")
+    monkeypatch.setattr(os, "supports_dir_fd", without_rename)
+
+    target = merge_config_target(world.link, user_scope=True)
+    read = read_merged_hook_config(world.link, world.home, user_scope=True)
+
+    assert target == world.judged / "x.json"
+    assert read == json.loads(_JUDGED)
+    assert world.link.is_symlink()

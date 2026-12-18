@@ -353,6 +353,10 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         return json_path
     if not user_scope:
         return json_path
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if not publish_sites_supported():  # Windows: the link's target, judged by path
+        return _resolved_merge_target(json_path)
     from apm_cli.utils.atomic_io import hold_link_site
 
     try:
@@ -362,12 +366,33 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     except OSError:
         if os.path.isfile(json_path):
             raise foreign_link_refusal(json_path) from None
-        shown = shown_config_path(json_path, None, user_scope=True)
-        raise PathTraversalError(
-            f"Refusing to merge hooks through a linked config that is not a regular file: "
-            f"{shown}. Point the link at a regular file or remove it, then retry."
-        ) from None
+        raise _not_regular_merge_link(json_path) from None
     return json_path
+
+
+def _resolved_merge_target(json_path: Path) -> Path:
+    """The regular file a user-scope config link names, where no directory can be held."""
+    try:
+        target = json_path.resolve(strict=True)
+        usable = target.is_file()
+    except (OSError, RuntimeError):
+        usable = False
+    if not usable:
+        raise _not_regular_merge_link(json_path)
+    from apm_cli.utils.path_security import owned_link_target
+
+    # Another user's link, or one into APM's or a package's tree (#5648).
+    if owned_link_target(json_path) is None:
+        raise foreign_link_refusal(json_path)
+    return target
+
+
+def _not_regular_merge_link(json_path: Path) -> PathTraversalError:
+    shown = shown_config_path(json_path, None, user_scope=True)
+    return PathTraversalError(
+        f"Refusing to merge hooks through a linked config that is not a regular file: "
+        f"{shown}. Point the link at a regular file or remove it, then retry."
+    )
 
 
 def cleanup_config_target(
@@ -428,7 +453,8 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     """
     if not user_scope and has_symlink_component(project_root, json_path):
         raise linked_config_refusal(project_root, json_path)
-    merge_config_target(json_path, user_scope=user_scope)  # a -g link: judged, site held
+    # A -g link is judged here: its site is held, or (Windows) its target is read.
+    json_path = merge_config_target(json_path, user_scope=user_scope)
     # Never blocks: a FIFO, socket or device (or, at user scope, a link to
     # one) is refused by name instead of read (#5561).
     try:

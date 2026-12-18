@@ -181,23 +181,37 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
         or os.readlink(link) != recorded
     ):
         raise PathTraversalError("a journaled link changed since the interrupted install")
-    from apm_cli.utils.atomic_io import borrowed_link_site
-
-    try:  # judged as owned_link_target judges, bound to the directory it judged
-        with borrowed_link_site(link, followed=False) as site:
-            target = site.target
-    except OSError:
-        raise PathTraversalError("a journaled link is no longer one -g writes through") from None
+    target = _journaled_link_target(link)
+    if target is None:
+        raise PathTraversalError("a journaled link is no longer one -g writes through")
     if str(target) != line.get("resolved"):  # a hop swapped since: never followed
         raise LinkRepointed(_REPOINTED)
     return target
+
+
+def _journaled_link_target(link: Path) -> Path | None:
+    """The file *link* reaches as owned_link_target judges it, bound to its directory
+    where the platform can hold one; ``None`` when it is no longer followed."""
+    from apm_cli.utils.path_security import owned_link_target, publish_sites_supported
+
+    if not publish_sites_supported():
+        return owned_link_target(link)
+    from apm_cli.utils.atomic_io import borrowed_link_site
+
+    try:
+        with borrowed_link_site(link, followed=False) as site:
+            return site.target
+    except OSError:
+        return None
 
 
 def journaled_link(
     line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]
 ) -> Path | None:
     """The link a ``base: link`` unit was written through, else ``None``."""
-    if line.get("base") != "link":
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if line.get("base") != "link" or not publish_sites_supported():
         return None
     return link_inside(inside)(line.get("path"), root)
 
