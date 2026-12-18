@@ -4940,9 +4940,8 @@ journeys:
     - - apm
       - compile
     kind: apm
-    exit: 2
-    key_lines:
-    - Pass --target <harness> to compile for your own harness.
+    exit: 0
+    key_lines: []
     forbidden_lines: []
     files: []
     oracles:
@@ -5016,9 +5015,8 @@ journeys:
       - compile
       - --clean
     kind: apm
-    exit: 2
-    key_lines:
-    - Pass --target <harness> to compile for your own harness.
+    exit: 0
+    key_lines: []
     forbidden_lines: []
     files: []
     oracles:
@@ -5424,6 +5422,61 @@ journeys:
     - - apm
       - audit
       - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 42
+    cmd: apm targets remove codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "the team commits no harness files"
+    argv:
+    - - apm
+      - targets
+      - remove
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .agents/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 43
+    cmd: apm compile && git check-ignore -q AGENTS.md
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 44
+    cmd: apm compile --clean
+    argv:
+    - - apm
+      - compile
+      - --clean
     kind: apm
     exit: 0
     key_lines: []
