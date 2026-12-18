@@ -132,6 +132,8 @@ def test_an_instruction_install_does_not_deploy_reaches_claude_through_agents_md
     work = scenario.isolated.work_root
     project = _seed(work / "proj", dependencies=_two_named_shared(work))
     write(project / ".apm/instructions/mine.instructions.md", _instruction('"**/*.ts"', "MINE."))
+    # Install has no per-file policy block (a block fails the whole install), so an
+    # unmanaged file at the rule path is the witness for "a rule install skipped".
     write(project / ".claude/rules/mine.md", "My own rule, not managed by APM.\n")
     markers = (*_MARKERS, "A_SHARED", "MINE.")
 
@@ -204,15 +206,19 @@ def test_the_first_compile_after_an_upgrade_clears_the_stale_copy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A project that compiled AGENTS.md before #7014 (no lock, no rules): the
-    upgrade's first install writes the rules, the first compile leaves them out of
-    AGENTS.md, and from then on each instruction reaches Claude exactly once."""
+    upgrade's first install writes the rules (Claude reads the stale AGENTS.md copy
+    too, the accepted one-time artifact). The first compile names the AGENTS.md
+    files it no longer writes, and its printed remedy removes them; from then on
+    each instruction reaches Claude exactly once."""
     scenario = Scenario.create(tmp_path, apm_binary_path)
     project = _seed(scenario.isolated.work_root / "proj")
     scenario.run("compile", cwd=project)  # no lock yet: AGENTS.md carries everything
     assert _copies(project, _MARKERS) == dict.fromkeys(_MARKERS, 1)
     scenario.run("install", "--no-policy", cwd=project)
 
-    for step in ("compile", "install"):
-        args = ("install", "--no-policy") if step == "install" else ("compile",)
+    first = output(scenario.run("compile", cwd=project))
+    assert "Run 'apm compile --clean' to remove the orphaned AGENTS.md files." in first, first
+    for step in ("compile --clean", "install", "compile"):
+        args = ("install", "--no-policy") if step == "install" else tuple(step.split())
         result = output(scenario.run(*args, cwd=project))
         assert _copies(project, _MARKERS) == dict.fromkeys(_MARKERS, 1), (step, result)

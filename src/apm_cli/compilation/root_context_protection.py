@@ -143,8 +143,7 @@ def declares_claude_only_team(base_dir: Path) -> bool:
         declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
         if declaration is None or not declaration.explicit or declaration.empty_team:
             return False
-        # One authored token that canonicalizes to claude: no other harness or vendor target.
-        return declaration.restriction() == ["claude"] and len(declaration.authored_names()) == 1
+        return declaration.restriction() == ["claude"]
     except Exception:
         return False
 

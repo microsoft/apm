@@ -28,8 +28,7 @@ to exactly `src/test/AGENTS.md`, plus a `CLAUDE.md` next to each generated `AGEN
 that imports it with `@AGENTS.md`. With `--single-agents`, directory
 instructions are left out of the root file with a warning. `CLAUDE.md` carries no
 instructions itself. Path-scoped instructions (for example `**/*.py`) stay in
-`.claude/rules/`, deployed by `apm install`; with declared `targets:`,
-`AGENTS.md` also carries them, otherwise a Claude-only compile omits them.
+`.claude/rules/`, deployed by `apm install`.
 A hand-authored `CLAUDE.md` is never overwritten; if it does
 not import `@AGENTS.md`, compile warns, because Claude Code does not load
 `AGENTS.md` while such a `CLAUDE.md` exists. See
@@ -54,6 +53,17 @@ every reader and depends only on your sources and `targets:`, so every clone
 compiles the same `AGENTS.md`, before or after `apm install`. Without
 `targets:`, compile leaves out instructions already in the target's rules
 directory.
+
+One exception keeps Claude from reading an instruction twice: under exactly
+`targets: [claude]`, `apm install` keeps every `.apm/instructions/` file as
+its `.claude/rules/` rule, and compile leaves out of `AGENTS.md` each one the
+committed `apm.lock.yaml` records as a Claude rule. Everything else stays in
+`AGENTS.md`, including every instruction before the first install. The choice
+reads only `targets:` and the lock, so every clone still compiles the same
+bytes. Add another harness to `targets:` and `AGENTS.md` is complete again.
+After upgrading, run `apm compile` once to drop the copies an older
+`AGENTS.md` still carries; if it names `AGENTS.md` files it no longer writes,
+run `apm compile --clean` to remove them.
 
 Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
