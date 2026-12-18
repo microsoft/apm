@@ -374,6 +374,12 @@ def _resolve_effective_target(
         compile_config_target = None
     else:
         compile_config_target = _resolve_compile_target(config_target)
+    if config_target is None and compile_target is None:
+        # No targets: the team inferred from git picks the root files, never a
+        # personal folder detected in this checkout (#6981, red-team D5).
+        inferred = _inferred_compile_target(_root)
+        if inferred is not None:
+            return (*inferred, config_target)
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target
@@ -386,6 +392,26 @@ def _resolve_effective_target(
         config_target=compile_config_target if isinstance(compile_config_target, str) else None,
     )
     return detected_target, detection_reason, config_target
+
+
+INFERRED_TEAM_REASON = "team inferred from apm.lock.yaml and git-tracked harness folders"
+
+
+def _inferred_compile_target(root: Path) -> tuple[CompileTargetType, str] | None:
+    """The compile target of the team inferred from git, or ``None`` when none is known."""
+    from ...compilation.root_context_protection import team_target_names
+    from ...core.target_detection import detect_target
+
+    names = team_target_names(root)
+    if names is None:
+        return None
+    if not names:
+        return frozenset({"agents"}), INFERRED_TEAM_REASON
+    resolved = _resolve_compile_target(list(names))
+    if isinstance(resolved, frozenset):
+        return resolved, INFERRED_TEAM_REASON
+    target = detect_target(project_root=root, explicit_target=None, config_target=resolved)[0]
+    return target, INFERRED_TEAM_REASON
 
 
 def _global_compile_targets(source_root: Path) -> tuple[list[TargetProfile], list[str] | None]:
@@ -1193,6 +1219,11 @@ def _run_compilation(
     elif detection_reason == "apm.yml target":
         _provenance_targets = _coerce_provenance_targets(config_target)
         _provenance_source = "apm.yml"
+    elif detection_reason == INFERRED_TEAM_REASON:
+        from ...compilation.root_context_protection import team_target_names
+
+        _provenance_targets = list(team_target_names(_src) or ["agents"])
+        _provenance_source = INFERRED_TEAM_REASON
     else:
         if isinstance(effective_target, frozenset):
             _provenance_targets = sorted(effective_target)

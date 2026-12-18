@@ -104,27 +104,14 @@ def _build_expected_rule_filenames(
 def team_compile_families(base_dir: Path) -> frozenset[str] | None:
     """The compile families of the team's harnesses, or ``None`` when no team is known.
 
-    The team is apm.yml's declared ``targets:``, else the set inferred from what git
-    shares (the committed lock and git-tracked harness markers, the one owner in
-    ``core/team_inference``; #6981, INT 7821613202). AGENTS.md takes its shape from
-    this set alone, never from local folders or ``--target``, so every clone of one
-    commit compiles the same bytes. An empty team compiles AGENTS.md only
-    (amendment 0.1.105). ``None`` (outside git, or git cannot tell) keeps the
-    compile target's shape. An unreadable apm.yml is an unknown team too.
+    AGENTS.md takes its shape from this set alone, never from local folders or
+    ``--target``, so every clone of one commit compiles the same bytes (#6981). An
+    empty team compiles AGENTS.md only (amendment 0.1.105). ``None`` (outside git,
+    or git cannot tell) keeps the compile target's shape.
     """
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.models.manifest_targets import read_manifest_target_declaration
-
-    try:
-        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
-    except Exception:
+    names = team_target_names(base_dir)
+    if names is None:
         return None
-    if declaration is not None and declaration.explicit:
-        names = () if declaration.empty_team else tuple(declaration.restriction() or ())
-    else:
-        names = _inferred_team_names(base_dir)
-        if names is None:
-            return None
     families = {_compile_family(name) for name in names} - {None}
     return frozenset(families or {"agents"})
 
@@ -148,15 +135,64 @@ def declares_claude_only_team(base_dir: Path) -> bool:
         return False
 
 
-def _inferred_team_names(base_dir: Path) -> frozenset[str] | None:
+_TEAM_MEMO = "compile-team"
+_NAMED_UNKNOWN: set[str] = set()
+
+
+def team_target_names(base_dir: Path) -> tuple[str, ...] | None:
+    """The team's harness names: apm.yml's declared ``targets:``, else the set inferred
+    from what git shares (the committed lock and git-tracked harness markers, the one
+    owner in ``core/team_inference``; #6981, INT 7821613202). ``()`` is an empty team;
+    ``None`` means no team is known (outside git, or git cannot tell, which is said
+    once before compile falls back). Read once per command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TEAM_MEMO)
+    key = Path(base_dir).resolve().as_posix()
+    if memo is not None and key in memo:
+        return memo[key]
+    names = _read_team_names(Path(base_dir))
+    if memo is not None:
+        memo[key] = names
+    return names
+
+
+def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+    except Exception:
+        return None
+    if declaration is not None and declaration.explicit:
+        return () if declaration.empty_team else tuple(declaration.restriction() or ())
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
 
     try:
         inferred = infer_team_set(*gather_team_inputs(base_dir))
-    except TeamInputsUnknown:
+    except TeamInputsUnknown as unknown:
+        _name_unknown_team(base_dir, str(unknown))
         return None
-    return None if inferred is None else inferred.team
+    return None if inferred is None else tuple(sorted(inferred.team))
+
+
+def _name_unknown_team(base_dir: Path, reason: str) -> None:
+    """Say once per project and process that compile falls back (targets.md, D2)."""
+    key = base_dir.resolve().as_posix()
+    if key in _NAMED_UNKNOWN:
+        return
+    _NAMED_UNKNOWN.add(key)
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"The team's harnesses could not be inferred ({reason}), so compile shapes "
+        "AGENTS.md from this checkout's folders. Declare the team in apm.yml targets:, "
+        "or let git read the checkout, then compile again.",
+        symbol="warning",
+    )
 
 
 def _compile_family(name: str) -> str | None:
