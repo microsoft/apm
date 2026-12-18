@@ -1,0 +1,10 @@
+# Conformance fixture for req-mf-030 (Section 4.2.1): a project manifest
+# declaring an empty team target set. The team commits no harness files;
+# every harness is the individual developer's own. A consumer accepts it
+# and never reads it as an omitted field (which would auto-detect).
+name: personal-harnesses-only
+version: 1.0.0
+targets: []
+dependencies:
+  apm:
+    - microsoft/apm-sample-package

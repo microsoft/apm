@@ -187,6 +187,15 @@ def _anchor_claim_row(row, present: set[str], root_local_path: str | None = None
         binding.retain_parents_or_root(present)
 
 
+def lockfile_kept(lockfile, *, keep_empty: bool = True) -> bool:
+    """Whether a removal (uninstall or prune) keeps apm.lock.yaml rather than deleting it.
+
+    With *keep_empty*, removing the last package leaves an empty lock instead of
+    none: a teammate's pull keeps a baseline to clean up against (#3188, #6976).
+    """
+    return keep_empty or lockfile_has_persisted_state(lockfile)
+
+
 def lockfile_has_persisted_state(lockfile) -> bool:
     """Return whether uninstall should keep rather than remove the lockfile."""
     return bool(

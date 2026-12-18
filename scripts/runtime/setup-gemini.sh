@@ -120,13 +120,7 @@ test_gemini_installation() {
     log_info "Testing Gemini CLI installation..."
 
     if command -v gemini >/dev/null 2>&1; then
-        if gemini --version >/dev/null 2>&1; then
-            local version=$(gemini --version)
-            log_success "Gemini CLI installed successfully! Version: $version"
-        else
-            log_warning "Gemini CLI binary found but version check failed"
-            log_info "It may still work, but there might be configuration issues"
-        fi
+        require_runnable gemini "Gemini CLI" "Reinstall it with 'npm install -g @google/gemini-cli', or install a known-good release with 'npm install -g @google/gemini-cli@<version>'."
     else
         log_error "Gemini CLI not found in PATH after installation"
         log_info "You may need to restart your terminal or check your npm global installation path"

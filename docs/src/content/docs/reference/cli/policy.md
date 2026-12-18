@@ -48,12 +48,12 @@ apm policy status [OPTIONS]
 
 | Flag | Description |
 |---|---|
-| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. Overrides `APM_POLICY_SOURCE` for this inspection only; without this flag, status reports the selected source. |
+| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference. Overrides `APM_POLICY_SOURCE` for this inspection only; without this flag, status reports the selected source. |
 | `--no-cache` | Force a fresh fetch; skip the policy cache. |
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |
 | `--check` | Exit `1` when no usable policy is resolved (any `outcome` other than `found`). Default exit is always `0`. |
-| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: `outcome` is `no_git_remote` and `source` is `none`. |
+| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: without the `policy-source` key, `outcome` is `no_git_remote` and `source` is `none`; with it set, status reports that source. See [Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs). |
 
 Direct policy URLs should not embed credentials. Cache metadata and command
 output omit URL userinfo, query strings, and fragments.
@@ -65,12 +65,14 @@ The table and JSON renderers expose the same fields:
 | Field | Meaning |
 |---|---|
 | `scope` | `project`, or `user` with `-g`. |
-| `outcome` | Discovery result, one of: `found`, `absent`, `empty`, `disabled`, `no_git_remote`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`, `malformed`, `hash_mismatch`, `incomplete_chain`, `ambiguous_git_remote` (several git remotes and no `origin`; always blocks), `remote_unreadable` (git could not read the remote, for example a timeout or a repository git refuses as unsafe; handled like `cache_miss_fetch_fail`, so `policy.fetch_failure_default: block` and `--policy org` block). Every command that reads policy handles an outcome the same way. |
+| `outcome` | Discovery result, one of: `found`, `absent`, `empty`, `disabled`, `no_git_remote`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`, `malformed`, `hash_mismatch`, `incomplete_chain`, `ambiguous_git_remote` (several git remotes and no `origin`; always blocks), `remote_unreadable` (git could not read the remote, for example a timeout or a repository git refuses as unsafe; handled like `cache_miss_fetch_fail`, so `policy.fetch_failure_default: block` and `--policy org` block). `unsupported_schema` (the policy's `$schema` names a contract this APM cannot read; always blocks). Every command that reads policy handles an outcome the same way. |
 | `source` | Resolved source label (e.g. `org:owner/repo`, `url:https://...`, `file:./path`). |
 | `enforcement` | Effective enforcement mode: `block`, `warn`, or `off`. |
+| `schema_pin` | The policy's `$schema` contract pin. Present only when the policy sets one (table row `Schema pin`). See [Contract pin](../../policy-schema/#contract-pin-schema). |
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
 | `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
+| `layers` | Every composed policy layer, admin first: each row names the layer (`admin` for the machine policy file, `user key`, `project discovery` or `--policy`), its redacted source and its state (`found` when it loaded, else its outcome; a configured source that fails to load is listed with its failure). Table row `Layers`; `none` when nothing composed. |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |
 | `rule_counts` | Per-axis integer counts. `-1` means "no opinion" (allow-list omitted); `0` means "explicitly empty". JSON only. |
@@ -145,10 +147,12 @@ Sample table output:
 ```
 APM Policy Status
 -----------------
+  Scope            project
   Outcome          found
   Source           org:acme-corp/apm-policies
   Enforcement      block
   Cache age        4m ago
+  Layers           project discovery: org:acme-corp/apm-policies (found)
   Extends chain    acme-corp/apm-baseline
   Effective rules  3 dependency denies; 2 mcp denies; 1 required manifest fields
   Warnings         none

@@ -1,9 +1,8 @@
-"""#6035: context files (*.context.md, *.memory.md) are deprecated in 0.40.3.
+"""#6035: context files (*.context.md, *.memory.md) are reference resources at 1.0.
 
-`apm compile` and `apm install` print ONE warning per run for every context file
-they find, naming the dependencies that contribute some. Context files and their
-link rewriting keep working unchanged. A skill can link to its own references/
-folder in every deployed copy; this does not migrate links from instructions.
+The 0.40.3 deprecation ended: `apm compile` and `apm install` print no warning for
+them, and an instruction's link keeps resolving. A skill can still link to its own
+references/ folder in every deployed copy.
 """
 
 from __future__ import annotations
@@ -25,17 +24,12 @@ pytestmark = [
     pytest.mark.promise("P-INV-I9"),
 ]
 
-_DOCS = "See https://microsoft.github.io/apm/reference/primitive-types/#migrate-context-files."
-_POSTPONED = "Removal is postponed until a migration preserves relative links."
-_MIGRATION = f"They still work. {_POSTPONED} {_DOCS}"
-_MIGRATION_ONE = f"It still works. {_POSTPONED} {_DOCS}"
-
 
 def _warnings(result: CommandResult) -> list[str]:
     return [
         line.strip()
         for line in (result.stdout + result.stderr).splitlines()
-        if "(*.context.md, *.memory.md)" in line and "deprecated" in line
+        if "context file" in line.lower() or "deprecated" in line.lower()
     ]
 
 
@@ -53,10 +47,11 @@ def _context(root: Path, name: str, text: str, kind: str = "context") -> None:
 
 
 @pytest.mark.parametrize("shape", ["same-name-pair", "shadowed-dependency", "none"])
-def test_compile_warns_once_for_every_context_file(
+def test_compile_never_calls_context_files_deprecated(
     tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
-    """Every file counts, before same-name resolution, and keeps the dependency it came from."""
+    """Inverted pin (#6035): context files are reference resources; compile names none
+    deprecated, and the instruction's link still resolves to a file that exists."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     project = packages.create("consumer", targets=("copilot",))
@@ -76,27 +71,14 @@ def test_compile_warns_once_for_every_context_file(
         installed = runner.run(("install",), cwd=project.root, env=env)
         assert installed.returncode == 0, installed.stdout + installed.stderr
 
-    result = runner.run(("compile",), cwd=project.root, env=env)
+    result = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert output.isascii(), output
-    warnings = _warnings(result)
+    assert _warnings(result) == [], output
     if shape == "none":
-        assert warnings == [], output
         return
-    assert len(warnings) == 1, output
-    if shape == "same-name-pair":
-        assert warnings == [
-            "[!] 2 context files (*.context.md, *.memory.md) are deprecated "
-            f"(first: .apm/context/api.context.md). {_MIGRATION}"
-        ], output
-    else:
-        assert warnings[0].startswith("[!] 2 context files"), warnings
-        assert _MIGRATION in warnings[0], warnings
-        assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warnings[0]), warnings
-        return
-    # Compile output is unchanged apart from the warning: the context link resolves.
     generated = (project.root / "AGENTS.md").read_text(encoding="utf-8")
     links = re.findall(r"\]\(([^)]*api\.context\.md)\)", generated)
     assert links, generated
@@ -104,10 +86,10 @@ def test_compile_warns_once_for_every_context_file(
 
 
 @pytest.mark.parametrize("shape", ["dependency-only-context", "project-only-context", "none"])
-def test_install_warns_once_naming_the_dependencies(
+def test_install_never_calls_context_files_deprecated(
     tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
-    """A package holding only context files warns too, whatever its integrators deploy."""
+    """Inverted pin (#6035): a package holding context files installs without a warning."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     shared = packages.create("shared")
@@ -125,22 +107,8 @@ def test_install_warns_once_naming_the_dependencies(
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert output.isascii(), output
-    warnings = _warnings(result)
-    if shape == "none":
-        assert warnings == [], output
-        return
-    assert len(warnings) == 1, output
-    (warning,) = warnings
-    # One file reads in the singular (QL).
-    assert warning.startswith(
-        "[!] 1 context file (*.context.md, *.memory.md) is deprecated (first: "
-    ), warning
-    assert _MIGRATION_ONE in warning, warning
-    if shape == "dependency-only-context":
-        assert "shared.context.md)." in warning, warning
-        assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warning), warning
-    else:
-        assert warning.endswith(_MIGRATION_ONE), warning
+    assert _warnings(result) == [], output
+    assert "context file" not in output.lower(), output
 
 
 def test_the_documented_migration_keeps_skill_links_working(

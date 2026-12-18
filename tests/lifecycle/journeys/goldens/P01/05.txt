@@ -1,0 +1,26 @@
+# apm journey golden v1: P01 step 5
+$ git add apm.yml apm.lock.yaml .gitignore .apm/
+[exit 0]
+--- stdout
+--- stderr
+$ git commit -m "Add review skill"
+[exit 0]
+--- stdout
+[main (root-commit) <COMMIT>] Add review skill
+ 4 files changed, 76 insertions(+)
+ create mode 100644 .apm/skills/review/SKILL.md
+ create mode 100644 .gitignore
+ create mode 100644 apm.lock.yaml
+ create mode 100644 apm.yml
+--- stderr
+$ git tag -a v1.0.0 -m "v1.0.0"
+[exit 0]
+--- stdout
+--- stderr
+$ git push --follow-tags
+[exit 0]
+--- stdout
+--- stderr
+To file://<TWINS>/twins_producer/repositories/you__my-skills.git
+ * [new branch]      main -> main
+ * [new tag]         v1.0.0 -> v1.0.0

@@ -52,6 +52,11 @@ lock keys it by an older absolute path), prune moves its lock entry,
 records, so `apm install --frozen` accepts the result. Its former parents that no
 remaining package declares or needs are then orphans and are pruned with it.
 
+When prune removes anything, a package `apm.yml` now declares directly is
+recorded as a direct dependency even if its former parent stays, and the
+packages it is now the nearest parent of move under it, as `apm install`
+records them. A following `apm install` leaves `apm.lock.yaml` unchanged.
+
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or
 `apm update` trims the old checkout to the requested subdirectories.
@@ -144,7 +149,7 @@ For each orphaned package, `apm prune`:
 2. Reads `deployed_files` from the lockfile entry and deletes each deployed file or directory inside the project root.
 3. Removes the entry from `apm.lock.yaml`.
 4. Cleans up empty parent directories under both `apm_modules/` and the harness deploy roots.
-5. Deletes `apm.lock.yaml` if pruning leaves it with zero dependencies.
+5. Keeps `apm.lock.yaml` empty if pruning leaves it with zero dependencies, as `apm uninstall` does.
 
 ### Canonical deployment ownership
 

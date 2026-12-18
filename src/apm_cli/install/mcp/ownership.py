@@ -10,7 +10,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.mcp.fingerprint import _legacy_fingerprint_proof, proves_managed_fingerprint
+from apm_cli.install.mcp.fingerprint import (
+    _healed_since_receipt,
+    _legacy_fingerprint_proof,
+    _moved_since_receipt,
+    _shape_delta,
+    proves_managed_fingerprint,
+)
 from apm_cli.install.mcp.fingerprint import mcp_native_hash as mcp_native_hash
 
 logger = logging.getLogger(__name__)
@@ -396,6 +402,7 @@ def compare_native_mcp_connection(
                 if native_hash is None or not isinstance(native, dict)
                 else client.proves_managed_fingerprint(native, native_hash),
                 render_env=render_env,
+                name="" if removal or getattr(client, "_comparison_render_depth", 0) else key,
             )
             if retired_shape and not matches_baseline:
                 matches_baseline = True
@@ -488,11 +495,6 @@ def managed_unsupported_connection(
     return None
 
 
-def _shape_delta(current: dict, legacy: dict) -> set[str]:
-    """Keys whose value differs between the current and a legacy render (the shape change)."""
-    return {key for key in current.keys() | legacy.keys() if current.get(key) != legacy.get(key)}
-
-
 def _in_retired_shape(
     client: Any,
     native: object,
@@ -501,6 +503,7 @@ def _in_retired_shape(
     current: dict | None,
     fingerprint: bool | None,
     render_env: dict,
+    name: str = "",
 ) -> bool:
     """Return whether *native* is an APM render in a remote shape since retired.
 
@@ -513,12 +516,20 @@ def _in_retired_shape(
     Other differences (for example an env value) never count, so a fingerprinted
     entry that differs only through the environment is not churned.
     """
-    from apm_cli.mcp_env_reference import retired_placeholders
+    from apm_cli.mcp_env_reference import (
+        note_rewritten_arguments,
+        resolved_argument_values,
+        retired_placeholders,
+    )
 
     if fingerprint is True and isinstance(native, dict) and current is not None:
         managed = client.managed_server_config
         if retired_placeholders(managed(native), managed(current), info):
             return True  # an earlier release wrote a placeholder as text (#5881)
+        if kind := resolved_argument_values(managed(native), managed(current)):
+            if name:  # an earlier release wrote an argument value, not its reference
+                note_rewritten_arguments(client, name, str((info or {}).get("name") or ""), kind)
+            return True
     if fingerprint is False:
         return False
     if info is None or current is None or not isinstance(native, dict):
@@ -532,60 +543,6 @@ def _in_retired_shape(
         if fingerprint and all(native.get(key) == legacy.get(key) for key in shape_keys):
             return True
     return False
-
-
-def _healed_since_receipt(
-    client: Any,
-    native: dict,
-    info: dict | None,
-    *,
-    current: dict | None,
-    native_hash: str,
-    render_env: dict,
-) -> bool:
-    """Return whether *native* is a recorded APM write that a ``--frozen`` heal reshaped.
-
-    ``--frozen`` rewrites a retired-shape entry but never writes the lockfile,
-    so its fingerprint still describes the retired shape. *native* qualifies
-    only when its remote shape keys equal the current render's and swapping
-    them back to a legacy render's values reproduces the recorded fingerprint
-    exactly; any other edit changes the fingerprint and never qualifies.
-    """
-    if info is None or current is None:
-        return False
-    for legacy in client.legacy_managed_renders(info, **render_env):
-        shape_keys = _shape_delta(current, legacy)
-        if not shape_keys or any(native.get(key) != current.get(key) for key in shape_keys):
-            continue
-        unhealed = {key: value for key, value in native.items() if key not in shape_keys}
-        unhealed.update({key: legacy[key] for key in shape_keys if key in legacy})
-        if client.proves_managed_fingerprint(unhealed, native_hash):
-            return True
-    return False
-
-
-def _moved_since_receipt(
-    client: Any,
-    native: dict,
-    info: dict | None,
-    *,
-    current: dict | None,
-    native_hash: str,
-    render_env: dict,
-) -> bool:
-    """Return whether *native* is the current render of a write the receipt proves.
-
-    The recorded fingerprint equals an earlier APM render of the same
-    declaration (for example the retired Copilot project entry a ``--frozen``
-    heal moved to ``.mcp.json`` without rewriting the lockfile), and *native*
-    is exactly what APM renders for it now. Any edit fails the second check.
-    """
-    if info is None or current is None or not client.matches_managed_server_config(native, current):
-        return False
-    return any(
-        client.proves_managed_fingerprint(legacy, native_hash)
-        for legacy in client.legacy_managed_renders(info, **render_env)
-    )
 
 
 def project_mcp_cleanup_reachable(

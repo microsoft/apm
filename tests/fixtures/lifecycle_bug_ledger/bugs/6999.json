@@ -1,0 +1,18 @@
+{
+  "issue": 6999,
+  "pr": 6999,
+  "fixed_in": "Unreleased",
+  "summary": "Law A read a CLAUDE.local.md holding only APM's managed team block as the user's, so `apm targets add claude` taking it out (designed, #6761) failed the oracle; it now treats a file that is wholly APM's managed block as APM's, and user bytes outside the block keep it the user's.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_promoting_claude_to_the_team_takes_out_the_personal_section",
+    "tests/unit/test_lifecycle_law_a_ownership_oracle.py::test_a_write_its_writer_owns_is_silent"
+  ],
+  "why_missed": "Law A tagged an APM-created file holding only APM's managed block as user-owned",
+  "negative_control": "tests/unit/test_lifecycle_law_a_ownership_oracle.py::test_a_write_its_writer_does_not_own_is_red[local-block-plus-user-bytes-removed]"
+}

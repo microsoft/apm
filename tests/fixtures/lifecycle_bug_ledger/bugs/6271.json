@@ -1,7 +1,9 @@
 {
   "issue": 6271,
+  "pr": 6282,
   "fixed_in": "Unreleased",
   "summary": "A targeted apm update <pkg> failed with \"No git tag in '<repo>' satisfies semver range '^1.0.0'. Available semver tags: []\" when another dependency declared a semver range on package-scoped tags ({name}-vX.Y.Z): the update plan resolved every dependency's ref, so an unselected sibling's raw range reached the generic resolver, which knows only vX.Y.Z tags. The plan now resolves only the selected subtree; an unselected sibling with a locked commit keeps its lock row and is never contacted, and one without a lock row is resolved as before, so no row is ever written without a commit.",
+  "why_missed": "Targeted update cells used plain vX.Y.Z tags, so no cell met another dependency's range on package-scoped tags",
   "failure_modes": [
     "outcome"
   ],
@@ -14,5 +16,6 @@
     "tests/integration/test_targeted_update_package_scoped_tags_lifecycle.py::test_a_targeted_update_whose_range_no_tag_satisfies_names_the_range",
     "tests/integration/test_targeted_update_package_scoped_tags_lifecycle.py::test_an_unlocked_sibling_beside_a_targeted_update_never_gets_a_commitless_row",
     "tests/integration/test_targeted_update_scoped_tags_matrix_lifecycle.py::test_a_targeted_update_leaves_a_declared_unlocked_sibling_unlocked"
-  ]
+  ],
+  "negative_control": "tests/integration/test_targeted_update_package_scoped_tags_lifecycle.py::test_a_targeted_update_beside_a_package_scoped_range_updates_only_its_target"
 }

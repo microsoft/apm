@@ -1,0 +1,6 @@
+{
+  "id": "transaction.refusal_runs_no_user_script",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A command that refuses its declared inputs runs no user lifecycle script."
+}

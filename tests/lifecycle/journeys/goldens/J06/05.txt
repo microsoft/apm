@@ -1,0 +1,16 @@
+# apm journey golden v1: J06 step 5
+$ apm install
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[i] Targets: claude, copilot  (source: apm.yml)
++- MCP Servers (1)
+[i] Using MCP registry: https://mcp-registry.lifecycle.test (from --registry or the apm.yml registry field)
+[>] Looking up 1 MCP server in registry https://mcp-registry.lifecycle.test...
+|  [>]  io.github.github/github-mcp-server
+|     +- Configuring for Claude Code, Copilot CLI...
+[*] All servers up to date
+[i] Removed stale MCP server 'filesystem' from .mcp.json
+
+[*] Removed 1 stale MCP server in <DUR>.
+--- stderr

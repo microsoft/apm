@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -62,10 +63,8 @@ def package_content_kinds(package_path: Path) -> frozenset[str]:
     from ..bundle.plugin_layout import PLUGIN_HOOKS_CONFIG, PLUGIN_ROOT_DIRS
 
     kinds: set[str] = set()
-    for path in package_path.rglob("*"):
+    for path in _content_files(package_path):
         relative = path.relative_to(package_path).parts
-        if _NOT_PACKAGE_CONTENT.intersection(relative) or not path.is_file():
-            continue
         name = path.name
         kinds.update(kind for suffix, kind in _KIND_SUFFIXES if name.endswith(suffix))
         if name == "SKILL.md":
@@ -77,6 +76,24 @@ def package_content_kinds(package_path: Path) -> frozenset[str]:
         elif relative[0] in PLUGIN_ROOT_DIRS and len(relative) > 1:
             kinds.add(content_kind(relative[0]))
     return frozenset(kinds | _declared_plugin_kinds(package_path))
+
+
+def _content_files(package_path: Path) -> list[Path]:
+    """Every file of a package, never entering ``apm_modules``, ``node_modules`` or ``.git``.
+
+    The excluded trees are pruned during the walk, so the cost follows the
+    package's own content, not the size of its dependency trees.
+    """
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(package_path):
+        dirnames[:] = [d for d in dirnames if d not in _NOT_PACKAGE_CONTENT]
+        here = Path(dirpath)
+        files.extend(
+            here / name
+            for name in filenames
+            if name not in _NOT_PACKAGE_CONTENT and (here / name).is_file()
+        )
+    return files
 
 
 def _declared_plugin_kinds(package_path: Path) -> set[str]:

@@ -174,8 +174,8 @@ def render_and_exit(
     if selected_apm_dependencies or cleanup_pending:
         logger.dry_run_notice(
             "Stale-file cleanup (renames within a package or in the project's "
-            ".apm/ content) is not previewed -- it requires running "
-            "integration. Run without --dry-run to apply."
+            ".apm/ content) and same-name skill winners are not previewed -- they "
+            "require running integration. Run without --dry-run to apply."
         )
 
 
@@ -300,3 +300,40 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
         root, None, targets, user_scope=user, markers=frozenset(markers), predicted=True
     ):
         logger.warning(line)
+
+
+class _ContextView:
+    """The install context as the overlay owner reads it, with the preview's own fields
+    over it: every other attribute (scope, project root, the frozen flag its one reader
+    reads) is the context's, and what the owner records stays on the view."""
+
+    def __init__(self, ctx, **fields) -> None:
+        self.__dict__.update(fields)
+        self._ctx = ctx
+
+    def __getattr__(self, name: str):
+        return getattr(self._ctx, name)
+
+
+def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
+    """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
+    the overlay owner's own selection, read-only under the preview seam (its mode, git,
+    unreadable-record, CI and --frozen rules), then the one emitter. A run with no MCP
+    server to name never enters the seam: its audit hook cannot be removed (#5541)."""
+    if not install_mcp or apm_package is None or not apm_package.get_mcp_dependencies():
+        return
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_withhold import name_personal_mcp
+    from apm_cli.integration import write_seam
+
+    view = _ContextView(
+        ctx,
+        apm_package=apm_package,
+        logger=logger,
+        install_mcp=install_mcp,
+        target_override=ctx.target or ctx.runtime,
+    )
+    with write_seam.previewing():
+        harnesses = select_personal_targets(view, user_scope=ctx.scope is InstallScope.USER)
+    name_personal_mcp(view, harnesses)

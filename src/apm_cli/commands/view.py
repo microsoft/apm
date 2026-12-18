@@ -498,6 +498,37 @@ def _display_marketplace_plugin(
         click.echo(f"  {install_hint}")
 
 
+def _manifest_failure(exc: Exception) -> str:
+    """Why the project apm.yml could not be used, without repeating its contents.
+
+    A disabled registries feature is named as such (the file is valid). A YAML
+    error gives its line and column only: the parser's reason and excerpt can
+    quote any value in the file. A YAML error without a location gives no
+    detail at all. Other refusals render through the shared formatter.
+    """
+    import yaml
+
+    from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
+    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
+
+    def shown(text: str) -> str:
+        return redact_secrets(redact_embedded_urls(text))
+
+    if isinstance(exc, PackageRegistryFeatureDisabledError):
+        return shown(str(exc))
+    yaml_failure = False
+    seen: BaseException | None = exc
+    while seen is not None:
+        yaml_failure = yaml_failure or isinstance(seen, yaml.YAMLError)
+        mark = getattr(seen, "context_mark", None) or getattr(seen, "problem_mark", None)
+        if mark is not None:
+            return f"Failed to parse apm.yml: invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+        seen = seen.__cause__ or seen.__context__
+    if yaml_failure:
+        return "Failed to parse apm.yml: invalid YAML"
+    return f"Failed to parse apm.yml: {shown(str(exc))}"
+
+
 def _display_registry_versions(
     package: str,
     dep_ref: DependencyReference,
@@ -526,6 +557,7 @@ def _display_registry_versions(
     # Build the merged registries map (config.json + $APM_HOME/apm.yml + project).
     project_registries = None
     project_default = None
+    manifest_error: Exception | None = None
     try:
         from ..models.apm_package import APMPackage
 
@@ -534,8 +566,8 @@ def _display_registry_versions(
             pkg = APMPackage.from_apm_yml(apm_yml)
             project_registries = pkg.registries
             project_default = pkg.default_registry
-    except Exception:
-        pass
+    except Exception as exc:
+        manifest_error = exc
 
     registries, default_registry = resolve_effective_registries(project_registries, project_default)
     if registries is None:
@@ -547,6 +579,12 @@ def _display_registry_versions(
     registry_url = None
     if explicit:
         registry_url = registries.get(explicit)
+        if manifest_error is not None:
+            # The project's apm.yml could not be used: name why (a refusal, a malformed
+            # block or the disabled registries feature) and never fall back to a
+            # lower-precedence registry of the same name.
+            logger.error(_manifest_failure(manifest_error))
+            sys.exit(1)
         if not registry_url:
             known = ", ".join(sorted(registries)) or "none configured"
             logger.error(f"Registry '{explicit}' is not configured (known: {known})")

@@ -197,6 +197,7 @@ def _judge(
     from apm_cli.factory import ClientFactory
     from apm_cli.install.mcp.ownership import _native_config_key
     from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
+    from apm_cli.utils.paths import lexists_or_unreadable
 
     try:
         client = ClientFactory.create_client(
@@ -211,6 +212,12 @@ def _judge(
         return
     shown = _display(config, project_root)
     if not config.exists():
+        if lexists_or_unreadable(config) is not False:
+            # A dangling or looping link, or a path that cannot be read, is not an
+            # absent config: it proves nothing either way (#6265).
+            reason = "its path is a broken or looping link, or cannot be read"
+            verdict.unreadable.extend((runtime, name, shown, reason) for name in names)
+            return
         if not user_scope and config.is_relative_to(project_root.absolute()):
             # A project file is part of the checkout: absent means the entry is gone.
             verdict.stale.extend((runtime, name) for name in names)

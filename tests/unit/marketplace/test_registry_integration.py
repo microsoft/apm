@@ -63,6 +63,51 @@ class TestRegistryFieldParsing:
         assert plugin.registry == "corp-main"
         assert plugin.version == "^3.0.0"
 
+    @pytest.mark.parametrize(
+        "version",
+        [
+            pytest.param(">=1.0.0, <2.0.0", id="comma-and"),
+            pytest.param("^1 || ^2", id="or-union"),
+            pytest.param("~0.2", id="tilde-0_x"),
+            pytest.param("1.0.0 - 1.5.0", id="hyphen"),
+        ],
+    )
+    def test_registry_routing_accepts_every_range_table_form(self, version):
+        # #3648: marketplace validation shares the registry gate, so a
+        # range-table form is a valid selector, not a fail-closed error.
+        manifest = parse_marketplace_json(
+            {
+                "name": "acme",
+                "plugins": [
+                    {
+                        "name": "x",
+                        "repository": "a/b",
+                        "registry": "corp",
+                        "version": version,
+                    }
+                ],
+            },
+            source_name="acme",
+        )
+        assert [(p.registry, p.version) for p in manifest.plugins] == [("corp", version)]
+
+    def test_registry_routing_still_refuses_a_malformed_range(self):
+        with pytest.raises(ValueError, match=r"'\^1\.0\.a' is not a valid semver selector"):
+            parse_marketplace_json(
+                {
+                    "name": "acme",
+                    "plugins": [
+                        {
+                            "name": "x",
+                            "repository": "a/b",
+                            "registry": "corp",
+                            "version": "^1.0.a",
+                        }
+                    ],
+                },
+                source_name="acme",
+            )
+
     def test_invalid_registry_field_fails_closed(self):
         with pytest.raises(ValueError, match="invalid 'registry' field"):
             parse_marketplace_json(

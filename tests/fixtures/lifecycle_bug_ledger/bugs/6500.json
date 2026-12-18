@@ -1,0 +1,41 @@
+{
+  "issue": 6500,
+  "pr": 6507,
+  "fixed_in": "Unreleased",
+  "summary": "apm profile reset judged each personal copy once and deleted it later by path, so a file saved, or a parent folder swapped for a link, between the check and the delete could lose a user edit or redirect the delete outside the checkout; an unlistable folder counted as already gone and dropped its records. Reset now re-checks each file's identity right before the delete, unlinks through a parent opened without following links, keeps and reports anything changed or unconfirmed, and exits non-zero so a rerun retries. Saving a scheme-less source also kept its credentials: a bare token@host was stored unchanged and a password holding @ left its tail; scheme-less userinfo now has one parse in the shared credential owner, used by persistence and display alike. Reapply's stale cleanup now removes through the same identity-checked, descriptor-bound unlink owner (utils/atomic_io) and keeps a copy it cannot prove gone recorded for a retry; a failing fetch masks the reference's values through the source-aware redactor; a BIN folder in any letter case follows the executables policy; Windows drive and UNC paths are never parsed as userinfo. Reapply's stale cleanup now reads presence as reset does (only ENOENT is absence), so a copy in a folder it cannot search stays owned, reported and retried, and a retained copy keeps every digest the profile accepted for it, including baselines left by an interrupted reapply. Cost: apm list checks each recorded file of a skill once against a set (linear in its files, asserted by a comparison-count cell). Stored and compared sources drop only RFC 3986 userinfo through the credential owner's storage parse (credential_rendering.strip_url_userinfo_for_storage), so a ref '@' after an undotted host (https://ghes:8443/o/r@v1) is kept byte for byte, a userinfo whose port does not parse (https://u:a/b@host) still goes, and a port-shaped password (https://u:1234/x@host) is masked on display. The pinned-constraint refusal #6358 added masks the ref values it repeats. Scheme-less userinfo holding whitespace (alice:PRIVATE<TAB>CANARY@host) is stripped on save and masked on display.",
+  "why_missed": "the reset oracles assumed a static filesystem between preflight and delete, and read any lexists False as absence; the persistence oracle covered only scheme URLs once storage stopped reusing the display redactor; reapply cleanup, fetch errors, bin/ spelling and Windows paths each sat outside the cells that covered the reset path, labels, exact bin/ and POSIX paths; reapply cleanup read lexists False as absence and looked up only the current file map; the delegation's tests used dotted hosts only; the scheme-less parse treated whitespace in userinfo as no userinfo",
+  "failure_modes": [
+    "auth",
+    "cleanup",
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_keeps_a_file_saved_after_the_preflight_read_it",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_never_deletes_through_a_parent_swapped_after_the_preflight",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_keeps_records_it_cannot_confirm_are_gone",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_preflight_keeps_an_unreadable_file_and_finishes",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_honors_a_dot_slash_team_claim",
+    "tests/unit/personal/test_display_labels.py::test_strip_userinfo_matches_the_shared_authority_split",
+    "tests/unit/personal/test_display_labels.py::test_scheme_less_userinfo_never_reaches_display",
+    "tests/integration/test_profile_apply_data_safety.py::test_reapply_never_deletes_a_stale_copy_through_a_parent_swapped_after_hashing",
+    "tests/unit/personal/test_display_labels.py::test_a_failing_fetch_never_echoes_a_ref_value",
+    "tests/unit/personal/test_display_labels.py::test_an_upper_case_bin_folder_follows_the_executables_policy",
+    "tests/integration/test_profile_apply_data_safety.py::test_reapply_keeps_ownership_of_a_retired_folder_it_cannot_search",
+    "tests/integration/test_profile_apply_data_safety.py::test_an_interrupted_reapply_keeps_a_stale_member_whose_delete_fails",
+    "tests/unit/lens/test_personal_layer_cost.py::test_listing_one_large_skill_costs_linear_comparisons",
+    "tests/unit/personal/test_display_labels.py::test_a_ref_after_any_host_round_trips_byte_identical",
+    "tests/unit/personal/test_display_labels.py::test_a_port_shaped_password_is_masked_on_display",
+    "tests/unit/personal/test_display_labels.py::test_a_credential_never_reaches_the_saved_bytes",
+    "tests/unit/personal/test_display_labels.py::test_a_pinned_constraint_refusal_never_echoes_a_ref_value"
+  ],
+  "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_reset_removes_every_member_when_nothing_changed_after_the_preflight",
+  "known_gaps": [
+    "a source whose host:port shape is indistinguishable from user:password is stored as entered in local state; output masks it"
+  ]
+}

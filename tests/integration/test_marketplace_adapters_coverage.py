@@ -21,11 +21,9 @@ import toml
 import yaml
 
 from apm_cli.adapters.client.base import (
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
-    registry_field_is_required,
 )
 from apm_cli.adapters.client.codex import CodexClientAdapter
 from apm_cli.adapters.client.hermes import HermesClientAdapter
@@ -55,6 +53,7 @@ from apm_cli.marketplace.models import (
     MarketplacePlugin,
     MarketplaceSource,
 )
+from apm_cli.mcp_required_marker import registry_field_is_required
 from apm_cli.utils.archive import (
     ArchiveError,
     _check_archive_member,
@@ -507,13 +506,6 @@ class TestBaseAdapterHelpers:
     )
     def test_translate_env_placeholder(self, value, expected) -> None:
         assert _translate_env_placeholder(value) == expected
-
-    def test_extract_legacy_angle_vars_returns_names(self) -> None:
-        result = _extract_legacy_angle_vars("token=<API_TOKEN> key=<SECRET_KEY>")
-        assert result == {"API_TOKEN", "SECRET_KEY"}
-
-    def test_extract_legacy_angle_vars_non_string_returns_empty(self) -> None:
-        assert _extract_legacy_angle_vars(None) == set()  # type: ignore[arg-type]
 
     def test_has_env_placeholder_dollar_brace(self) -> None:
         assert _has_env_placeholder("${FOO}") is True

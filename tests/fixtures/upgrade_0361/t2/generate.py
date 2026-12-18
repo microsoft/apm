@@ -24,6 +24,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests.utils.apm_launcher import apm_command, historical_env  # noqa: E402
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 
 MCP_BLOCK = (
@@ -72,19 +73,6 @@ def manifest_text(case: str) -> str:
     )
 
 
-def wrapper(apm_src: Path, version: str) -> list[str]:
-    # Stamp the producing version everywhere APM reports it (CLI banner and
-    # lockfile ``apm_version``), not the version of the running virtualenv.
-    code = (
-        "import sys, importlib.metadata as md; sys.path.insert(0, sys.argv.pop(1)); "
-        "ver = sys.argv.pop(1); real = md.version; "
-        "md.version = lambda name: ver if name == 'apm-cli' else real(name); "
-        "import apm_cli.version as v; v.__BUILD_VERSION__ = ver; "
-        "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
-    )
-    return [sys.executable, "-c", code, str(apm_src), version]
-
-
 def copy_outputs(project: Path, dest: Path) -> None:
     for path in sorted(project.rglob("*")):
         rel = path.relative_to(project)
@@ -102,12 +90,14 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    command = wrapper(args.apm_src.resolve(), args.version)
+    command = apm_command(instrumented=True)
     out = args.out.resolve()
     shutil.rmtree(out, ignore_errors=True)
     with tempfile.TemporaryDirectory(prefix="t2-upgrade-") as tmp:
         isolated = IsolatedApmEnvironment.create(Path(tmp) / "env", base_env=dict(os.environ))
-        env = isolated.subprocess_env()
+        env = historical_env(
+            isolated.subprocess_env(), Path(tmp) / "stamp", args.apm_src, args.version
+        )
         write_package(isolated.work_root / "pkg")
         for case in CASES:
             project = isolated.work_root / case

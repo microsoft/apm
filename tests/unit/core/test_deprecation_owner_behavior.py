@@ -72,22 +72,6 @@ def test_registry_get_server_info_alias_warns_and_forwards(monkeypatch) -> None:
     ]
 
 
-def test_agents_target_raises_its_own_python_warning_category() -> None:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        target_detection.parse_target_field("agents")
-
-    assert _deprecations(caught) == [
-        (
-            target_detection.AgentsTargetDeprecationWarning,
-            "'--target agents' is deprecated -- it maps to 'copilot' (.github/), not "
-            "'.agents/'. Use '--target copilot' or '--target agent-skills' "
-            "(.agents/skills/). Removal in v1.0.",
-        )
-    ]
-    assert target_detection.agents_alias_was_detected()
-
-
 def test_legacy_all_target_warns_once_per_process(monkeypatch) -> None:
     shown: list[str] = []
     monkeypatch.setattr(

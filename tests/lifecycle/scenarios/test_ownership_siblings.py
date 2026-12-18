@@ -32,9 +32,11 @@ config, where an edit is user content (#4626).
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shutil
+import subprocess
 from pathlib import PurePosixPath
 
 import pytest
@@ -94,7 +96,21 @@ def _mcp_servers(project) -> set[str]:
 def _start(world, packages, **kwargs) -> tuple[Scenario, Tree]:
     use_policy(world, "allow")
     tree = _unmanaged(world.project)
+    _track(world, ".claude/skills/user-own/SKILL.md")
     return Scenario(world, packages, policy="allow", **kwargs), tree
+
+
+def _track(world, *paths: str) -> None:
+    """Commit the user's own files: a tracked harness folder is the team's, never a
+    developer's personal harness (harness_overlay.detected_choice)."""
+    for args in (("add", "--", *paths), ("commit", "-q", "-m", "the user's own files")):
+        subprocess.run(
+            ("git", "-c", "user.name=user", "-c", "user.email=user@example.invalid", *args),
+            cwd=world.project,
+            env=world.env,
+            capture_output=True,
+            check=True,
+        )
 
 
 def _note(scenario: Scenario, tree: Tree, package: str) -> None:
@@ -137,6 +153,51 @@ def test_uninstall_keeps_unmanaged_and_sibling(lifecycle_world, note) -> None:
     scenario.finish()
 
 
+@pytest.mark.parametrize(
+    ("removed", "survivor_mcp"),
+    [("p-exec", ()), ("p-kit", ("p-exec-mcp",))],
+    ids=["remove-exec-keep-kit", "remove-kit-keep-exec"],
+)
+def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
+    lifecycle_world, removed, survivor_mcp
+) -> None:
+    """Uninstall re-reads apm.yml after rewriting it (survivor gating, MCP and LSP
+    sync); the approved survivor keeps its hooks, MCP and LSP servers, and only the
+    removed package's leave."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+
+    scenario.run(f"uninstall {removed}")
+    _survives(scenario, tree, f"uninstall {removed}", *survivor_mcp)
+    mcp = json.loads((scenario.world.project / ".mcp.json").read_text(encoding="utf-8"))
+    assert ("p-exec-mcp" in mcp["mcpServers"]) is (removed != "p-exec"), mcp
+
+
+def test_an_edited_survivor_file_is_kept_when_a_sibling_is_uninstalled(
+    lifecycle_world,
+) -> None:
+    """The survivor rebuild owns only the files still holding the lock's bytes: a
+    survivor hook the user edited is kept byte-for-byte and reported, never rewritten."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+    hook = ".github/hooks/p-kit-session.json"
+    edited = '{"hooks": {}, "version": 1}\n'
+    scenario.user_write(hook, edited)
+
+    step = scenario.run("uninstall p-exec")
+    assert (scenario.world.project / hook).read_text(encoding="ascii") == edited
+    # Kept, and never silently: the collision summary reports the kept file.
+    assert "1 file skipped -- local files exist" in " ".join(step.output.split()), step.output
+    tree.assert_intact("uninstall p-exec")
+    scenario.finish()
+
+
 def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     scenario, tree = _start(lifecycle_world, ("p-skill", "p-exec"))
     scenario.run("install p-skill p-exec")
@@ -156,6 +217,56 @@ def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
         label="prune",
     )
     _survives(scenario, tree, "prune", "p-exec-mcp")
+
+
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+def test_prune_keeps_unmanaged_and_sibling_with_home_harnesses(lifecycle_world) -> None:
+    """The same cell with the developer's harness homes present: claude is personal, so
+    prune also retires the dropped package's personal claude copy (its receipt and
+    exclude line go with it); every unmanaged and sibling file still survives."""
+    scenario, tree = _start(lifecycle_world, ("p-skill", "p-exec"))
+    scenario.run("install p-skill p-exec")
+    scenario.run("approve p-exec")
+    scenario.run("install")
+    _note(scenario, tree, "p-skill")
+    scenario.drop_from_manifest("p-skill")
+
+    step = scenario.run("prune")
+    assert_changes(
+        step.changed,
+        (
+            "project:apm.lock.yaml",
+            "project:apm_modules/_local/p-skill*",
+            "project:.agents/skills/p-skill/SKILL.md",
+            "project:.claude/skills/p-skill/SKILL.md",
+            _OVERLAY_STATE,
+            "project:.git/info/exclude",
+        ),
+        label="prune",
+    )
+    _survives(scenario, tree, "prune", "p-exec-mcp")
+
+
+def test_prune_retires_a_dropped_packages_personal_copy(lifecycle_world) -> None:
+    """#5955 S4: the user's own untracked .claude makes claude a personal harness;
+    prune retires a dropped package's personal copy as uninstall does, and the
+    user's own skill beside it keeps its bytes."""
+    use_policy(lifecycle_world, "allow")
+    tree = _unmanaged(lifecycle_world.project)
+    scenario = Scenario(lifecycle_world, ("p-skill",), policy="allow")
+    scenario.run("install p-skill")
+    personal = lifecycle_world.project / ".claude/skills/p-skill/SKILL.md"
+    assert personal.is_file(), "the personal claude copy was not deployed"
+    scenario.drop_from_manifest("p-skill")
+
+    step = scenario.run("prune")
+
+    assert step.result.returncode == 0, step.output
+    assert not personal.exists(), step.output
+    user_own = lifecycle_world.project / ".claude/skills/user-own/SKILL.md"
+    assert user_own.read_text(encoding="utf-8") == _USER_SKILL
+    tree.assert_intact("prune")
+    scenario.finish()
 
 
 def test_update_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
@@ -196,6 +307,77 @@ def test_update_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     _survives(scenario, tree, "update")
 
 
+def _personal_receipt(world) -> set[str]:
+    """Paths the clone's personal receipt owns (.git/apm/harness-overlay.json)."""
+    path = world.project / ".git/apm/harness-overlay.json"
+    if not path.is_file():
+        return set()
+    state = json.loads(path.read_text(encoding="utf-8"))
+    return set((state.get("receipt") or {}).get("files") or {})
+
+
+def _served_o_multi(world):
+    """lifecycle/o-multi v1.0.0 with skills o-multi and o-gone; returns (repos, repository)."""
+    repos = LocalGitRepositoryFactory(world.root / "repos", env=world.env)
+    factory = LocalPackageFactory(world.root / "owned")
+    multi = factory.create("o-multi", version="1.0.0")
+    for name in ("o-multi", "o-gone"):
+        body = f"---\nname: {name}\ndescription: Scenario skill {name}.\n---\n\nUse {name}.\n"
+        factory.add_skill(multi, name, body)
+    repository = repos.create("o-multi", source_tree=multi.root)
+    repos.tag(repository, "v1.0.0", repos.commit(repository, message="o-multi v1.0.0"))
+    serve_repository(world, "lifecycle/o-multi", repository.origin)
+    return repos, repository
+
+
+@pytest.mark.parametrize("op", ["uninstall", "update", "target-narrow"])
+def test_an_untracked_claude_keeps_the_users_skill(lifecycle_world, op) -> None:
+    """QL ruling A, the realistic clone: the user's own .claude is untracked.
+
+    uninstall/update: that folder makes claude a personal harness (#6608 T13);
+    APM's personal copy is receipt-owned and the same command retires it.
+    target-narrow: claude was the team's, so it leaves through left_team and
+    never turns personal. Every way, the user's own skill keeps its bytes.
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    tree = _unmanaged(world.project)
+    if op == "update":
+        repos, repository = _served_o_multi(world)
+        specs = {"o-multi": "lifecycle/o-multi#^1.0.0"}
+        scenario = Scenario(world, specs, policy="allow", kinds={"o-multi": ("skill",)})
+        scenario.run("install o-multi")
+        mine = ".claude/skills/o-gone/SKILL.md"
+    else:
+        targets = ("copilot", "claude") if op == "target-narrow" else ("copilot",)
+        scenario = Scenario(world, ("p-skill",), policy="allow", targets=targets)
+        scenario.run("install p-skill")
+        mine = ".claude/skills/p-skill/SKILL.md"
+    copy = world.project / mine
+    assert copy.is_file(), f"{op}: APM's claude copy was not deployed"
+    if op != "target-narrow":
+        assert mine in _personal_receipt(world), f"{op}: the personal copy has no receipt"
+
+    if op == "uninstall":
+        step = scenario.run("uninstall p-skill")
+    elif op == "update":
+        shutil.rmtree(repository.worktree / "skills" / "o-gone")
+        repos.tag(repository, "v1.1.0", repos.commit(repository, message="o-multi v1.1.0"))
+        scenario.source_moved()
+        step = scenario.run("update --yes")
+    else:
+        scenario.set_targets("copilot")
+        step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert not copy.exists(), step.output
+    assert mine not in _personal_receipt(world), step.output
+    user_own = world.project / ".claude/skills/user-own/SKILL.md"
+    assert user_own.read_text(encoding="utf-8") == _USER_SKILL
+    tree.assert_intact(op)
+    scenario.finish()
+
+
 def test_target_narrow_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     scenario, tree = _start(lifecycle_world, ("p-skill", "p-child"), targets=("copilot", "claude"))
     scenario.run("install p-skill p-child")
@@ -209,10 +391,85 @@ def test_target_narrow_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
             "project:apm.lock.yaml",
             "project:.claude/skills/p-skill*",
             "project:.claude/skills/p-child*",
+            _OVERLAY_STATE,
         ),
         label="narrow to copilot",
     )
+    _assert_left_team(scenario, "claude")
     _survives(scenario, tree, "target narrow")
+
+
+# Clone-local overlay state: the narrow records the harness the team dropped, so
+# APM's own leftovers never read as a personal harness (#5955 T13).
+_OVERLAY_STATE = "project:.git/apm/harness-overlay.json"
+
+
+def _assert_left_team(scenario: Scenario, *dropped: str) -> None:
+    """left_team names exactly *dropped*, and a following install rewrites nothing (T1)."""
+    path = scenario.world.project / ".git/apm/harness-overlay.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state.get("left_team") == sorted(dropped), state
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="install after the narrow")
+
+
+def _left_team(world) -> list:
+    path = world.project / ".git/apm/harness-overlay.json"
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return state.get("left_team") or []
+
+
+def test_a_codex_narrow_keeps_a_shared_skill_root_for_the_remaining_team(lifecycle_world) -> None:
+    """#6608 T13 (QL step C, shared-root safety): codex and copilot both deploy skills
+    under .agents/skills. Narrowing [copilot, codex] to [copilot] remembers codex as
+    left the team (its lock records, whatever folder they live in), so the empty
+    .codex config folder never makes it personal, and copilot's shared skill keeps
+    its bytes."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    scenario = Scenario(world, ("p-skill",), policy="allow", targets=("copilot", "codex"))
+    scenario.run("install p-skill")
+    shared = world.project / ".agents/skills/p-skill/SKILL.md"
+    before = shared.read_bytes()
+    (world.project / ".codex").mkdir(exist_ok=True)  # codex's config dir, made on first run
+
+    scenario.set_targets("copilot")
+    step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert shared.read_bytes() == before, step.output
+    assert "codex yours" not in " ".join(step.output.split()), step.output
+    assert _left_team(world) == ["codex"], step.output
+    scenario.finish()
+
+
+def test_a_codex_narrow_retires_its_own_skills_and_keeps_an_edited_one(lifecycle_world) -> None:
+    """#6608 T13 (QL step C): narrowing [claude, codex] to [claude] retires codex's
+    .agents/skills copies as a team narrow (a lock-recorded harness is never demoted
+    to personal by its empty .codex folder); a codex copy the user edited is kept."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    scenario = Scenario(world, ("p-skill", "p-child"), policy="allow", targets=("claude", "codex"))
+    scenario.run("install p-skill p-child")
+    gone = world.project / ".agents/skills/p-skill/SKILL.md"
+    claude_copy = world.project / ".claude/skills/p-skill/SKILL.md"
+    assert gone.is_file() and claude_copy.is_file()
+    claude_before = claude_copy.read_bytes()
+    (world.project / ".codex").mkdir(exist_ok=True)  # codex's config dir, made on first run
+    edited = ".agents/skills/p-child/SKILL.md"
+    mine = "---\nname: p-child\ndescription: My edit.\n---\n\nMine now.\n"
+    scenario.user_write(edited, mine)
+
+    scenario.set_targets("claude")
+    step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert not gone.exists(), step.output
+    assert (world.project / edited).read_text(encoding="utf-8") == mine, step.output
+    assert claude_copy.read_bytes() == claude_before, step.output
+    assert "codex yours" not in " ".join(step.output.split()), step.output
+    assert _left_team(world) == ["codex"], step.output
+    scenario.finish()
 
 
 _PLUGIN_ROOT = ".agents/plugins/p-native-claude-bin"
@@ -389,9 +646,15 @@ def _deployed_native(world, targets: tuple[str, ...]) -> Scenario:
     return scenario
 
 
-def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> None:
+@pytest.mark.parametrize("clone", ["tracked", "untracked"])
+def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone) -> None:
     """#4874 control: the user enables APM's plugin in Claude, which APM never declared
-    it to; an install keeps that entry and its marketplace byte for byte."""
+    it to; an install keeps that entry and its marketplace byte for byte.
+
+    untracked: the user's own .claude then makes claude a personal harness (#6608
+    T13), which never reaches the team's state: apm.lock.yaml keeps its bytes and
+    native_declared stays the team's [copilot] (T1, P1).
+    """
     scenario = _deployed_native(lifecycle_world, ("copilot",))
     copilot = _settings(scenario, "copilot")
     (key,) = [key for key in copilot["enabledPlugins"] if key.startswith(f"{_NATIVE}@")]
@@ -401,8 +664,30 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> Non
         "extraKnownMarketplaces": {market: copilot["extraKnownMarketplaces"][market]},
     }
     scenario.user_write(_NATIVE_SETTINGS["claude"], json.dumps(mine, indent=2) + "\n")
+    if clone == "tracked":
+        _track(lifecycle_world, _NATIVE_SETTINGS["claude"])
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+    settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
+    settings_before = settings.read_bytes()
     step = scenario.run("install")
-    assert_changes(step.changed, (), label="install beside the user's enable")
+    withheld = f"Not deploying {_NATIVE} to your claude: it is a native plugin"
+    text = " ".join(step.output.split())
+    if clone == "tracked":
+        assert_changes(step.changed, (), label="install beside the user's enable")
+        assert withheld not in text, step.output
+    else:
+        # The only write is the clone-local overlay state saving the personal choice.
+        assert_changes(step.changed, (_OVERLAY_STATE,), label="install beside the user's enable")
+        # A personal claude gets no native-plugin enable (QL P2); the run says so once.
+        assert text.count(withheld) == 1, step.output
+    lock_after = lock_path.read_bytes()
+    assert lock_after == lock_before, "".join(
+        difflib.unified_diff(
+            lock_before.decode().splitlines(True), lock_after.decode().splitlines(True)
+        )
+    )
+    assert settings.read_bytes() == settings_before, step.output
     lock = scenario.lock()
     (row,) = [dep for dep in lock.dependencies.values() if dep.native_plugin is not None]
     assert row.native_declared == ["copilot"], row.native_declared
@@ -422,10 +707,18 @@ def test_frozen_refuses_a_narrowed_native_harness(lifecycle_world) -> None:
     scenario.finish()
 
 
-def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_world) -> None:
-    """#4874 control: apm.yml declares copilot and a --target run also declared the plugin
-    to claude; repeating that run with --frozen keeps Claude's entry and changes nothing."""
-    scenario = _deployed_native(lifecycle_world, ("copilot",))
+_CI_MODES = pytest.mark.parametrize("ci", [False, True], ids=["local", "ci"])
+
+
+@_CI_MODES
+def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_world, ci) -> None:
+    """#4874 control: apm.yml declares claude and copilot and a --target run declared the
+    plugin to claude; repeating that run with --frozen keeps Claude's entry and changes
+    nothing. (#6608 T13/T1: claude must be the team's for APM to own its enable, so the
+    world declares it; QL rule (e), a world input.)"""
+    scenario = _deployed_native(lifecycle_world, ("copilot", "claude"))
+    if ci:
+        lifecycle_world.env["CI"] = "true"
     scenario.source_moved()  # The model has no --target override; this run widens.
     scenario.run("install --target claude,copilot")
     enabled = _settings(scenario, "claude").get("enabledPlugins", {})
@@ -433,6 +726,41 @@ def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_w
     step = scenario.run("install --frozen --target claude,copilot", exit=0)
     assert_changes(step.changed, (), label="frozen replay")
     assert _settings(scenario, "claude").get("enabledPlugins") == enabled
+    scenario.finish()
+
+
+@_CI_MODES
+def test_a_personal_target_flag_gets_no_native_enable_and_replays_unchanged(
+    lifecycle_world, ci
+) -> None:
+    """#6608 P2/T1 (QL rule (e)): with team [copilot], --target claude is the developer's
+    personal harness. It gets no native-plugin enable (the enable lives in a shared
+    settings file), the run says so once, the team lock keeps native_declared
+    ["copilot"], and a --frozen replay of the same command changes nothing."""
+    scenario = _deployed_native(lifecycle_world, ("copilot",))
+    if ci:
+        lifecycle_world.env["CI"] = "true"
+    settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
+    withheld = f"Not deploying {_NATIVE} to your claude: it is a native plugin"
+    override = "--target claude is outside this project's team targets"
+    scenario.source_moved()  # The model has no --target override; this run widens.
+
+    step = scenario.run("install --target claude,copilot")
+
+    text = " ".join(step.output.split())
+    assert step.result.returncode == 0, step.output
+    enabled = _settings(scenario, "claude").get("enabledPlugins", {})
+    assert not [key for key in enabled if key.startswith(f"{_NATIVE}@")], enabled
+    assert text.count(withheld) == 1, step.output
+    (row,) = [dep for dep in scenario.lock().dependencies.values() if dep.native_plugin]
+    assert row.native_declared == ["copilot"], row.native_declared
+    before = settings.read_bytes() if settings.is_file() else None
+
+    frozen = scenario.run("install --frozen --target claude,copilot", exit=0)
+
+    assert " ".join(frozen.output.split()).count(override) == 1, frozen.output
+    assert_changes(frozen.changed, (), label="frozen replay of a personal --target")
+    assert (settings.read_bytes() if settings.is_file() else None) == before
     scenario.finish()
 
 
@@ -1156,15 +1484,15 @@ _COPILOT_CHILD = "project:.agents/skills/p-child*"
 # lock declares p-skill; a dropped copilot copy goes only when the lock proves it.
 _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-widened"): (*_CLAUDE, _LOCK),
-    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK),
+    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("edited", "multi-unchanged"): (),
     ("edited", "multi-widened"): ("project:.cursor",),
-    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK),
+    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
-    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK),
+    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("unowned", "multi-unchanged"): (),
     ("unowned", "multi-widened"): ("project:.cursor",),
-    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK),
+    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
     ("present-provenance-unknown", "single-widened"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "single-narrowed"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "multi-unchanged"): (_LOCK,),
@@ -1181,7 +1509,39 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     scenario.source_moved()
     step = scenario.run("install", credit=[_pair(deployed, TGT=change)], keep=_KEEP)
     assert_changes(step.changed, _TARGET_CHANGED[deployed, change], label=change)
+    if _OVERLAY_STATE in _TARGET_CHANGED[deployed, change]:
+        _assert_left_team(scenario, *sorted(set(before) - set(after)))
     scenario.finish()
+
+
+_CLAUDE_COPIES = (".claude/skills/p-skill/SKILL.md", ".claude/skills/p-child/SKILL.md")
+
+
+def test_an_unproven_harness_folder_never_becomes_personal(lifecycle_world) -> None:
+    """F (#6608): with the lock lost, the .claude copies APM wrote have unknown provenance
+    to the lock, but this installation's receipts prove them APM's. Narrowing the team to
+    copilot never turns claude personal through them: no per-clone overlay state, no
+    exclude line, no personal receipt, and a following uninstall keeps both copies
+    byte-identical (preserve_unowned)."""
+    before, after = _TARGET_CHANGES["multi-narrowed"]
+    scenario = _targets_in(lifecycle_world, "present-provenance-unknown", before)
+    scenario.set_targets(*after)
+    scenario.source_moved()
+    project = lifecycle_world.project
+    copies = {name: (project / name).read_bytes() for name in _CLAUDE_COPIES}
+
+    scenario.run("install", keep=_KEEP)
+    from tests.lifecycle import driver
+
+    specs = tuple(scenario.specs[name] for name in ("p-skill", "p-child"))
+    uninstall = driver.run(lifecycle_world, ("uninstall", *specs))
+
+    assert uninstall.returncode == 0, uninstall.stdout + uninstall.stderr
+    assert not (project / ".git" / "apm" / "harness-overlay.json").exists(), uninstall.stdout
+    exclude = project / ".git" / "info" / "exclude"
+    excluded = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    assert ".claude/skills" not in excluded, excluded
+    assert {name: (project / name).read_bytes() for name in _CLAUDE_COPIES} == copies
 
 
 # -- network -------------------------------------------------------------------------

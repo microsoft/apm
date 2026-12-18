@@ -58,6 +58,7 @@ _USER_CONFIGS: dict[str, tuple[str, str, str, str]] = {
     "gemini": ("home", ".gemini/settings.json", "mcpServers", "json"),
     "antigravity": ("home", ".gemini/config/mcp_config.json", "mcpServers", "json"),
     "codex": ("home", ".codex/config.toml", "mcp_servers", "toml"),
+    "pi": ("home", ".pi/agent/mcp.json", "mcpServers", "json"),
     "kiro": ("home", ".kiro/settings/mcp.json", "mcpServers", "json"),
     "opencode": ("home", ".config/opencode/opencode.json", "mcp", "json"),
     "windsurf": ("home", ".codeium/windsurf/mcp_config.json", "mcpServers", "json"),
@@ -120,10 +121,10 @@ class HarnessScene:
     def close(self) -> None:
         self._stack.close()
 
-    def start_registry(self, document: Mapping[str, Any]) -> str:
+    def start_registry(self, document: Mapping[str, Any], *more: Mapping[str, Any]) -> str:
         """Start one local registry and allow its loopback port for children."""
         factory = LocalMcpRegistryFactory(self.isolated.root / f"registry-{len(self._registries)}")
-        registry = self._stack.enter_context(factory.start(document))
+        registry = self._stack.enter_context(factory.start(document, *more))
         self._registries.append(registry)
         ports = [str(urlparse(item.url).port) for item in self._registries]
         self.env["APM_TEST_LOOPBACK_PORTS"] = ",".join(ports)

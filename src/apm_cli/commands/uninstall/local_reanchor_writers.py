@@ -2,8 +2,8 @@
 
 Re-anchoring moves a kept local package deeper in the graph, so it ranks
 later. A skill that another package also ships goes to the shallowest
-declaration, the last installed among equal depths (``install/skill_winners.py``,
-#5832), so a fresh install can
+declaration, the first declared among equal depths (``install/skill_winners.py``,
+#5832, #6300), so a fresh install can
 record a different final writer than the lock holds. Before any write, the
 post-rename lock is replayed offline through audit replay (the install
 integrators), every package's own output is attributed, and each re-ranked
@@ -51,7 +51,21 @@ def carried_writers(
             f"{label(next(iter(plan.renames)))} stays, but the packages that share its deployed "
             "files could not be rendered offline to prove their writers"
         )
-    rank = _install_rank(post)
+    from ...core.scope import manifest_root
+    from ...install.skill_winners import PrecedenceIndex, project_declaration_order
+
+    declared = project_declaration_order(manifest_root(project_root, user_scope=False), post)
+    # The one precedence owner (install/skill_winners.py) predicts every writer, after
+    # the re-anchor and before it (the winner today, derived by rank, never last-writer).
+    index = PrecedenceIndex.from_lock(post, declared)
+    before = PrecedenceIndex(
+        {
+            renames.get(key, key): row.depth
+            for key, row in lockfile.dependencies.items()
+            if key != "." and isinstance(row.depth, int)
+        },
+        declared,
+    )
     records = _file_records(post)
     skill_roots = _skill_roots()
 
@@ -70,12 +84,12 @@ def carried_writers(
             continue
         skill = _skill_name(path, skill_roots)
         candidates = rendered if skill is None else skill_providers[skill]
-        if any(key not in rank for key in candidates):
+        if any(not index.ranks(key) for key in candidates):
             raise refuse(path, "has a writer APM cannot order")
         if skill is not None and skill not in eligible_by_skill:
-            eligible_by_skill[skill] = _shallowest(candidates, rank)
+            eligible_by_skill[skill] = _shallowest(candidates, index)
         eligible = candidates if skill is None else eligible_by_skill[skill]
-        writer = _ranked_writer(rendered, eligible, rank)
+        writer = index.first(key for key in rendered if key in eligible)
         if writer is None:
             # Only a deeper provider of the skill ships this member: install would not write it.
             raise refuse(path, "would change its writer")
@@ -85,7 +99,7 @@ def carried_writers(
             if _changes_unclaimed(path, rendered[writer], skill_roots, project_root):
                 raise refuse(path, "has no claim that proves its writer")
             continue
-        if len(claims) == 1 and writer == claims[0].active_owner:
+        if len(claims) == 1 and writer == before.first(claims[0].owners):
             continue
         if not _carriable(claims, path, skill_roots) or rendered[writer] != _digest(
             project_root / path
@@ -120,33 +134,27 @@ def _skill_providers(providers: dict, skill_roots: dict) -> dict[str, frozenset[
     return {skill: frozenset(keys) for skill, keys in index.items()}
 
 
-def _shallowest(candidates: Any, rank: dict[str, tuple[int, int]]) -> frozenset[str]:
-    """The providers of one skill that may write it: none deeper than the shallowest.
+def _shallowest(candidates: Any, index: Any) -> frozenset[str]:
+    """The providers of one skill that may write it: the one the owner picks.
 
-    The one owner decides (``select_skill_winners``, #5832); it decides nothing
-    between packages tied at the shallowest depth.
+    The one owner decides (``select_skill_winners``, #5832): none deeper than the
+    shallowest, and at equal depth the first declared (#6300), ranked by *index*.
     """
     from ...install.skill_winners import SkillClaim, select_skill_winners
 
     name = "skill"
     winners = select_skill_winners(
-        SkillClaim(dep_key=key, depth=rank[key][0], node_id=key, names=frozenset({name}))
+        SkillClaim(
+            dep_key=key,
+            depth=index.depth(key),
+            node_id=key,
+            names=frozenset({name}),
+            order=index.rank(key)[1],
+        )
         for key in candidates
     )
     deeper = set(winners.shadowed.get(name, ()))
     return frozenset(key for key in candidates if key not in deeper)
-
-
-def _ranked_writer(rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]]) -> str | None:
-    """The writer a fresh install records for a path *rendered* by some packages.
-
-    *rank* is each key's (depth, position in install's order). Among the
-    *eligible* packages that actually render the path, as for any other
-    primitive, the one install integrates last writes it; ``None`` when no
-    eligible package renders it.
-    """
-    writers = [key for key in rendered if key in eligible]
-    return max(writers, key=rank.__getitem__) if writers else None
 
 
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:
@@ -263,23 +271,6 @@ def _render_providers(post: Any, project_root: Path) -> dict[str, dict[str, str]
         records=False,
     )
     return None if scratch is None else providers
-
-
-def _install_rank(post: Any) -> dict[str, tuple[int, int]]:
-    """Each lock key's (depth, position in install's integration order)."""
-    from ...deps.apm_resolver import _select_dependency_winners
-    from ...deps.dependency_graph import DependencyNode
-
-    nodes = [
-        DependencyNode(package=None, dependency_ref=row.to_dependency_ref(), depth=row.depth)
-        for key, row in post.dependencies.items()
-        if key != "."
-    ]
-    ordered, _winners = _select_dependency_winners(nodes)
-    return {
-        node.dependency_ref.get_unique_key(): (node.depth, index)
-        for index, node in enumerate(ordered)
-    }
 
 
 def _file_records(post: Any) -> dict[str, list]:

@@ -140,7 +140,7 @@ class LocalDependencySource(DependencySource):
         )
         from apm_cli.deps.path_anchoring import USER_SCOPE_RELATIVE_PATH_ERROR, local_dep_base_dir
         from apm_cli.install.local_plugin_image import reuse_resolved_local_plugin
-        from apm_cli.install.phases.local_content import _copy_local_package
+        from apm_cli.install.phases.local_content import _copy_local_package, kept_local_image
         from apm_cli.install.source_helpers import package_digests
         from apm_cli.models.apm_package import (
             APMPackage,
@@ -208,12 +208,9 @@ class LocalDependencySource(DependencySource):
             if logger:
                 logger.download_complete(dep_ref.local_path, ref_suffix="local")
         else:
-            result_path = _copy_local_package(
-                dep_ref,
-                install_path,
-                base_dir,
-                project_root=ctx.project_root,
-                logger=logger,
+            kept = kept_local_image(ctx, dep_key, install_path)  # resolve kept it (#6704)
+            result_path = (kept is not None and install_path) or _copy_local_package(
+                dep_ref, install_path, base_dir, project_root=ctx.project_root, logger=logger
             )
             if not result_path:
                 diagnostics.error(
@@ -226,12 +223,15 @@ class LocalDependencySource(DependencySource):
                 logger.download_complete(dep_ref.local_path, ref_suffix="local")
 
             # Hash the validated copy before synthesis or integration, as frozen preflight does.
-            local_digests = package_digests(ctx, install_path)
+            local_digests = kept if kept is not None else package_digests(ctx, install_path)
             materialize_marketplace_manifest(dep_ref, install_path)
-            validation = validate_apm_package(
-                install_path,
-                source_path=original_src,
-            )
+            from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+            with one_copy_skill_layout():  # local: raw-hashed above (#5838)
+                validation = validate_apm_package(
+                    install_path,
+                    source_path=original_src,
+                )
             if validation.is_valid and validation.package is not None:
                 local_pkg = validation.package
                 pkg_type = validation.package_type

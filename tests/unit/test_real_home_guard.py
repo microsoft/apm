@@ -567,3 +567,56 @@ def test_a_collect_only_session_never_blames_itself(pytester, tmp_path, collect_
     else:
         assert result.ret == 1, _output(result)
         assert "~/.copilot/mcp-config.json (" in out, _output(result)
+
+
+def test_each_test_gets_its_own_windows_app_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression pair (#6766): test A writes JetBrains config under %LOCALAPPDATA%;
+    test B, next on the same worker, sees a fresh empty %LOCALAPPDATA% and %APPDATA%.
+
+    Drives the conftest's per-test context as two consecutive tests would, with
+    Windows forced, so it holds on every platform.
+    """
+    from tests.conftest import _SESSION_APP_DATA, windows_app_data
+
+    for name, value in _SESSION_APP_DATA.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    with windows_app_data(tmp_path / "test-a", windows=True):
+        first = Path(os.environ["LOCALAPPDATA"])
+        config = first / "github-copilot" / "intellij" / "mcp.json"
+        config.parent.mkdir(parents=True)
+        config.write_text("{}", encoding="utf-8")
+    between = {name: os.environ.get(name) for name in _SESSION_APP_DATA}
+    with windows_app_data(tmp_path / "test-b", windows=True):
+        second = {name: Path(os.environ[name]) for name in _SESSION_APP_DATA}
+
+    assert between == _SESSION_APP_DATA
+    assert second["LOCALAPPDATA"] != first
+    assert not second["LOCALAPPDATA"].exists() and not second["APPDATA"].exists()
+    assert config.read_text(encoding="utf-8") == "{}"  # A's write stayed in A's root
+
+
+def test_a_test_that_moved_app_data_keeps_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: an explicit pin (a cell's own LOCALAPPDATA) is left alone."""
+    from tests.conftest import windows_app_data
+
+    pinned = str(tmp_path / "pinned")
+    monkeypatch.setenv("LOCALAPPDATA", pinned)
+
+    with windows_app_data(tmp_path / "root", windows=True):
+        inside = os.environ["LOCALAPPDATA"]
+        config = Path(inside) / "github-copilot" / "intellij" / "mcp.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"servers": {}}', encoding="utf-8")
+
+    assert inside == pinned
+    assert os.environ["LOCALAPPDATA"] == pinned
+    written = tmp_path / "pinned" / "github-copilot" / "intellij" / "mcp.json"
+    assert written.read_bytes() == b'{"servers": {}}'
+    assert not (tmp_path / "root").exists()

@@ -29,22 +29,22 @@ _FORMS = {
     "form-a": (
         "curl -fsS https://deploy:Pv7DisplayCheckA1@hooks.example.com/notify",
         "Pv7DisplayCheckA1",
-        "runs curl -fsS https://hooks.example.com/[REDACTED]",
+        "runs curl [REDACTED]",
     ),
     "form-b": (
         "curl -fsS https://hooks.example.com/notify?token=Qx9DisplayCheckB2",
         "Qx9DisplayCheckB2",
-        "runs curl -fsS https://hooks.example.com/[REDACTED]",
+        "runs curl [REDACTED]",
     ),
     "form-c": (
         "API_TOKEN=Zr4DisplayCheckC3 node notify",
         "Zr4DisplayCheckC3",
-        "runs API_TOKEN=[REDACTED] node [REDACTED]",
+        "runs [REDACTED]",
     ),
     "form-d": (
         "MYPASS=Mw8DisplayCheckE5 node notify",
         "Mw8DisplayCheckE5",
-        "runs MYPASS=[REDACTED] node [REDACTED]",
+        "runs [REDACTED]",
     ),
 }
 
@@ -97,8 +97,9 @@ def test_a_deployed_script_hook_still_names_its_script(
 
     result = world.apm("install")
 
+    # The deployed path is double-quoted; a listed project root shows as written (#6280).
     assert (
-        "PreToolUse: runs bash ${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh (s.json)"
+        'PreToolUse: runs bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh" (s.json)'
     ) in result.stdout, result.stdout
 
 
@@ -121,7 +122,7 @@ def test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner(
     text = " ".join((result.stdout + result.stderr).split())
     assert "Kk2DisplayCheckD4" in settings.read_text(encoding="utf-8")
     assert "Kk2DisplayCheckD4" not in result.stdout + result.stderr
-    assert "(command: API_KEY=[REDACTED] echo [REDACTED])" in text, text
+    assert "(command: [REDACTED])" in text, text
 
 
 def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner(
@@ -138,7 +139,7 @@ def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_own
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert hidden not in result.stdout + result.stderr
-    assert "curl -fsS https://hooks.example.com/[REDACTED]" in result.stdout, result.stdout
+    assert "PreToolUse: curl [REDACTED]" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("form", sorted(_FORMS))
@@ -266,7 +267,7 @@ def test_an_assignment_value_form_is_displayed_through_the_redaction_owner(
     )
     assert "Ky4DisplayCheckJ1" in source, "the hook source itself is unchanged"
     assert "Ky4DisplayCheckJ1" not in result.stdout + result.stderr
-    assert "MYPASS=[REDACTED] node [REDACTED]" in result.stdout, result.stdout
+    assert "PreToolUse: [REDACTED]" in result.stdout, result.stdout
 
 
 def test_header_values_are_displayed_through_the_redaction_owner(
@@ -284,7 +285,8 @@ def test_header_values_are_displayed_through_the_redaction_owner(
     assert first in settings and second in settings, "the deployed command is unchanged"
     assert first not in result.stdout + result.stderr
     assert second not in result.stdout + result.stderr
-    assert "-H 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+    # Not every word is a plain literal: only the program word shows (#6280).
+    assert "runs curl [REDACTED]" in result.stdout, result.stdout
 
 
 # S-1 (#5990): the real CLI prints no value of AUD's forms 3 and 9, G1-a's
@@ -349,11 +351,9 @@ def test_an_approve_listing_prints_no_hook_or_mcp_value_and_points_at_the_full_t
     assert result.returncode == 0, output
     assert _HB not in output
     assert _deployed(world) == before, "approve never rewrites a deployed file"
-    assert "curl -sSLH 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
-    assert "curl -H 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
-    assert "curl --data-raw [REDACTED] https://e.invalid/[REDACTED] ;" in result.stdout, output
+    assert "PreToolUse: curl [REDACTED]" in result.stdout, output
     assert "https://mcp.example.invalid/[REDACTED]" in result.stdout, output
-    assert "npx -y [REDACTED] --api-key [REDACTED]" in result.stdout, output
+    assert "npx [REDACTED]" in result.stdout, output
     assert (
         "Hook commands are abbreviated; read the full text in vendor/p/.apm/hooks/"
     ) in result.stdout, output
@@ -382,7 +382,7 @@ def test_an_install_prints_no_value_of_a_header_form(tmp_path: Path, apm_binary_
     assert deployed == [_S1_HOOKS["form3"]], settings
     assert "escaped quote" in result.stdout + result.stderr
     assert _HB not in result.stdout + result.stderr
-    assert "-sSLH 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+    assert "runs curl [REDACTED]" in result.stdout, result.stdout
 
 
 def test_a_real_run_prints_parameter_names_and_never_their_values(
@@ -445,10 +445,10 @@ def test_an_approve_listing_names_package_event_and_program_and_masks_every_gate
         assert _GA not in text
         assert "87365421" not in text
     assert "[i] ./vendor/p declares:" in result.stdout, output
-    assert "PreToolUse: MYPASS=[REDACTED] node [REDACTED]" in result.stdout, output
-    assert "PreToolUse: curl https://mcp.example/[REDACTED]" in result.stdout, output
+    assert "PreToolUse: [REDACTED]" in result.stdout, output
+    assert "PreToolUse: curl [REDACTED]" in result.stdout, output
     assert "more)" not in result.stdout, output
-    assert "curl https://mcp.example/[REDACTED]" in verbose.stdout, verbose.stdout
+    assert "curl [REDACTED]" in verbose.stdout, verbose.stdout
 
 
 # G1/G2 (approve consent integrity): every command of a hook file is listed,
@@ -498,9 +498,9 @@ def test_an_approval_lists_every_hook_command_and_the_file_on_disk(
     assert _G1 not in output, output
     assert output.isascii(), output
     for line in (
-        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED] --mode [REDACTED]",
+        "PreToolUse: python3 [REDACTED]",
         "PostToolUse: ./scripts/format.sh",
-        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' https://c.example.com/",
+        "SessionStart: curl [REDACTED]",
     ):
         assert line in result.stdout, output
     assert "more)" not in result.stdout, output

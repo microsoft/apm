@@ -205,6 +205,14 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         ensure_path_within(config_path, root)
         return str(config_path)
 
+    def unchecked_config_path(self) -> str:
+        """The canonical path as named, without the containment walk (#6472).
+
+        Read-only identity for a config whose lookup containment refused (a looping
+        folder): it names which profile is selected. Never use it to read or write.
+        """
+        return str(_intellij_config_root().joinpath(*_CONFIG_SUFFIX) / "mcp.json")
+
     def get_legacy_config_path(self) -> str | None:
         """Return the obsolete APM path used before the config-state fix."""
         root = _legacy_intellij_config_root()
@@ -346,7 +354,10 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         Read-only, for ``apm audit`` (#4792): ``None`` when there is no usable
         obsolete file. An unusable canonical file holds no names.
         """
-        legacy_path_value = self.get_legacy_config_path()
+        try:
+            legacy_path_value = self.get_legacy_config_path()
+        except PathTraversalError:  # a looping config folder (#6472): nothing usable
+            return None
         if legacy_path_value is None:
             return None
         legacy_path = Path(legacy_path_value)

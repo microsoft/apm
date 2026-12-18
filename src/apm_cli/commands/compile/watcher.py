@@ -12,11 +12,12 @@ from apm_cli.core.remediation import (
     PROJECT_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.core.termination import note_interrupt_handled
 
 from ...compilation import AgentsCompiler, CompilationConfig
 from ...constants import AGENTS_MD_FILENAME, APM_DIR, APM_YML_FILENAME
 from ...core.command_logger import CommandLogger
-from ...install.locking import lifecycle_operation
+from ...install.locking import lifecycle_operation, lifecycle_recheck
 from ...primitives.discovery import PRIMITIVE_SUFFIXES, clear_discovery_cache
 from ...utils import perf_stats
 from .staging import report_staged_hash_drift
@@ -74,8 +75,13 @@ def _report_retained_watch_outputs(
     dry_run: bool,
 ) -> bool:
     """Render protected root outcomes and returned warnings in watch mode."""
+    from ...compilation.root_context_protection import is_agents_md_protection_note
+
     for warning in getattr(result, "warnings", ()):
-        logger.warning(warning)
+        if is_agents_md_protection_note(warning):
+            logger.progress(warning, symbol="info")
+        else:
+            logger.warning(warning)
     if not result.success:
         return False
     stats = getattr(result, "stats", {}) or {}
@@ -122,6 +128,25 @@ def _report_retained_watch_outputs(
     return True
 
 
+_PERSONAL_TARGET = (
+    "--target names a harness outside 'targets:' in apm.yml now, so this rebuild "
+    "is skipped and the team files stay as they are"
+)
+
+
+def _turned_personal(cli_target: str | list[str] | None) -> bool:
+    """Whether ``--target`` now names a harness outside apm.yml's ``targets:``.
+
+    Judged under each compile's lifecycle lock: a ``targets remove`` can land
+    during a watch session, and its harness is then deployed for you only.
+    """
+    if cli_target is None:
+        return False
+    from .cli import _team_compile_target
+
+    return _team_compile_target(cli_target, Path(".")) != (cli_target, False)
+
+
 class APMFileHandler:
     """Watchdog file-system handler that recompiles APM context on edits.
 
@@ -154,6 +179,8 @@ class APMFileHandler:
         self.cli_target = cli_target
         self.last_compile = 0.0
         self.debounce_delay = 1.0  # 1 second debounce
+        # The observer thread has no Click context: keep the command's reader gate (#6383).
+        self.recheck = lifecycle_recheck()
 
     def on_modified(self, event: Any) -> None:
         if getattr(event, "is_directory", False):
@@ -184,10 +211,13 @@ class APMFileHandler:
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
         try:
-            operation = nullcontext() if self.dry_run else lifecycle_operation()
+            if self.dry_run and self.recheck is not None:
+                self.recheck()  # a dry run takes no lock, but reads only a finished install
+            operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
             with operation:
                 self._recompile_locked(changed_file)
-
+        except SystemExit:
+            return  # an interrupted install: the gate said so; the next change tries again
         except Exception as e:
             self.logger.error(f"Error during recompilation: {e}")
 
@@ -196,6 +226,9 @@ class APMFileHandler:
         self.logger.progress(f"File changed: {changed_file}", symbol="eyes")
         self.logger.progress("Recompiling...", symbol="gear")
         clear_discovery_cache()
+        if _turned_personal(self.cli_target):
+            self.logger.warning(_PERSONAL_TARGET)
+            return
 
         effective_target = self.effective_target
         if os.path.basename(changed_file) == APM_YML_FILENAME:
@@ -328,6 +361,11 @@ def _watch_mode(
 
         operation = nullcontext() if dry_run else lifecycle_operation()
         with operation:
+            if _turned_personal(cli_target):
+                raise ValueError(
+                    "--watch compiles the team's targets only: --target names a harness "
+                    "outside 'targets:' in apm.yml"
+                )
             config = CompilationConfig.from_apm_yml(
                 output_path=output if output != AGENTS_MD_FILENAME else None,
                 chatmode=chatmode,
@@ -362,6 +400,7 @@ def _watch_mode(
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
+            note_interrupt_handled()  # the stop request is served: exit as today (#6457)
             observer.stop()
             logger.progress("Stopped watching for changes", symbol="info")
             # Render aggregate perf counters accumulated across the

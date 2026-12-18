@@ -136,6 +136,19 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 Every JSON document, in default and `--ci` mode and for an unexpected error,
 carries a top-level `schema_version` (`1`); the scan report keeps its
 `"version": "1"` field.
+A `--ci` JSON report, on stdout or in an `-o *.json` file, validates against
+the published JSON Schema
+[`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
+(Draft 2020-12); see the
+[example report](/apm/specs/examples/audit-ci-output-v1.example.json).
+New fields can appear at any level except the reserved top-level keys `ok`,
+`errors`, `findings` and `exit_code`, so ignore keys you do not know. A removed
+or renamed key, a changed type or a new enum value ships as a new schema at a
+new URL with a new `schema_version`. An
+ordinary report always carries `policy`; a lockfile that records fields this
+APM cannot certify yields a report with only the failed
+`lockfile-fields-certifiable` check and no `policy` or `drift`. The schema
+does not cover the default-mode scan report or the error envelope.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
@@ -156,8 +169,9 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). By default SARIF does not report them; `--sarif-include-warnings`
-adds each one as a SARIF result at level `warning`.
+a clean run). SARIF reports each one as a result at level `warning`, with the
+same rule ID and artifact it uses when it fails; the verdict and exit code do
+not change.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -167,12 +181,11 @@ single-file `--file` operation is unchanged.
 | Flag | Default | Description |
 |---|---|---|
 | `--ci` | off | Run lockfile consistency checks and drift as a CI gate. Run it from the project root: without an `apm.yml` in the current directory it fails `manifest-missing` (exit 1) instead of passing an empty audit. Cannot be combined with `--strip`, `--dry-run`, `--file`, or `PACKAGE`. |
-| `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
+| `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
 | `--policy-add REF` | none | With `--ci`, add a local policy file, `https://` URL or `owner/repo` to the discovered policy or the base selected by `--policy`. Repeat to tighten in order. `org` adds nothing. An unavailable addition fails the gate (exit 1), even when discovery failures only warn. A blank ref, use without `--ci`, or combining with `--no-policy` is a usage error (exit 2). `APM_POLICY_DISABLE=1` disables all layers with a warning. |
-| `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
+| `--no-policy` | off | Skip policy discovery and enforcement. Not valid with `--policy` (a usage error, exit 2); under a required admin policy file it is refused (exit 1). `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
-| `--sarif-include-warnings` | off | With `--ci` and SARIF output (`--format sarif` or `-o <file>.sarif`), also report each check that passed under `enforcement: warn` as one SARIF result at level `warning`, with the same rule ID and artifact it uses when it fails. Without it, SARIF carries failed and advisory checks only. The verdict and exit code never change. Any other combination is a usage error (exit 2). |
 
 ## Examples
 
@@ -291,10 +304,10 @@ not every file in a skill bundle.
 | Claude | `.claude/rules/*.md`, `agents/*.md`, `commands/*.md`, `skills/**/SKILL.md` | `.claude/hooks/*.json`, `.claude/settings.json`; nested `prompt`/`agent` handlers' `prompt` field |
 | Cursor | `.cursor/rules/*.mdc`, `agents/*.md`, `commands/*.md`; shared skills | `.cursor/hooks/*.json`, `.cursor/hooks.json`; flat command handlers and prompt handlers' `prompt` field; nested handlers are unsupported |
 | Kiro | `.kiro/steering/*.md`, `agents/*.md`, `prompts/*.md`, `skills/**/SKILL.md` | `.kiro/hooks/*.json`; v1 `hooks[].action.prompt` for agent actions |
-| Gemini | `.gemini/commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
+| Gemini | `.gemini/agents/*.md`, `commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
 | Codex | `.codex/agents/*.toml`: `developer_instructions`; shared skills | `.codex/hooks.json`; nested command handlers |
 | Antigravity | `.agents/rules/*.md`, skills | `.agents/hooks.json`; named containers, nested tool events and flat other events |
-| Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | `.windsurf/hooks.json`; flat or APM-preserved nested command handlers |
+| Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | none: Windsurf hooks are not supported |
 | OpenCode | `.opencode/agents/*.md`, `commands/*.md`; shared skills | None |
 | Grok Build / Cloud | `.grok/skills/**/SKILL.md`; Build also `rules/*.md`, `agents/*.md`, `commands/*.md` | None |
 | Agent Skills, OpenClaw, Hermes | `.agents/skills/**/SKILL.md` | None |
@@ -357,6 +370,20 @@ added, so incremental `apm install <pkg>` runs match a full install; your
 own entries and events keep their places. `unrecorded` findings fail
 `--ci`; run `apm install`, then commit the regenerated `apm.lock.yaml`.
 
+A file an older APM rendered in a shape a newer release replaced is
+**stale**, not drift: for example, a Copilot hook file APM 0.39.x wrote as
+nested groups before the flat entry shape. Audit reports a file as stale only
+when its lock hash matches its bytes **and** its bytes equal a retired
+renderer's output for the same locked inputs; a matching lock hash alone is
+never enough, since one commit can edit a file and its lock hash together.
+`apm audit --ci` prints one warning per stale file,
+`<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
+in a `stale-render` check that passes with `"warned": true`, so a stale file
+alone does not fail the gate (SARIF omits it, although it reports other warn-mode checks).
+`apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
+a missing lock entry, or a shape no retired renderer produces stay failing
+drift.
+
 Drift is whole-project only; `--file` and explicit `PACKAGE` runs skip it.
 Use `--no-drift` to opt out with reduced coverage. In bare `apm audit`, drift
 findings are advisory by default and render as `[!] Drift detected`. With
@@ -404,8 +431,9 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 ### Generated-file marking
 
 In a git repository, both modes compare the APM block in the repository-root
-`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
-stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A stale or
+damaged block, or a missing one in a repository opted in with
+`# apm: generated-marking on`, is reported as one `generated-marking` warning: a `[!]`
 line in text mode, a `"warned": true` check in `--ci` JSON and a
 `warning`-level result in SARIF. It never changes the exit code. Run
 `apm install` to refresh the block; a repository whose `.gitattributes` holds
@@ -414,7 +442,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 ### CI checks (`--ci`)
 
-`--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), ref consistency, deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
+`--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), legacy hash mirror agreement with the `deployments` ledger (`lockfile-mirror-consistent`), ref consistency, deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
 
 ### Mutual exclusions
 
@@ -439,12 +467,13 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 | Code | Meaning |
 |---|---|
-| `0` | All checks passed. |
-| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+| `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
+| `1` | An interrupted install is not settled yet (the message names the one command that finishes it), one or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+| `2` | Usage error, such as `--policy` with `--no-policy`, `--ci` with `--strip`, or `--no-policy` while `APM_POLICY_SOURCE` selects the source. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 
-With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
+With `--format json`, an error that ends the audit before it writes a report prints one JSON document on stdout instead of plain text and keeps its exit code (1, or 3 for an external-scanner error), including a lockfile APM refuses to read and an explicit `--policy` that cannot load: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`. A usage error (exit 2) prints plain usage text, and a report whose checks fail is that report, not an error document.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
 

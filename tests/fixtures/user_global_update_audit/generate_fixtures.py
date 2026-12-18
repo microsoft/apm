@@ -28,6 +28,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO))
 
+from tests.utils.apm_launcher import apm_command, historical_env  # noqa: E402
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 
 MANIFEST = """\
@@ -55,18 +56,6 @@ FILES = (
 )
 
 
-def _command(source: Path, version: str) -> list[str]:
-    # The lockfile stamps importlib.metadata's apm-cli version, so pin it too.
-    code = (
-        "import sys, importlib.metadata as m; sys.path.insert(0, sys.argv.pop(1)); "
-        "pinned = sys.argv.pop(1); real = m.version; "
-        "m.version = lambda name: pinned if name == 'apm-cli' else real(name); "
-        "import apm_cli.version as v; v.__BUILD_VERSION__ = pinned; "
-        "from apm_cli.cli import main; sys.exit(main())"
-    )
-    return [sys.executable, "-c", code, str(source), version]
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", required=True)
@@ -88,9 +77,9 @@ def main() -> None:
         (isolated.config_root / "agents" / "kit-agent.agent.md").write_text(AGENT, encoding="utf-8")
         args = ["install", "--global", "--no-policy", "--target", "copilot,claude"]
         result = subprocess.run(
-            [*_command(options.source.resolve(), options.version), *args],
+            [*apm_command(instrumented=True), *args],
             cwd=isolated.work_root,
-            env=env,
+            env=historical_env(env, Path(temp) / "stamp", options.source, options.version),
             capture_output=True,
             text=True,
         )

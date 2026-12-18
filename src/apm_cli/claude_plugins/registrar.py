@@ -13,6 +13,7 @@ receipt file (OpenAPM req-na-002 to req-na-004 and req-na-007).
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,7 @@ from apm_cli.native_plugins.settings import (
 )
 from apm_cli.utils.content_hash import compute_native_plugin_hash
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 from .admission import (
     ClaudeNativePlugin,
@@ -90,6 +92,11 @@ class NativeOwnership:
     """Harnesses the row's format, scope and own ``targets:`` allow."""
     declared: frozenset[str] | None = None
     """Harnesses that held APM's ``true`` when the row was written (``native_declared``)."""
+
+    @property
+    def activated(self) -> frozenset[str]:
+        """Harnesses APM enabled the plugin in: ``declared``, or for an older row ``harnesses``."""
+        return self.harnesses if self.declared is None else self.declared
 
 
 _HARNESS_LABELS = {CLAUDE: "Claude Code", COPILOT: "GitHub Copilot"}
@@ -422,6 +429,7 @@ def reconcile_native_plugins(
                 _machine_hash,
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
+                keep_only=None if plan is None else plan.keep_only,
             )
             if deployment.changed:
                 changed += 1
@@ -440,7 +448,9 @@ def reconcile_native_plugins(
     except (NativeLayoutError, NativeSettingsError, OSError) as exc:
         rollback.undo(prior_names)
         raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
-    except ClaudeNativePluginError:
+    except (ClaudeNativePluginError, SealedImageChangedError):
+        # A sealed member that changed after its seal (hashing or staging) rolls back
+        # like any refusal, and its integrity diagnostic reaches the caller (#6825).
         rollback.undo(prior_names)
         raise
     rollback.commit()
@@ -558,10 +568,7 @@ def _warn_overridden(logger, changes, settings_paths, prior) -> None:
     """
     if not logger:
         return
-    wrote = {
-        own.record.name: own.harnesses if own.declared is None else own.declared
-        for own in prior.values()
-    }
+    wrote = {own.record.name: own.activated for own in prior.values()}
     for harness, change in changes.items():
         for key, value in change.flipped:
             name = key.rsplit("@", 1)[0]
@@ -644,7 +651,7 @@ def _owned_in(
         return owned
     kept = set()
     for own in prior.values():
-        wrote = own.harnesses if own.declared is None else own.declared
+        wrote = own.activated
         if harness in wrote or (harness == COPILOT and CLAUDE in wrote and not user_scope):
             kept.add(own.record.name)
     return owned & frozenset(kept)
@@ -703,6 +710,129 @@ def preview_project_settings_changes(
         if change.changed or change.flipped:
             changed.append(_display_path(target, deploy_root, False))
     return tuple(changed)
+
+
+def project_replay_refusal(
+    *, modules_dir: Path, lockfile: Any, deploy_root: Path, run_targets: Collection[str]
+) -> str | None:
+    """Why a repeat project install that admits every locked plugin would change state.
+
+    ``None`` when :func:`reconcile_native_plugins` (with its marketplace sync)
+    would write and print nothing for *lockfile* against itself, so a replay
+    may skip it (#6361); else the first difference found. Read-only; every
+    deployed root is hashed, never trusted on metadata.
+    """
+    deploy_root = Path(deploy_root).absolute()
+    modules_dir = Path(modules_dir).absolute()
+    owned = native_ownership(lockfile)
+    root = plugins_root(deploy_root)
+    settings_paths = {
+        h: settings_path(h, user_scope=False, project_root=deploy_root) for h in HARNESSES
+    }
+    marketplace, path = scope_binding(
+        user_scope=False, modules_dir=modules_dir, deploy_root=deploy_root, previous=owned
+    )
+    if {own.record.binding for own in owned.values()} != {(marketplace, path)}:
+        return "native plugin binding"
+    observed = _observations(settings_paths, marketplace)
+    harnesses: dict[str, frozenset[str]] = {}
+    for key, own in owned.items():
+        locked = lockfile.dependencies[key]
+        allowed = record_harnesses(locked.package_type, path)
+        if frozenset(run_targets) - allowed:
+            # A target that cannot load it natively gets its skills loose: a full-run write.
+            return "native plugin loose target"
+        admitted = allowed & frozenset(run_targets) & frozenset(locked.target_subset or allowed)
+        evaluated = allowed & frozenset(run_targets)
+        kept = {h for h in HARNESSES if own.record.name in observed[h] and h not in evaluated}
+        harnesses[own.record.name] = frozenset(admitted | kept) & allowed
+        if not admitted or own.declared != harnesses[own.record.name]:
+            return "native plugin settings entry"
+        source = locked.to_dependency_ref().get_install_path(modules_dir)
+        if (source / "bin").exists():
+            # Whether its bin/ is trusted is this invocation's decision (--trust-bin, a TTY).
+            return "native plugin executables"
+        if not _replay_root_settled(source, root / own.record.name, own.record.fingerprint):
+            return "native plugin directory"
+    return _replay_scope_refusal(
+        root, (marketplace, path), harnesses, owned, settings_paths, modules_dir
+    )
+
+
+def _replay_root_settled(source: Path, deployed: Path, fingerprint: str) -> bool:
+    """Whether ``deploy_plugin`` would leave *deployed* as is: same bytes, owner-only modes."""
+    if not (source.is_dir() and deployed.is_dir()) or deployed.is_symlink():
+        return False
+    fingerprint_of = _fingerprinter(False)
+    return (
+        fingerprint_of(source) == fingerprint == fingerprint_of(deployed)
+        and _machine_hash(source) == _machine_hash(deployed)
+        and not _wider_than_owner(deployed)  # the full run narrows it to the owner (#1620)
+    )
+
+
+def _replay_scope_refusal(
+    root: Path,
+    binding: tuple[str, str],
+    harnesses: Mapping[str, frozenset[str]],
+    owned: Mapping[str, NativeOwnership],
+    settings_paths: Mapping[str, Path],
+    modules_dir: Path,
+) -> str | None:
+    """The catalog, attributes, settings and registry half of :func:`project_replay_refusal`."""
+    from apm_cli.copilot_plugins.registrar import plan_legacy_copilot_retirement
+    from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
+    from apm_cli.native_plugins.layout import (
+        CATALOG_RELATIVE,
+        NativeLayoutError,
+        _checked,
+        attributes_settled,
+        catalog_document,
+    )
+
+    marketplace, path = binding
+    try:
+        catalog = _checked(root, root / CATALOG_RELATIVE)  # write_catalog's own guard
+    except (NativeLayoutError, ValueError):  # a link, or a path escaping the root
+        return "native plugin catalog"
+    if not catalog.is_file() or catalog.read_bytes() != catalog_document(
+        marketplace, harnesses
+    ).encode("utf-8"):
+        return "native plugin catalog"
+    if not attributes_settled(root):
+        return "native plugin attributes"
+    declarations = _settings_declarations(
+        harnesses, owned, settings_paths, marketplace, path, False
+    )
+    for target, declaration in zip(settings_paths.values(), declarations.values(), strict=True):
+        change = preview_declaration(target, declaration)
+        if change.changed or change.flipped or change.diagnostics:
+            return "native plugin settings entry"
+    legacy = plan_legacy_copilot_retirement(
+        modules_dir=modules_dir, project_root=root.parent.parent, user_scope=False
+    )
+    if legacy is not None:
+        return "legacy copilot registration"
+    claude = any(CLAUDE in on for on in harnesses.values())
+    if not project_marketplace_settled(marketplace, root, claude_declared=claude):
+        return "claude marketplace registration"
+    return None
+
+
+def _wider_than_owner(plugin_root: Path) -> bool:
+    """Whether any file carries a bit ``layout._owner_only`` strips; symlinks are skipped.
+
+    Windows reports no POSIX owner-only mode (a writable file reads 0666), so
+    there the bits prove nothing.
+    """
+    if os.name == "nt":
+        return False
+    for directory, _dirs, files in os.walk(plugin_root, followlinks=False):
+        for file_name in files:
+            path = Path(directory) / file_name
+            if not path.is_symlink() and path.stat().st_mode & 0o7077:
+                return True
+    return False
 
 
 def _observed(settings: Path, marketplace: str) -> dict[str, Any]:

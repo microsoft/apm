@@ -1,14 +1,15 @@
 """Characterization tests for target capability metadata."""
 
-from contextlib import nullcontext
 from dataclasses import FrozenInstanceError, astuple
 from types import MappingProxyType
 
+import click
 import pytest
 
 from apm_cli.core.apm_yml import CANONICAL_TARGETS
 from apm_cli.core.target_catalog import (
     DEPRECATED_TARGET_ALIASES,
+    REMOVED_FLAG_TARGET_ALIASES,
     TARGET_CAPABILITIES,
     TargetCapability,
     _build_target_catalog,
@@ -26,7 +27,7 @@ from apm_cli.core.target_detection import (
     MCP_ONLY_TARGETS,
     TARGET_ALIASES,
     VALID_TARGET_VALUES,
-    parse_target_field,
+    TargetParamType,
 )
 from apm_cli.integration.targets import KNOWN_TARGETS, RUNTIME_TO_CANONICAL_TARGET
 
@@ -204,6 +205,7 @@ def test_current_native_profiles_are_characterized() -> None:
         "gemini": (
             ".gemini",
             {
+                "agents": ("agents", ".md", "gemini_agent", None, False),
                 "commands": ("commands", ".toml", "gemini_command", None, False),
                 "skills": ("skills", "/SKILL.md", "skill_standard", ".agents", False),
                 "hooks": ("hooks", ".json", "gemini_hooks", None, False),
@@ -285,7 +287,6 @@ def test_current_native_profiles_are_characterized() -> None:
                 "instructions": ("rules", ".md", "windsurf_rules", None, True),
                 "skills": ("skills", "/SKILL.md", "skill_standard", ".agents", False),
                 "commands": ("workflows", ".md", "windsurf_workflow", None, False),
-                "hooks": ("", "hooks.json", "windsurf_hooks", None, False),
             },
             "agents",
             None,
@@ -323,11 +324,15 @@ def test_every_accepted_value_is_advertised_and_parses() -> None:
     for command in COMMANDS:
         help_fragment = target_help_fragment(command)
         error_values = target_error_values(command)
-        assert frozenset(error_values) == accepted_target_values(command)
-        for value in accepted_target_values(command):
+        flag_values = accepted_target_values(command) - REMOVED_FLAG_TARGET_ALIASES
+        assert frozenset(error_values) == flag_values
+        for value in flag_values:
             assert value in help_fragment
-            with pytest.warns(Warning) if value == "agents" else nullcontext():
-                assert parse_target_field(value) is not None
+            assert TargetParamType().convert(value, None, None) is not None
+        for removed in REMOVED_FLAG_TARGET_ALIASES:
+            assert f" {removed}," not in help_fragment
+            with pytest.raises(click.UsageError, match=r"was removed in v1\.0\.0"):
+                TargetParamType().convert(removed, None, None)
         for alias, target in DEPRECATED_TARGET_ALIASES.items():
             assert f"'{alias}' is a deprecated alias of '{target}'." in help_fragment
 

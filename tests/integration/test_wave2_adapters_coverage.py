@@ -38,11 +38,9 @@ import yaml
 # ---------------------------------------------------------------------------
 from apm_cli.adapters.client.base import (
     MCPClientAdapter,
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
-    registry_field_is_required,
 )
 
 # ---------------------------------------------------------------------------
@@ -104,6 +102,11 @@ from apm_cli.marketplace.yml_schema import (
 )
 
 # ---------------------------------------------------------------------------
+# mcp_required_marker
+# ---------------------------------------------------------------------------
+from apm_cli.mcp_required_marker import registry_field_is_required
+
+# ---------------------------------------------------------------------------
 # models/dependency/lsp
 # ---------------------------------------------------------------------------
 from apm_cli.models.dependency.lsp import LSPDependency
@@ -162,21 +165,6 @@ class TestBaseAdapterHelpers:
         once = _translate_env_placeholder("<TOKEN>")
         twice = _translate_env_placeholder(once)
         assert once == twice == "${TOKEN}"
-
-    def test_extract_legacy_angle_vars_single(self) -> None:
-        """Extracts a single legacy angle-bracket variable name."""
-        result = _extract_legacy_angle_vars("<MY_SECRET>")
-        assert result == {"MY_SECRET"}
-
-    def test_extract_legacy_angle_vars_multiple(self) -> None:
-        """Extracts multiple legacy variable names."""
-        result = _extract_legacy_angle_vars("--token <TOKEN> --key <API_KEY>")
-        assert result == {"TOKEN", "API_KEY"}
-
-    def test_extract_legacy_angle_vars_non_string(self) -> None:
-        """Returns empty set for non-string input."""
-        assert _extract_legacy_angle_vars(None) == set()
-        assert _extract_legacy_angle_vars(123) == set()
 
     def test_has_env_placeholder_brace(self) -> None:
         """Detects ${VAR} placeholders."""
@@ -3031,12 +3019,6 @@ class TestBaseTranslateModeViaCustomAdapter:
         adapter = _TranslateTestAdapter(project_root=tmp_path)
         result = adapter._resolve_env_variable("MY_VAR", "<MY_VAR>")
         assert result == "${MY_VAR}"
-
-    def test_resolve_env_variable_translate_mode_tracks_legacy_vars(self, tmp_path: Path) -> None:
-        """Base class tracks legacy angle-bracket vars for deprecation warnings."""
-        adapter = _TranslateTestAdapter(project_root=tmp_path)
-        adapter._resolve_env_variable("TOKEN", "<MY_LEGACY_TOKEN>")
-        assert "MY_LEGACY_TOKEN" in adapter._last_legacy_angle_vars
 
 
 # ===========================================================================

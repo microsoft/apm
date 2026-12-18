@@ -36,9 +36,10 @@ apm targets
 apm install <package> --target copilot,claude
 ```
 
-When this command creates `apm.yml`, it records the harnesses under `targets:`; in an existing
-`apm.yml`, add `targets:` yourself. See
-[Choose your harnesses](../consumer/choose-harnesses/).
+When this command creates `apm.yml`, it records the harnesses under `targets:`. In an existing
+project, run `apm targets add copilot claude` for the team's harnesses, or
+`apm targets add cursor --local` for one only you use, then `apm install`. See
+[Choose the team's harnesses](../consumer/choose-harnesses/).
 
 ## A plugin installed but is missing in Claude Code
 

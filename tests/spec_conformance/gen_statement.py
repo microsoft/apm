@@ -75,19 +75,72 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
-    "req-rs-001": (
-        "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
-        "a package reached through several constraints takes the release of its shallowest, "
-        "then lexically first, declaration, and the install fails closed when that release "
-        "misses any declared range, even when another release would satisfy them all "
-        "(no intersection-pick, clause 1); resolved_by is not recorded"
+    "req-pl-001": (
+        "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected "
+        "policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which "
+        "replaces discovery and fails closed; pinned by "
+        "tests/lifecycle/security/test_user_scope_policy_source.py"
     ),
     "req-lk-018": (
         "default frozen in CI when a lockfile exists; without a lockfile, resolve normally"
     ),
+    # R-AHEAD: the shipped trusted-local behaviour runs ahead of the v0.1 text (#2818).
+    "req-mf-016": (
+        "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
+        "anchored on its declaring manifest is admitted even outside the project root, where "
+        "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
+        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses "
+        "(e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure "
+        "(#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification "
+        "through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
+    ),
+    "req-pl-009": (
+        "unknown keys warn and never fail parsing, except in a policy that sets "
+        "schema_required: true with an accepted $schema pin, which fails closed on any "
+        "unknown top-level or nested key (vendor-extension keys excepted) and is refused "
+        "when $schema names a newer policy schema version than APM reads; schema_required "
+        "without $schema is invalid. A malformed, foreign-kind, unknown-major or null "
+        "$schema, a major-1 identity with a v prefix or without PATCH whatever its order "
+        "(req-sid-002 (a)), and a published-form major-1 identity that is not published and "
+        "orders at or below the newest version APM reads (req-sid-002 (b)) fail closed "
+        "whether or not schema_required is set; any other well-formed pin, including major 0 "
+        "and a later major-1 identity in the published form, is accepted (amendment ahead: "
+        "proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by "
+        "tests/unit/policy/test_policy_schema_pin.py and "
+        "tests/unit/policy/test_policy_schema_id_owner.py)"
+    ),
     "req-rs-015": (
-        "an entry whose dependency reference names a registry proxy host is exempt from the "
-        "reachability verification even without a consumer proxy configuration; tracked in #5021"
+        "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency "
+        "reference itself names a registry proxy route (an explicit Artifactory reference) is "
+        "exempt from the reachability verification even without a consumer proxy configuration, "
+        "where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and "
+        "documented by #6057, and pinned by tests/unit/deps/"
+        "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
+    ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87, 0.1.89, 0.1.94 and
+    # 0.1.103 before adoption.
+    "req-mf-005": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
+        "which v0.1 requires rejecting; every other unregistered value is rejected"
+    ),
+    "req-tg-008": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical "
+        "`targets:` tokens, which v0.1 does not register; every other unregistered token is "
+        "rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted "
+        "in a project manifest (a declared empty team) and in a dependency package's manifest "
+        "(no package-side restriction), where v0.1 requires rejection. A null or empty-string "
+        "`targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope "
+        "manifest are still rejected"
+    ),
+    "req-tg-001": (
+        "amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a "
+        "git working copy, a personal harness chosen by a saved choice, config default, home "
+        "session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the "
+        "team target set comes from the committed lockfile and git-tracked root markers, not "
+        "detection (0.1.103); its clauses that a marker git does not track never adds a team "
+        "target and that an empty derived set is authoritative are pending #6607 (an untracked "
+        "harness folder still counts as a root marker, and several root harnesses select their "
+        "union)"
     ),
 }
 
@@ -168,7 +221,8 @@ def _aggregate_status(rows: list[dict[str, str]]) -> str:
         return "text-only"
     statuses = {r["status"] for r in rows}
     if "active" in statuses:
-        return "active"
+        # A red (xfail) cell beside a green one is partial conformance, never active.
+        return "partial" if "xfail" in statuses else "active"
     if "xfail" in statuses:
         return "xfail"
     return "skipped"
@@ -199,7 +253,7 @@ def build_json() -> dict:
             entry["oracle"] = r.oracle
         if r.id in waivers:
             entry["waivers"] = sorted(waivers[r.id])
-        if entry["status"] == "active" and r.id in PARTIAL_CONFORMANCE:
+        if entry["status"] in ("active", "partial") and r.id in PARTIAL_CONFORMANCE:
             entry["status"] = "partial"
             entry["partial"] = PARTIAL_CONFORMANCE[r.id]
         entries.append(entry)

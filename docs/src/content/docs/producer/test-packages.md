@@ -57,7 +57,9 @@ replace:
 ```
 
 `apm install` prints `[i] Replacement: contoso/review-skills#v1.0.0 -> ../my-skills`
-and deploys your copy in place of the tag. For a fork, write
+and deploys your copy in place of the tag. In CI, text output shows an
+absolute replacement path as `[local-path] <folder name> #<short hash>`, never the full path.
+For a fork, write
 `with: {git: https://github.com/you/review-skills-fork.git, ref: my-fix}`.
 Rules apply to direct and transitive dependencies. They belong in the
 consumer's root `apm.yml`; rules declared inside a dependency do not

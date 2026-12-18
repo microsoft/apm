@@ -9,14 +9,16 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
-from apm_cli.utils.paths import portable_link_relpath
+from apm_cli.utils.paths import portable_link_relpath, portable_relpath
 
 # CRITICAL: Shadow Click commands to prevent namespace collision
 set = builtins.set
@@ -43,6 +45,9 @@ class LinkResolutionContext:
     # are a true 1:1 pair. Compilation must leave this False because the
     # source_file is a synthetic AGENTS.md output dir, not per-link provenance.
     enable_asset_rewrite: bool = False
+    # Compile lookup (#6035): a context link resolves from the file holding it
+    # first; the name registry is a fallback only when one package ships the name.
+    compile_lookup: bool = False
     # Source subtree copied whole to the target. Relative links whose targets
     # stay inside this subtree already resolve after copy and should remain
     # portable bundle-local links.
@@ -59,6 +64,9 @@ class LinkResolutionContext:
     # skill under .agents/skills/). Wins over the apm_modules projection so
     # committed deployed files link to committed files (#5523).
     deployed_link_targets: Mapping[Path, Path] | None = None
+    # A missing target under a normalized plugin's ``.apm/skills/<name>/`` -> the
+    # skill source the one-copy layout keeps (#5838); asked only on a miss.
+    skill_mirror_source: Callable[[Path], Path | None] | None = None
 
 
 def is_external_url(path: str) -> bool:
@@ -98,6 +106,11 @@ class UnifiedLinkResolver:
         """
         self.base_dir = Path(base_dir)
         self.context_registry: builtins.dict[str, Path] = {}
+        # Every file per bare name, and the names compile found ambiguous (#6035).
+        self.context_candidates: builtins.dict[str, builtins.list[Path]] = {}
+        self.ambiguous_links: builtins.dict[str, tuple[Path, ...]] = {}
+        # (linking file, link) pairs whose path leaves the linking package (#6035).
+        self.escaped_links: builtins.set[tuple[str, str]] = builtins.set()
         # Authoritative source-package root, set by integrators after
         # init_link_resolver(). Used by generalized in-package asset
         # rewriting (#1147). None for compile / legacy callers disables
@@ -106,6 +119,7 @@ class UnifiedLinkResolver:
         self.deployment_package_root: Path | None = None
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
+        self.skill_mirror_source: Callable[[Path], Path | None] | None = None
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -117,17 +131,29 @@ class UnifiedLinkResolver:
         Args:
             primitives: Collection of discovered primitives (PrimitiveCollection)
         """
+        self.context_candidates = {}
         for context in primitives.contexts:
             filename = context.file_path.name
 
             # Register by simple filename
             self.context_registry[filename] = context.file_path
+            self._add_candidate(context.file_path)
 
             # If from dependency, also register with qualified name
             if context.source and context.source.startswith("dependency:"):
                 package = context.source.replace("dependency:", "")
                 qualified_name = f"{package}:{filename}"
                 self.context_registry[qualified_name] = context.file_path
+        # A shadowed same-name file is never the registry's answer, but it makes
+        # the bare name ambiguous for compile (#6035).
+        shadowed = getattr(primitives, "shadowed_contexts", None)
+        for context in shadowed if isinstance(shadowed, list) else ():
+            self._add_candidate(context.file_path)
+
+    def _add_candidate(self, path: Path) -> None:
+        candidates = self.context_candidates.setdefault(path.name, [])
+        if path.resolve() not in {known.resolve() for known in candidates}:
+            candidates.append(path)
 
     def resolve_links_for_installation(
         self,
@@ -171,6 +197,7 @@ class UnifiedLinkResolver:
             deployment_package_root=self.deployment_package_root,
             deployment_frame=self.deployment_frame,
             deployed_link_targets=self.deployed_link_targets,
+            skill_mirror_source=self.skill_mirror_source,
         )
 
         return self._rewrite_markdown_links(content, ctx)
@@ -214,9 +241,63 @@ class UnifiedLinkResolver:
             # would mis-resolve consumer-repo-relative links. (#1147)
             package_root=None,
             enable_asset_rewrite=False,
+            compile_lookup=True,
         )
 
         return self._rewrite_markdown_links(content, ctx)
+
+    def resolve_instruction_links(self, content: str, instruction_file: Path, output: Path) -> str:
+        """Resolve one instruction's context links for the generated *output* file (#6035).
+
+        Each link resolves from *instruction_file*, the file that holds it, so a
+        project instruction links the project's context file and a dependency's
+        instruction links its own package's copy, whatever else ships that name.
+        """
+        return self.resolve_links_for_compilation(content, instruction_file, output)
+
+    def inline_instruction_links(
+        self, content: str, instruction_file: Path, legacy_base: Path | None = None
+    ) -> str:
+        """Single-file compile: inline one instruction's links in one pass (#6035).
+
+        A context link resolves from *instruction_file*, as in distributed
+        compile; any other link keeps the legacy lookup from *legacy_base* (the
+        output root, defaulting to the project root). Resolved
+        ``.md``/``.txt`` targets are inlined like :func:`resolve_markdown_links`.
+        """
+
+        def replace_link(match: re.Match) -> str:
+            text, path = match.group(1), match.group(2)
+            if path.startswith(("http://", "https://", "ftp://", "mailto:", "#")):
+                return match.group(0)
+            if "\x00" not in path and path.endswith(tuple(self.CONTEXT_EXTENSIONS)):
+                full_path = self._resolve_compile_link(path, instruction_file)
+            else:
+                full_path = _resolve_path(path, legacy_base or self.base_dir)
+            return _inline_link(match.group(0), text, full_path)
+
+        return self.LINK_PATTERN.sub(replace_link, content)
+
+    def clear_link_findings(self) -> None:
+        """Forget the ambiguous and escaping links of an earlier compile."""
+        self.ambiguous_links.clear()
+        self.escaped_links.clear()
+
+    def ambiguous_link_warnings(self) -> builtins.list[str]:
+        """One warning per ambiguous context name, and per link that leaves its package."""
+        warnings = [
+            f"Context link '{printable_ascii_text(link)}' in {printable_ascii_text(source)} "
+            "leaves its package; left as written. "
+            "Link a context file inside the package that holds the instruction."
+            for source, link in sorted(self.escaped_links)
+        ]
+        for name, candidates in sorted(self.ambiguous_links.items()):
+            shown = ", ".join(sorted(portable_relpath(path, self.base_dir) for path in candidates))
+            warnings.append(
+                f"Context link '{name}' is ambiguous: {len(candidates)} packages ship it "
+                f"({shown}); left as written. Link it by its path from the instruction."
+            )
+        return warnings
 
     def get_referenced_contexts(self, all_files_to_scan: builtins.list[Path]) -> builtins.set[Path]:
         """Scan files for context references (for reporting/validation).
@@ -332,7 +413,11 @@ class UnifiedLinkResolver:
             Resolved relative path to actual source file, or None if can't resolve
         """
         # Find the actual source file
-        actual_file = self._resolve_to_actual_file(link_path, ctx.source_file)
+        actual_file = (
+            self._resolve_compile_link(link_path, ctx.source_file)
+            if ctx.compile_lookup
+            else self._resolve_to_actual_file(link_path, ctx.source_file)
+        )
 
         if not actual_file or not actual_file.exists():
             # Can't find the file - preserve original link
@@ -398,6 +483,72 @@ class UnifiedLinkResolver:
             if deployed.is_relative_to(replay_root):
                 return live_root / deployed.relative_to(replay_root)
         return deployed
+
+    def _resolve_compile_link(self, link_path: str, source_file: Path) -> Path | None:
+        """Compile lookup (#6035): the linking file's own path wins over the name registry.
+
+        A path relative to *source_file*, then to the project root, wins. Only
+        then does a bare file name fall back to the registry, and only when
+        exactly one package ships that name; otherwise the name is recorded as
+        ambiguous and the link stays as written. An explicit path that names no
+        file falls back only to its own package's copy, never another package's.
+        """
+        source_dir = source_file if source_file.is_dir() else source_file.parent
+        filename = Path(link_path).name
+        candidates = self.context_candidates.get(filename, [])
+        package_root = self._package_root_of(source_dir)
+        # A bare name never takes the project-root shortcut: only the file beside the
+        # instruction, else the registry (unique, or named as ambiguous).
+        roots = (
+            (source_dir,)
+            if package_root != self.base_dir.resolve() or link_path == filename
+            else (source_dir, self.base_dir)
+        )
+        for root in roots:
+            lexical = Path(os.path.normpath(root / link_path))
+            potential_path = (root / link_path).resolve()
+            if not potential_path.is_relative_to(package_root):
+                if root != source_dir and not lexical.is_relative_to(self.base_dir):
+                    # The project-root reading of a ../ link: not there, not an escape.
+                    continue
+                # A ../ escape or a symlink out of the package: never read outside it.
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), link_path))
+                return None
+            if potential_path.is_file():
+                # Keep the discovered spelling of a registered file (stable output bytes).
+                return next(
+                    (path for path in candidates if path.resolve() == potential_path),
+                    potential_path,
+                )
+        if link_path != filename:
+            own = [c for c in candidates if self._package_root_of(c.parent) == package_root]
+            return own[0] if len(own) == 1 else None
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            self.ambiguous_links[filename] = tuple(candidates)
+        return None
+
+    def _package_root_of(self, source_dir: Path) -> Path:
+        """The realpath of the package holding *source_dir* (#6035).
+
+        A local instruction (inside the project, outside ``apm_modules``) is
+        bounded by the project root, however deep its ``.apm`` folder sits. A
+        dependency, under ``apm_modules`` or read from elsewhere, is bounded by
+        the folder above its ``.apm``/``.github`` primitive folder.
+        """
+        project = self.base_dir.resolve()
+        resolved = source_dir.resolve()
+        if resolved.is_relative_to(project) and not resolved.is_relative_to(
+            project / "apm_modules"
+        ):
+            return project
+        for folder in (resolved, *resolved.parents):
+            if folder.name in {".apm", ".github"}:
+                return folder.parent
+            if folder == project:
+                break
+        return project
 
     def _resolve_to_actual_file(self, link_path: str, source_file: Path) -> Path | None:
         """Resolve a link path to the actual file on disk.
@@ -514,6 +665,20 @@ class UnifiedLinkResolver:
         idx = min(positions)
         return link_path[:idx], link_path[idx:]
 
+    @staticmethod
+    def _mirrored_skill_source(candidate: Path, ctx: LinkResolutionContext) -> Path | None:
+        """The skill source a missing ``.apm/skills`` mirror path stands for (#5838)."""
+        if ctx.skill_mirror_source is None:
+            return None
+        source = ctx.skill_mirror_source(candidate)
+        if source is None:
+            return None
+        try:
+            source = source.resolve()
+        except (OSError, ValueError):
+            return None
+        return source if source.is_file() else None
+
     def _resolve_in_package_asset_link(
         self, link_path: str, ctx: LinkResolutionContext
     ) -> str | None:
@@ -557,7 +722,9 @@ class UnifiedLinkResolver:
             return None
 
         if not candidate.exists() or not candidate.is_file():
-            return None
+            candidate = self._mirrored_skill_source(candidate, ctx)
+            if candidate is None:
+                return None
 
         if ctx.preserved_source_root is not None:
             try:
@@ -605,6 +772,27 @@ class UnifiedLinkResolver:
         return f"{relative_path}{suffix}" if relative_path is not None else None
 
 
+def instruction_link_inliner(
+    source_dir: Path, primitives, warnings: builtins.list[str], legacy_base: Path
+):
+    """Single-file compile: inline each instruction's links from its own file (#6035).
+
+    Context links resolve within the source project *source_dir* (``--root``
+    only redirects the output); other links keep their lookup from
+    *legacy_base*. Returns ``inline(content, instruction_file)``; ambiguous and
+    escaping context links are appended once each to *warnings*.
+    """
+    resolver = UnifiedLinkResolver(source_dir)
+    resolver.register_contexts(primitives)
+
+    def inline(content: str, instruction_file: Path) -> str:
+        resolved = resolver.inline_instruction_links(content, instruction_file, legacy_base)
+        warnings.extend(w for w in resolver.ambiguous_link_warnings() if w not in warnings)
+        return resolved
+
+    return inline
+
+
 # Legacy functions for backward compatibility
 def resolve_markdown_links(content: str, base_path: Path) -> str:
     """Resolve markdown links and inline referenced content.
@@ -631,28 +819,28 @@ def resolve_markdown_links(content: str, base_path: Path) -> str:
         if path.startswith("#"):
             return match.group(0)  # Return original link
 
-        # Resolve relative path
-        full_path = _resolve_path(path, base_path)
-
-        if full_path and full_path.exists() and full_path.is_file():
-            # For certain file types, inline the content
-            if full_path.suffix.lower() in [".md", ".txt"]:
-                try:
-                    file_content = full_path.read_text(encoding="utf-8")
-                    # Remove frontmatter if present
-                    file_content = _remove_frontmatter(file_content)
-                    return f"**{text}**:\n\n{file_content}"
-                except (OSError, UnicodeDecodeError):
-                    # Fall back to original link if file can't be read
-                    return match.group(0)
-            else:
-                # For other file types, keep the link but update path if needed
-                return match.group(0)
-        else:
-            # File doesn't exist, keep original link (will be caught by validation)
-            return match.group(0)
+        return _inline_link(match.group(0), text, _resolve_path(path, base_path))
 
     return re.sub(link_pattern, replace_link, content)
+
+
+def _inline_link(original: str, text: str, full_path: Path | None) -> str:
+    """Inline a resolved ``.md``/``.txt`` link target; keep any other link as written."""
+    if full_path and full_path.exists() and full_path.is_file():
+        # For certain file types, inline the content
+        if full_path.suffix.lower() in [".md", ".txt"]:
+            try:
+                file_content = full_path.read_text(encoding="utf-8")
+                # Remove frontmatter if present
+                file_content = _remove_frontmatter(file_content)
+                return f"**{text}**:\n\n{file_content}"
+            except (OSError, UnicodeDecodeError):
+                # Fall back to original link if file can't be read
+                return original
+        # For other file types, keep the link but update path if needed
+        return original
+    # File doesn't exist, keep original link (will be caught by validation)
+    return original
 
 
 def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:

@@ -64,7 +64,12 @@ def _kill_on_engine(world: FaultWorld, fault: str, *args: str, **extra: str) -> 
     )
     command = (*driver.driver_command("engine"), "install", "--no-policy", *args)
     result = subprocess.run(
-        command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
+        command,
+        cwd=world.project,
+        env=driver.driver_env(env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 
@@ -101,7 +106,7 @@ def test_a_kill_at_the_lock_commit_point_restores_apm_yml_on_the_next_command(
     delta = world.write_package("delta")
 
     _kill_at_commit(world, delta)
-    assert delta in _declared(world), "the kill came before apm.yml was written"
+    assert delta not in _declared(world), "apm.yml reaches disk only with the lockfile (#6383)"
     assert world.lockfile_bytes() == lock
     assert _records(world), "the kill left no manifest record to replay"
 
@@ -121,7 +126,7 @@ def test_a_kill_mid_deploy_restores_apm_yml_on_the_next_command(
     delta = world.write_package("delta")
 
     _kill_on_engine(world, "deploy+kill", delta, APM_TEST_DEPLOY_KILL_AFTER="1")
-    assert delta in _declared(world), "the kill came before apm.yml was written"
+    assert delta not in _declared(world), "apm.yml reaches disk only with the lockfile (#6383)"
 
     _assert_restored(world, manifest, lock, delta)
 
@@ -243,7 +248,7 @@ def test_a_kill_between_the_apm_yml_write_and_its_seal_restores_it(
     delta = world.write_package("delta")
 
     _kill_on_engine(world, "manifest+kill", delta)
-    assert delta in _declared(world), "the kill came before apm.yml was written"
+    assert delta not in _declared(world), "apm.yml reaches disk only with the lockfile (#6383)"
 
     _assert_restored(world, manifest, lock, delta)
 
@@ -275,7 +280,7 @@ def test_a_killed_root_install_restores_the_source_apm_yml(
     delta = str(world.project / world.write_package("delta"))
 
     _kill_at_commit(world, "--root", str(deploy), delta)
-    assert delta in _declared(world), "the kill came before apm.yml was written"
+    assert delta not in _declared(world), "apm.yml reaches disk only with the lockfile (#6383)"
 
     frozen = world.install("--root", str(deploy), "--frozen")
     assert frozen.returncode == 0, evidence(frozen)

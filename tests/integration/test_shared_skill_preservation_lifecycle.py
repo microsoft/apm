@@ -180,7 +180,7 @@ def test_reinstall_preserves_other_package_assets(
         if owner not in installed:
             installed.append(owner)
         scenario.assert_state(
-            owner,
+            order[0],  # the first declared owns SKILL.md; no flip on reinstall (#6300)
             tuple(name for name in installed if both_unique or name == order[1]),
             installed=tuple(installed),
         )
@@ -193,7 +193,7 @@ def test_shared_skill_same_run_and_replays(
 ) -> None:
     scenario = _scenario(tmp_path, apm_binary_path, user_scope)
     scenario.install(*order)
-    scenario.assert_state("b", ("a", "b"))
+    scenario.assert_state(order[0], ("a", "b"))  # the first declared (#6300)
     scenario.install(order[0])
     scenario.assert_state(order[0], ("a", "b"))
     before = (scenario.lock_root / "apm.lock.yaml").read_bytes()
@@ -201,7 +201,7 @@ def test_shared_skill_same_run_and_replays(
     scenario.assert_state(order[0], ("a", "b"))
     assert (scenario.lock_root / "apm.lock.yaml").read_bytes() == before
     scenario.install(target=None)
-    scenario.assert_state("b", ("a", "b"))
+    scenario.assert_state(order[0], ("a", "b"))
     settled = (scenario.lock_root / "apm.lock.yaml").read_bytes()
     scenario.run("audit", "--ci")
     assert (scenario.lock_root / "apm.lock.yaml").read_bytes() == settled
@@ -213,13 +213,13 @@ def test_shared_skill_source_dependency_and_target_removal(
 ) -> None:
     scenario = _scenario(tmp_path, apm_binary_path, user_scope)
     scenario.install("a", "b")
-    scenario.assert_state("b", ("a", "b"))
+    scenario.assert_state("a", ("a", "b"))  # the first declared (#6300)
     (scenario.packages["b"] / "skills" / "s" / "b.md").unlink()
     scenario.install(target=None)
-    scenario.assert_state("b", ("a",))
+    scenario.assert_state("a", ("a",))
     scenario.manifest(targets=["claude"])
     scenario.install(target=None)
-    scenario.assert_state("b", ("a",), roots={".claude/skills/s": "claude"})
+    scenario.assert_state("a", ("a",), roots={".claude/skills/s": "claude"})
     assert not (scenario.deploy_root / ".agents/skills/s").exists()
     scenario.manifest(dependencies={"apm": [str(scenario.packages["a"])]})
     scenario.install(target=None)
@@ -367,7 +367,8 @@ def test_native_skill_and_legacy_plugin_share_only_member_ownership(
         scenario.install(owner, target=target)
         if owner not in installed:
             installed.append(owner)
-        scenario.assert_state(owner, tuple(installed), installed=tuple(installed), roots=roots)
+        # The first declared owns SKILL.md; no flip on reinstall (#6300).
+        scenario.assert_state(order[0], tuple(installed), installed=tuple(installed), roots=roots)
     lock = load_yaml(scenario.lock_root / "apm.lock.yaml")
     assert {row["package_type"] for row in lock["dependencies"]} == {
         "claude_skill",

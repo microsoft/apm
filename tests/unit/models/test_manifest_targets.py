@@ -207,6 +207,34 @@ def test_rewrite_refuses_a_declaration_install_rejects(fields, error, message):
         rewrite_target_names(ManifestTargetDeclaration.from_mapping(fields))
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        (["copilot", "x-acme-agent"], ("copilot", "x-acme-agent")),
+        ("claude,x-acme-agent", ("claude", "x-acme-agent")),
+        (["copilot", "claude"], ("copilot", "claude")),  # negative control: handled only
+        ("x-acme-agent", ("x-acme-agent",)),
+        (["x-acme-agent"], ("x-acme-agent",)),
+        ("X-Acme-Agent", ("x-acme-agent",)),
+        (["copilot", "X-Acme-Agent"], ("copilot", "x-acme-agent")),
+    ],
+    ids=[
+        "list",
+        "csv",
+        "handled-only",
+        "vendor-only",
+        "vendor-only-list",
+        "mixed-case",
+        "mixed-case-list",
+    ],
+)
+def test_the_target_rewrite_keeps_every_declared_vendor_entry(target, expected):
+    """#6588: the deprecation hint and re-init never drop an x- vendor target the user wrote."""
+    declaration = ManifestTargetDeclaration.from_mapping({"target": target})
+    assert rewrite_target_names(declaration) == expected
+    assert declaration.targets_replacement() == expected
+
+
 def test_targets_replacement_wraps_the_rewrite_mapping():
     """The target: warning suggests exactly what re-init writes (#3868)."""
     from apm_cli.core.target_catalog import expand_all

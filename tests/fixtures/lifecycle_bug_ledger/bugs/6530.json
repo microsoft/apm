@@ -1,0 +1,24 @@
+{
+  "issue": 6530,
+  "pr": 6534,
+  "fixed_in": "Unreleased",
+  "summary": "Under the Copilot target APM dropped every package hook group with a tool matcher, so a preToolUse Bash deny guard never ran in Copilot. A plain Claude tool name or '|' list on preToolUse, postToolUse or permissionRequest now renders with Copilot's per-entry matcher, mapped through Copilot's documented Claude-name table (Bash to bash|powershell); any other matcher is still skipped with one warning.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.removed_hook_never_fires",
+    "hooks.translatable_guard_kept",
+    "hooks.untranslatable_fail_closed"
+  ],
+  "why_missed": "the only hook oracle was hooks.untranslatable_fail_closed, so dropping a guard Copilot can express passed as a safe skip; nothing asserted that a representable guard survives with its tool scope.",
+  "negative_control": "tests/unit/scripts/test_real_harness_check.py::test_the_hooks_cell_checks_the_rendered_file_without_a_model[dropped-guard]",
+  "regression_tests": [
+    "tests/unit/integration/test_copilot_hook_matchers.py::test_the_mapping_is_copilots_documented_table",
+    "tests/unit/integration/test_copilot_hook_matchers.py::test_a_plain_tool_guard_keeps_its_translated_matcher",
+    "tests/unit/integration/test_copilot_hook_matchers.py::test_any_other_matcher_is_skipped_and_named_once",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups",
+    "tests/unit/scripts/test_real_harness_check.py::test_the_hooks_cell_checks_the_rendered_file_without_a_model",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_simulated_headless_copilot_session_proves_c1_c2_and_c5"
+  ]
+}

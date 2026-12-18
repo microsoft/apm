@@ -30,6 +30,7 @@ SHELL = EnvReference(
     literal_dollar="$$",
     name_pattern=r"[A-Za-z0-9_-]+",
     warns_unexpanded_arguments=True,
+    refuses_argument_variables=True,
 )
 RESOLVES = EnvReference(EnvKind.RESOLVES_AT_INSTALL)
 

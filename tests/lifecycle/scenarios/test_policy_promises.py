@@ -321,6 +321,35 @@ def test_a_policy_that_states_nothing_keeps_transitive_servers_admitted(lifecycl
     assert _configured(lifecycle_world, _CONFIGURED_NAME["registry"]), _text(result)
 
 
+def test_an_empty_policy_that_starts_enforcing_is_judged_live_on_the_next_install(
+    lifecycle_world,
+) -> None:
+    """#6616 (QL staleness control): the empty-policy banner never blocks a recorded
+    outcome, so a converged install may replay; once the same org's policy starts
+    enforcing, the next install re-judges it live instead of replaying a stale verdict."""
+    world = lifecycle_world
+    parent, child, _name = _author(world, "registry")
+    _activation_policy(world, "turns-enforcing", None)
+    for _ in range(2):
+        result = _install(world, "registry", parent, child)
+        assert result.returncode == 0, _text(result)
+        assert "present but empty" in _text(result), _text(result)
+    assert _configured(world, _CONFIGURED_NAME["registry"]), _text(result)
+
+    enforcing = {"name": "g1", "version": "1.0", "enforcement": "block"}
+    enforcing["mcp"] = _ACTIVATION["explicit-false-alone"]
+    world.services.publish_revision(
+        "policy-g1-activation-turns-enforcing/.github",
+        {"apm-policy.yml": yaml.safe_dump(enforcing)},
+    )
+    shutil.rmtree((world.cache_root or world.root / "cache") / "policy_v1", ignore_errors=True)
+    result = _install(world, "registry", parent, child)
+
+    assert result.returncode == 1, _text(result)
+    assert "trust_transitive" in _text(result), _text(result)
+    assert "present but empty" not in _text(result), _text(result)
+
+
 @pytest.mark.parametrize("case", sorted(_ACTIVATION))
 def test_an_active_policy_refuses_an_unlisted_transitive_server(lifecycle_world, case) -> None:
     """An explicit false, or the default false under any other non-default field, refuses."""
@@ -744,12 +773,26 @@ _LOCAL_SETTINGS_NOTE = (
 @pytest.mark.parametrize(
     ("rel", "directories", "governed"),
     [
-        (_LOCAL_SETTINGS, None, False),
-        (".claude/commands/mine.md", None, True),
-        (".claude/settings.json", None, True),
-        (_LOCAL_SETTINGS, [".claude", _LOCAL_SETTINGS], True),
+        pytest.param(_LOCAL_SETTINGS, None, False, id="harness-local"),
+        pytest.param(
+            ".claude/commands/mine.md",
+            None,
+            True,
+            id="user-authored",
+        ),
+        pytest.param(
+            ".claude/settings.json",
+            None,
+            True,
+            id="sibling-settings",
+        ),
+        pytest.param(
+            _LOCAL_SETTINGS,
+            [".claude", _LOCAL_SETTINGS],
+            True,
+            id="named-by-policy",
+        ),
     ],
-    ids=["harness-local", "user-authored", "sibling-settings", "named-by-policy"],
 )
 def test_unmanaged_files_deny_skips_harness_owned_local_files(
     lifecycle_world, rel, directories, governed
@@ -787,6 +830,71 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     audit = driver.run(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode == 0, _text(audit)
     assert _text(audit).count(_LOCAL_SETTINGS_NOTE) == 1, _text(audit)
+
+
+def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -> None:
+    """QL (a), #5955 (c): a personal harness's copy APM wrote is APM's only while the
+    clone's receipt proves its bytes; once the developer edits it, unmanaged_files: deny
+    refuses it like any unmanaged file, and the edit is kept byte for byte."""
+    project = lifecycle_world.project
+    _unmanaged_policy(lifecycle_world, "personal-edited", action="deny")
+    local = project / _LOCAL_SETTINGS  # an untracked .claude/ makes claude personal
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    skill = project / ".claude" / "skills" / "p-skill" / "SKILL.md"
+    assert skill.is_file(), _text(first)
+    assert ".claude" not in (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    edited = skill.read_bytes() + b"\nmy own edit\n"
+    skill.write_bytes(edited)
+
+    again = driver.run(lifecycle_world, ["install"])
+
+    text = _text(again)
+    assert again.returncode == 1, text
+    assert ".claude/skills/p-skill/SKILL.md" in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert skill.read_bytes() == edited
+
+
+_STALE_PROMOTED = {"stale.md": {"harness": "cursor", "owner": "o/gone", "digest": "sha256:0"}}
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "allowed"])
+def test_a_stale_promoted_claim_is_pruned_only_by_an_install_that_commits(
+    lifecycle_world, refused: bool
+) -> None:
+    """Law C (#6980, QL): the install's personal-target selection prunes a promoted
+    claim whose harness left the team. The prune waits for the commit: an install
+    unmanaged_files: deny refuses leaves .git/apm/harness-overlay.json byte for byte,
+    and an install that commits drops the stale claim."""
+    project = lifecycle_world.project
+    _unmanaged_policy(lifecycle_world, "personal-edited", action="deny")
+    local = project / _LOCAL_SETTINGS  # an untracked .claude/ makes claude personal
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["promoted"] = {"files": _STALE_PROMOTED}
+    state.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = state.read_bytes()
+    if refused:
+        skill = project / ".claude" / "skills" / "p-skill" / "SKILL.md"
+        skill.write_bytes(skill.read_bytes() + b"\nmy own edit\n")
+
+    again = driver.run(lifecycle_world, ["install"])
+
+    text = _text(again)
+    if refused:
+        assert again.returncode == 1, text
+        assert state.read_bytes() == before, text
+    else:
+        assert again.returncode == 0, text
+        promoted = json.loads(state.read_text(encoding="utf-8")).get("promoted") or {}
+        assert "stale.md" not in (promoted.get("files") or {}), text
 
 
 def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_line(
@@ -911,6 +1019,184 @@ def test_require_explicit_includes_in_audit(lifecycle_world, includes, fails) ->
         assert "explicit-includes" in text, text
     else:
         assert "Manifest declares explicit includes paths" in text, text
+
+
+# -- G9b: manifest.require_explicit_targets (#1882) --------------------------------
+
+# apm.yml target declarations -> outcome under the requirement. A malformed
+# declaration keeps audit's existing refusal (exit 2) before any policy runs.
+_TARGET_DECLARATIONS = {
+    "plural": ({"targets": ["copilot"]}, "satisfied"),
+    "singular": ({"target": "copilot"}, "satisfied"),
+    "singular-csv": ({"target": "copilot,claude"}, "satisfied"),
+    "singular-list": ({"target": ["copilot"]}, "satisfied"),
+    "absent": ({}, "violation"),
+    "legacy-all": ({"targets": ["all"]}, "violation"),
+    "empty-plural": ({"targets": []}, "satisfied"),  # the explicit empty team (req-mf-030)
+    "empty-singular": ({"target": ""}, "malformed"),
+    "invalid": ({"targets": ["not-a-harness"]}, "malformed"),
+    "conflicting": ({"targets": ["copilot"], "target": "claude"}, "malformed"),
+}
+
+
+def _declare_targets(world, fields: dict) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("targets", None)
+    data.pop("target", None)
+    data.update(fields)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _explicit_targets_policy(world, org: str, *, enforcement: str = "block", **manifest) -> None:
+    _serve_policy(
+        world,
+        org,
+        {
+            "name": "g9b",
+            "version": "1.0",
+            "enforcement": enforcement,
+            # mcp.self_defined keeps a policy without the rule non-empty, so it is enforced.
+            "mcp": {"self_defined": "allow"},
+            **({"manifest": manifest} if manifest else {}),
+        },
+    )
+
+
+def _ambient_target_signals(world) -> None:
+    """Signals that must never stand in for a declared target: a marker and a saved default."""
+    (world.project / ".claude").mkdir(exist_ok=True)
+    saved = driver.run(world, ["config", "set", "target", "copilot"])
+    assert saved.returncode == 0, _text(saved)
+
+
+def _project_bytes(world) -> dict[str, bytes]:
+    root = world.project
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    }
+
+
+def _audit_check(world, *args: str) -> tuple[object, dict | None]:
+    audit = driver.run(world, ["audit", "--ci", "-f", "json", *args])
+    checks = {c["name"]: c for c in json.loads(audit.stdout)["checks"]}
+    return audit, checks.get("explicit-targets")
+
+
+@pytest.mark.parametrize("shape", sorted(_TARGET_DECLARATIONS))
+def test_require_explicit_targets_in_audit(lifecycle_world, shape) -> None:
+    """manifest.require_explicit_targets -- audit --ci fails unless apm.yml declares targets.
+
+    A harness marker and a saved default target never satisfy it, and audit
+    changes no project byte.
+    """
+    fields, outcome = _TARGET_DECLARATIONS[shape]
+    _explicit_targets_policy(lifecycle_world, f"policy-g9b-{shape}", require_explicit_targets=True)
+    _ambient_target_signals(lifecycle_world)
+    _declare_targets(lifecycle_world, fields)
+    before = _project_bytes(lifecycle_world)
+    if outcome == "malformed":
+        # Audit's own refusal: a usage error (exit 2) or a failed manifest-parse check.
+        audit = driver.run(lifecycle_world, ["audit", "--ci", "-f", "json"])
+        assert audit.returncode in (1, 2), _text(audit)
+        assert "apm.yml" in _text(audit), _text(audit)
+        if audit.returncode == 1:
+            checks = {c["name"]: c for c in json.loads(audit.stdout)["checks"]}
+            assert not checks["manifest-parse"]["passed"], audit.stdout
+            assert "explicit-targets" not in checks, audit.stdout
+        assert _project_bytes(lifecycle_world) == before
+        return
+    audit, check = _audit_check(lifecycle_world)
+    assert _project_bytes(lifecycle_world) == before
+    if outcome == "satisfied":
+        assert check is not None and check["passed"], (shape, audit.stdout)
+        return
+    assert audit.returncode == 1, _text(audit)
+    assert check is not None and not check["passed"], (shape, audit.stdout)
+    assert "apm.yml" in check["message"], check
+    assert any("add 'targets: [" in detail for detail in check["details"]), check
+
+
+def test_recorded_targets_do_not_satisfy_require_explicit_targets(lifecycle_world) -> None:
+    """Targets an earlier install recorded in the lockfile never stand in for apm.yml."""
+    installed = driver.run(
+        lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
+    )
+    assert installed.returncode == 0, _text(installed)
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-recorded", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    before = _project_bytes(lifecycle_world)
+    audit, check = _audit_check(lifecycle_world)
+    assert audit.returncode == 1, _text(audit)
+    assert check is not None and not check["passed"], audit.stdout
+    assert _project_bytes(lifecycle_world) == before
+
+
+def test_require_explicit_targets_never_changes_an_up_to_date_install(
+    lifecycle_world, monkeypatch
+) -> None:
+    """Audit-only: with the rule on and no targets, a repeated install changes no byte."""
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-noop", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    (lifecycle_world.project / ".claude").mkdir(exist_ok=True)  # install autodetects claude
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    monkeypatch.setitem(lifecycle_world.env, "APM_INSTALL_FAST_PATH", "trace")
+    before = _project_bytes(lifecycle_world)
+    again = driver.run(lifecycle_world, ["install"])
+    assert again.returncode == 0, _text(again)
+    # Rule (e) (#6616, QL): the untracked .claude is personal (rule B), and #6608's guard
+    # re-judges a personal harness under an org policy with a full run; bytes never change.
+    assert "install fast path: full run" in again.stderr, _text(again)
+    assert _project_bytes(lifecycle_world) == before
+
+
+@pytest.mark.parametrize("rule", ["absent", "false"])
+def test_require_explicit_targets_is_off_by_default(lifecycle_world, rule) -> None:
+    """Without the opt-in, an apm.yml with no targets raises no explicit-targets violation."""
+    manifest = {} if rule == "absent" else {"require_explicit_targets": False}
+    _explicit_targets_policy(lifecycle_world, f"policy-g9b-off-{rule}", **manifest)
+    _declare_targets(lifecycle_world, {})
+    audit, check = _audit_check(lifecycle_world)
+    assert audit.returncode == 0, _text(audit)
+    assert check is None or check["passed"], check
+
+
+def test_require_explicit_targets_under_warn_enforcement(lifecycle_world) -> None:
+    """enforcement: warn reports the missing declaration without failing the audit."""
+    _explicit_targets_policy(
+        lifecycle_world, "policy-g9b-warn", enforcement="warn", require_explicit_targets=True
+    )
+    _declare_targets(lifecycle_world, {})
+    audit, check = _audit_check(lifecycle_world)
+    assert check is not None and check.get("warned"), audit.stdout
+    assert "explicit-targets" not in [
+        c["name"] for c in json.loads(audit.stdout)["checks"] if not c["passed"]
+    ], audit.stdout
+
+
+def test_require_explicit_targets_sarif_names_the_manifest(lifecycle_world) -> None:
+    """A blocking violation is one SARIF error on apm.yml with the manifest remedy."""
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-sarif", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "-f", "sarif"])
+    assert audit.returncode == 1, _text(audit)
+    results = [
+        r
+        for r in json.loads(audit.stdout)["runs"][0]["results"]
+        if r["ruleId"] == "explicit-targets"
+    ]
+    assert results, audit.stdout
+    assert {r["level"] for r in results} == {"error"}, results
+    uris = {
+        loc["physicalLocation"]["artifactLocation"]["uri"]
+        for r in results
+        for loc in r["locations"]
+    }
+    assert uris == {"apm.yml"}, results
+    assert all("add 'targets: [" in r["message"]["text"] for r in results), results
 
 
 # -- G4: registry_source (policy-schema.md, registry_source section) ---------------

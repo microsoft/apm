@@ -498,7 +498,7 @@ def _decide_installed_paths(
     reachability: ReachabilityProbe,
 ) -> OrphanRemovalDecision:
     """Select installed roots unrelated to the retained graph (prune, inspection)."""
-    from ..deps.reachability import retained_lock_keys, standing_rekeys
+    from ..deps.reachability import drawn_under_promoted, retained_lock_keys, standing_rekeys
 
     declared = [entry for entry in intended if not isinstance(entry, str)]
     unverified: dict[str, str] = {}
@@ -561,6 +561,10 @@ def _decide_installed_paths(
         removed_keys.update(keys)
     settled = bool(removed_keys) and not unverified and not anchors
     reparented = _reparented_survivors(lockfile, removed_keys, retained, walk, settled=settled)
+    standing = standing_rekeys(lockfile, rekeys, removed_keys)
+    reparented = sorted(
+        {*reparented, *drawn_under_promoted(lockfile, walk, standing, removed_keys)}
+    )
     repaired = _repaired_survivors(lockfile, retained, walk, reparented) if settled else []
     return OrphanRemovalDecision(
         operation=operation,
@@ -573,7 +577,7 @@ def _decide_installed_paths(
         expected_paths=frozenset(expected),
         unverified_keys=MappingProxyType(dict(sorted(unverified.items()))),
         anchored_keys=MappingProxyType(dict(sorted(anchors.items()))),
-        rekeyed_keys=MappingProxyType(standing_rekeys(lockfile, rekeys, removed_keys)),
+        rekeyed_keys=MappingProxyType(standing),
         rescued_parents=MappingProxyType(
             {key: walk.reachable_via[key] for key in reparented} if walk else {}
         ),

@@ -146,12 +146,14 @@ def _resolve_apm_binary() -> Path | None:
     Resolution order (prefers the build under test over a system install):
       1. ``APM_BINARY_PATH`` env var (CI sets this after the build step). When
          set, this path is authoritative and invalid values fail closed.
-      2. ``./dist/<platform>/apm`` (local build convention).
-      3. ``shutil.which("apm")`` lookup on ``PATH``.
+      2. ``./dist/<platform>/apm`` (local build convention; CI jobs that
+         build or download the binary into ``dist/`` rely on it).
+      3. The verified ``apm`` console script of this interpreter's
+         environment (``tests/utils/apm_launcher.py``), i.e. the build
+         under test.
 
-    The order intentionally pushes ``PATH`` last so that a globally
-    installed ``apm`` does not silently shadow the local build a
-    contributor is trying to validate.
+    ``PATH`` is never consulted: a globally installed ``apm`` is another
+    build and must not stand in for the one under test.
     """
     env_path = os.environ.get("APM_BINARY_PATH")
     if env_path is not None:
@@ -177,11 +179,12 @@ def _resolve_apm_binary() -> Path | None:
     if local is not None:
         return local.resolve()
 
-    on_path = shutil.which("apm")
-    if on_path:
-        return Path(on_path).resolve()
+    from tests.utils.apm_launcher import LauncherError, console_script
 
-    return None
+    try:
+        return console_script().resolve()
+    except LauncherError:
+        return None
 
 
 def _is_e2e_mode() -> bool:
@@ -237,7 +240,7 @@ _MARKER_CHECKS: dict[str, tuple[Callable[[], bool], str]] = {
     ),
     "requires_apm_binary": (
         _has_apm_binary,
-        "apm binary not found on PATH (set APM_BINARY_PATH or build via scripts/build-binary.sh)",
+        "no apm binary or console script (set APM_BINARY_PATH, build via scripts/build-binary.sh, or run uv sync)",
     ),
     "requires_runtime_codex": (
         lambda: _has_runtime("codex"),
@@ -316,13 +319,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(scope="session")
 def apm_engine_command() -> tuple[str, ...]:
-    """Select the installed Python CLI for engine contracts with boundary faults.
+    """Select the installed Python ``apm`` command for engine contracts with boundary faults.
 
     This is explicitly not a packaged-binary test. Unlike apm_binary_path,
     engine contracts must retain Python startup instrumentation even when CI
-    also provides a frozen artifact through APM_BINARY_PATH.
+    also provides a frozen artifact through APM_BINARY_PATH. It is still the
+    shipped entrypoint (``apm_cli.entrypoint:main``, #6295), so verdict records
+    replay and record as they do for users.
     """
-    return (sys.executable, "-m", "apm_cli.cli")
+    from tests.utils.apm_launcher import apm_command
+
+    return apm_command(instrumented=True)
 
 
 @pytest.fixture(scope="session")
@@ -365,3 +372,49 @@ def packaged_sample(
     shorter name used by the pre-hermetic deployed-files and silent-adopt suites.
     """
     return hermetic_packaged_sample
+
+
+@pytest.fixture(scope="session")
+def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The installed ``apm`` of a wheel built from this tree, cached by its source hash.
+
+    Its dependencies are pinned to uv.lock (the counters never drift with an
+    upstream release), resolved offline when the uv cache already holds them.
+    The venv sits in pytest's per-user temp root (the ``pytest-of-*`` ancestor
+    of the basetemp), not in the basetemp itself: xdist adds a worker folder
+    there, and the interpreter's own path calls are counted and grow with
+    depth. One lock serializes the build across workers.
+    """
+    from filelock import FileLock
+
+    from tests.utils.wheel_cache import wheel_cache_key
+
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("building the wheel needs uv")
+    basetemp = tmp_path_factory.getbasetemp()
+    user_root = next(
+        (p for p in (basetemp, *basetemp.parents) if p.name.startswith("pytest-of-")), basetemp
+    )
+    root = Path(os.path.realpath(user_root)) / f"apm-wheel-{wheel_cache_key(_REPO_ROOT)}"
+    venv = root / "venv"
+    script = venv / "bin" / "apm"
+    complete = root / "complete"  # written last: only a finished build is ever reused
+    with FileLock(f"{root}.lock"):
+        if complete.is_file() and script.is_file():
+            return script
+        shutil.rmtree(root, ignore_errors=True)  # a build an earlier run left unfinished
+        dist = root / "dist"
+        pins = root / "constraints.txt"
+        subprocess.run([uv, "build", "--wheel", "-q", "-o", str(dist)], cwd=_REPO_ROOT, check=True)
+        export = [uv, "export", "--frozen", "--no-dev", "--no-hashes", "--no-emit-project"]
+        subprocess.run([*export, "-o", str(pins)], cwd=_REPO_ROOT, check=True)
+        (wheel,) = dist.glob("*.whl")
+        subprocess.run([uv, "venv", "-q", str(venv), "--python", sys.executable], check=True)
+        install = [uv, "pip", "install", "-q", "--python", str(venv / "bin" / "python")]
+        install += ["-c", str(pins), str(wheel)]
+        if subprocess.run([*install, "--offline"], check=False).returncode != 0:
+            subprocess.run(install, check=True)  # a cold cache fetches the same pins
+        assert script.is_file(), f"the wheel installed no apm script in {venv}"
+        complete.write_text(f"{wheel.name}\n", encoding="utf-8")
+    return script

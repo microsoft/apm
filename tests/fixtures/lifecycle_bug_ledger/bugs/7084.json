@@ -1,0 +1,23 @@
+{
+  "issue": 7084,
+  "pr": 7088,
+  "fixed_in": "Unreleased",
+  "summary": "A child policy's unmanaged_files.exclude (a repository policy, or an explicit --policy / APM_POLICY_SOURCE source) widened its parent: the inheritance merge unioned every layer's exclusions into the one rule the unmanaged-files check evaluated, so a child excluding secrets/** silenced the org's deny on secrets/key.txt in apm audit --ci and apm install. The merge now also records each ancestor's own effective rule as an ordered floor chain (inheritance.with_floors, the one writer; persisted in the policy cache sidecar), and the check surfaces a file when any covering layer does not exclude it, with the most severe action among those layers (OpenAPM 0.1.108, req-pl-015 (c)). A single-layer policy is unchanged.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "why_missed": "every unmanaged-files cell evaluated one merged rule; the merge table documented exclude as an additive union and no cell composed a parent that denies a path with a child that excludes it, so the tighten-only promise was never checked for exclusions.",
+  "regression_tests": [
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_child_exclude_never_suppresses_the_parents_deny",
+    "tests/unit/policy/test_unmanaged_floor.py::test_an_escalating_child_exclusion_leaves_the_parents_warning",
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_middle_layer_still_fires_past_a_repository_exclusion",
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_cached_merged_policy_keeps_its_floor",
+    "tests/integration/policy/test_unmanaged_floor_e2e.py::test_a_child_exclude_never_widens_the_org_unmanaged_check",
+    "tests/spec_conformance/test_policy_reqs.py::test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding"
+  ],
+  "negative_control": "mutation: inheritance._merge_unmanaged_files stops appending the parent's own rule to the floor chain -> every regression test above fails (7 red: the parent's deny and warn findings vanish, the cached floor is lost, audit --ci and install exit 0); tests/unit/policy/test_unmanaged_floor.py::test_a_parent_exclusion_is_still_honoured and ::test_a_child_without_exclusions_changes_nothing pass on a3077d3d and at the fix, and the single-policy real-binary control keeps 0.42.0's verdict."
+}

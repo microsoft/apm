@@ -1,0 +1,7 @@
+{
+  "id": "outcome.diagnostics_once",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A command prints each diagnostic once, however many targets, servers or packages share its cause; no warning line repeats in one command's output.",
+  "oracle": "tests/lifecycle/oracles.py::_i9_no_noise (law I9)"
+}

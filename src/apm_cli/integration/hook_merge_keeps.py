@@ -35,6 +35,13 @@ def owned_by(entry: object, markers) -> bool:
     return isinstance(source, str) and source in markers
 
 
+def _sidecar_bytes(path: Path) -> bytes | None:
+    """The hook sidecar's bytes, or None when absent: APM's own state, never package content."""
+    if not path.is_file():
+        return None
+    return path.read_bytes()  # sealed-source-exempt: APM's own hook sidecar, never a package source
+
+
 @dataclass(frozen=True)
 class MergeKeeps:
     """The edited entries one merge keeps (*kept*) and the records that stay (*retained*)."""
@@ -48,7 +55,9 @@ class MergeKeeps:
     # Taken before write_sidecar strips the inline markers the decision reads.
     beside: dict = field(default_factory=dict)
 
-    def write_sidecar(self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope):
+    def write_sidecar(
+        self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope
+    ) -> bool:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
@@ -57,15 +66,23 @@ class MergeKeeps:
         entry but never proves one (R163); untagged, it would prove a user's
         byte-identical twin too. A lone record stays untagged, so a restored
         deployed entry is still proven and retires (I1). No record repeats.
+
+        Returns whether the sidecar's bytes changed, so the install line names it
+        only then (#6756).
         """
         from apm_cli.integration.hook_ownership import remove_hook_sidecar, write_hook_sidecar
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
+        before = _sidecar_bytes(sidecar_path)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
-        elif sidecar_path.exists():
+            # A preview writes nothing, so a sidecar that did not exist still does not.
+            return _sidecar_bytes(sidecar_path) != before
+        if sidecar_path.exists():
             remove_hook_sidecar(sidecar_path)
+            return True
+        return False
 
     def _written(self, event: str, entry: dict) -> bool:
         """Whether this merge left a deployed entry of its own in *entry*'s slot."""

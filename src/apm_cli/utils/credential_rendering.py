@@ -36,6 +36,35 @@ NOT_SET = "Not set"
 REDACTED = "[REDACTED]"
 INVALID_URL_PLACEHOLDER = "<redacted-url>"
 
+# Every GitLab token prefix GitLab documents
+# (https://docs.gitlab.com/security/tokens/#token-prefixes). A routable token is
+# ``<prefix><base64url payload>.<version>.<payload length><crc32>``, so a whole token
+# runs on through ``.`` and ``-``; it ends on a letter, digit, ``_`` or ``-``, so a
+# sentence's closing period stays outside it. The one owner of the GitLab token shape.
+GITLAB_TOKEN_PREFIXES = (
+    "glpat-",
+    "gloas-",
+    "gldt-",
+    "glrt-",
+    "glrtr-",
+    "glcbt-",
+    "gljsrt-",
+    "glptt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glwt-",
+    "glsoat-",
+    "glffct-",
+)
+
+
+def gitlab_token_pattern(min_body: int = 20, separator: str = "-") -> str:
+    """A regex fragment for one whole GitLab token whose body has at least *min_body* chars."""
+    names = sorted((prefix[2:-1] for prefix in GITLAB_TOKEN_PREFIXES), key=len, reverse=True)
+    return rf"gl(?:{'|'.join(names)}){separator}[A-Za-z0-9_.-]{{{min_body - 1},}}[A-Za-z0-9_-]"
+
+
 # Keyword + ``:``/``=`` separator redacts any value (optionally after an auth
 # scheme word). Keyword + whitespace only redacts token-shaped values (>= 16
 # chars) so prose such as "bearer token acquisition failed" stays readable.
@@ -59,6 +88,7 @@ SECRET_RE = re.compile(
     r"|"
     r"\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[psour]_[A-Za-z0-9_]{20,})\b"
     r"|"
+    r"\b" + gitlab_token_pattern() + r"|"
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r")",
     re.IGNORECASE,
@@ -76,253 +106,226 @@ _SECRET_FLAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Free-text userinfo rule, one owner for every free-text redactor: a ``user:``
+# userinfo runs to the last ``@`` on its line (a later ``@`` on the same line is
+# masked too).
+_FREE_TEXT_USERINFO_SPAN = r"[^/@\s:]*:[^/\n'\"]*@"
+FREE_TEXT_USERINFO = f"(?:{_FREE_TEXT_USERINFO_SPAN})?"
+# scp-like ``user:pass@host:``: once per token, after an optional ``key=``.
+_SCP_USERINFO_RE = re.compile(
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
+    r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
+)
+
 # A URL embedded anywhere in free text, e.g. ``--endpoint=https://...``.
-_EMBEDDED_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_EMBEDDED_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://" + FREE_TEXT_USERINFO + r"[^\s'\"<>]+")
+
+
+# Any ``scheme://`` userinfo in free text: a ``user:`` part by the rule above,
+# otherwise a bare ``name@`` up to the first ``@``.
+_TEXT_URL_USERINFO_RE = re.compile(
+    r"\b([A-Za-z][\w+.-]*://)(?:" + _FREE_TEXT_USERINFO_SPAN + r"|[^/?#\s@:]+@)"
+)
+
+
+def mask_scp_userinfo(text: str, mask: str = "***") -> str:
+    """Mask scp-like ``user:pass@`` userinfo in free *text* as ``<mask>@``."""
+    return _SCP_USERINFO_RE.sub(lambda m: f"{m.group(1) or ''}{m.group(2) or ''}{mask}@", text)
+
+
+def mask_text_userinfo(text: str, mask: str = "***") -> str:
+    """Mask every URL and scp-like userinfo in free *text* as ``<mask>@``, keeping
+    the host (the shared free-text rule for text that is not rendered as URLs)."""
+    shown = _TEXT_URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{mask}@", text)
+    return mask_scp_userinfo(shown, mask)
+
 
 # Last dotted segment of a configuration key that names a stored secret.
 _CREDENTIAL_KEY_SEGMENTS = frozenset({"token", "password", "secret", "pat", "api-key", "apikey"})
 _CREDENTIAL_KEY_SUFFIXES = ("-token", "_token", "-password", "_password", "-secret", "_secret")
 
 
+def mask_resolved_values(text: Any) -> Any:
+    """The output sink owner (#6768): *text* with every resolved credential value
+    (``utils/secret_registry.py``) replaced by ``[REDACTED]``; any other value as is.
+
+    Every output sink renders through it: the console helpers, the logging filter
+    (via :func:`redact_secrets`), the JSON document, captured child-process
+    diagnostics and the process output stream. Only a resolution point imports
+    the registry, so a run that resolved no credential never loads it and its
+    output keeps every byte. Cost: one ``sys.modules`` lookup per rendered text,
+    then one substring scan per registered form.
+    """
+    # A registry another thread is still importing has registered nothing yet.
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    mask_registered = getattr(registry, "mask_registered", None)
+    if mask_registered is None or not isinstance(text, str):
+        return text
+    return mask_registered(text, REDACTED)
+
+
+def mask_diagnostic_userinfo(text: str) -> str:
+    """Git diagnostics' free-text masking: resolved credential values, then scp userinfo."""
+    return mask_scp_userinfo(mask_resolved_values(text))
+
+
+class RegistersResolvedCredential:
+    """Base for a resolved-credential record with ``token`` and ``username`` fields.
+
+    Constructing one registers its value with ``utils/secret_registry.py`` (#6768),
+    so ``AuthContext`` registers every value the resolver hands out. The registry
+    is imported only when there is a value.
+    """
+
+    def __post_init__(self) -> None:
+        token = getattr(self, "token", None)
+        if token:
+            from .secret_registry import register_secret
+
+            register_secret(token, username=getattr(self, "username", None))
+
+
 def redact_secrets(text: str) -> str:
-    """Replace credential-shaped substrings in *text* with ``[REDACTED]``."""
+    """Replace every resolved credential value, and every credential-shaped substring,
+    in *text* with ``[REDACTED]``."""
+    text = mask_resolved_values(text)
     flagged = _SECRET_FLAG_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
     return SECRET_RE.sub(REDACTED, flagged)
 
 
-def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
-    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text*."""
-    return _EMBEDDED_URL_RE.sub(
+def redact_embedded_urls(text: object, *, drop_query: bool = False) -> str:
+    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text* (any value)."""
+    if text is None:
+        return text
+    text = str(text)
+    shown = _EMBEDDED_URL_RE.sub(
         lambda match: redact_url_userinfo(match.group(0), drop_query=drop_query), text
     )
+    return mask_scp_userinfo(shown)
 
 
-# How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
-# structure. Operators, the program word of each segment, leading NAME= names,
-# flag names, no-argument short flags, header names, URL scheme and host,
-# $VAR references and script paths are shown; every other word is the
-# placeholder, so no value can leak whatever its quoting or shape. Accepted
-# residuals (AUD): a bare program word that is itself a secret, a script path,
-# a $NAME-shaped token and a URL host print verbatim.
+# How a command prints (#5990, #6280): a positive allowlist. A command shows
+# as written only when every word is a plain literal (letters, digits, ``.``,
+# ``_``, ``-`` and ``/``; no expansion, quoting, redirection, substitution,
+# here-document, continuation or operator) and none reads as a credential.
+# Otherwise only its program word and the placeholder show. No shell form is
+# parsed, so no unparsed form can leak.
 COMMAND_PLACEHOLDER = REDACTED
-_COMMAND_OPERATORS = ";&|<>()"
-# Operators that start a new command; a redirection's next word is a file.
-_COMMAND_SEGMENT_STARTS = frozenset({";", "|", "||", "&&", "&", "(", ")"})
-# Short-flag letters that never take a value (curl/common CLIs): only a
-# cluster of these prints whole, so a glued value (-pABC) never does.
-_COMMAND_NOARG_LETTERS = frozenset("fsSLvkiIqxnNtTe")
-_COMMAND_HEADER_FLAGS = frozenset({"-H", "--header", "--proxy-header"})
-# PowerShell parameter NAMES (whole word, any case; AUD closed list): shown,
-# their argument judged by the normal rules.
-_COMMAND_POWERSHELL_NAMES = frozenset(
-    {
-        "-file",
-        "-command",
-        "-noprofile",
-        "-noninteractive",
-        "-nologo",
-        "-executionpolicy",
-        "-windowstyle",
-        "-encodedcommand",
-    }
-)
-_COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
-_COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
-_COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
-_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@]+(?::\d+)?)(.*)$")
-_COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
-_COMMAND_SCRIPT_RE = re.compile(
-    r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
-    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)$"
-)
-_COMMAND_PROGRAM_MAX = 32
-_COMMAND_CLUSTER_MAX = 5
-# A printed command is one linear pass over at most this many characters; a
-# longer one ends in "(truncated)" and its cut word never shows (#5990 v9).
+# A printed command reads at most this many characters; a longer one shows only
+# its program word, the placeholder and "(truncated)" (#5990 v9).
 COMMAND_DISPLAY_CAP = 4096
 COMMAND_TRUNCATED = "(truncated)"
-_COMMAND_TRUNCATED = COMMAND_TRUNCATED
-# Stands for one masked $(...), `...` or $'...' span; never printed.
-_COMMAND_SUBSTITUTION = "\x00"
-# A plain `Name:value` argument (an httpie-style header): the name shows.
-_COMMAND_PLAIN_HEADER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]+):(?!//)")
-# A Windows path (C:\\x or a\\b, outside quotes) lexes without
-# POSIX escapes, so the path is read whole instead of losing its separators.
-_COMMAND_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_COMMAND_WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:|\w)\\[A-Za-z0-9]")
+_COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
+_COMMAND_PROGRAM_MAX = 32
+_COMMAND_URL_RE = re.compile(r"([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@\s]+(?::\d+)?)(.*)")
+_PLAIN_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?")
+_COMMAND_REFERENCE_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?")
+_COMMAND_SCRIPT_RE = re.compile(
+    r"(\.{1,2}/)?([\w.-]+/)*[\w.-]+\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)", re.ASCII
+)
+# The only URL schemes a displayed URL may keep; any other shows as the placeholder.
+_SHOWN_URL_SCHEMES = frozenset({"http", "https", "git", "ssh"})
+# A plain operand: never an option (its value is unknowable), never an
+# absolute path; at most 128 characters.
+_PLAIN_OPERAND_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+_PLAIN_WORD_MAX = 128
+# A segment that reads as a token: dotless, 20+ characters with letters and
+# digits, or one mixing upper case, lower case and digits.
+_COMMAND_TOKEN_SEGMENT = re.compile(
+    r"^(?:(?=[^.]*[0-9])(?=[^.]*[A-Za-z])[^.]{20,}"
+    r"|(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).+)$"
+)
+_PROJECT_ROOT_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(.*)", re.DOTALL)
+# A word naming a credential (``token``, ``api-key``, ``Bearer``).
+_CREDENTIAL_WORD_RE = re.compile(
+    r"(?:[A-Za-z0-9]+[-_])*"
+    r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
+    r"(?:[-_][A-Za-z0-9]+)*"
+    r"|bearer|basic|digest|negotiate",
+    re.IGNORECASE,
+)
+
+
+def _project_root_word(word: str) -> bool:
+    """``${CLAUDE_PROJECT_DIR}`` alone or before ``/`` and a plain relative path with no ``..``.
+
+    One pair of double quotes around the whole word is allowed (APM deploys Claude
+    hook paths that way); the quoted text must itself pass, so nothing else expands.
+    """
+    if len(word) > 2 and word[0] == word[-1] == '"':
+        word = word[1:-1]
+    # Harness-documented project-root variables (#6280 amendment 1), a closed list
+    # owned by HookIntegrator: shown by name, never expanded.
+    from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
+
+    match = _PROJECT_ROOT_RE.fullmatch(word)
+    if match is None or (match.group(1) or match.group(2)) != CLAUDE_PROJECT_DIR:
+        return False
+    rest = match.group(3)
+    if not rest:
+        return True
+    path = rest[1:]
+    return (
+        rest.startswith("/")
+        and bool(path)
+        and ".." not in path.split("/")
+        and _PLAIN_OPERAND_RE.fullmatch(path) is not None
+        and not _credential_shaped(path)
+    )
 
 
 def _command_program(word: str) -> bool:
-    return bool(_COMMAND_NAME_RE.match(word)) and len(word) <= _COMMAND_PROGRAM_MAX
+    """A program word that may show: a plain name of at most 32 characters, or a script path."""
+    if len(word) > _PLAIN_WORD_MAX:
+        return False
+    if _project_root_word(word):
+        return True
+    if _credential_shaped(word):
+        return False
+    plain_name = _COMMAND_NAME_RE.fullmatch(word) and len(word) <= _COMMAND_PROGRAM_MAX
+    return bool(plain_name or _COMMAND_SCRIPT_RE.fullmatch(word))
 
 
-def _command_operator(word: str) -> bool:
-    return bool(word) and set(word) <= set(_COMMAND_OPERATORS)
-
-
-def _command_header(value: str) -> str:
-    """A header argument: its name kept, its value masked."""
-    name = _COMMAND_HEADER_NAME_RE.match(value)
-    return f"'{name.group(1)}: {COMMAND_PLACEHOLDER}'" if name else COMMAND_PLACEHOLDER
-
-
-def _command_header_cluster(word: str) -> bool:
-    """``-sSLH``: no-argument letters ending in ``H``, so the next word is a header."""
-    letters = word[1:]
-    return (
-        len(word) <= _COMMAND_CLUSTER_MAX
-        and letters.endswith("H")
-        and set(letters[:-1]) <= _COMMAND_NOARG_LETTERS
+def _credential_shaped(word: str) -> bool:
+    """Whether any part of *word* reads as a credential or a token."""
+    if SECRET_RE.search(word):
+        return True
+    if any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in word.split("/")):
+        return True
+    # Each dot-separated part is judged too, so an extension never hides a token.
+    parts = [part for part in re.split(r"[/.]", word) if part]
+    return any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in parts) or any(
+        _CREDENTIAL_WORD_RE.fullmatch(part) for part in parts
     )
 
 
-def _command_short_flag(word: str) -> str:
-    if len(word) == 2 or _command_header_cluster(word) or word.lower() in _COMMAND_POWERSHELL_NAMES:
-        return word
-    if word.startswith("-H"):
-        return f"-H{_command_header(word[2:])}"
-    if len(word) <= _COMMAND_CLUSTER_MAX and set(word[1:]) <= _COMMAND_NOARG_LETTERS:
-        return word
-    return f"{word[:2]}{COMMAND_PLACEHOLDER}"
+def _plain_operand(word: str) -> bool:
+    if len(word) > _PLAIN_WORD_MAX:
+        return False
+    if _project_root_word(word):
+        return True
+    return _PLAIN_OPERAND_RE.fullmatch(word) is not None and not _credential_shaped(word)
 
 
-def _substitution_end(text: str, start: int) -> int:
-    """End of the ``$(...)``, backtick or ``$'...'`` span at *start*; the text end if open.
-
-    Nesting, quotes and backslash escapes are followed, so the span never ends
-    at an inner or escaped closer.
-    """
-    end = len(text)
-    if text[start] == "`" or text.startswith("$'", start):
-        closer = "`" if text[start] == "`" else "'"
-        index = start + (1 if closer == "`" else 2)
-        while index < end:
-            if text[index] == "\\":
-                index += 2
-            elif text[index] == closer:
-                return index + 1
-            else:
-                index += 1
-        return end
-    depth, index = 0, start + 1
-    while index < end:
-        char = text[index]
-        if char == "\\":
-            index += 2
-        elif char in "'\"":
-            index = _quoted_end(text, index)
-        else:
-            depth += (char == "(") - (char == ")")
-            index += 1
-            if depth == 0:
-                return index
-    return end
+def _masked(first: str | None) -> str:
+    """The masked form: the program word, when it may show, and the placeholder."""
+    head = first if first and _command_program(first) else ""
+    return f"{head} {COMMAND_PLACEHOLDER}".strip()
 
 
-def _quoted_end(text: str, start: int) -> int:
-    """End of the quoted string at *start*; a double-quoted one follows nested ``$(`` and backticks."""
-    quote, index, end = text[start], start + 1, len(text)
-    while index < end and text[index] != quote:
-        if quote == '"' and text[index] == "\\":
-            index += 2
-        elif quote == '"' and (text.startswith("$(", index) or text[index] == "`"):
-            index = _substitution_end(text, index)
-        else:
-            index += 1
-    return min(index + 1, end)
-
-
-# A quoted or escaped operator character is a literal argument, never an
-# operator: it is lexed as a private stand-in and restored only when shown.
-_LITERAL_OPERATORS = {char: chr(0xE000 + index) for index, char in enumerate(_COMMAND_OPERATORS)}
-_RESTORE_OPERATORS = str.maketrans({mark: char for char, mark in _LITERAL_OPERATORS.items()})
-
-
-def _literal_operators(text: str) -> str:
-    """*text* with every operator character inside quotes, or after a backslash, a stand-in."""
-    out: list[str] = []
-    quote, escaped = "", False
-    for char in text:
-        literal = escaped or bool(quote)
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote and char == quote:
-            quote = ""
-        elif not quote and char in "'\"":
-            quote = char
-        out.append(_LITERAL_OPERATORS.get(char, char) if literal else char)
-    return "".join(out)
-
-
-def _mask_substitutions(text: str) -> str:
-    """Replace every command substitution and ANSI-C string with one masked mark."""
-    shown: list[str] = []
-    index, end = 0, len(text)
-    while index < end:
-        if text.startswith(("$(", "$'"), index) or text[index] == "`":
-            shown.append(_COMMAND_SUBSTITUTION)
-            index = _substitution_end(text, index)
-        else:
-            shown.append(text[index])
-            index += 1
-    return "".join(shown)
-
-
-def _command_masked(word: str, assignment: re.Match[str] | None, program: bool) -> str:
-    """A word holding a masked substitution, or past the cap: only its name may show."""
-    name, equals, _value = word.partition("=")
-    if assignment and program:
-        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
-    if equals and name.startswith("--") and _COMMAND_NAME_RE.match(name[2:] or "-"):
-        return f"{name}={COMMAND_PLACEHOLDER}"
-    return COMMAND_PLACEHOLDER
-
-
-def _command_long_flag(word: str) -> str:
-    name, equals, value = word.partition("=")
-    if not _COMMAND_NAME_RE.match(name[2:] or "-"):
-        return COMMAND_PLACEHOLDER
-    if not equals:
-        return name
-    shown = _command_header(value) if name in _COMMAND_HEADER_FLAGS else COMMAND_PLACEHOLDER
-    return f"{name}={shown}"
-
-
-def _command_bare(word: str, program: bool, after_flag: bool) -> str:
-    """A word that is not an operator, flag or assignment."""
-    url = shape_url(word)
-    if url is not None:
-        return url
-    if _COMMAND_REFERENCE_RE.match(word) or _COMMAND_SCRIPT_RE.match(word):
-        return word
-    plain_header = _COMMAND_PLAIN_HEADER_RE.match(word)
-    if plain_header and not program and not after_flag:
-        return f"{plain_header.group(1)}:{COMMAND_PLACEHOLDER}"
-    return word if program and _command_program(word) else COMMAND_PLACEHOLDER
-
-
-def _command_word(word: str, program: bool, header: bool, after_flag: bool = False) -> str:
-    if _command_operator(word):
-        return word
-    if header:
-        return _command_header(word)
-    assignment = _COMMAND_ASSIGNMENT_RE.match(word)
-    if _COMMAND_SUBSTITUTION in word or len(word) > COMMAND_DISPLAY_CAP:
-        return _command_masked(word, assignment, program)
-    if assignment and program:
-        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
-    if word.startswith("--"):
-        return _command_long_flag(word)
-    if word.startswith("-") and len(word) > 1:
-        return _command_short_flag(word)
-    return _command_bare(word, program, after_flag)
+def _allowlisted(words: list[str], program: bool) -> str:
+    """*words* as written when all are plain literals; else :func:`_masked`."""
+    if not words:
+        return ""
+    first, rest = (words[0], words[1:]) if program else (None, words)
+    if (first is None or _command_program(first)) and all(_plain_operand(w) for w in rest):
+        return " ".join(words)
+    return _masked(first)
 
 
 def is_variable_reference(text: str) -> bool:
     """Whether *text* is only a ``$NAME`` or ``${NAME}`` reference (shown as written)."""
-    return bool(_COMMAND_REFERENCE_RE.match(text.strip()))
+    return bool(_COMMAND_REFERENCE_RE.fullmatch(text.strip()))
 
 
 def shape_url(text: str) -> str | None:
@@ -331,80 +334,116 @@ def shape_url(text: str) -> str | None:
     Userinfo, path, query and fragment are never shown. ``None`` when *text*
     is not a URL.
     """
-    url = _COMMAND_URL_RE.match(text)
+    url = _COMMAND_URL_RE.fullmatch(text)
     if url is None:
         return None
+    host = url.group(2)
+    if url.group(1).lower() not in _SHOWN_URL_SCHEMES:
+        return COMMAND_PLACEHOLDER  # a scheme outside the closed list may itself be a secret
+    name = host.partition(":")[0]
+    # Each DNS label is judged alone (one match per label), so dots never hide a token.
+    labels = (name, *name.split("."))
+    if not _PLAIN_HOST_RE.fullmatch(host) or any(map(_credential_shaped, labels)):
+        return COMMAND_PLACEHOLDER  # a host must be a plain DNS name: nothing else shows
     rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
-    return f"{url.group(1)}://{url.group(2)}{rest}"
+    return f"{url.group(1)}://{host}{rest}"
 
 
-def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool = True) -> str:
-    """Return an argument vector as its structure (the S-1 rules), every value masked.
+def shape_argv(words: Iterable[str], *, program: bool = True) -> str:
+    """An argument vector as written when every element is a plain literal (#6280).
 
-    Each element is one word, never split again, so an argument holding spaces
-    is judged whole. Adjacent placeholders print as one. Only a lexed shell
-    line (*operators*) has operators; in a plain argv (an MCP command, a hook's
-    argument list) ``;`` or ``|`` is a literal argument, masked like any value.
-    *program* is False for an argument list with no program word.
+    Each element is judged whole, never split again, so an element holding a
+    space or any shell character is not plain. Otherwise the program word (when
+    *program* and it may show) and the placeholder. *program* is False for an
+    argument list with no program word.
     """
-    shown: list[str] = []
-    header, after_flag = False, False
-    for word in words:
-        if not operators and _command_operator(word):
-            rendered = COMMAND_PLACEHOLDER
-            if not (shown and shown[-1] == rendered):
-                shown.append(rendered)
-            header = after_flag = False
-            continue
-        rendered = _command_word(word, program, header, after_flag)
-        if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
-            shown.append(rendered)
-        header = word in _COMMAND_HEADER_FLAGS or (
-            word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
-        )
-        after_flag = word.startswith("-") and len(word) > 1
-        if word in _COMMAND_SEGMENT_STARTS:
-            program = True
-        elif _command_operator(word):
-            program = False  # a redirection: its next word is a file
-        elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
-            program = False
-    return " ".join(shown)
+    return redact_secrets(_allowlisted([str(word) for word in words], program))
 
 
 def shape_command_line(text: str) -> str:
-    """Return a single-line shell command as its structure, every value a placeholder.
+    """A shell command line as written when every word is a plain literal (#6280).
 
-    Shown: operators, each segment's program word (a plain name of at most 32
-    characters, or a script path), the names of leading ``NAME=`` assignments,
-    ``--flag`` names, short flags of up to four letters, a URL's scheme and
-    host, ``$VAR`` references and script paths. Every ``$(...)``, backtick and
-    ``$'...'`` span is masked whole, to its real closer. At most
-    :data:`COMMAND_DISPLAY_CAP` characters are read; a longer command ends in
-    ``(truncated)`` and its cut word is masked. A command that does not lex
-    shows its program word, if plain, and the placeholder.
+    Words are split on spaces and tabs only; a line with any other character
+    (quotes, ``$``, backticks, backslashes, operators, redirections, ``#``,
+    globs, ``=``, ``:``, ``@``, a line break) is not plain, nor is an option or
+    an absolute-path operand, nor a word that reads as a credential. Such a line
+    shows only its program word and the placeholder. At most
+    :data:`COMMAND_DISPLAY_CAP` characters are read; a longer line is never
+    shown as written and ends in ``(truncated)``.
+
+    A Windows path word is judged by its POSIX spelling on every branch (J13): a
+    relative one (``.apm\\x``) prints as written, a drive- or UNC-anchored one is
+    absolute and masks like ``/x/y``. Credential masking still applies after this.
     """
-    import shlex
+    if len(text) > COMMAND_DISPLAY_CAP:
+        # The last word read may be cut: it never shows, even as the program word.
+        head = text[:COMMAND_DISPLAY_CAP].split(None, 2)
+        return f"{_masked_as_written(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
+    head = text.split(None, 1)[:1]
+    first = head[0] if head else None
+    if any(char.isspace() and char not in " \t" for char in text):
+        return _masked_as_written(first)
+    words = text.split()
+    if len(words) == 1 and (url := shape_url(words[0])) is not None:
+        return url  # a lone URL (an http hook's url) is no command: scheme and host only
+    judged = [_posix_path_spelling(word) for word in words]
+    shown = _allowlisted(judged, True)
+    if shown == " ".join(judged):
+        shown = " ".join(words)
+    else:
+        shown = _program_as_written(shown, judged[0], words[0])
+    return redact_secrets(shown)
 
-    if any(mark in text for mark in _LITERAL_OPERATORS.values()):
-        return COMMAND_PLACEHOLDER  # a stand-in in the input could pass as an operator: fail closed
-    truncated = len(text) > COMMAND_DISPLAY_CAP
-    text = _literal_operators(_mask_substitutions(text[:COMMAND_DISPLAY_CAP]))
-    windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
-    try:
-        lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        first = text.strip().split(" ", 1)[0]
-        words = [first, _COMMAND_SUBSTITUTION] if _command_program(first) else []
-        shown = shape_argv(words, operators=True) or COMMAND_PLACEHOLDER
-        shown = shown.translate(_RESTORE_OPERATORS)
-        return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
-    if truncated and words:
-        words[-1] = _COMMAND_SUBSTITUTION  # the cut word never shows
-    shown = shape_argv(words, operators=True).translate(_RESTORE_OPERATORS)
-    return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
+
+def _masked_as_written(first: str | None) -> str:
+    """:func:`_masked` judged on *first*'s POSIX spelling, the program word as written."""
+    if first is None:
+        return _masked(None)
+    judged = _posix_path_spelling(first)
+    return _program_as_written(_masked(judged), judged, first)
+
+
+def _program_as_written(shown: str, judged: str, written: str) -> str:
+    """*shown* (a masked form) with its judged program word back in its written spelling."""
+    if shown.startswith(f"{judged} "):
+        return written + shown[len(judged) :]
+    return shown
+
+
+# A Windows path: an optional drive (``C:\\``) or UNC (``\\\\server\\``) anchor, then
+# plain segments joined by either separator, with an optional trailing separator.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/]|[\\/]{2}[A-Za-z0-9._-]+[\\/])?"
+    r"(?:[A-Za-z0-9._-]+[\\/])*[A-Za-z0-9._-]*",
+    re.ASCII,
+)
+
+
+def _posix_path_spelling(word: str) -> str:
+    """*word* with ``/`` for ``\\`` when it is a Windows path, so the plain-operand rule
+    judges it as POSIX would; the anchor is kept (``C:/x``, ``//srv/x``), so an absolute
+    path stays absolute. Any other word unchanged (J13).
+
+    A POSIX shell reads ``to\\ken`` as ``token``: a word whose unescaped spelling holds
+    a credential label or a known secret prefix is never a path, so it stays unchanged
+    and masks. The prefix is also sought from each former separator on, since
+    ``.apm\\gh\\p_...`` reads as ``.apmghp_...`` with no word boundary before ``ghp_``
+    (one regex search per segment). Token shape is judged on the path segments, as for
+    POSIX. A word past :data:`_PLAIN_WORD_MAX` never shows, so it is returned unchanged
+    before any scan.
+    """
+    if len(word) > _PLAIN_WORD_MAX or "\\" not in word:
+        return word
+    if _WINDOWS_PATH_RE.fullmatch(word) is None:
+        return word
+    segments = word.split("\\")
+    unescaped = "".join(segments)
+    parts = [part for part in re.split(r"[/.]", unescaped) if part]
+    if any(SECRET_RE.search("".join(segments[i:])) for i in range(len(segments))) or any(
+        map(_CREDENTIAL_WORD_RE.fullmatch, parts)
+    ):
+        return word
+    return word.replace("\\", "/")
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:
@@ -435,15 +474,154 @@ def _mask_parameters(text: str) -> str:
     )
 
 
-# Scheme-less userinfo: ``user:secret@`` always (a colon before ``@`` is never
-# SCP or ``name@marketplace`` syntax), and a bare ``token@`` before a dotted
-# host with an optional numeric port and then ``/`` or the end.
-_SCHEMELESS_USERINFO_RE = re.compile(
-    r"^(?:[^/@\s:]+:[^/@\s]+@|[^/@\s:]+@(?=[^/:@\s]*\.[^/:@\s]*(?::\d+)?(?:/|$)))"
+# A Windows drive or UNC path is a local path, never userinfo.
+_LOCAL_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+# A scheme-less host after a bare ``token@``: dotted, optional numeric port.
+_SCHEMELESS_HOST_RE = re.compile(r"[^/:@\s]*\.[^/:@\s]*(?::\d+)?")
+
+
+def schemeless_userinfo(source: str) -> str:
+    """The userinfo of a scheme-less *source*, without its ``@``; ``""`` if none.
+
+    The one parse of scheme-less userinfo: it ends at the last ``@`` before the
+    first ``/``, ``?`` or ``#`` after the first ``@``, so a password holding
+    ``@``, ``?`` or ``#`` is never split. ``user:secret@`` always counts (a
+    colon before ``@`` is never SCP or ``name@marketplace`` syntax); a bare
+    ``token@`` counts before a dotted host with an optional numeric port.
+    """
+    first_at = source.find("@")
+    if first_at <= 0 or "/" in source[:first_at] or _LOCAL_PATH_RE.match(source):
+        return ""
+    found = [i for i in (source.find(c, first_at) for c in "/?#") if i != -1]
+    end = min(found) if found else len(source)
+    last_at = source.rfind("@", 0, end)
+    userinfo, host = source[:last_at], source[last_at + 1 : end]
+    # Whitespace or control characters inside userinfo are still credentials.
+    if ":" in userinfo or _SCHEMELESS_HOST_RE.fullmatch(host):
+        return userinfo
+    return ""
+
+
+# ``scheme://``, everything up to the last ``@``, then the rest.
+_LAST_USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^\s]*@([^@]*)$")
+
+
+def _reads_as_host(netloc: str) -> bool:
+    """True when *netloc* is a real ``host[:port]``: a dotted name, an IPv6 literal
+    or ``localhost``, with a numeric port if any (an '@' after it is path, query or
+    fragment, such as an OCI digest); ``u:secret`` or ``u:1234`` is not."""
+    host, sep, port = netloc.rpartition(":")
+    if not sep or netloc.endswith("]"):
+        host, port = netloc, ""
+    if port and not port.isdigit():
+        return False
+    return "." in host or host.startswith("[") or host.lower() == "localhost"
+
+
+def _hidden_userinfo(url: str) -> tuple[str, str] | None:
+    """Return (scheme://, rest) when a '/', '?' or '#' comes before the last '@'
+    and what precedes it is not a real host, where rest follows that '@';
+    otherwise None."""
+    match = _LAST_USERINFO_RE.match(url)
+    if match is None:
+        return None
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        return match.group(1), match.group(2)
+    if "@" in netloc or not netloc or _reads_as_host(netloc):
+        return None
+    return match.group(1), match.group(2)
+
+
+AUTHORITY_REFUSE = "refuse"
+AUTHORITY_WARN = "warn"
+_AUTHORITY_REFUSE_HINT = (
+    "percent-encode '/', '?' or '#' in the URL's user-info part (%2F, %3F, %23)"
 )
+_AUTHORITY_WARN_HINT = "percent-encode '@' in the URL's user-info part as %40"
+_warned_authorities: set[tuple[str, str]] = set()
 
 
-def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
+def authority_verdict(url: object) -> str | None:
+    """How an address's authority reads: ``refuse`` when its port does not parse or a
+    ``/``, ``?`` or ``#`` comes before its last ``@``; ``warn`` when the userinfo holds
+    another ``@``; ``None`` otherwise."""
+    if url is None:
+        return None
+    url = str(url)
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - parsing the port is the check
+    except ValueError:
+        return AUTHORITY_REFUSE
+    if _hidden_userinfo(url) is not None:
+        return AUTHORITY_REFUSE
+    if parts.netloc.count("@") > 1:
+        return AUTHORITY_WARN
+    return None
+
+
+def authority_problem(label: str, url: object) -> str | None:
+    """The refusal message for *label*'s address, or ``None`` when it is accepted.
+
+    An accepted address whose userinfo holds another ``@`` prints the encoding
+    hint once to stderr.
+    """
+    verdict = authority_verdict(url)
+    if verdict == AUTHORITY_REFUSE:
+        return f"{label}: the address has an invalid authority; {_AUTHORITY_REFUSE_HINT}"
+    if verdict == AUTHORITY_WARN and (label, str(url)) not in _warned_authorities:
+        _warned_authorities.add((label, str(url)))
+        sys.stderr.write(f"[!] {label}: {_AUTHORITY_WARN_HINT}\n")
+    return None
+
+
+def strip_url_userinfo_for_storage(url: str) -> str:
+    """*url* with its userinfo REMOVED and every other byte kept: the one parse
+    for a source APM stores or compares (#6507).
+
+    Only RFC 3986 userinfo goes, read by offsets into *url* itself (``urlsplit``
+    drops tabs and newlines, so its netloc is not always a slice of *url*): the
+    authority after ``scheme://`` or a scheme-less ``//`` (a network-path
+    reference) ends at the first ``/``, ``?`` or ``#``. An authority holding
+    ``@`` loses everything up to its last ``@``; one whose port is not numeric
+    (``u:a/b@host``) is no ``host[:port]``, so its userinfo ends at the last
+    ``@`` before the first ``/``, ``?`` or ``#`` after the first ``@``. A valid
+    ``host[:port]`` before a ``/`` and an ``@`` (``https://ghes:8443/o/r@v1``)
+    is kept byte for byte: the display heuristic :func:`_hidden_userinfo` never
+    rewrites a stored or compared value. Scheme-less userinfo is
+    :func:`schemeless_userinfo`'s. Display masking is :func:`redact_url_userinfo`.
+    """
+    if url.startswith("//"):
+        start = 2
+    elif "://" in url:
+        start = url.index("://") + 3
+    else:
+        userinfo = schemeless_userinfo(url)
+        return url[len(userinfo) + 1 :] if userinfo else url
+    end = _first_of(url, "/?#", start)
+    authority = url[start:end]
+    at = authority.rfind("@")
+    if at != -1:
+        return url[:start] + url[start + at + 1 :]
+    _host, colon, port = authority.rpartition(":")
+    if not colon or authority.endswith("]") or port.isdigit() or not port:
+        return url
+    first_at = url.find("@", end)
+    if first_at == -1:
+        return url
+    last_at = url.rfind("@", start, _first_of(url, "/?#", first_at))
+    return url[:start] + url[last_at + 1 :]
+
+
+def _first_of(text: str, chars: str, start: int) -> int:
+    """Index of the first of *chars* in *text* at or after *start*; ``len(text)`` if none."""
+    found = [i for i in (text.find(c, start) for c in chars) if i != -1]
+    return min(found) if found else len(text)
+
+
+def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
     """Return *url* for display without credentials.
 
     Removes ``user:password@`` userinfo and masks every query value (and
@@ -453,13 +631,22 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
     nothing to remove is returned unchanged; a malformed URL that carries
     userinfo renders as a placeholder.
     """
+    if url is None:
+        return url
+    url = str(url)
     if not url:
         return url
     if "://" not in url:
         # Scheme-less userinfo has no netloc for urlsplit; SCP-style
         # ``git@host:path`` is left as written. The query and fragment are
         # still masked below.
-        url = _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
+        userinfo = schemeless_userinfo(url)
+        url = url[len(userinfo) + 1 :] if userinfo else url
+    hidden = _hidden_userinfo(url)
+    if hidden is not None:
+        scheme, rest = hidden
+        shown = redact_url_userinfo(f"{scheme}{rest}", drop_query=drop_query)
+        return f"{scheme}{CREDENTIAL_MASK}@{shown[len(scheme) :]}"
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")
@@ -538,8 +725,8 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
         if "://" in text:
             netloc = text.split("://", 1)[1].split("/", 1)[0]
             userinfo = netloc.rpartition("@")[0]
-        elif match := _SCHEMELESS_USERINFO_RE.match(text):
-            userinfo = match.group(0)[:-1]
+        else:
+            userinfo = schemeless_userinfo(text)
         user, _, password = userinfo.partition(":")
         found += [("", part) for part in (user, password) if part]
         try:
@@ -950,27 +1137,196 @@ def credential_env_values(environ: Any) -> list[str]:
     return values
 
 
+def _trailing_secret_prefix(text: str, forms: Iterable[str]) -> int:
+    """Length of the longest suffix of *text* that is a proper prefix of a form."""
+    best = 0
+    for form in forms:
+        for k in range(min(len(text), len(form) - 1), best, -1):
+            if text.endswith(form[:k]):
+                best = k
+                break
+    return best
+
+
+def _mask_all(text: str, known: tuple[str, ...]) -> str:
+    """Every value the output stream masks: resolved, declared and APM's env values."""
+    text = mask_declared_values(mask_resolved_values(text))
+    return mask_known_values(text, known) if known else text
+
+
+def mask_json_leaves(value: Any, known: tuple[str, ...] = ()) -> Any:
+    """*value* (a JSON document) with every string and number leaf, and every key,
+    masked with the output stream's full set before serialization (#6768).
+
+    Masking leaves never rewrites JSON syntax, and the document still goes out
+    through the masking stream (there is no unmasked path). A number whose digits
+    are a credential becomes the string ``[REDACTED]``. *known* is APM's own
+    credential env values. Cost: one walk of the leaves; one serialization.
+    """
+    if isinstance(value, dict):
+        return {_mask_all(str(k), known): mask_json_leaves(v, known) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [mask_json_leaves(v, known) for v in value]
+    if isinstance(value, str):
+        return _mask_all(value, known)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return REDACTED if _mask_all(str(value), known) != str(value) else value
+    return value
+
+
 class _MaskingStream:
-    """A text stream that masks recorded credential components on write."""
+    """A text stream that masks recorded credential components on write.
+
+    A credential split across writes is still masked: the longest suffix that
+    could begin a registered form (at most the longest form minus one
+    character) is held back and masked with the next write; it is drained at
+    close and at exit. A write that cannot end inside a secret is forwarded at
+    once. Cost: an O(k) suffix check per write.
+    """
 
     def __init__(self, stream: Any, known: tuple[str, ...] = ()) -> None:
+        import threading
+
         self._stream = stream
         self._known = known
+        self._pending = ""
+        self._lock = threading.Lock()
+        self._buffer: _MaskingBuffer | None = None
+
+    @property
+    def buffer(self) -> Any:
+        """The underlying binary stream, masked too: Click rebuilds a text stream
+        over it when the stream encoding is ASCII, and callers write bytes to it."""
+        with self._lock:
+            if self._buffer is None:
+                raw = getattr(self._stream, "buffer", None)
+                if raw is None:
+                    raise AttributeError("buffer")
+                self._buffer = _MaskingBuffer(self, raw)
+            return self._buffer
+
+    def _forms(self) -> tuple[str, ...]:
+        registry = sys.modules.get("apm_cli.utils.secret_registry")
+        forms = getattr(registry, "registered_forms", lambda: ())()
+        return (*forms, *self._known)
 
     def _mask(self, text: Any) -> Any:
-        text = mask_declared_values(text)
+        text = mask_declared_values(mask_resolved_values(text))
         if self._known and isinstance(text, str):
             text = mask_known_values(text, self._known)
         return text
 
+    def _hold(self, text: str) -> str:
+        """The masked text ready to go out after the ONE holdback both layers share
+        (call under ``self._lock``). Complete forms are masked first (a
+        self-overlapping secret such as "abcabcabc" is never split), then only a
+        suffix of the masked text that could still begin a form is held; it holds
+        no complete form."""
+        masked = self._mask(self._pending + text)
+        hold = _trailing_secret_prefix(masked, self._forms())
+        ready, self._pending = masked[: len(masked) - hold], masked[len(masked) - hold :]
+        return ready
+
     def write(self, text: Any) -> Any:
-        return self._stream.write(self._mask(text))
+        if not isinstance(text, str):
+            return self._stream.write(self._mask(text))
+        with self._lock:
+            ready = self._hold(text)
+            if ready:
+                self._stream.write(ready)
+        return len(text)
 
     def writelines(self, lines: Iterable[Any]) -> None:
-        self._stream.writelines(self._mask(line) for line in lines)
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        """Write the held suffix at close and at exit, masked again under the lock:
+        a credential registered after it was held is masked too. The binary layer's
+        undecoded tail joins the shared holdback first."""
+        if self._buffer is not None:
+            self._buffer.drain()
+        with self._lock:
+            pending, self._pending = self._pending, ""
+            if pending:
+                self._stream.write(self._mask(pending))
+                self._stream.flush()
+
+    def close(self) -> None:
+        self.drain()
+        self._stream.close()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
+
+
+class _MaskingBuffer:
+    """The binary layer under a :class:`_MaskingStream` (#6768).
+
+    Bytes are decoded as UTF-8 (undecodable bytes round-trip unchanged), masked
+    through the text layer's ONE holdback (a secret split across text and byte
+    writes is still whole when masked), and re-encoded. Cost: one incremental
+    decode and encode per write.
+    """
+
+    def __init__(self, owner: _MaskingStream, buffer: Any) -> None:
+        import codecs
+
+        self._owner = owner
+        self._buffer = buffer
+        self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
+
+    def _emit(self, text: str) -> None:
+        """Mask *text* after the shared holdback and write what is ready as bytes,
+        after any text written before it (call under the owner's lock)."""
+        ready = self._owner._hold(text)
+        if ready:
+            self._owner._stream.flush()
+            self._buffer.write(ready.encode("utf-8", "surrogateescape"))
+
+    def write(self, data: Any) -> int:
+        data = bytes(data)
+        with self._owner._lock:
+            self._emit(self._decoder.decode(data))
+        return len(data)
+
+    def writelines(self, lines: Iterable[Any]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        with self._owner._lock:
+            self._emit(self._decoder.decode(b"", final=True))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._buffer, name)
+
+
+def _route_click_through_the_masker() -> None:
+    """Never let Click hand a masking stream to its Windows console writer.
+
+    That writer calls WriteConsoleW on the console handle, past ``sys.stdout``.
+    Click then writes through the masking stream itself; Python's own console
+    I/O keeps Unicode output working. ``_get_windows_console_stream`` is a
+    PRIVATE hook of Click 8.2.1 (uv.lock); a cell in test_secret_registry.py
+    fails if an upgrade renames it, changes its signature or stops looking it
+    up by module global, any of which would reopen the bypass.
+    """
+    try:
+        from click import _compat
+    except ImportError:
+        return
+    console_stream = getattr(_compat, "_get_windows_console_stream", None)
+    if console_stream is None or getattr(console_stream, "_apm_masked", False):
+        return
+
+    def _masked_console_stream(f: Any, encoding: str | None, errors: str | None) -> Any:
+        if isinstance(f, _MaskingStream):
+            return None
+        return console_stream(f, encoding, errors)
+
+    _masked_console_stream._apm_masked = True  # type: ignore[attr-defined]
+    _compat._get_windows_console_stream = _masked_console_stream
 
 
 def mask_process_output() -> None:
@@ -978,12 +1334,13 @@ def mask_process_output() -> None:
 
     It also masks the values of APM's own credential env vars (8+ characters).
 
-    A backstop behind ``redact_source_echo`` at each echo site. It cannot see
-    a value split across writes (for example by line wrapping), the output of
-    a child process such as git, or a stream a library rebuilds around the
-    underlying buffer (an ASCII stream encoding, the Windows console). Costs
+    A backstop behind ``redact_source_echo`` at each echo site. Bytes written
+    to the streams' ``buffer`` (a text stream Click rebuilds over an ASCII
+    stdout) are masked too, and Click never takes its Windows console writer
+    for them. It cannot see the output of a child process such as git. Costs
     one check per write while nothing is recorded.
     """
+    import atexit
     import os
 
     # The values of APM's own credential env vars, read once (#5990).
@@ -991,7 +1348,10 @@ def mask_process_output() -> None:
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
-            setattr(sys, name, _MaskingStream(stream, known))
+            masking = _MaskingStream(stream, known)
+            setattr(sys, name, masking)
+            atexit.register(masking.drain)
+    _route_click_through_the_masker()
 
 
 def is_credential_key(key: str) -> bool:
@@ -1029,6 +1389,8 @@ __all__ = [
     "NOT_SET",
     "REDACTED",
     "SECRET_RE",
+    "authority_problem",
+    "authority_verdict",
     "is_credential_key",
     "mask_known_values",
     "redact_secrets",

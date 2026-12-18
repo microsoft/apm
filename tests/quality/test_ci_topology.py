@@ -66,10 +66,12 @@ RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
-# The wall-clock ratio runs alone in its job, never beside other work (#5804).
+# The wall-clock ratios run alone in their job, one after another, never beside
+# other work (#5804); the second is the Codex config round-trip (#6595).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
+    "tests/perf/test_codex_config_scaling.py",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
 )
@@ -147,6 +149,8 @@ LIFECYCLE_SMOKE_MARKER = "lifecycle_smoke"
 LIFECYCLE_SMOKE_ROOTS = ("tests/integration", "tests/lifecycle")
 LIFECYCLE_SMOKE_E2E_ENV = "APM_E2E_TESTS"
 LIFECYCLE_SMOKE_E2E_VALUE = "1"
+# The count budgets measure the installed build there; an editable apm fails them (#6346).
+LIFECYCLE_SMOKE_BUDGETS_ENV = "APM_REQUIRE_COUNT_BUDGETS"
 LIFECYCLE_SMOKE_FULL_EXPRESSION = "lifecycle_smoke"
 LIFECYCLE_SMOKE_MERGE_GROUP_MARKER = "lifecycle_merge_group"
 LIFECYCLE_SMOKE_REQUIRED_EXPRESSION = (
@@ -1080,8 +1084,17 @@ def _assert_lifecycle_smoke_command(job: WorkflowNode) -> None:
     )
     command = pytest_commands[0]
     pytest_index = command.index("pytest")
-    assert command[:pytest_index] == ["uv", "run", "--extra", "dev", "python", "-m"], (
-        "lifecycle-smoke must use python -m pytest to load its repository plugin"
+    assert command[:pytest_index] == [
+        "uv",
+        "run",
+        "--no-editable",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+    ], (
+        "lifecycle-smoke must use python -m pytest to load its repository plugin, "
+        "on the non-editable installed build its count budgets are measured on (#6295)"
     )
     tokens = command[pytest_index + 1 :]
     assert "--strict-markers" in tokens, (
@@ -1177,7 +1190,7 @@ def _assert_lifecycle_smoke_hermetic(job: WorkflowNode) -> None:
 
 
 def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
-    """Pin the non-network E2E opt-in to the pytest step only."""
+    """Pin the non-network E2E opt-in and the count-budget requirement to the pytest step."""
     job_env = job.get("env")
     assert not isinstance(job_env, dict) or LIFECYCLE_SMOKE_E2E_ENV not in job_env, (
         f"{LIFECYCLE_SMOKE_E2E_ENV} must not be job-level"
@@ -1186,9 +1199,11 @@ def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
     run_step = workflow_step(job, LIFECYCLE_SMOKE_RUN_STEP)
     assert run_step.get("env") == {
         LIFECYCLE_SMOKE_E2E_ENV: LIFECYCLE_SMOKE_E2E_VALUE,
+        LIFECYCLE_SMOKE_BUDGETS_ENV: "1",
     }, (
         f"{LIFECYCLE_SMOKE_RUN_STEP!r} must bind exactly "
-        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r}"
+        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r} and "
+        f"{LIFECYCLE_SMOKE_BUDGETS_ENV}='1'"
     )
     for step in _run_steps(job):
         if step is run_step:
@@ -2286,6 +2301,14 @@ def _job_shards(
     workflow: str, job_id: str, shard_count: int | None = None
 ) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
     """Every shard's file list for one sharded job, through the canonical emitter."""
+    args, plan, _durations = _job_plan(workflow, job_id, shard_count)
+    return args, [tuple(shard) for shard in plan.shards]
+
+
+def _job_plan(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, ci_sharding.FilePartition, dict[str, float]]:
+    """One sharded job's plan and the durations it balanced, as the emitter computes them."""
     workflow_data = load_workflow(REPO_ROOT / ".github/workflows" / workflow)
     job = workflow_job(workflow_data, job_id)
     raw = shard_file_list_args(workflow_step(job, SHARD_SELECT_STEP))
@@ -2296,10 +2319,9 @@ def _job_shards(
         args.shard_count = shard_count
     durations = ci_sharding.load_durations(REPO_ROOT / args.shard_durations)
     if job_id == "integration-tests-shard":
-        durations = {
-            node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
-            for node, seconds in durations.items()
-        }
+        durations = ci_sharding.merge_time_durations(
+            durations, ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
+        )
     plan = ci_sharding.shard_test_files(
         args.targets,
         args.marker_expression,
@@ -2307,7 +2329,7 @@ def _job_shards(
         durations,
         REPO_ROOT,
     )
-    return args, [tuple(shard) for shard in plan.shards]
+    return args, plan, durations
 
 
 def _windows_unit_shards() -> list[tuple[str, ...]]:
@@ -2464,6 +2486,208 @@ def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
         f"ci-integration.yml:integration-tests-shard:{shard_count}",
         groups,
     )
+
+
+# Merge-time integration shards (#6505): seconds measured on real shards (--cov, -n 4),
+# the step cap they must finish well inside, and the measured job overhead past the
+# pytest wall (median of 48 measured shards in the runs the measured file records).
+INTEGRATION_MEASURED_DURATIONS = ".github/ci-durations/linux-x86_64-merge-queue.json"
+INTEGRATION_CAP_FRACTION = 0.8
+INTEGRATION_WORKERS = 4
+INTEGRATION_OVERHEAD_SECONDS = 75
+
+
+def _xdist_group(rest: str) -> str | None:
+    """The ``@<group>`` xdist appends to a node ID; an ``@`` inside its parameters is not one."""
+    tail = rest[rest.rfind("]") + 1 :]
+    return tail.rpartition("@")[2] if "@" in tail else None
+
+
+def _entry_measured(entry: str, durations: Mapping[str, float]) -> bool:
+    """Whether any measured node duration belongs to the split selector *entry*."""
+    return any(
+        node == entry or node.startswith((entry + "::", entry + "[", entry + "@"))
+        for node in durations
+    )
+
+
+def _integration_shard_loads(
+    plan: ci_sharding.FilePartition,
+    durations: Mapping[str, float],
+    sources: Mapping[str, str],
+) -> list[tuple[float, float]]:
+    """Each shard's serial seconds as the planner counts them (split-module residuals
+    and nightly-only weights included) and its longest serial unit.
+
+    Measured node durations give one test or the summed tests of one xdist group.
+    A shard entry with no measured node durations keeps the planner's fallback
+    cost: its share of the module weight as one test (a split selector, or a
+    module divided by its top-level tests), or, for a module that names an xdist
+    group, the whole module added to that group's serial sum.
+    """
+    weights = ci_sharding.module_weights(list(sources), durations)
+    entry_totals = ci_sharding.entry_weights(durations)
+    node_measured = {node.partition("::")[0] for node in durations if "::" in node}
+    split = Counter(
+        entry.partition("::")[0] for shard in plan.shards for entry in shard if "::" in entry
+    )
+    split_entries = [entry for shard in plan.shards for entry in shard if "::" in entry]
+    residual = {
+        module: max(
+            weights.get(module, 0.0)
+            - sum(entry_totals.get(e, 0.0) for e in split_entries if e.startswith(module + "::")),
+            0.0,
+        )
+        / count
+        for module, count in split.items()
+    }
+    loads = []
+    for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
+        entries = set(shard)
+        tests: list[float] = []
+        groups: dict[str, float] = defaultdict(float)
+        for node, node_seconds in durations.items():
+            module, _, rest = node.partition("::")
+            top = re.split(r"::|\[|@", rest, maxsplit=1)[0]
+            if not rest or (module not in entries and f"{module}::{top}" not in entries):
+                continue
+            group = _xdist_group(rest)
+            if group:
+                groups[group] += node_seconds
+            else:
+                tests.append(node_seconds)
+        for entry in sorted(entries):
+            module = entry.partition("::")[0]
+            if module in node_measured:
+                if "::" in entry and not _entry_measured(entry, durations):
+                    # An unmeasured selector of a split, partly measured module
+                    # carries the planner's share of the unmeasured remainder.
+                    tests.append(residual[module])
+                continue
+            source = sources.get(module, "")
+            module_seconds = weights.get(module, entry_totals.get(module, 0.0))
+            names = sorted(set(ci_sharding._GROUP_NAME.findall(source)))
+            if names:
+                groups[names[0]] += module_seconds
+            elif "::" in entry:
+                tests.append(module_seconds / split[module])
+            else:
+                tests.append(module_seconds / max(len(ci_sharding.top_level_tests(source)), 1))
+        loads.append((seconds, max([0.0, *tests, *groups.values()])))
+    return loads
+
+
+def _assert_integration_shard_budget(
+    loads: Sequence[tuple[float, float]], timeout_minutes: int
+) -> None:
+    """Every shard's projected wall (pole, then the rest over its workers) fits the cap."""
+    budget = INTEGRATION_CAP_FRACTION * timeout_minutes * 60
+    walls = [
+        ci_sharding.projected_wall(serial, pole, INTEGRATION_WORKERS) + INTEGRATION_OVERHEAD_SECONDS
+        for serial, pole in loads
+    ]
+    worst = max(range(len(walls)), key=walls.__getitem__)
+    assert walls[worst] <= budget, (
+        f"integration shard {worst + 1} is expected to take {walls[worst]:.0f}s, over "
+        f"{budget:.0f}s ({INTEGRATION_CAP_FRACTION:.0%} of {timeout_minutes} minutes); "
+        f"re-measure {INTEGRATION_MEASURED_DURATIONS} or cut its slowest test's cost"
+    )
+
+
+def test_integration_shards_fit_their_timeout() -> None:
+    """#6505: the merge-time plan, weighed by the durations it balanced, fits the step cap."""
+    workflow = load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW)
+    step = workflow_step(
+        workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
+    )
+    args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    sources = ci_sharding.select_test_modules(args.targets, args.marker_expression, REPO_ROOT)
+    _assert_integration_shard_budget(
+        _integration_shard_loads(plan, durations, sources), int(step["timeout-minutes"])
+    )
+
+
+@pytest.mark.parametrize(
+    "loads",
+    [
+        [(3000.0, 100.0)] * 23 + [(5000.0, 200.0)],
+        [(2000.0, 0.0)] * 23 + [(1200.0, 1150.0)],
+    ],
+)
+def test_integration_shard_budget_overrun_fails(loads: list[tuple[float, float]]) -> None:
+    with pytest.raises(AssertionError, match="integration shard 24"):
+        _assert_integration_shard_budget(loads, 25)
+
+
+_TWO_TESTS = "def test_x():\n    pass\n\n\ndef test_y():\n    pass\n"
+_ONE_TEST = "def test_z():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("nightly", "measured"),
+    [
+        # A split module's folded short tests: only its module total carries their cost.
+        (
+            {},
+            {
+                "tests/integration/test_a.py": 12000.0,
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_b.py::test_z": 1.0,
+            },
+        ),
+        # A module the measured seed does not cover keeps its nightly weight.
+        (
+            {"tests/integration/test_b.py::test_z": 6000.0},
+            {
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_a.py::test_y": 1.0,
+            },
+        ),
+    ],
+    ids=["split-module-residual", "nightly-only-module"],
+)
+def test_integration_shard_budget_counts_what_the_planner_counts(
+    nightly: dict[str, float], measured: dict[str, float]
+) -> None:
+    durations = ci_sharding.merge_time_durations(nightly, measured)
+    sources = {"tests/integration/test_a.py": _TWO_TESTS, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+    with pytest.raises(AssertionError, match="integration shard"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+_GROUPED = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="g")\n\n\n'
+    "def test_p():\n    pass\n\n\ndef test_q():\n    pass\n"
+)
+
+
+def test_an_at_sign_in_a_parameter_id_is_not_an_xdist_group() -> None:
+    durations = {
+        "tests/integration/test_a.py::test_x[a@1.1.0]": 700.0,
+        "tests/integration/test_a.py::test_x[b@1.1.0]": 700.0,
+    }
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(1400.0, 700.0)]
+
+
+@pytest.mark.parametrize("measured", [True, False], ids=["module-total", "nightly-only"])
+def test_a_grouped_module_without_group_nodes_keeps_its_serial_pole(measured: bool) -> None:
+    """A grouped module known only by its module total runs serially at that weight,
+    beside a measured module in the same shard."""
+    grouped = {"tests/integration/test_g.py": 3000.0}
+    other = {"tests/integration/test_b.py::test_z": 10.0}
+    durations = ci_sharding.merge_time_durations(
+        {} if measured else grouped, {**other, **grouped} if measured else other
+    )
+    sources = {"tests/integration/test_g.py": _GROUPED, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(3010.0, 3000.0)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
@@ -3558,7 +3782,8 @@ def test_lifecycle_journeys_ref_gate_drift_fails(job_id: str, mutation: str) -> 
     elif mutation == "drop-needs":
         job.pop("needs")
     else:
-        job["steps"][-1]["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
+        last_run = next(step for step in reversed(job["steps"]) if "run" in step)
+        last_run["run"] += "\ngit checkout ${{ github.event.inputs.ref }}\n"
     with pytest.raises(AssertionError):
         _assert_journeys_ref_gate(workflow)
 
@@ -4525,6 +4750,19 @@ def test_lint_chain_has_one_owner() -> None:
     _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])
 
 
+def test_the_known_cells_closing_job_reads_closing_issues_in_every_tier() -> None:
+    """H4's closingIssuesReferences query needs ``issues: read``; ci.yml's job asks for it
+    and each tier1 caller of ci.yml (train, main push) grants it (#6777)."""
+    workflows = _train_workflows()
+    job = workflow_job(workflows["ci.yml"], "known-cells-closing")
+
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    for name in (MERGE_TRAIN_WORKFLOW, "main-push-gate.yml"):
+        tier = workflows[name]["jobs"]["tier1"]
+        assert tier["uses"] == "./.github/workflows/ci.yml", name
+        assert tier["permissions"].get("issues") == "read", name
+
+
 @pytest.mark.parametrize("mutation", ["inline-lint", "inline-guard", "drop-action", "base"])
 def test_lint_chain_owner_drift_fails(mutation: str) -> None:
     workflows = _train_workflows()
@@ -5045,3 +5283,46 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
         step["run"] += " --update-baseline"
     with pytest.raises(AssertionError):
         _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+_HOME_ENV = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="home_env")\n\n\n'
+    "def test_h():\n    pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("sources", "durations", "pole"),
+    [
+        (
+            {"tests/integration/test_a.py": _ONE_TEST},
+            {"tests/integration/test_a.py": 2000.0},
+            2000.0,
+        ),
+        (
+            {"tests/integration/test_g1.py": _HOME_ENV, "tests/integration/test_g2.py": _HOME_ENV},
+            {"tests/integration/test_g1.py": 800.0, "tests/integration/test_g2.py": 800.0},
+            1600.0,
+        ),
+    ],
+    ids=["unmeasured-one-test-module", "unmeasured-modules-sharing-a-group"],
+)
+def test_unmeasured_work_keeps_its_serial_cost(
+    sources: dict[str, str], durations: dict[str, float], pole: float
+) -> None:
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(pole, pole)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+def test_an_unmeasured_selector_of_a_partly_measured_split_module_keeps_its_pole() -> None:
+    """A 4000s folded module total with only test_x measured: test_y holds ~2000s alone."""
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    durations = {"tests/integration/test_a.py": 4000.0, "tests/integration/test_a.py::test_x": 1.0}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    (load,) = _integration_shard_loads(plan, durations, sources)
+
+    assert load[1] >= 2000.0, load

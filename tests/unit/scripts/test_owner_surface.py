@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -227,11 +228,11 @@ def test_check_is_required_everywhere_and_run_by_every_full_train() -> None:
 
 
 def test_slice_shard_count_follows_the_matrix() -> None:
-    """4 shards, a 20-minute timeout, and a --shard count that follows the matrix (#4746)."""
+    """8 shards, a 60-minute timeout, and a --shard count that follows the matrix (#4746, #7026)."""
     slice_job = workflow_job(load_workflow(WORKFLOW), "slice")
     shards = slice_job["strategy"]["matrix"]["shard"]
     assert shards == list(range(1, len(shards) + 1))
-    assert len(shards) == 4 and slice_job["timeout-minutes"] == 20
+    assert len(shards) == 8 and slice_job["timeout-minutes"] == 60
     assert "${{ strategy.job-total }}" in slice_job["name"]
     step = workflow_step(slice_job, "Run the owner-surface slice")
     assert step["env"]["SHARD_COUNT"] == "${{ strategy.job-total }}"
@@ -279,6 +280,29 @@ def test_a_slice_too_small_to_split_runs_whole_on_shard_one(pytester: pytest.Pyt
     shards = [owner_surface.shard_items(items, index, 3, None) for index in (1, 2, 3)]
     assert sorted(len(shard) for shard in shards) == [0, 1, 1]
     assert {item.nodeid for shard in shards for item in shard} == {item.nodeid for item in items}
+
+
+def test_a_slice_no_count_can_partition_fails_instead_of_running_nothing(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shard that drops one selected test must fail the run, never pass with nothing run."""
+    from pytest_split.algorithms import LeastDurationAlgorithm
+
+    # Resolve through sys.modules: pytester tests drop modules they first imported.
+    sharding = importlib.import_module("scripts.ci_sharding")
+
+    def drop_one(*args: object) -> list:
+        groups = LeastDurationAlgorithm()(*args)
+        groups[-1].selected.pop()
+        return groups
+
+    monkeypatch.setattr(sharding, "LeastDurationAlgorithm", lambda: drop_one)
+    pytester.makepyfile(
+        test_three="def test_a():\n    pass\n\ndef test_b():\n    pass\n\ndef test_c():\n    pass\n"
+    )
+    items, _ = pytester.inline_genitems()
+    with pytest.raises(pytest.UsageError, match="cannot be partitioned"):
+        owner_surface.shard_items(items, 1, 2, None)
 
 
 def test_a_replaced_guard_keeps_selecting_tests_that_name_the_old_guard() -> None:

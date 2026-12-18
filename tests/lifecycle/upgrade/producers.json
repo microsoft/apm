@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "doc": "Pinned previous-release wheels (#5515 O17). The harness refuses any other bytes; dependencies resolve as of the upload time (uv --exclude-newer).",
+  "wheels": {
+    "0.39.4": {
+      "filename": "apm_cli-0.39.4-py3-none-any.whl",
+      "sha256": "4e415b4372fa140c5e0e46e89f862a1837828927e497b14d76781bb7b4e26040",
+      "url": "https://files.pythonhosted.org/packages/5c/69/49aa775f3488bd43bc5d9df4b13ab4deab7e3645cc81a014a83b5cf6a9bc/apm_cli-0.39.4-py3-none-any.whl",
+      "uploaded": "2026-12-02T20:47:52Z"
+    },
+    "0.40.1": {
+      "filename": "apm_cli-0.40.1-py3-none-any.whl",
+      "sha256": "e5a0f3d0d8e38bc20069eb3bb23e8cc2761ffd5064c01c3397fb63fbd2aa73b4",
+      "url": "https://files.pythonhosted.org/packages/be/80/b8934e7c38d8b50e36956e2231086f2be1197ea81057b951cf9d8f168abc/apm_cli-0.40.1-py3-none-any.whl",
+      "uploaded": "2026-12-10T15:45:30Z"
+    },
+    "0.40.2": {
+      "filename": "apm_cli-0.40.2-py3-none-any.whl",
+      "sha256": "140c987a18b28e2baed0dbded3f0c86b12dca0a377b4786ecbeafd6e09d64d52",
+      "url": "https://files.pythonhosted.org/packages/a6/b0/43fb5334ee9896fe5d1126066815e8a85218a2f19b62b027a69647558fe2/apm_cli-0.40.2-py3-none-any.whl",
+      "uploaded": "2026-12-13T17:00:11Z"
+    },
+    "0.40.3": {
+      "filename": "apm_cli-0.40.3-py3-none-any.whl",
+      "sha256": "efcd0a891ee7a2f5e4567579654588f04678eb052df8af1605b40d765bf1f186",
+      "url": "https://files.pythonhosted.org/packages/9e/84/d0f4a7793036969bb61bbc8d475d3e2dfdc42dad29478c0fb95a36af540e/apm_cli-0.40.3-py3-none-any.whl",
+      "uploaded": "2026-12-14T12:03:00Z"
+    },
+    "0.41.0": {
+      "filename": "apm_cli-0.41.0-py3-none-any.whl",
+      "sha256": "db1d1de6d34b7677ed72669112a364522388c2c70983a3b11ae35f637047b73b",
+      "url": "https://files.pythonhosted.org/packages/f1/a8/d5eb4ec8aa0c51b7cba7263ec71036ebad40c9c197ee6f7a3c3831885854/apm_cli-0.41.0-py3-none-any.whl",
+      "uploaded": "2026-12-15T08:21:17Z"
+    }
+  }
+}

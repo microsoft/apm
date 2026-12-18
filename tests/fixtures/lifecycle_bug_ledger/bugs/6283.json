@@ -1,0 +1,20 @@
+{
+  "issue": 6283,
+  "pr": 6283,
+  "fixed_in": "0.40.3",
+  "summary": "Copying a local package followed a Windows directory junction like a plain folder, reading outside the package.",
+  "why_missed": "The link check tested names and symlinks, never name-surrogate reparse points.",
+  "failure_modes": [
+    "portability"
+  ],
+  "properties": [
+    "filesystem.regular_files_only"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_local_content_symlink_deref.py::TestDirectoryLinkTheNameCheckMisses::test_a_junction_to_a_directory_outside_the_package_is_refused",
+    "tests/unit/install/test_local_content_symlink_deref.py::TestDirectoryLinkTheNameCheckMisses::test_a_junction_to_a_directory_inside_the_package_copies_like_a_symlink",
+    "tests/unit/install/test_local_content_symlink_deref.py::TestDirectoryLinkTheNameCheckMisses::test_a_link_the_name_check_misses_is_judged_by_its_lstat",
+    "tests/unit/install/test_local_content_symlink_deref.py::test_the_content_filter_skips_a_link_the_name_check_misses"
+  ],
+  "negative_control": "tests/unit/install/test_local_content_symlink_deref.py::TestDirectoryLinkTheNameCheckMisses::test_a_junction_to_a_directory_outside_the_package_is_refused"
+}

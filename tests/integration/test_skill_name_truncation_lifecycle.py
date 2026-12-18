@@ -8,12 +8,12 @@ cut must happen before trailing hyphens are stripped, or a hyphen at position
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration.skill_integrator import validate_skill_name
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -52,15 +52,19 @@ _V0401_ENGINE = (
     "    result = re.sub(r'[^a-z0-9-]', '', result.lower())\n"
     "    return re.sub(r'-+', '-', result).strip('-')[:64]\n"
     "owner.to_hyphen_case = to_hyphen_case\n"
-    "from apm_cli.cli import main\n"
-    "sys.argv[0] = 'apm'\n"
-    "main()\n"
 )
 
 
 def _v0401_command() -> tuple[str, ...]:
     previous = os.environ.get("APM_PREVIOUS_BINARY_PATH")
-    return (previous,) if previous else (sys.executable, "-c", _V0401_ENGINE)
+    return (previous,) if previous else apm_command(instrumented=True)
+
+
+def _v0401_env(env: dict[str, str], preload: Path) -> dict[str, str]:
+    """The release binary runs as is; the source engine gets v0.40.1's naming preloaded."""
+    if os.environ.get("APM_PREVIOUS_BINARY_PATH"):
+        return env
+    return preloaded_env(env, _V0401_ENGINE, preload)
 
 
 def _world(tmp_path: Path, apm_binary_path: Path, folder: str = _FOLDER):
@@ -80,13 +84,14 @@ def _world(tmp_path: Path, apm_binary_path: Path, folder: str = _FOLDER):
     }
 
     def run(*args: str, expected: int = 0, release: str = "current") -> str:
+        env = {**environment.subprocess_env(), "COLUMNS": "240"}
         result = runners[release].run(
             (*args, "--no-policy"),
             scenario_id="skill-name-truncation",
             cwd=project,
             # Wide enough that audit's table never cuts the two 64-character paths
             # to the same "aaa..." cell.
-            env={**environment.subprocess_env(), "COLUMNS": "240"},
+            env=env if release == "current" else _v0401_env(env, tmp_path / "v0401"),
         )
         text = " ".join(f"{result.stdout}\n{result.stderr}".split())
         assert result.returncode == expected, text

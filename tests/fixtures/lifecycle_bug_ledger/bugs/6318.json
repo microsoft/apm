@@ -1,0 +1,20 @@
+{
+  "issue": 6318,
+  "pr": 6527,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --format json prints one JSON error document on stdout, keeping the exit code and with the detail on stderr only, for every error that ends it, including a lockfile that is a directory and an explicit --policy that cannot load.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.json_mode_single_document"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_audit_error_handling.py::test_json_format_renders_a_lockfile_directory_as_a_json_document",
+    "tests/unit/commands/test_audit_error_handling.py::test_json_format_renders_an_unloadable_policy_as_a_json_document",
+    "tests/unit/commands/test_audit_error_handling.py::test_json_format_keeps_an_external_scanner_error_exit_code",
+    "tests/integration/test_json_output_shapes.py::test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape"
+  ],
+  "why_missed": "the I6 oracle checks JSON validity only for exit codes 0 and 1 and no row drove apm audit --format json into a ClickException or a report-less error exit, so the envelope's ClickException re-raise and the stderr-then-exit paths were never observed.",
+  "negative_control": "mutation: src/apm_cli/commands/audit.py:925 re-raise click.ClickException in _json_error_envelope -> test_json_format_renders_a_lockfile_directory_as_a_json_document red (json.loads on an empty stdout)"
+}

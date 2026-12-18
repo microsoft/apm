@@ -23,6 +23,7 @@ from .remediation import (
     DEPS_UPDATE_DEPRECATED,
     LEGACY_BUNDLE_FORMAT,
     MARKETPLACE_CONFIG_LEGACY,
+    TEAM_TARGETS_DECLARE,
     Remediation,
 )
 
@@ -87,6 +88,19 @@ _CATALOG: tuple[Deprecation, ...] = (
         since="0.37.0",
     ),
     Deprecation(
+        key="config-set-target",
+        surface="`apm config` key `target`",
+        replacement=(
+            "`apm targets add <harness> --local` (just you) or "
+            "`apm targets add <harness>` (the team)"
+        ),
+        # The team form is the catalog's TEAM_TARGETS_DECLARE (QL, #6612).
+        template=(
+            "'apm config set target' is deprecated; use 'apm targets add <harness> --local' "
+            "(just you) or '" + TEAM_TARGETS_DECLARE.command + "' (the team)."
+        ),
+    ),
+    Deprecation(
         key="target-alias-vscode",
         surface="`vscode` target alias",
         replacement="`copilot`",
@@ -102,10 +116,10 @@ _CATALOG: tuple[Deprecation, ...] = (
         replacement="`targets:` (exact value shown when possible); delete an empty key",
         template=(
             "{label} uses the deprecated 'target:' key; 'target:' will be removed in "
-            "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
+            "v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
         ),
         since="0.37.0",
-        removal="0.43.0",
+        removal="2.0.0",
         removal_floor="2027-02-17",
     ),
     Deprecation(
@@ -128,18 +142,6 @@ _CATALOG: tuple[Deprecation, ...] = (
             "so the current command's default target selection applies. If you "
             "maintain this package, remove 'all' from the manifest."
         ),
-    ),
-    Deprecation(
-        key="primitive-context",
-        surface="Context files (`*.context.md`, `*.memory.md`)",
-        replacement="Keep files linked from instructions; for skill-only content, use `references/`",
-        template=(
-            "{count} context {files} (*.context.md, *.memory.md) {are} deprecated "
-            "(first: {first}). {they} still {work}. "
-            "Removal is postponed until a migration preserves relative links. See "
-            "https://microsoft.github.io/apm/reference/primitive-types/#migrate-context-files.{dependencies}"
-        ),
-        since="0.40.3",
     ),
     Deprecation(
         key="compile-target-all",
@@ -233,29 +235,6 @@ _CATALOG: tuple[Deprecation, ...] = (
             "outputs: [{names}] is deprecated; use the map form:\n\n      outputs:\n{map_lines}"
         ),
         since="0.14.0",
-    ),
-    Deprecation(
-        key="target-agents",
-        surface="`--target agents`",
-        replacement="`--target copilot` or `--target agent-skills`",
-        template=(
-            "'--target agents' is deprecated -- it maps to 'copilot' (.github/), "
-            "not '.agents/'. Use '--target copilot' or '--target agent-skills' "
-            "(.agents/skills/). Removal in v1.0."
-        ),
-        since="0.12.0",
-        removal="1.0",
-    ),
-    Deprecation(
-        key="mcp-angle-var",
-        surface="`<VAR>` placeholders in MCP server config",
-        replacement="`${VAR}`",
-        template=(
-            "Deprecated: <VAR> placeholder syntax used in {count} {noun} "
-            "({servers}). Migrate to ${{VAR}} in apm.yml. "
-            "<VAR> support will be removed in v1.0."
-        ),
-        removal="1.0",
     ),
     Deprecation(
         key="registry-get-server-info",

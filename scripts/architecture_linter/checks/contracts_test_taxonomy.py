@@ -680,13 +680,13 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
                 "Dependency discovery must consume canonical materialization and lockfile paths",
             )
         )
-    # #3699: root declarations whose package directories nest are rejected by
-    # the materialization owner before any package is fetched.
+    # #3699: nesting roots are rejected by the materialization owner before any fetch.
     resolver, errors = _facts_for(provider, "src/apm_cli/deps/apm_resolver.py", rule_id)
-    findings.extend(errors)
-    if not errors and (
+    roots, root_errors = _facts_for(provider, "src/apm_cli/deps/root_declarations.py", rule_id)
+    findings.extend(missing := [*errors, *root_errors])
+    if not missing and (
         not _present_re(materialization, re.compile(r"^def nested_materialization_pairs\("))
-        or not _present(resolver, "nested = nested_materialization_pairs(")
+        or not _present(roots, "nested = nested_materialization_pairs(")
     ):
         findings.append(
             _summary(
@@ -714,7 +714,7 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     if not errors and (
         not _present_re(materialization, re.compile(r"^class MaterializationSlots\b"))
-        or not _present(resolver, "slots = MaterializationSlots(modules_dir)")
+        or not _present(resolver, "slots = MaterializationSlots(modules_dir, consumer_root)")
         or not _present(resolver, "collision = slots.claim(dep_ref, parent)")
         or not _present(resolver, "if self._reject_shared_slots(tree, slots,")
     ):

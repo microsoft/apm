@@ -1,7 +1,9 @@
 {
   "issue": 6406,
+  "pr": 6430,
   "fixed_in": "Unreleased",
   "summary": "apm install refuses, before any write, two root marketplace declarations that resolve to one Git source, naming both and the source; apm update gives a project already in that state the same guidance instead of a generic provenance error.",
+  "why_missed": "Marketplace cells declared one source per catalog, so no cell had two root declarations resolving to one Git source",
   "failure_modes": [
     "outcome"
   ],
@@ -12,5 +14,6 @@
     "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_install_refuses_two_declarations_for_one_source_before_any_write",
     "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_update_names_the_shared_source_for_a_project_already_stuck",
     "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_two_catalogs_on_different_sources_install_and_update"
-  ]
+  ],
+  "negative_control": "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_install_refuses_two_declarations_for_one_source_before_any_write"
 }

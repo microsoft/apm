@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -127,3 +128,106 @@ def test_safe_text_redacts_canonical_local_keys(raw: str, leak: str) -> None:
     shown = json_envelope.safe_text(raw)
     assert leak not in shown
     assert shown.startswith("local:")
+
+
+_HOME = "/home/Alice Smith"
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/home/Alice Smith/Client-One/basetool", r"\[local-path\] basetool #[0-9a-f]{6}"),
+        ("~/Client-One/basetool/", r"\[local-path\] basetool #[0-9a-f]{6}"),
+        (_HOME, r"\[local-path\]"),
+        ("~", r"\[local-path\]"),
+        ("/home", r"\[local-path\]"),
+        ("/", r"\[local-path\]"),
+    ],
+)
+def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
+    monkeypatch: pytest.MonkeyPatch, path: str, shown: str
+) -> None:
+    """#6518: in CI only the label and, below HOME, the folder name are printed."""
+    monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
+    monkeypatch.setenv("CI", "true")
+
+    text = json_envelope.local_path_field(path, mode="text")
+
+    assert re.fullmatch(shown, text), text
+    for leak in ("Alice", "Smith", "Client-One", "/home", "~"):
+        assert leak not in text
+
+
+def test_outside_ci_a_local_path_is_printed_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
+    for name in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI", "JENKINS_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+    path = "/home/Alice Smith/Client-One/basetool"
+
+    assert json_envelope.local_path_field(path, mode="text") == path
+
+
+def test_two_local_folders_with_one_name_print_two_distinct_ci_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6518: one folder name at two paths stays two lines (I9); JSON stays bare."""
+    monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
+    monkeypatch.setenv("CI", "true")
+    first, second = "/srv/a/Shared Package", "/srv/b/Shared Package"
+
+    shown = [json_envelope.local_path_field(path, mode="text") for path in (first, second)]
+
+    assert shown[0] != shown[1]
+    assert all(re.fullmatch(r"\[local-path\] Shared Package #[0-9a-f]{6}", text) for text in shown)
+    assert shown == [json_envelope.local_path_field(path, mode="text") for path in (first, second)]
+    assert json_envelope.local_path_field(first) == json_envelope.local_path_field(second)
+    assert json_envelope.local_path_field(first) == "[local-path]"
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "tilde"])
+def test_a_ci_label_digest_never_depends_on_the_user_s_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, spelling: str
+) -> None:
+    """#6518: one layout under two homes digests alike, so a label cannot confirm a
+    guessed user name; inside the project the digest is project-relative."""
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.chdir(tmp_path)
+    shown = []
+    for home in ("/home/alice", "/home/bob"):
+        monkeypatch.setenv("HOME", home)
+        monkeypatch.setenv("USERPROFILE", home)  # expanduser on Windows
+        path = f"{home}/work/Shared Package" if spelling == "absolute" else "~/work/Shared Package"
+        shown.append(json_envelope.local_path_field(path, mode="text"))
+
+    assert shown[0] == shown[1]
+    assert re.fullmatch(r"\[local-path\] Shared Package #[0-9a-f]{6}", shown[0])
+    in_project = [
+        json_envelope.local_path_field(str(root / "vendor" / "Shared Package"), mode="text")
+        for root in (tmp_path / "one", tmp_path / "two")
+    ]
+    assert in_project[0] != in_project[1]
+
+
+def test_a_ci_label_prints_when_the_working_directory_was_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """os.getcwd() raises once the cwd is gone; the label falls back to ~/ or the full path."""
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("HOME", "/home/alice")
+    monkeypatch.setenv("USERPROFILE", "/home/alice")  # expanduser on Windows
+
+    def gone() -> str:
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(json_envelope.os, "getcwd", gone)
+
+    under_home = json_envelope.local_path_field("/home/alice/work/tool", mode="text")
+    elsewhere = json_envelope.local_path_field("/srv/work/tool", mode="text")
+
+    assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", under_home or "")
+    assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", elsewhere or "")
+    assert under_home != elsewhere

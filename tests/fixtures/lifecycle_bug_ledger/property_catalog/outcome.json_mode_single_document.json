@@ -1,0 +1,6 @@
+{
+  "id": "outcome.json_mode_single_document",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "With --format json, every outcome that ends a command, an error included, prints exactly one JSON document on stdout and keeps the command's exit code; diagnostics stay on stderr."
+}

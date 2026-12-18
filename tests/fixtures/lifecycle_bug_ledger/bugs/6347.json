@@ -1,0 +1,17 @@
+{
+  "issue": 6347,
+  "pr": 6347,
+  "fixed_in": "0.41.0",
+  "summary": "A failed archive restore kept its staging folder without saying when it may be deleted.",
+  "why_missed": "The failure cells checked state, not the kept folder's guidance.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_archive.py::test_a_failed_restore_says_when_its_staging_folder_may_be_deleted"
+  ],
+  "negative_control": "tests/unit/utils/test_archive.py::test_a_failed_restore_says_when_its_staging_folder_may_be_deleted"
+}

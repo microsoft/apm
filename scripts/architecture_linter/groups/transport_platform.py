@@ -52,6 +52,9 @@ from scripts.architecture_linter.checks.transport_github_host_env import (
 from scripts.architecture_linter.checks.transport_gitlab_sparse import (
     RULES as _GITLAB_SPARSE_RULES,
 )
+from scripts.architecture_linter.checks.transport_gitlab_token_mask import (
+    RULES as _GITLAB_TOKEN_MASK_RULES,
+)
 from scripts.architecture_linter.checks.transport_held_directory_release import (
     RULES as _HELD_DIRECTORY_RULES,
 )
@@ -79,6 +82,9 @@ from scripts.architecture_linter.checks.transport_private_not_found import (
 from scripts.architecture_linter.checks.transport_proxy_http_token import (
     RULES as _PROXY_HTTP_TOKEN_RULES,
 )
+from scripts.architecture_linter.checks.transport_resolved_value_sinks import (
+    RULES as _RESOLVED_VALUE_SINK_RULES,
+)
 from scripts.architecture_linter.checks.transport_revision_pins import (
     COLLECTORS as _REVISION_PIN_COLLECTORS,
 )
@@ -93,6 +99,9 @@ from scripts.architecture_linter.checks.transport_sparse_and_updates import (
 )
 from scripts.architecture_linter.checks.transport_sparse_and_updates import (
     RULES as _SPARSE_RULES,
+)
+from scripts.architecture_linter.checks.transport_userinfo_redaction import (
+    RULES as _USERINFO_REDACTION_RULES,
 )
 
 RULES = (
@@ -115,6 +124,9 @@ RULES = (
     + _REDIRECT_RULES
     + _GIT_CREDENTIAL_ORIGIN_RULES
     + _CREDENTIAL_RENDERING_RULES
+    + _USERINFO_REDACTION_RULES
+    + _GITLAB_TOKEN_MASK_RULES
+    + _RESOLVED_VALUE_SINK_RULES
     + _ARCHIVE_LIMIT_RULES
     + _GITHUB_API_BASE_RULES
     + _GITHUB_CREDENTIAL_CLASS_RULES

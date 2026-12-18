@@ -1,0 +1,28 @@
+{
+  "issue": 6358,
+  "pr": 6358,
+  "fixed_in": "Unreleased",
+  "summary": "apm profile apply judged each destination copy at planning and wrote it later by path, so a copy replaced by a link, or saved by an editor, between the check and the write was written through the link or overwritten. Apply now records each destination's identity when planning judges it, refuses before writing anything when one has changed, and publishes each file through its folder's descriptor without following links, re-checking the identity right before the rename. Apply also re-read each source at publish, so bytes changed after planning skipped the content scan under a stale digest, and it ran only the allow/deny half of dependency policy, so require_pinned_constraint did not stop a branch selection. Apply now scans, hashes and publishes one snapshot of each source, and judges the selection's own declarations with install's pinned-constraint check before any fetch.",
+  "why_missed": "the apply oracles judged destinations only at planning and assumed they stayed put until publish, so a link or an editor save in between went unchecked; apply re-read sources at publish and reused only the allow/deny half of policy",
+  "failure_modes": [
+    "ownership",
+    "routing"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_profile_apply_data_safety.py::test_apply_never_writes_through_a_link_swapped_in_after_the_check",
+    "tests/integration/test_profile_apply_data_safety.py::test_apply_keeps_an_editor_save_made_after_the_check",
+    "tests/integration/test_profile_apply_data_safety.py::test_a_case_only_rename_keeps_the_member",
+    "tests/integration/test_profile_apply_data_safety.py::test_apply_publishes_the_bytes_planning_scanned",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_a_pinned_constraint_policy_refuses_a_branch_selection"
+  ],
+  "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_apply_publishes_when_nothing_changed_after_the_check",
+  "known_gaps": [
+    "an ancestor-directory link swap between plan and publish is not re-checked",
+    "Windows junction parents are not re-checked",
+    "the staging entry is not re-verified between its write and the rename"
+  ]
+}

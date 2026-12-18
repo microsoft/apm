@@ -27,7 +27,7 @@ from ..utils.github_host import (
     is_visualstudio_legacy_hostname,
 )
 from ..utils.path_security import ensure_path_within
-from . import _gitlab
+from . import _gitlab, _ref_kind
 from . import attribution as _attribution
 from ._cache_verify import (
     _cache_only_policy_result,
@@ -63,10 +63,22 @@ from .discovery_support import (
     _policy_fingerprint,
     _redact_policy_ref,
     _strip_source_prefix,
+    _unsupported_schema,
+    merged_outcome,
+    with_admin_layer,
 )
-from .explicit_source import compose_explicit_policy, is_explicit_policy_source
+from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
-from .parser import PolicyValidationError, forget_authorship, load_policy
+from .parser import (
+    PolicyValidationError,
+    UnsupportedPolicySchemaError,
+    compose_contract,
+    contract_header,
+    forget_authorship,
+    load_policy,
+    normalize_schema_notices,
+    with_policy_contract,
+)
 from .project_config import (
     _DEFAULT_HASH_ALGORITHM,
     ProjectPolicyConfigError,
@@ -219,19 +231,25 @@ def _verify_hash_pin(
 POLICY_CACHE_DIR = "policy_v1"
 DEFAULT_CACHE_TTL = 3600  # 1 hour
 MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
-CACHE_SCHEMA_VERSION = "7"  # Bump when cache format changes to auto-invalidate
+CACHE_SCHEMA_VERSION = "10"  # Bump when cache format changes to auto-invalidate
 
 
-def policy_disabled_by_env() -> bool:
+def policy_disabled_by_env(*, requested: bool = False) -> bool:
     """Return True when ``APM_POLICY_DISABLE`` disables org policy for this process.
 
     The documented switch value is ``1``; other values leave policy on. Every
-    command that honours the switch reads it through this function.
+    command that honours the switch reads it through this function. A required admin
+    file refuses it (#3703 slice 2); *requested* reports the switch for that refusal.
     """
-    return os.environ.get("APM_POLICY_DISABLE", "").strip() == "1"
+    if os.environ.get("APM_POLICY_DISABLE", "").strip() != "1":
+        return False
+    from .admin_source import required_admin_file  # only when the switch is set
+
+    return requested or required_admin_file() is None
 
 
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
+@with_admin_layer
 def discover_policy_with_chain(
     project_root: Path,
     *,
@@ -267,10 +285,8 @@ def discover_policy_with_chain(
 
     Notes
     -----
-    The escape hatch (``--no-policy``, ``APM_POLICY_DISABLE=1``) is enforced by
-    the **callers** (the pipeline gate and ``install_preflight``) **before** this
-    function is invoked, so neither needs a ``no_policy`` parameter here. The
-    env-var check below stays as defence-in-depth for third-party callers.
+    Callers enforce ``--no-policy`` first; ``APM_POLICY_DISABLE=1`` is honoured here
+    too, and refused (always blocking) under a required admin file (with_admin_layer).
 
     Returns
     -------
@@ -278,10 +294,7 @@ def discover_policy_with_chain(
         With merged effective policy and real chain_refs when inheritance
         is present.  Outcome is one of ``POLICY_DISCOVERY_OUTCOMES``.
     """
-    # -- Escape hatch (defence-in-depth) -------------------------------
-    # The CLI's --no-policy flag is handled by callers; this env-var
-    # check stays so third-party use of the API still respects the
-    # global disable switch.
+    # Escape hatch, defence-in-depth for API callers (the CLI refuses or honours it first).
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
 
@@ -317,7 +330,7 @@ def discover_policy_with_chain(
         from .outcome_routing import classify_project_policy
 
         # A valid addition cannot rescue a missing replacement or a blocked base.
-        if is_explicit_policy_source(policy_override) and not fetch_result.found:
+        if audit_policy_is_required(policy_override, project_root) and not fetch_result.found:
             return fetch_result
         if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
             return fetch_result
@@ -355,11 +368,17 @@ def _discover_base(
     """
     selected = None if policy_override else _selected_project_source(project_root)
     if selected is not None:
-        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
-        # covers its leaf, and an unusable source blocks with no fallback.
-        result = _discover_selected_source(
-            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
-        )
+        from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+        from .selected_source import selection_origin
+
+        # APM_POLICY_SOURCE (or, at user scope, the policy-source key) replaces
+        # Git-remote discovery (#5547, #3703): the pin covers its leaf, and an
+        # unusable source blocks with no fallback.
+        with selection_origin(user_scope=not policy_discovery_uses_git_remote(project_root)):
+            result = _discover_selected_source(
+                project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
+            )
         return result, result.policy is None
     from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
 
@@ -382,15 +401,12 @@ _SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 def _selected_project_source(project_root: Path) -> str | None:
-    """``APM_POLICY_SOURCE`` for a project command; user scope keeps its own rules."""
+    """The selected source for *project_root*'s scope: the variable or the user key (#3703)."""
     from apm_cli.core.scope import policy_discovery_uses_git_remote
 
-    from .selected_source import selected_policy_source
+    from .selected_source import scope_selected_source
 
-    selected = selected_policy_source()
-    if selected is None or not policy_discovery_uses_git_remote(project_root):
-        return None
-    return selected
+    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))
 
 
 def _discover_selected_source(
@@ -446,6 +462,8 @@ def _discover_one_with_chain(
     cache_only: bool,
 ) -> PolicyFetchResult:
     """Resolve one policy source and its inheritance chain."""
+    from . import opened_files as _opened_files
+
     local_override = bool(policy_override and _expand_policy_path(policy_override).is_file())
     if cache_only and not local_override and not policy_cache_available(project_root):
         if expected_hash is not None:
@@ -454,13 +472,16 @@ def _discover_one_with_chain(
 
     # -- Base discovery ------------------------------------------------
     discovery_kwargs = {"cache_only": True} if cache_only else {}
-    fetch_result = discover_policy(
-        project_root,
-        policy_override=policy_override,
-        no_cache=no_cache,
-        expected_hash=expected_hash,
-        **discovery_kwargs,
-    )
+    # Also records a namespace's local files noted while discovery reads its
+    # cache, before the chain walk, so they key the composed entry (#6475).
+    with _opened_files.recording() as opened:
+        fetch_result = discover_policy(
+            project_root,
+            policy_override=policy_override,
+            no_cache=no_cache,
+            expected_hash=expected_hash,
+            **discovery_kwargs,
+        )
 
     if not fetch_result.cached and getattr(fetch_result, "rule_origins", None) is None:
         # A freshly parsed single policy proves its own authorship (#6000).
@@ -479,6 +500,7 @@ def _discover_one_with_chain(
             project_root,
             no_cache=no_cache or expected_hash is not None,  # pinned: parents never from cache
             cache_only=cache_only,
+            discovery_opened=opened,
         )
     return fetch_result
 
@@ -606,37 +628,6 @@ def _chain_parent_file(parent_ref: str) -> bool:
     return not parent_ref.startswith(("http://", "https://")) and Path(parent_ref).is_file()
 
 
-def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
-    """Raw-byte identity of a local policy's local ``extends:`` ancestors, in chain
-    order, for the install replay record (#5547). Follows the chain the loader
-    walks: the same parser, path expansion, cycle check and depth limit. A URL
-    ancestor is not keyed (as for a discovered remote policy); a missing or
-    unreadable one is its own state."""
-    from . import inheritance as _inheritance_mod
-
-    parts: list[bytes] = []
-    visited, data = [leaf_ref], leaf_bytes
-    while True:
-        try:  # decoded and parsed as _load_from_file does
-            parent = load_policy(data.decode("utf-8"))[0].extends
-        except Exception:  # the loader refuses it; its bytes are already keyed
-            return parts
-        if not parent or parent == "org" or parent.startswith(("http://", "https://")):
-            return parts
-        if _inheritance_mod.detect_cycle(visited, parent):
-            return [*parts, b"\x00cycle"]
-        if len(visited) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
-            return [*parts, b"\x00depth"]
-        visited.append(parent)
-        try:  # the path the loader reads, ``~`` expanded; over-keying only misses
-            data = _expand_policy_path(parent).read_bytes()
-        except OSError:
-            data = None
-        if data is None:
-            return [*parts, b"\x00absent"]
-        parts.append(b"\x01" + hashlib.sha256(data).hexdigest().encode())
-
-
 def _fetch_chain_parent(
     parent_ref: str,
     *,
@@ -718,6 +709,7 @@ def _resolve_and_persist_chain(
     *,
     no_cache: bool = False,
     cache_only: bool = False,
+    discovery_opened: dict[str, None] | None = None,
 ) -> None:
     """Resolve inheritance chain and update cache with merged policy + chain_refs.
 
@@ -737,11 +729,16 @@ def _resolve_and_persist_chain(
     If any parent fetch fails, mark the chain incomplete and clear the
     partial policy so enforcement cannot proceed with weaker constraints.
 
+    ``discovery_opened`` names the local policy files noted while discovery
+    produced *fetch_result*, such as a cached namespace's local ancestors; they
+    key the composed cache entry with the files the chain walk opens.
+
     Mutates *fetch_result*.policy in-place with the merged effective policy.
     Called by :func:`discover_policy_with_chain` -- not intended for direct
     use.
     """
     from . import inheritance as _inheritance_mod
+    from . import opened_files as _opened_files
 
     leaf_source = fetch_result.source
     leaf_cache_ref = fetch_result.cache_ref or _strip_source_prefix(leaf_source)
@@ -767,9 +764,9 @@ def _resolve_and_persist_chain(
 
     def _segment(
         level: PolicyFetchResult, nearer: set[str]
-    ) -> list[tuple[ApmPolicy, str, PolicyFetchResult]] | tuple[str, int, int]:
+    ) -> list[tuple[ApmPolicy, str, PolicyFetchResult]] | tuple[str, int, int, PolicyFetchResult]:
         """Return *level* plus its ``extends:`` ancestors (leaf-first), or the
-        ``(ref, resolved, attempted)`` incomplete-chain marker on a failure."""
+        ``(ref, resolved, attempted, failed)`` incomplete-chain marker on a failure."""
         seed_ref = _strip_source_prefix(level.source) if ancestry is not None else leaf_cache_ref
         # Refs followed in this segment; seeded so a self-reference is a cycle.
         visited: list[str] = [seed_ref] if level.source else []
@@ -811,26 +808,28 @@ def _resolve_and_persist_chain(
             if parent_result.policy is None:
                 # Parent fetch failed -- never enforce the weaker partial chain.
                 resolved = len(composed) + len(segment)
-                return next_ref, resolved, resolved + 1
+                return next_ref, resolved, resolved + 1, parent_result
             segment.append((parent_result.policy, parent_result.source, parent_result))
             visited.append(next_ref)
             current = parent_result.policy
         return segment
 
     incomplete_chain = None
-    for index, level in enumerate(levels):
-        if level.source in composed_sources:
-            continue
-        if len(composed) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
-            raise _chain_error("depth", [src for _, src, _ in composed], level.source)
-        if level is not fetch_result:
-            fetch_result.warnings.extend(level.warnings)
-        outcome = _segment(level, {nearer.source for nearer in levels[index + 1 :]})
-        if isinstance(outcome, tuple):
-            incomplete_chain = outcome
-            break
-        composed.extend(reversed(outcome))
-        composed_sources.update(source for _, source, _ in outcome)
+    # Every local file the walk opens, also one a cached parent was built from (#6475).
+    with _opened_files.recording() as opened:
+        for index, level in enumerate(levels):
+            if level.source in composed_sources:
+                continue
+            if len(composed) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
+                raise _chain_error("depth", [src for _, src, _ in composed], level.source)
+            if level is not fetch_result:
+                fetch_result.warnings.extend(level.warnings)
+            outcome = _segment(level, {nearer.source for nearer in levels[index + 1 :]})
+            if isinstance(outcome, tuple):
+                incomplete_chain = outcome
+                break
+            composed.extend(reversed(outcome))
+            composed_sources.update(source for _, source, _ in outcome)
 
     # Keep the nearest stale policy's refresh diagnostic. Continue merging its
     # usable cached policy, but never relabel that ancestry as fresh or replace
@@ -848,12 +847,15 @@ def _resolve_and_persist_chain(
     chain_sources = [source for _, source, _ in composed]
 
     if incomplete_chain is not None:
-        ref, resolved, attempted = incomplete_chain
+        ref, resolved, attempted, failed = incomplete_chain
         fetch_result.outcome = "incomplete_chain"
         fetch_result.error = (
             f"Policy chain incomplete: {_redact_policy_ref(ref)} unreachable "
             f"({resolved} of {attempted} policies resolved)"
         )
+        if failed.outcome == "unsupported_schema":
+            # An ancestor this APM cannot read names its contract (#6626).
+            fetch_result.outcome, fetch_result.error = failed.outcome, failed.error
         fetch_result.policy = None
         return
     # No actual ancestors fetched -- nothing to merge or re-cache.
@@ -862,6 +864,9 @@ def _resolve_and_persist_chain(
 
     # chain_policies is already ordered [root, ..., leaf].
     merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    # The composition keeps every level's required contract, else the leaf's pin.
+    with_policy_contract(merged, *compose_contract(fetch_result.policy, chain_policies))
+    fetch_result.warnings[:] = normalize_schema_notices(fetch_result.warnings)
     # Each composed policy's own evidence, in the merge's order (#6000).
     fetch_result.rule_origins = _attribution.compose_origins(
         [_level_origins(result, policy) for policy, _, result in composed]
@@ -871,7 +876,7 @@ def _resolve_and_persist_chain(
         fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
         fetch_result.subgroup_scoped = _gitlab._gitlab_subgroup_scoped(chain_refs)
 
-    cache_key = leaf_cache_ref if leaf_source else ""
+    cache_key = _ref_kind.leaf_cache_key(leaf_source, leaf_cache_ref) if leaf_source else ""
     if cache_key and stale_ancestor is None:
         _write_cache(
             cache_key,
@@ -881,6 +886,10 @@ def _resolve_and_persist_chain(
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
             rule_origins=fetch_result.rule_origins,
+            local_files={
+                **_opened_files.chain_file_identities(chain_sources),
+                **_opened_files.identities([*(discovery_opened or ()), *opened]),
+            },
         )
 
     fetch_result.policy = merged
@@ -891,7 +900,7 @@ def _resolve_and_persist_chain(
         fetch_result.cache_stale = True
         fetch_result.cache_age_seconds = stale_ancestor.cache_age_seconds
         return
-    fetch_result.outcome = "empty" if _is_policy_empty(merged) else "found"
+    fetch_result.outcome = merged_outcome(merged, ())
 
 
 def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
@@ -902,7 +911,15 @@ def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
     return _attribution.single_origins(policy)
 
 
-def discover_policy(
+def discover_policy(project_root: Path, **kwargs) -> PolicyFetchResult:
+    """:func:`_discover_policy`; an unreadable cached contract blocks, never a miss (#6626)."""
+    try:
+        return _discover_policy(project_root, **kwargs)
+    except UnsupportedPolicySchemaError as exc:
+        return _unsupported_schema(f"Cached policy: {exc}", "cache", exc)
+
+
+def _discover_policy(
     project_root: Path,
     *,
     policy_override: str | None = None,
@@ -933,19 +950,10 @@ def discover_policy(
     must always be treated fail-closed by callers.
     """
     if policy_override:
-        # A URL is never shadowed by a checkout file such as ``https:/host/p.yml``.
-        is_url = policy_override.startswith(("http://", "https://"))
         path = _expand_policy_path(policy_override)
-        if not is_url and path.exists() and path.is_file():
-            return _load_from_file(path, expected_hash=expected_hash)
-        if not is_url and _is_unambiguous_local_policy_path(policy_override):
-            kind = "path is not a file" if path.exists() else "file not found"
-            return PolicyFetchResult(
-                error=f"Policy {kind}: {policy_override}",
-                source=f"file:{policy_override}",
-                outcome="absent",
-                not_found=True,
-            )
+        load = lambda file: _load_from_file(file, expected_hash=expected_hash)  # noqa: E731
+        if (local := _ref_kind.local_override(policy_override, path, load=load)) is not None:
+            return local
         if policy_override.startswith("http://"):
             return PolicyFetchResult(
                 error="Refusing plaintext http:// policy URL -- use https://",
@@ -985,17 +993,14 @@ def discover_policy(
     )
 
 
-def _is_unambiguous_local_policy_path(ref: str) -> bool:
-    """True when *ref* can only be a local path (``owner/name.yml`` stays a repo ref)."""
-    if ref.startswith(("https://", "http://")):
-        return False
-    if ref.startswith((".", "/", "~")) or "\\" in ref or Path(ref).is_absolute():
-        return True
-    return "/" not in ref and ref.lower().endswith((".yml", ".yaml"))
+_is_unambiguous_local_policy_path = _ref_kind.unambiguous_local_path
 
 
 def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFetchResult:
     """Load policy from a local file."""
+    from . import opened_files as _opened_files
+
+    _opened_files.note_opened(path)  # the replay record keys it (#6475)
     try:
         # Read raw bytes ourselves so we can verify the pin against the
         # exact bytes that get parsed (matches the on-the-wire semantics
@@ -1026,6 +1031,8 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
             expected_hash=expected_hash,
             warnings=warnings,
         )
+    except UnsupportedPolicySchemaError as e:
+        return _unsupported_schema(f"Invalid policy file {path}: {e}", source_label, e)
     except PolicyValidationError as e:
         return PolicyFetchResult(
             error=f"Invalid policy file {path}: {e}",
@@ -1276,7 +1283,7 @@ def _fetch_from_url(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         result = _malformed_refresh(
-            cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e
         )
         result.cache_ref = cache_key
         return result
@@ -1366,7 +1373,7 @@ def _fetch_from_repo(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e
         )
 
     chain_refs = [repo_ref]
@@ -1554,7 +1561,7 @@ def _fetch_from_ado_repo(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e
         )
 
     chain_refs = [repo_ref]
@@ -1781,6 +1788,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             },
             "self_defined": policy.mcp.self_defined,
             "trust_transitive": policy.mcp.trust_transitive,
+            "require_pinned_version": policy.mcp.require_pinned_version,
         },
         "compilation": {
             "target": {
@@ -1797,6 +1805,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             "scripts": policy.manifest.scripts,
             "content_types": policy.manifest.content_types,
             "require_explicit_includes": policy.manifest.require_explicit_includes,
+            "require_explicit_targets": policy.manifest.require_explicit_targets,
         },
         "unmanaged_files": {
             "action": policy.unmanaged_files.action,
@@ -1852,18 +1861,21 @@ def _malformed_refresh(
     cache_entry: _CacheEntry | None,
     error: str,
     source_label: str,
-    warnings: list[str],
+    exc: PolicyValidationError,
 ) -> PolicyFetchResult:
     """A refreshed policy failed validation: keep a usable cached policy (#4476).
 
     Like a garbage response or a fetch failure, the refresh did not yield a
     usable policy, so a cached one within the stale window stays applied.
-    Without one, the outcome is ``malformed``.
+    Without one, the outcome is ``malformed``. A ``$schema`` naming a contract
+    this APM cannot read is ``unsupported_schema`` and never falls back (#6626).
     """
+    if isinstance(exc, UnsupportedPolicySchemaError):
+        return _unsupported_schema(error, source_label, exc)
     if cache_entry is not None:
         return _stale_fallback_or_error(cache_entry, error, source_label, "malformed")
     return PolicyFetchResult(
-        error=error, source=source_label, outcome="malformed", warnings=warnings
+        error=error, source=source_label, outcome="malformed", warnings=exc.warnings
     )
 
 
@@ -1886,6 +1898,8 @@ def _read_cache_entry(
     and are parsed; otherwise the caller fetches again (#827). Without an
     explicit *ttl*, staleness follows ``cache.ttl`` bounded by ``capped_ttl``.
     """
+    from . import opened_files as _opened_files
+
     cache_dir = _get_cache_dir(project_root)
     key = _cache_key(repo_ref)
     policy_file = cache_dir / f"{key}.yml"
@@ -1902,14 +1916,14 @@ def _read_cache_entry(
             if cache_writes_allowed():
                 meta_file.unlink(missing_ok=True)
             return None
+        if not _opened_files.chain_files_unchanged(meta.get("local_files")):
+            return None  # a local chain file changed: re-resolve the chain (#6475)
 
         cached_at = meta.get("cached_at", 0)
         age = int(time.time() - cached_at)
 
-        if age < 0:
-            return None
-        if age > MAX_STALE_TTL:
-            return None  # Past MAX_STALE_TTL, unusable
+        if age < 0 or age > MAX_STALE_TTL:
+            return None  # From the future, or past MAX_STALE_TTL: unusable
 
         raw_bytes_hash = meta.get("raw_bytes_hash", "") or ""
         serialized = cached_document(policy_file, meta, expected_hash, repo_ref)
@@ -1919,6 +1933,9 @@ def _read_cache_entry(
         # The sidecar preserves warnings from the authored cold input. Parser
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
+        from .inheritance import with_cached_floors
+
+        policy = with_cached_floors(policy, meta.get("unmanaged_floors"))
         # Canonical cache YAML spells out every field: it proves no authorship.
         forget_authorship(policy)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
@@ -1949,6 +1966,8 @@ def _read_cache_entry(
                 chain_refs=[str(ref) for ref in meta.get("chain_refs", [repo_ref])],
             ),
         )
+    except UnsupportedPolicySchemaError:
+        raise  # a contract this reader cannot honour blocks; never a cache miss
     except Exception:
         return None
 
@@ -1992,6 +2011,7 @@ def _write_cache(
     warnings: list[str] | None = None,
     raw_content: str | bytes | None = None,
     rule_origins=None,
+    local_files: dict[str, str] | None = None,
 ) -> None:
     """Write merged effective policy and metadata to cache atomically.
 
@@ -2002,7 +2022,8 @@ def _write_cache(
     ``raw_content`` is the fetched leaf document (only for unextended
     leaves); a pinned read verifies and parses it instead (#827).
     ``rule_origins`` is the composition's attribution evidence (#6000); a
-    single freshly parsed policy supplies its own.
+    single freshly parsed policy supplies its own. ``local_files`` names the
+    local chain files the merged policy was built from, by content (#6475).
     """
     if not cache_writes_allowed():
         return
@@ -2013,6 +2034,8 @@ def _write_cache(
     meta_file = cache_dir / f"{key}.meta.json"
 
     serialized = _serialize_policy(policy)
+    # The contract lines lead the cached document, so a reload re-validates it (#6626).
+    serialized = contract_header(policy) + serialized
     fingerprint = _policy_fingerprint(serialized)
 
     # The document and its metadata are one pair: a reader rejects a document
@@ -2054,6 +2077,12 @@ def _write_cache(
         )
         if evidence is not None:
             meta["rule_origins"] = evidence
+        if local_files:
+            meta["local_files"] = local_files
+        from .inheritance import floors_to_cache
+
+        if floors := floors_to_cache(policy):
+            meta["unmanaged_floors"] = floors  # the parent rules a child cannot widen (#7084)
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")

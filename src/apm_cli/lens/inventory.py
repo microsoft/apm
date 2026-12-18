@@ -27,7 +27,15 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, ScopeContext, read_layer
+from .apm_layers import (
+    ApmLayer,
+    PluginClaim,
+    ScopeContext,
+    claimed_in_place,
+    in_place_item,
+    not_followed,
+    read_layer,
+)
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -200,7 +208,16 @@ def join(
             items.append(replace(item, locations=locations))
     apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
+    plugins = {
+        (layer.scope, _claude_plugin_kind(), claim.plugin_id): claim
+        for layer in layers
+        for claim in layer.plugins
+    }
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
+    in_place = {
+        (layer.scope, _norm(claim.path)): claim for layer in layers for claim in layer.in_place
+    }
+    matched: set[int] = set()
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -214,10 +231,91 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
-        if native.scope in unreadable:
-            item = _not_checked(item)
-        items.append(item)
+        pin = next(
+            (
+                claim
+                for location in kept
+                if (claim := in_place.get((native.scope, _norm(location.path)))) is not None
+            ),
+            None,
+        )
+        if pin is not None:
+            matched.add(id(pin))
+        items.append(
+            claimed_in_place(item, pin) if pin else _judged(item, native, plugins, unreadable)
+        )
+    # A pin no reader saw (a nested skill folder) is still the package's item (#6550).
+    for (scope, _), claim in in_place.items():
+        if claim.pin and id(claim) not in matched:
+            refs = _harness_refs(claim.path, scope, readers, scan_ctx or {}, seen_detected)
+            items.append(in_place_item(claim, (scan_ctx or {}).get("cwd"), refs))
     return items
+
+
+def _judged(item: Item, native: Item, plugins: dict, unreadable: set[str]) -> Item:
+    """The native *item* as the APM locks of its claim scopes judge it (#6764).
+
+    Each scope is tried in :func:`_claim_scopes` order: an unreadable lock there
+    leaves ownership not checked, a claim names the package, and a readable lock
+    without one hands over to the next scope.
+    """
+    source = native.source
+    for scope in _claim_scopes(native):
+        if scope in unreadable:
+            return _not_checked(item)
+        claim = plugins.get((scope, source.record_kind, source.plugin_id))
+        if claim is not None:
+            return _claimed_plugin(item, claim)
+    return item
+
+
+def _claim_scopes(native: Item) -> tuple[str, ...]:
+    """The scope that activated the plugin, then the scope that installed it.
+
+    A project settings entry folded into a user install record keeps its project
+    scope (``declared_scope``): the project lock's claim names it first, and the
+    user lock's claim still names a user-installed plugin the project overrides.
+    """
+    declared = native.source.declared_scope or native.scope
+    return (declared,) if declared == native.scope else (declared, native.scope)
+
+
+def _claude_plugin_kind() -> str:
+    """The record kind of Claude's plugin entries: the only ones a lock record claims.
+
+    The lock's native_plugin records are Claude plugins; another harness's entry for
+    the same id keeps its own row (#6764 scope). Imported here, not at module level,
+    to keep ``apm list``'s import budget (test_list_laws).
+    """
+    from ..native_plugins.scopes import CLAUDE
+
+    return f"{CLAUDE} plugin"
+
+
+def _claimed_plugin(item: Item, claim: PluginClaim) -> Item:
+    """A plugin entry the lock says APM enabled: its package, judged as APM's (#6764).
+
+    The harness reader saw the entry; the lock names the package and whether the
+    deployed plugin root is there. Its bytes are not compared here.
+    """
+    native = item.source
+    source = replace(
+        claim.source, plugin_id=native.plugin_id, record_kind=native.record_kind, where=native.where
+    )
+    locations = tuple(
+        replace(
+            location,
+            evidence=replace(
+                location.evidence,
+                declared="yes",
+                present=claim.present,
+                evidence_source=claim.evidence_source,
+            ),
+        )
+        for location in item.locations
+    )
+    state = verdict.item_state(verdict.state(location.evidence) for location in locations)
+    return replace(item, source=source, locations=locations, state=state)
 
 
 # -- MCP entries APM recorded --------------------------------------------------
@@ -796,7 +894,9 @@ def compare_copies(items: Iterable[Item], budget: _CompareBudget | None = None) 
     groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for i, item in enumerate(items):
         for j, loc in enumerate(item.locations):
-            if loc.entry is None:
+            # A location refused for crossing a symlink (any ancestor, checked before any
+            # probe) is never walked or hashed here either (Copilot on #6950).
+            if loc.entry is None and not not_followed(loc.evidence):
                 groups.setdefault((item.kind, item.name), []).append((i, j))
     classes: dict[tuple[int, int], int | None] = {}
     for members in groups.values():
@@ -865,6 +965,26 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     readers = readers if readers is not None else _readers()
     contexts = _scope_contexts(ctx)
     layers = [read_layer(scope_ctx) for scope_ctx in contexts]
+    profiles_applied: list[str] = []
+    # Personal profiles apply only to a team project, so a folder without
+    # apm.yml has none (and `apm list` keeps its import budget there).
+    # CI never reads personal state (#5757): a CI run lists no personal copies.
+    if (
+        "project" in (ctx.get("scopes") or ())
+        and not ctx.get("ci")
+        and _has_manifest(ctx.get("cwd"))
+    ):
+        from .overlay_layer import read_overlay_layer
+        from .personal_layer import read_personal_layer
+
+        personal, profiles_applied = read_personal_layer(ctx["cwd"])
+        if personal is not None:
+            layers.append(personal)
+        # A personal harness's files come from this clone's overlay receipt,
+        # never from the lock (#6608).
+        overlay = read_overlay_layer(ctx["cwd"])
+        if overlay is not None:
+            layers.append(overlay)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}
@@ -889,7 +1009,7 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         "skipped": sorted(scan.skipped),
         "target": single,
         "name": name,
-        "profiles_applied": [],
+        "profiles_applied": profiles_applied,
         "has_manifest": has_manifest,
         "ancestor_manifest": None if has_manifest else _ancestor_manifest(cwd),
         "order_rules": {

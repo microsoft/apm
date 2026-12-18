@@ -1,0 +1,32 @@
+{
+  "issue": 6457,
+  "pr": 6465,
+  "fixed_in": "Unreleased",
+  "summary": "One SIGTERM stops apm install with the Ctrl+C rollback even when Python drops its interrupt inside a finalizer during garbage collection. Once the lockfile commit is durable, a SIGTERM (delivered or dropped) no longer rolls back: the command finishes with apm.yml, the lockfile and the deployed files in agreement and exits as a delivered SIGTERM does.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_failure_phase.py::test_failed_install_preserves_state_and_recovers",
+    "tests/unit/deps/test_lockfile_durable_handoff.py::test_a_sigterm_delivered_at_the_durable_handoff_neither_abandons_nor_rolls_back",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_flush_failing_on_its_second_lockfile_republishes_both_on_retry",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_between_two_lockfiles_restores_the_first",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_delivered_right_after_a_lockfile_replace_restores_it",
+    "tests/unit/install/test_sigterm_after_lock_commit.py::test_a_sigterm_after_the_lockfile_commit_finishes_the_install",
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one",
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_while_its_owner_is_still_importing_interrupts",
+    "tests/unit/test_cli_sigterm.py::test_a_swallowed_sigterm_while_its_owner_is_importing_stops_before_the_commit",
+    "tests/unit/test_cli_sigterm.py::test_a_swallowed_sigterm_mid_import_under_python_m_stops_before_the_commit",
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_swallowed_while_its_owner_is_half_initialised_stops_before_the_commit",
+    "tests/unit/test_cli_sigterm.py::test_a_request_after_a_mid_import_cell_is_cleared_from_the_restored_owner",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_delivered_while_a_failed_commit_puts_lockfiles_back_finishes_the_restore",
+    "tests/unit/deps/test_lockfile_durable_handoff.py::test_a_sigterm_deferred_by_one_scope_stops_the_next_before_it_publishes"
+  ],
+  "why_missed": "transaction.failed_command_preserves_state (I7) covers only a command that fails before its commit, and no lifecycle step interrupted a command after its lockfile reached disk, so a rollback leaving apm.yml older than the committed lockfile was never observed.",
+  "negative_control": "tests/unit/install/test_sigterm_after_lock_commit.py::test_the_agreement_check_catches_a_manifest_rolled_back_under_a_committed_lockfile"
+}

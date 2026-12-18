@@ -13,9 +13,11 @@ The registry is user-level state, so APM only writes an entry it owns for this
 checkout: it adds the entry when none exists under the name, keeps an entry
 that already names this checkout as is, and keeps any other entry (another
 clone or worktree, or Claude's own) unchanged with a warning. A write keeps
-every other entry's content; the file itself is re-serialized. APM registers
-only the name derived from this checkout's own project identity, never one a
-committed lock or catalog supplies. APM records each entry it wrote in a receipt under
+every other entry's content; the file itself is re-serialized. The name is the
+one the committed lock or catalog records, so a fork, mirror or local-path
+clone, whose ``origin`` derives another name, lists the team's marketplace too
+(#6609); Claude Code would list that same name itself after a first session.
+APM records each entry it wrote in a receipt under
 ``$APM_HOME``, so it removes only an entry it wrote that still names the same
 root. A linked registry location, an unreadable registry or receipt, or an
 unusable ``CLAUDE_CONFIG_DIR`` is left alone with a warning, never failing the
@@ -24,6 +26,7 @@ install that already committed the project's declaration.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -89,6 +92,43 @@ def _regular_bytes(path: Path) -> bytes:
         return handle.read()
 
 
+def _read_registry() -> tuple[Path, dict[str, Any]]:
+    registry = known_marketplaces_path()
+    return registry, _read_shared(registry)[1]
+
+
+_REGISTRY_MEMO = "claude-known-marketplaces"
+
+
+def _read_shared(path: Path) -> tuple[bytes | None, dict[str, Any]]:
+    """:func:`_read` once per invocation for the read-only registry lookups (#6431).
+
+    The fast path's replay check and the full install it falls back to run in one
+    invocation scope and share this snapshot; each caller gets its own copy of the
+    object. Outside a scope (direct API callers) every call reads the file. An
+    unusable registry is never memoized; :func:`_merge` keeps its own reads for its
+    compare-and-swap and drops the snapshot whenever it returns, published or not.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REGISTRY_MEMO)
+    if memo is None:
+        return _read(path)
+    key = os.path.abspath(path)
+    if key not in memo:
+        memo[key] = _read(path)
+    raw, data = memo[key]
+    return raw, copy.deepcopy(data)
+
+
+def _forget_shared(path: Path) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REGISTRY_MEMO)
+    if memo is not None:
+        memo.pop(os.path.abspath(path), None)
+
+
 def _read(path: Path) -> tuple[bytes | None, dict[str, Any]]:
     """``(raw bytes, object)``: ``(None, {})`` when absent; ``_Skip`` when unusable."""
     try:
@@ -127,6 +167,21 @@ def _merge(
     replace; if another writer (Claude Code) changed it meanwhile, the merge is
     redone once on the new content, else skipped and the staged file removed.
     """
+    try:
+        return _merge_once_or_twice(path, change, root=root, mode=mode)
+    finally:
+        # It read the file afresh: later lookups in this invocation see that document,
+        # whether it published or found another writer's entry (#6431).
+        _forget_shared(path)
+
+
+def _merge_once_or_twice(
+    path: Path,
+    change: Callable[[dict[str, Any]], bool],
+    *,
+    root: Path,
+    mode: int | None,
+) -> bool:
     from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
     for _attempt in range(2):
@@ -247,9 +302,10 @@ def register_project_marketplace(
     Only adds an entry: one already under *name* (this checkout's, another
     clone's or worktree's, or Claude's own) is kept unchanged, with a warning
     when it names another root (:func:`shared_marketplace_report`, against
-    *fingerprints*, this checkout's ``{plugin: lock fingerprint}``). *name*
-    must be the one derived from this
-    checkout's own project identity. The receipt is recorded before the
+    *fingerprints*, this checkout's ``{plugin: lock fingerprint}``). *name* is
+    the committed one; when this checkout's ``origin`` derives another (a
+    fork, mirror or local-path clone), one information line says so (#6609).
+    The receipt is recorded before the
     entry is published and undone if publishing fails, so APM never leaves an
     entry it wrote without a record of it.
     """
@@ -257,18 +313,6 @@ def register_project_marketplace(
     if not _PROJECT_MARKETPLACE.match(name):
         raise _Skip(f"'{_text(name)}' is not an APM project marketplace name")
     checkout = Path(location).parents[1]
-    # The committed lock or catalog chooses the declared name; register only our own.
-    from apm_cli.native_plugins.scopes import project_marketplace_name
-
-    derived = project_marketplace_name(checkout, None, None)
-    if name != derived:
-        _warn(
-            logger,
-            f"APM did not list marketplace '{_text(name)}' for Claude Code: this "
-            f"checkout's own marketplace name is '{_text(derived)}'. Claude Code lists "
-            "the project's marketplace itself after its first session here.",
-        )
-        return
     # The entry makes Claude Code load the plugins, so only a trusted folder gets one.
     if not claude_trusts(checkout):
         from apm_cli.core.remediation import CLAUDE_MARKETPLACE_TRUST
@@ -282,8 +326,9 @@ def register_project_marketplace(
     _owned()  # an unreadable receipt refuses before anything is written
     target = _registry()
 
-    def report_elsewhere() -> None:
-        report = shared_marketplace_report(name, root, fingerprints or {})
+    def report_elsewhere(known: dict[str, Any] | None = None) -> None:
+        read = None if known is None else (target, known)
+        report = shared_marketplace_report(name, root, fingerprints or {}, read=read)
         if report is None:
             return
         if report.level == "warning":
@@ -291,9 +336,13 @@ def register_project_marketplace(
         elif logger is not None:
             logger.info(report.message)
 
-    if name in _read(target)[1]:
-        report_elsewhere()
+    known_now = _read_shared(target)[1]
+    if name in known_now:
+        report_elsewhere(known_now)  # the registry this install already read (#6431)
         return
+    from apm_cli.native_plugins.scopes import project_marketplace_name
+
+    derived = project_marketplace_name(checkout, None, None)
 
     def add(known: dict[str, Any]) -> bool:
         if name in known:
@@ -316,6 +365,12 @@ def register_project_marketplace(
     if not published:
         _record(key, None)  # an entry appeared meanwhile: it is not APM's
         report_elsewhere()
+    elif name != derived and logger is not None:
+        logger.info(
+            f"Listed marketplace '{_text(name)}' from apm.lock.yaml for Claude Code: this "
+            f"clone's origin names another repository (its own name would be "
+            f"'{_text(derived)}'), so it uses the team's name."
+        )
 
 
 SHARED_MARKETPLACE_CHECK = "claude-shared-marketplace"
@@ -393,22 +448,28 @@ class SharedMarketplace:
 
 
 def shared_marketplace_report(
-    name: str, root: Path, fingerprints: Mapping[str, str]
+    name: str,
+    root: Path,
+    fingerprints: Mapping[str, str],
+    *,
+    read: tuple[Path, Mapping[str, Any]] | None = None,
 ) -> SharedMarketplace | None:
     """Report Claude's registry entry for *name* when it names another checkout (#6431).
 
     Claude Code rewrites the entry to the checkout that last started a session.
-    Sessions started inside a checkout load its own plugins; consumers that
-    resolve the marketplace by name load the registered checkout's copy. Same
+    Sessions started inside a checkout load its own plugin files and skills but run
+    plugin hooks from the registered checkout, and consumers that resolve the
+    marketplace by name load the registered checkout's copy (#6431 amendment 2). Same
     plugin bytes there give an ``info`` report; different bytes give a
     ``warning`` with the remedy. ``None`` when the entry is this checkout's,
-    absent, or the registry cannot be read. Read only: one JSON read, and a
-    fingerprint of the other copy only when the paths differ.
+    absent, or the registry cannot be read. Read only: one JSON read per install
+    (*read* is the ``(path, document)`` a caller already read), and a fingerprint of
+    the other copy only when the paths differ.
     """
     location = str(Path(root).absolute())
     try:
-        registry = known_marketplaces_path()
-        existing = _registered_path(_read(registry)[1].get(name))
+        registry, known = read if read is not None else _read_registry()
+        existing = _registered_path(known.get(name))
     except (_Skip, OSError, ValueError):
         return None
     if not isinstance(existing, str) or existing == location:
@@ -425,10 +486,10 @@ def shared_marketplace_report(
     return SharedMarketplace(
         "warning",
         f"{where}, another checkout of this project with different plugins. Sessions "
-        f"started in this checkout load its own plugins. Sessions that resolve "
-        f"'{_text(name)}' by name (a user-scope enable, a session outside the checkout, "
-        f"or 'claude plugin marketplace update') load {other}, the last "
-        f"checkout a Claude Code session ran in. {sentence}",
+        "started in this checkout load its own plugin files and skills but run plugin "
+        f"hooks from {other}, the last checkout a Claude Code session ran in. Sessions "
+        f"that resolve '{_text(name)}' by name (a user-scope enable, a session outside "
+        f"the checkout, or 'claude plugin marketplace update') load {other} too. {sentence}",
         remedy,
     )
 
@@ -450,9 +511,7 @@ def locked_project_report(project_root: Path, lockfile: Any) -> SharedMarketplac
         return None  # the lockfile checks own a malformed record
     # Report only when a plugin is declared to Claude Code (install registers the
     # entry only then), but compare every plugin the shared marketplace holds.
-    if not any(
-        CLAUDE in (own.harnesses if own.declared is None else own.declared) for own in owned
-    ):
+    if not any(CLAUDE in own.activated for own in owned):
         return None
     records = [own.record for own in owned]
     names = {record.marketplace for record in records}
@@ -538,6 +597,29 @@ def project_release_pending(project_root: Path) -> bool:
     from apm_cli.native_plugins.layout import plugins_root
 
     return bool(_receipt_names_for(plugins_root(Path(project_root))))
+
+
+def project_marketplace_settled(name: str, root: Path, *, claude_declared: bool) -> bool:
+    """Whether :func:`sync_project_marketplace` would write and warn nothing (#6361).
+
+    With Claude declaring the project's plugins, the registry already lists
+    *name* at this checkout's *root*, from a trusted main checkout; without,
+    no receipt entry for *name* at *root* is left to release (#5258).
+    """
+    root = Path(root).absolute()
+    checkout = root.parents[1]
+    try:
+        _owned()  # each sync reads both first; an unusable one warns
+        registry = _registry()
+        if not claude_declared:
+            return name not in _receipt_names_for(root)
+        return (
+            not _is_linked_worktree(checkout)
+            and claude_trusts(checkout)
+            and _registered_path(_read_shared(registry)[1].get(name)) == str(root)
+        )
+    except (_Skip, OSError, ValueError):
+        return False
 
 
 def release_project_marketplaces(root: Path, *, user_scope: bool, logger: Any = None) -> None:

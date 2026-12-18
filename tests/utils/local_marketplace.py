@@ -8,7 +8,16 @@ from pathlib import Path
 
 from apm_cli.marketplace.tag_pattern import validate_tag_pattern
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import preloaded_env
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
+
+
+def local_catalog_env(env: Mapping[str, str], directory: Path) -> dict[str, str]:
+    """Read the GitHub catalog via the fixture's Git rewrite, not the Contents API."""
+    transport = (
+        "from apm_cli.marketplace import client\nclient._FETCHERS['github'] = client._fetch_git\n"
+    )
+    return preloaded_env(env, transport, directory)
 
 
 @dataclass(frozen=True)

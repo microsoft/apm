@@ -1,7 +1,9 @@
 {
   "issue": 6366,
+  "pr": 6381,
   "fixed_in": "0.41.0",
   "summary": "A repeat apm install through the console script created an empty .vscode directory in a project that never had one.",
+  "why_missed": "I2 ran repeats through the module entry point, never the console script whose import created .vscode",
   "failure_modes": [
     "idempotency",
     "ownership"
@@ -13,5 +15,6 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_converged_install_through_the_console_script_creates_nothing",
     "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_vscode_project_keeps_its_mcp_config_through_a_converged_install"
-  ]
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_converged_install_through_the_console_script_creates_nothing"
 }

@@ -1,0 +1,21 @@
+{
+  "issue": 6935,
+  "pr": 6937,
+  "fixed_in": "Unreleased",
+  "summary": "For a prompt with input:, APM wrote Claude Code's named $name and an arguments: key into OpenCode commands, which expand only positional $1..$n, so the argument was lost silently. OpenCode now gets $1..$n in input: order; a body that also uses native positional placeholders, and any command target with no argument placeholders, keep the text with one warning; Claude is unchanged. cost: none, one lookup and one regex pass per command already on this path.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_command_input_placeholders_lifecycle.py::test_opencode_commands_get_positional_placeholders",
+    "tests/integration/test_command_input_placeholders_lifecycle.py::test_opencode_keeps_a_colliding_input_reference_and_says_so_once",
+    "tests/integration/test_command_input_placeholders_lifecycle.py::test_a_target_without_argument_placeholders_keeps_the_text_and_says_so_once",
+    "tests/integration/test_command_input_placeholders_lifecycle.py::test_a_repeat_install_still_names_the_kept_placeholder_once",
+    "tests/unit/integration/test_command_integrator.py::TestOpenCodeInputPlaceholderBoundaries::test_opencode_positional_boundaries"
+  ],
+  "why_missed": "the input-mapping oracle was only celled on Claude Code, so no cell asked whether another command target expands the placeholder APM writes, and the mapping was never gated by target; and the positional rule was first celled without its boundaries ($0, a digit right after a reference) or a re-integrating install whose command was unchanged, where the identical-output path skipped the kept-placeholder warning",
+  "negative_control": "tests/integration/test_command_input_placeholders_lifecycle.py::test_claude_commands_keep_named_arguments (Claude keeps $name and arguments: byte for byte) and [native-placeholders-pass-through]"
+}

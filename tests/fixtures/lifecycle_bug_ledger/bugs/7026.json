@@ -1,0 +1,19 @@
+{
+  "issue": 7026,
+  "pr": 7026,
+  "fixed_in": "Unreleased",
+  "summary": "A required gate never passes on an empty or partial selection: when no shard count could partition a nonempty Owner Surface slice, scripts/owner_surface.py shard_items returned [] on every shard, so each shard ran nothing and Owner Surface Check passed green. It now raises, every shard logs 'owner-surface shard i/n: K of T selected' (a designed surplus shard logs '0 of T selected (surplus)'), and the slice runs in 6 shards under a 45-minute cap.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/scripts/test_owner_surface.py::test_a_slice_no_count_can_partition_fails_instead_of_running_nothing"
+  ],
+  "why_missed": "no cell drove partition() to fail at every count; the fallback was read as the designed surplus-shard case (:322)",
+  "negative_control": "tests/unit/scripts/test_owner_surface.py::test_a_slice_too_small_to_split_runs_whole_on_shard_one (a slice too small to split still leaves surplus shards empty and runs whole on shard one)",
+  "component_only": "ci-gate: the Owner Surface slice sharding in scripts/owner_surface.py; no CLI behaviour to model",
+  "notes": "Found by VL reviewing #7026 against QL's conditions; QL ruled the fix. cost: zero on the happy path (one small file write per worker and one print per shard)."
+}

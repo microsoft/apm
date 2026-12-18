@@ -741,7 +741,7 @@ THE SOFTWARE.
 
 ## Component. tomlkit
 
-- Version requirement: `>=0.13`
+- Version requirement: `>=0.15.3`
 - Upstream: https://github.com/python-poetry/tomlkit
 - SPDX: `MIT`
 

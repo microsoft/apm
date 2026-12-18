@@ -134,9 +134,10 @@ jobs:
   # Plans duration-balanced hermetic shards while the binary builds. Same
   # planner and durations as build-release.yml's integration-plan: the
   # nightly integration-durations artifact, or the committed seed. Those are
-  # measured without --cov. Coverage barely slows the subprocess-driven
-  # lifecycle tests but slows the in-process architecture suites about 3x,
-  # so their weights are tripled before planning (merge-queue.json).
+  # measured without --cov, so the seconds measured on real merge-time shards
+  # (.github/ci-durations/linux-x86_64-merge-queue.json, --cov and -n 4)
+  # replace them for every module they cover before planning (merge-queue.json,
+  # scripts.ci_sharding.merge_time_durations; #6505).
   integration-plan:
     name: Integration Shard Plan (Linux)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-integration')
@@ -175,13 +176,13 @@ jobs:
         env:
           APM_E2E_TESTS: "1"
         run: |
-          python3 - <<'PY'
+          uv run --frozen python - <<'PY'
           import json
-          durations = json.load(open("shard-plan/linux-x86_64.json"))
-          weighted = {
-              node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
-              for node, seconds in durations.items()
-          }
+          from scripts.ci_sharding import load_durations, merge_time_durations
+          weighted = merge_time_durations(
+              load_durations("shard-plan/linux-x86_64.json"),
+              load_durations("shard-plan/linux-x86_64-merge-queue.json"),
+          )
           json.dump(weighted, open("shard-plan/merge-queue.json", "w"))
           PY
           uv run --frozen python -m pytest tests/integration --collect-only -q \
@@ -381,13 +382,13 @@ jobs:
           # A file-list shard preloads every apm_cli module (tests/conftest.py).
           APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
-            -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15
+            -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15 -o faulthandler_timeout=600
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
         # Keep an outer cap above the runtime setup and sharded integration
         # suite so runner variance does not turn into an unbounded job.
-        timeout-minutes: 25
+        timeout-minutes: 40
 
       - name: Save APM resolved git/HTTP fetches
         if: success() && github.event_name != 'push' && steps.apm-cache.outputs.cache-hit != 'true'

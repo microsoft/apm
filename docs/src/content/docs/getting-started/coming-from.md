@@ -1,10 +1,11 @@
 ---
 title: Coming from another tool
-description: Move skills, plugins and MCP servers you already install with npx skills, Claude Code, gh skill or by hand into one manifest and lockfile.
+description: Inventory the skills, plugins and MCP servers you already have, then declare them in one manifest and lockfile without starting over.
 ---
 
-Use this page if your team already installs agent capabilities another way and wants the same
-setup on every machine. You keep your harness, the agent tool that reads the files (GitHub
+Use this page if your team already has skills, plugins or MCP servers, copied by hand or
+installed with another tool. You get the same setup on every machine without starting over.
+You keep your harness, the agent tool that reads the files (GitHub
 Copilot, Claude Code, Cursor and others). APM adds a manifest (`apm.yml`) and a lockfile
 (`apm.lock.yaml`) underneath, so a teammate or CI gets the same files with
 `apm install --frozen`.
@@ -19,7 +20,55 @@ Copilot, Claude Code, Cursor and others). APM adds a manifest (`apm.yml`) and a 
 | A hand-edited `.mcp.json` | `apm install --mcp NAME` |
 
 Every command below assumes an `apm.yml` that names your harnesses. If you have none, start with
-`apm init -y --target copilot,claude` (use the harnesses you run).
+`apm init -y --target copilot,claude` (name the harnesses your team commits; add one only
+you use later with `apm targets add <harness> --local`).
+
+## Start with an inventory
+
+See what APM finds in the project. Discovery only reads; it writes nothing:
+
+```bash frame="terminal"
+apm init --discover
+```
+
+```text frame="none"
+[i] Discovery (project): /work/my-project
+[i] supported: .claude/skills/review -- Existing local package; only a dependency will be added.
+[i] apm.yml dependencies.apm: path: ./.claude/skills/review
+[i] Read-only preview. Use --apply to add these dependencies after confirmation.
+```
+
+`supported` folders can become dependencies. Files APM cannot adopt, such as a hand-written
+`CLAUDE.md`, are listed as `unsupported` and stay where they are. Add
+`--format json` or `--format yaml` to hand the same report to a script. Add `-g` to inventory
+your home folder instead and declare packages in your user manifest (then install with
+`apm install -g`).
+
+Declare what discovery found, then install:
+
+```bash frame="terminal"
+apm init --apply
+apm install
+```
+
+`--apply` asks before it edits `apm.yml` (pass `--yes` in a script or CI). It never installs;
+`apm install` does that. Then check what changed:
+
+```bash frame="terminal"
+git status --short
+```
+
+```text frame="none"
+ M apm.yml
+?? .gitattributes
+?? .gitignore
+?? apm.lock.yaml
+```
+
+That is success: `apm.yml` declares the skill, `apm.lock.yaml` pins it, and the skill folder
+itself shows no change. If `apm.yml` names more than one harness, the copies for the others
+show up too. Commit the result. For what discovery adopts and skips, see
+[From folders copied by hand](#from-folders-copied-by-hand).
 
 ## From npx skills
 
@@ -85,22 +134,28 @@ outside `skills/<name>/` installs only when you name it with `--skill`.
 Register the same marketplace with APM, then install plugins by the same `name@marketplace`:
 
 ```bash frame="terminal"
-apm marketplace add anthropics/claude-code
+apm marketplace add anthropics/claude-code --ref v2.1.328
 apm install commit-commands@claude-code-plugins
 ```
 
 ```text frame="none"
 [+] Marketplace 'claude-code-plugins' registered (12 plugins)
 ...
-  [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands#main
-  |-- 3 commands integrated -> .claude/commands/
+  [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @1a2c79d4
+...
+[!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code.
+1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them.
+...
+  [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.
+[*] Installed 1 APM dependency in 2.3s.
 ```
 
 APM uses the name the marketplace declares, so `name@marketplace` matches what you typed in
 Claude Code. It records the plugin's git source in `apm.yml` and its commit in the lockfile,
-and writes the plugin's commands, skills and agents into `.claude/`. Claude Code then loads
-them as project files, so `/plugin` does not list the plugin. Pin the marketplace with
-`--ref` or `owner/repo#tag`, as APM's warning suggests. Details:
+copies the plugin whole to `.agents/plugins/commit-commands/`, and declares it in
+`.claude/settings.json` and `.github/copilot/settings.json`, so Claude Code loads the
+publisher's plugin as is. `--ref` pins the marketplace to a tag (`owner/repo#tag` works
+too); without one, APM warns that the default branch can move. Details:
 [Install plugins](../../consumer/install-plugins/) and
 [Install from a marketplace](../../consumer/installing-from-marketplaces/).
 
@@ -119,27 +174,10 @@ file it did not write.
 ## From folders copied by hand
 
 If skills already live in your repository, for example `.claude/skills/review/SKILL.md`, adopt
-them in place. Preview what APM finds:
-
-```bash frame="terminal"
-apm init --discover
-```
-
-```text frame="none"
-[i] supported: .claude/skills/review -- Existing local package; only a dependency will be added.
-[i] apm.yml dependencies.apm: path: ./.claude/skills/review
-[i] Read-only preview. Use --apply to add these dependencies after confirmation.
-```
-
-Then add the references to `apm.yml` and install. In a script, add `--yes` to confirm:
-
-```bash frame="terminal"
-apm init --apply
-apm install
-```
+them in place with the [inventory](#start-with-an-inventory) above.
 
 The source stays where it is: APM does not copy, translate or run it, and reruns do not
-duplicate the entry. Other harnesses get a copy, such as `.agents/skills/review/` for Copilot.
+duplicate the entry. `--apply` also pins the skill in place in `apm.lock.yaml`. Other harnesses get a copy, such as `.agents/skills/review/` for Copilot.
 Where the folder already is the harness's own (`.claude/skills/` for Claude Code), APM keeps
 your file in place and reports it as `(files unchanged)`. Loose rules, hooks and MCP config are listed in the
 report but not adopted.
@@ -183,18 +221,19 @@ your version (`apm --version`) and the new one, upgrade the CLI
 ([Install APM](../installation/#upgrade-apm)), run `apm install`, review `git status`, and
 commit. Changes that need action:
 
-- **0.37 (upcoming):** replace singular `target:` with `targets:`; the warning prints the exact value.
+- **0.37:** replace singular `target:` with `targets:`; the warning prints the exact value.
   Replace the `vscode` target with `copilot`. Copilot project MCP servers move from
   `.github/mcp.json` to root `.mcp.json`, shared with Claude Code; `apm install` moves the
   entries APM wrote, then review static `env:` values. With `default_host:` set, write GitHub
   packages as `github.com/owner/repo`.
 - **0.36:** `apm install --frozen` also fails when a deployed file differs from its locked hash.
-  Save local edits with `apm export-patch`, run `apm install`, and commit.
+  Save local edits with `apm export-patch`, move the edited files aside, run `apm install`, and commit.
 - **Shared skill folder:** skills for Copilot, Cursor, OpenCode, Codex, Gemini and Windsurf
   deploy to `.agents/skills/`. Your next `apm install` moves the files APM recorded and
   updates the lockfile; `--legacy-skill-paths` keeps the old per-harness folders.
 - **From `awd-cli`:** uninstall it (`pip uninstall awd-cli`), install APM, and rename
   `awd.yml` to `apm.yml`. Then run `apm install` to regenerate the lockfile.
+
 
 ## Undo the move
 

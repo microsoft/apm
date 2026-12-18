@@ -149,7 +149,7 @@ apm audit --ci --policy ./vendor/apm-policy.yml
 | HTTP 404 and `The registry proxy's paths are case-sensitive` | Proxy paths are case-sensitive. For a github.com or `*.ghe.com` dependency APM also tries the lowercase owner/repo once every path as written returns 404; on other hosts, write the spelling the registry published |
 | HTTP 401 or 403 from the proxy | Check `PROXY_REGISTRY_TOKEN` has read access to the upstream path |
 | `Invalid zip archive`, body starts with `<!DOCTYPE html>` | The upstream returned a sign-in page and the proxy cached it. Fix the remote's credentials and purge its cache |
-| `Archive error: Unsafe zip archive from <url>: archive member '<path>' is a symbolic link; ...` | APM does not install symbolic links from proxy archives. Replace the link with a regular file in the package repository. The error names the archive even when later fallback URLs return HTTP 404; nothing is written and a previous install of the package stays in place |
+| `Archive error: Unsafe zip archive from <url>: archive member '<path>' is a symbolic link APM cannot install: Symlink '<path>' targets '<target>', which ...` | The link resolves outside the package, points at nothing, or forms a cycle. Links that stay inside the archive install as copies of their target, as on a git install; repair this link's target in the package repository. A dependency on a subdirectory (`path:`) resolves only the links inside it. Nothing is written and a previous install of the package stays in place |
 | TLS verification failed | Set `APM_EXTRA_CA_BUNDLE`; see [SSL / TLS issues](../../troubleshooting/ssl-issues/) |
 
 The legacy names `ARTIFACTORY_BASE_URL`, `ARTIFACTORY_APM_TOKEN` and `ARTIFACTORY_ONLY`

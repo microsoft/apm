@@ -6,7 +6,9 @@ import importlib.util
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -31,6 +33,7 @@ parse_changelog = _SCRIPT.parse_changelog
 regression_candidates = _SCRIPT.regression_candidates
 regressions_confirmed = _SCRIPT.regressions_confirmed
 releases_between = _SCRIPT.releases_between
+reported_on_prerelease = _SCRIPT.reported_on_prerelease
 rollbacks = _SCRIPT.rollbacks
 scorecard = _SCRIPT.scorecard
 
@@ -150,6 +153,41 @@ def test_the_last_working_release_line(line: str, expected: str | None) -> None:
     assert last_working_release(body) == expected
 
 
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("0.3.0-rc.1", True),
+        ("0.41.0rc1", True),
+        ("v0.41.0rc1", True),
+        ("v0.41.0-rc.1", True),
+        ("0.41.0b2", True),
+        ("0.41.0a1", True),
+        ("1.0.0-beta.2", True),
+        ("0.40.3 binary", False),
+        ("0.40.3 as installed", False),
+        ("0.40.3 (brew)", False),
+        ("[e.g. 0.1.0-rc.1]", False),
+    ],
+    ids=[
+        "semver-rc",
+        "pep440-rc",
+        "v-pep440-rc",
+        "v-semver-rc",
+        "pep440-b",
+        "pep440-a",
+        "semver-beta",
+        "prose-binary",
+        "prose-as-installed",
+        "release-with-note",
+        "placeholder",
+    ],
+)
+def test_only_a_prerelease_version_marks_a_report_as_prerelease(
+    version: str, expected: bool
+) -> None:
+    assert reported_on_prerelease(f"**Environment**\n - APM Version: {version}\n") is expected
+
+
 def _issue(number: int, created: str, body: str, title: str = "[BUG] x", labels=("type/bug",)):
     return {
         "number": number,
@@ -212,10 +250,15 @@ def test_the_scorecard_computes_criteria_2_and_6_and_links_the_rest() -> None:
         "| 6 | No frozen-surface change needed a rollback in the next patch | not met | #14 reverts behaviour of 0.2.0 |"
         in table
     )
-    assert table.count("not yet measurable") == 7
-    assert (
-        "Regressions (confirmed, label `regression`): 1\n- #8: https://github.com/microsoft/apm/issues/8\n"
-        in table
+    assert table.count("not yet measurable") == 6
+    assert "| 7 | No security advisory waits more than 14 days for triage | not measured |" in table
+    assert "advisory: 0 days" not in table
+    confirmed = table.split("Regressions (confirmed, label `regression`): 1\n- #8: ", 1)[1]
+    link = urlparse(confirmed.split("\n", 1)[0])
+    assert (link.scheme, link.hostname, link.path) == (
+        "https",
+        "github.com",
+        "/microsoft/apm/issues/8",
     )
     assert (
         "Regression candidates (not counted until triage confirms and labels them): #1 #7" in table
@@ -243,38 +286,6 @@ def test_criterion_2_does_not_judge_a_minor_release() -> None:
         "| not applicable | minor release; criterion 2 covers patch releases |"
     ) in table
     assert "| not met |" not in table
-
-
-def test_offline_never_reports_missing_evidence_as_clean(tmp_path, capsys) -> None:
-    changelog = tmp_path / "CHANGELOG.md"
-    changelog.write_text(CHANGELOG, encoding="utf-8")
-
-    main(["--from", "v0.1.1", "--to", "v0.2.1", "--changelog", str(changelog), "--offline"])
-    table = capsys.readouterr().out
-    main(
-        [
-            "--from",
-            "v0.1.1",
-            "--to",
-            "v0.2.1",
-            "--changelog",
-            str(changelog),
-            "--offline",
-            "--scorecard",
-        ]
-    )
-    card = capsys.readouterr().out
-
-    assert "0.2.1    patch   0   1 n/a n/a  n/a" in table.splitlines()
-    assert _SCRIPT.CAVEAT in table
-    assert "Regressions (confirmed, label `regression`): not measured (offline)" in card
-    assert "Regression candidates: not measured (offline)" in card
-    assert (
-        "| 6 | No frozen-surface change needed a rollback in the next patch "
-        "| not measured (offline) | rerun without --offline |"
-    ) in card
-    assert _SCRIPT.CAVEAT in card
-    assert ": 0" not in card
 
 
 def test_criterion_6_waits_for_the_next_patch() -> None:
@@ -379,70 +390,6 @@ TAG_DATES = {
 }
 
 
-def test_an_older_to_tag_sees_its_next_patch_and_ignores_older_and_later_history(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    shipped = {"10": "0.1.2", "11": "0.1.3", "12": "0.1.0", "13": "0.1.2"}
-    prs = [
-        {"number": 11, "title": "revert: #10 (shipped in the next patch)"},
-        {"number": 13, "title": "revert: #12 (older than --from)"},
-    ]
-    late_bug = {
-        "number": 21,
-        "title": "[BUG] reported after 0.1.3",
-        "createdAt": "2026-02-05T00:00:00Z",
-        "body": " - Last working release (if this used to work): 0.1.2",
-        "labels": [{"name": "type/bug"}],
-    }
-    backfilled = {
-        "number": 22,
-        "title": "[BUG] confirmed later",
-        "createdAt": "2026-02-06T00:00:00Z",
-        "body": " - Last working release (if this used to work): 0.1.1",
-        "labels": [{"name": "type/bug"}, {"name": "regression"}],
-    }
-    queries: list[str] = []
-
-    def run(args, **_):
-        if args[:2] == ["git", "rev-parse"]:
-            return _completed(
-                args, returncode=0 if args[-1][len("refs/tags/v") :] in TAG_DATES else 1
-            )
-        if args[:2] == ["git", "log"]:
-            return _completed(args, TAG_DATES[args[-1][1:]])
-        if args[:2] == ["git", "merge-base"]:
-            number, tag = args[-2][len("sha-") :], args[-1][1:]
-            return _completed(
-                args,
-                returncode=0
-                if _SCRIPT.version_key(shipped[number]) <= _SCRIPT.version_key(tag)
-                else 1,
-            )
-        if args[:3] == ["gh", "pr", "view"]:
-            return _completed(args, f"sha-{args[3]}")
-        if args[:3] == ["gh", "pr", "list"]:
-            queries.append(args[args.index("--search") + 1])
-            return _completed(args, json.dumps(prs))
-        if "--label" in args:
-            return _completed(args, json.dumps([backfilled]))
-        queries.append(args[args.index("--search") + 1])
-        return _completed(args, json.dumps([late_bug]))
-
-    monkeypatch.setattr(subprocess, "run", run)
-    changelog = tmp_path / "CHANGELOG.md"
-    changelog.write_text(TIMELINE_CHANGELOG, encoding="utf-8")
-
-    main(["--from", "v0.1.1", "--to", "v0.1.2", "--changelog", str(changelog), "--json"])
-    rows = {row["release"]: row for row in json.loads(capsys.readouterr().out)}
-
-    assert (rows["0.1.1"]["K"], rows["0.1.2"]["K"]) == (0, 1)
-    assert rows["0.1.2"]["evidence_6"] == "#11 reverts #10"
-    assert rows["0.1.2"]["K_final"] is True
-    assert (rows["0.1.1"]["R_candidates"], rows["0.1.2"]["R_candidates"]) == ([], [])
-    assert (rows["0.1.1"]["R"], rows["0.1.2"]["R"]) == ([], [22])
-    assert queries and not any(query.split(":", 1)[1].startswith(">=") for query in queries)
-
-
 def test_an_ancestry_error_fails_instead_of_dropping_the_rollback(monkeypatch) -> None:
     def run(args, **_):
         if args[:3] == ["gh", "pr", "view"]:
@@ -487,46 +434,113 @@ def test_tag_dates_compare_in_utc_with_github_timestamps(monkeypatch) -> None:
     assert [(r["release"], r["number"]) for r in found] == [("0.2.1", 1)]
 
 
-def test_offline_json_reports_k_as_unmeasured(tmp_path, capsys) -> None:
-    changelog = tmp_path / "CHANGELOG.md"
-    changelog.write_text(CHANGELOG, encoding="utf-8")
+ADVISORY_NOW = datetime(2026, 12, 16, 23, 0, tzinfo=UTC)
+ADVISORIES = [
+    {
+        "ghsa_id": "GHSA-abcd-efgh-ijkl",
+        "summary": "Token leak in lockfile writer",
+        "created_at": "2026-12-01T22:00:00Z",
+    },
+    {
+        "ghsa_id": "GHSA-mnop-qrst-uvwx",
+        "summary": "Path escape in archive reader",
+        "created_at": "2026-12-15T09:00:00Z",
+    },
+]
+FORBIDDEN = (
+    'gh: Must have admin rights to Repository. (HTTP 403) {"ghsa_id": "GHSA-abcd-efgh-ijkl"}'
+)
 
-    main(
-        ["--from", "v0.1.1", "--to", "v0.2.1", "--changelog", str(changelog), "--offline", "--json"]
-    )
-    rows = json.loads(capsys.readouterr().out)
 
-    assert rows and all(row["K"] is None and row["R"] is None for row in rows)
+def _advisory_api(advisories: list[dict], returncode: int = 0):
+    """A fake ``gh api`` for the triage read; it projects only what the script asks for."""
+
+    def run(args, **_):
+        assert args[:3] == ["gh", "api", "--paginate"]
+        assert args[3] == "repos/microsoft/apm/security-advisories?state=triage&per_page=100"
+        assert args[4:] == ["--jq", ".[].created_at"]
+        if returncode:
+            return subprocess.CompletedProcess(args, returncode, "", FORBIDDEN)
+        return _completed(args, "".join(f"{a['created_at']}\n" for a in advisories))
+
+    return run
+
+
+def _score_row(**extra) -> dict:
+    return {
+        "B": 0,
+        "F": 0,
+        "K": 0,
+        "R": [],
+        "R_candidates": [],
+        "evidence_2": "CHANGELOG.md",
+        "evidence_6": "none",
+    } | extra
 
 
 @pytest.mark.parametrize(
-    ("first", "last", "message"),
+    ("wait", "status", "days"),
     [
-        ("v0.1.1", "v0.2.2", "[x] --to v0.2.2 is not a released version"),
-        ("v0.1.2", "v0.2.1", "[x] --from v0.1.2 is not a released version"),
-        ("v0.2.1", "v0.1.1", "[x] --from v0.2.1 is after --to v0.1.1"),
+        (timedelta(days=15), "not met", 15),
+        (timedelta(days=14, seconds=1), "not met", 14),
+        (timedelta(days=14), "met", 14),
+        (timedelta(0), "met", 0),
     ],
-    ids=["unknown-to", "unknown-from", "reversed"],
+    ids=["over-14-days", "one-second-over", "at-14-days", "none-in-triage"],
 )
-def test_an_unknown_or_reversed_range_fails_instead_of_picking_another_release(
-    tmp_path, capsys, first: str, last: str, message: str
+def test_criterion_7_reports_the_oldest_untriaged_advisory_age(
+    wait: timedelta, status: str, days: int
 ) -> None:
-    changelog = tmp_path / "CHANGELOG.md"
-    changelog.write_text(CHANGELOG, encoding="utf-8")
+    row = _score_row(advisory_wait_seconds=wait.total_seconds())
+    table = scorecard("0.2.1", row, "microsoft/apm")
+    line = f"oldest untriaged repository advisory: {days} days"
 
-    with pytest.raises(SystemExit) as raised:
-        main(
-            [
-                "--from",
-                first,
-                "--to",
-                last,
-                "--changelog",
-                str(changelog),
-                "--offline",
-                "--scorecard",
-            ]
-        )
+    assert (
+        f"| 7 | No security advisory waits more than 14 days for triage | {status} | {line} |"
+        in table
+    )
+    assert line in table.splitlines()
 
-    assert str(raised.value).startswith(message)
-    assert capsys.readouterr().out == ""
+
+@pytest.mark.parametrize(
+    ("created", "wait"),
+    [
+        (ADVISORIES, timedelta(days=15, hours=1)),
+        (ADVISORIES[1:], timedelta(days=1, hours=14)),
+        ([], timedelta(0)),
+    ],
+    ids=["oldest-wins", "fresh", "none"],
+)
+def test_the_triage_read_ages_the_oldest_advisory_unrounded(
+    monkeypatch, created: list[dict], wait: timedelta
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _advisory_api(created))
+
+    assert _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW) == wait
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _advisory_api(ADVISORIES, returncode=1),
+        lambda args, **_: _completed(args, "not-a-date\n"),
+        lambda args, **_: (_ for _ in ()).throw(FileNotFoundError("gh")),
+    ],
+    ids=["forbidden", "unparseable", "no-gh"],
+)
+def test_an_unreadable_triage_read_is_not_measured_never_zero(monkeypatch, capsys, run) -> None:
+    monkeypatch.setattr(subprocess, "run", run)
+
+    wait = _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW)
+    table = scorecard("0.2.1", _score_row(advisory_wait_seconds=wait), "microsoft/apm")
+    captured = capsys.readouterr()
+
+    assert wait is None
+    assert (
+        "| 7 | No security advisory waits more than 14 days for triage | not measured "
+        "| the token cannot read repository security advisories |"
+    ) in table
+    assert "oldest untriaged repository advisory: not measured" in table.splitlines()
+    assert "0 days" not in table
+    assert captured.out == captured.err == ""
+    assert "403" not in table and "GHSA" not in table

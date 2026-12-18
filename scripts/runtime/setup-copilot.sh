@@ -10,6 +10,7 @@ source "$SCRIPT_DIR/setup-common.sh"
 
 # Configuration
 COPILOT_PACKAGE="@github/copilot"
+COPILOT_VERSION=""
 VANILLA_MODE=false
 NODE_MIN_VERSION="22"
 NPM_MIN_VERSION="10"
@@ -22,7 +23,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         *)
-            # Version specification not supported for Copilot CLI (uses latest from npm)
+            COPILOT_VERSION="$1"
             shift
             ;;
     esac
@@ -47,7 +48,7 @@ check_node_version() {
         exit 1
     fi
     
-    log_success "Node.js version $node_version ✓"
+    log_success "Node.js version $node_version"
 }
 
 # Check npm version
@@ -69,7 +70,7 @@ check_npm_version() {
         exit 1
     fi
     
-    log_success "npm version $npm_version ✓"
+    log_success "npm version $npm_version"
 }
 
 
@@ -78,11 +79,21 @@ check_npm_version() {
 install_copilot_cli() {
     log_info "Installing GitHub Copilot CLI..."
     
+    # A version is a semver or a dist-tag. Anything else (npm:, file:, git+,
+    # URLs, paths) would install a different package under the copilot name.
+    if [[ -n "$COPILOT_VERSION" ]] \
+        && ! [[ "$COPILOT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] \
+        && ! [[ "$COPILOT_VERSION" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+        log_error "Invalid Copilot CLI version '$COPILOT_VERSION': use a version such as 1.0.122 or a dist-tag such as latest"
+        exit 1
+    fi
+    local package="$COPILOT_PACKAGE${COPILOT_VERSION:+@$COPILOT_VERSION}"
+
     # Install globally from public npm registry
-    if npm install -g "$COPILOT_PACKAGE"; then
-        log_success "Successfully installed $COPILOT_PACKAGE"
+    if npm install -g "$package"; then
+        log_success "Successfully installed $package"
     else
-        log_error "Failed to install $COPILOT_PACKAGE"
+        log_error "Failed to install $package"
         log_info "This might be due to:"
         log_info "  - Insufficient permissions for global npm install (try with sudo)"
         log_info "  - Network connectivity issues"
@@ -152,13 +163,10 @@ test_copilot_installation() {
     log_info "Testing Copilot CLI installation..."
     
     if command -v copilot >/dev/null 2>&1; then
-        if copilot --version >/dev/null 2>&1; then
-            local version=$(copilot --version)
-            log_success "Copilot CLI installed successfully! Version: $version"
-        else
-            log_warning "Copilot CLI binary found but version check failed"
-            log_info "It may still work, but there might be authentication issues"
-        fi
+        local expected=""
+        # An exact version must be what the installed CLI reports; a dist-tag cannot be checked.
+        [[ "$COPILOT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && expected="$COPILOT_VERSION"
+        require_runnable copilot "Copilot CLI" "Set up a Copilot CLI release that runs on this machine: apm runtime setup copilot --version <version>" "$expected"
     else
         log_error "Copilot CLI not found in PATH after installation"
         log_info "You may need to restart your terminal or check your npm global installation path"
@@ -200,7 +208,7 @@ setup_copilot() {
         echo "   - Install MCP servers: apm install"
         echo "2. Then run: apm run start --param name=YourGitHubHandle"
         echo ""
-        log_success "✨ GitHub Copilot CLI installed and configured!"
+        log_success "GitHub Copilot CLI installed and configured!"
         echo "   - Use 'apm install' to configure MCP servers for your projects"
         echo "   - Copilot CLI provides advanced AI coding assistance with GitHub integration"
         echo "   - Interactive mode available: just run 'copilot'"

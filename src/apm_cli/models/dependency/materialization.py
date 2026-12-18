@@ -249,6 +249,15 @@ def nested_materialization_pairs(
     ]
 
 
+def nested_root_declaration_message(outer: DependencyReference, inner: DependencyReference) -> str:
+    """The one refusal wording for a repository declared beside its own subdirectory (#3699)."""
+    return (
+        f"{outer.get_identity()} and its subdirectory package {inner.get_identity()} "
+        "cannot both be declared in apm.yml: the subdirectory package would be "
+        "installed inside the repository package. Keep only one of them."
+    )
+
+
 class MaterializationSlots:
     """Claim ``apm_modules`` directories so distinct packages never share one.
 
@@ -256,13 +265,19 @@ class MaterializationSlots:
     dependencies with the same ``alias:``) map to one directory. Resolution
     claims each package's directory before fetching it; a second, distinct
     identity on a claimed directory is a manifest error, not a race (#3696).
-    Local sources keep sharing their slots (#3401): two local claimants are
-    never a collision. Comparison is case-folded like the nesting check.
+    Local sources are no exception: two local identities on one
+    ``_local/<name>`` slot would silently drop one (#6544). One source reached
+    through several declarations keeps one identity, so it still reuses its
+    slot (#3401); so do two root spellings of one directory (``./a`` and
+    ``./b/../a``, a link, another case or an absolute path), which resolve
+    against *source_root* to one file. Comparison is case-folded like the
+    nesting check.
     """
 
-    def __init__(self, apm_modules_dir: Path) -> None:
+    def __init__(self, apm_modules_dir: Path, source_root: Path | None = None) -> None:
         self._modules_dir = apm_modules_dir
-        self._claims: dict[str, list[tuple[DependencyReference, DependencyReference | None]]] = {}
+        self._source_root = source_root
+        self._claims: dict[str, tuple[DependencyReference, DependencyReference | None]] = {}
 
     def claim(
         self,
@@ -277,37 +292,62 @@ class MaterializationSlots:
             path = build_materialization_path(dependency, self._modules_dir)
         except (ValueError, PathTraversalError):
             return None
-        claimants = self._claims.setdefault(path.as_posix().casefold(), [])
-        identity = dependency.get_unique_key()
-        is_local = dependency.ownership_reference.is_local
-        for other, other_parent in claimants:
-            if other.get_unique_key() == identity:
-                return None
-            if not (is_local and other.ownership_reference.is_local):
-                relative = PurePosixPath(
-                    "apm_modules", *_relative_parts(path, self._modules_dir)
-                ).as_posix()
-                return (
-                    f"{_declaration_label(other, other_parent)} and "
-                    f"{_declaration_label(dependency, parent)} are different packages "
-                    f"that would both install to {relative}. Remove one of them, or set "
-                    "'alias:' on one so it installs to its own directory."
-                )
-        claimants.append((dependency, parent))
-        return None
+        claimant = self._claims.setdefault(path.as_posix().casefold(), (dependency, parent))
+        other, other_parent = claimant
+        if other.get_unique_key() == dependency.get_unique_key():
+            return None
+        if parent is None and other_parent is None and self._same_root_source(other, dependency):
+            return None
+        relative = PurePosixPath(
+            "apm_modules", *_relative_parts(path, self._modules_dir)
+        ).as_posix()
+        return (
+            f"{_declaration_label(other, other_parent)} and "
+            f"{_declaration_label(dependency, parent)} are different packages "
+            f"that would both install to {relative}. Remove one of them, or set "
+            "'alias:' on one so it installs to its own directory."
+        )
+
+    def _same_root_source(self, first: DependencyReference, second: DependencyReference) -> bool:
+        """Return whether two root local declarations name one existing directory."""
+        if self._source_root is None:
+            return False
+        try:
+            return os.path.samefile(self._root_source(first), self._root_source(second))
+        except (OSError, ValueError):
+            return False
+
+    def _root_source(self, dependency: DependencyReference) -> Path:
+        reference = dependency.ownership_reference
+        if not (reference.is_local and reference.local_path):
+            raise ValueError("not a local dependency")
+        raw = Path(reference.local_path).expanduser()
+        return raw if raw.is_absolute() else self._source_root / raw
 
 
 def _declaration_label(dependency: DependencyReference, parent: DependencyReference | None) -> str:
-    """Return a host-qualified declaration label with its declaring parent."""
+    """Return a host-qualified declaration label with its declaring parent.
+
+    A local path prints in the one redacted text form (``local_path_field``).
+    """
     dependency = dependency.ownership_reference
-    label = dependency.get_identity()
+    label = _identity_label(dependency)
     if not dependency.is_local:
         host = (dependency.host or default_host()).lower()
         if not label.lower().startswith((f"{host}/", f"{host}:")):
             label = f"{host}/{label}"
     if parent is not None:
-        label = f"{label} (required by {parent.ownership_reference.get_identity()})"
+        label = f"{label} (required by {_identity_label(parent.ownership_reference)})"
     return label
+
+
+def _identity_label(dependency: DependencyReference) -> str:
+    identity = dependency.get_identity()
+    if not dependency.is_local:
+        return identity
+    from apm_cli.core.json_envelope import local_path_field
+
+    return local_path_field(identity, mode="text") or identity
 
 
 def _relative_parts(desired: Path, apm_modules_dir: Path) -> tuple[str, ...]:

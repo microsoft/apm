@@ -278,3 +278,55 @@ class TestCIOutputFormats:
         assert outfile.exists()
         data = json.loads(outfile.read_text(encoding="utf-8"))
         assert data["passed"] is True
+
+
+def _footer(capsys: pytest.CaptureFixture[str], *checks) -> list[str]:
+    """The lines ``apm audit --ci`` prints for a passing run of *checks*."""
+    from apm_cli.commands.audit import _report_passed
+    from apm_cli.policy.models import CIAuditResult
+
+    _report_passed(CIAuditResult(checks=list(checks)), len(checks))
+    captured = capsys.readouterr()
+    return [line.strip() for line in (captured.out + captured.err).splitlines() if line.strip()]
+
+
+_POLICY_LINE = (
+    "2 check(s) passed; 1 reports violations under 'enforcement: warn' and fail once the "
+    "policy switches to block."
+)
+
+
+@pytest.mark.parametrize("kind", ["advisory", "policy", "both"])
+def test_the_footer_words_advisory_and_policy_warnings_apart(
+    capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    """An always-warn check (shared-mcp-entries) is advisory and never fails the run,
+    whatever the policy says; only a policy warning is told it fails once the policy
+    switches to block (#6473). Both kinds print both lines, once each."""
+    from apm_cli.policy.models import CheckResult
+
+    clean = CheckResult(name="lockfile-exists", passed=True, message="ok")
+    advisory = CheckResult(
+        name="shared-mcp-entries", passed=True, message="m", warned=True, advisory=True
+    )
+    policy = CheckResult(name="dependency-allowlist", passed=True, message="m", warned=True)
+    checks = {"advisory": (clean, advisory), "policy": (clean, policy)}.get(
+        kind, (clean, policy, advisory)
+    )
+
+    lines = _footer(capsys, *checks)
+
+    if kind == "advisory":
+        assert lines == [
+            "[*] All 2 check(s) passed",
+            "1 advisory warning(s); they never fail the audit.",
+        ]
+    elif kind == "policy":
+        assert lines == [_POLICY_LINE]
+    else:
+        # Main's footer order (#6382): advisory, then stale, then policy.
+        assert lines == [
+            "1 advisory warning(s); they never fail the audit.",
+            "3 check(s) passed; 1 reports violations under 'enforcement: warn' and fail "
+            "once the policy switches to block.",
+        ]

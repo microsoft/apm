@@ -1,0 +1,23 @@
+{
+  "issue": 6467,
+  "pr": 6467,
+  "fixed_in": "Unreleased",
+  "summary": "A killed `apm install <package>` left apm.yml naming the package although nothing it needed was deployed or locked, and readers then read the half-applied project. apm.yml is now staged in process and written just before the lockfile, and readers stop on a deploy journal whose lockfile never landed once its owner is dead.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_audit_ci_reports_an_add_killed_before_its_commit_until_install_replays_it",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_rollback_of_a_failed_lock_write_is_detected_then_replayed",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_it"
+  ],
+  "why_missed": "apm.yml was published and sealed before resolve and deploy, and no kill cell covered ManifestJournal.publish or seal until the O18 kill-point registry (#5515) listed them as known red; readers had no check for a deploy journal its lockfile never committed.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py:266 publish the staged apm.yml at once (self._publish_staged()) instead of publish_with_lockfile -> tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was fails in all three windows (state is neither the pre-state nor the converged state)"
+}

@@ -7,9 +7,7 @@ for ordinary pruning lives in test_prune_deployment_ledger_e2e.py.
 
 from __future__ import annotations
 
-import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +15,7 @@ import pytest
 from apm_cli.core.remediation import PRUNE_INCOMPLETE
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import (
     ArtifactSnapshot,
@@ -29,15 +28,14 @@ from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.lifecycle_smoke]
 
-_FAULT_ENTRY = """\
+_FAULT = """\
 import errno
-import json
+import os
 import sys
 from pathlib import Path
 
-sys.path.extend(json.loads(sys.argv.pop(1)))
-blocked = Path(sys.argv.pop(1)).resolve()
-mode = sys.argv.pop(1)
+blocked = Path(os.environ["APM_TEST_PRUNE_BLOCKED"]).resolve()
+mode = os.environ["APM_TEST_PRUNE_MODE"]
 
 def deny_selected_removal(event, args):
     if event != "shutil.rmtree" or Path(args[0]).resolve() != blocked:
@@ -47,19 +45,19 @@ def deny_selected_removal(event, args):
         (blocked / "payload.txt").unlink()
     raise PermissionError(errno.EACCES, "injected orphan deletion denial", str(blocked))
 
-if mode != "none":
-    sys.addaudithook(deny_selected_removal)
-from apm_cli.cli import main
-main()
+sys.addaudithook(deny_selected_removal)
 """
 
 
-def _runner(blocked: Path, mode: str) -> ApmLifecycleRunner:
-    """Use the installed CLI with import roots preserved despite isolated HOME."""
-    import_roots = json.dumps([str(Path(path).resolve()) for path in sys.path if path])
-    return ApmLifecycleRunner(
-        (sys.executable, "-c", _FAULT_ENTRY, import_roots, str(blocked), mode)
-    )
+def _runner() -> ApmLifecycleRunner:
+    """The shipped apm command (#6295); faults ride on :func:`_fault_env`."""
+    return ApmLifecycleRunner(apm_command(instrumented=True))
+
+
+def _fault_env(environment: dict[str, str], preload: Path, blocked: Path, mode: str):
+    """*environment* whose apm child denies removing *blocked* (*mode*: blocked/mixed/partial)."""
+    faulted = {**environment, "APM_TEST_PRUNE_BLOCKED": str(blocked), "APM_TEST_PRUNE_MODE": mode}
+    return preloaded_env(faulted, _FAULT, preload)
 
 
 @pytest.mark.windows_compat
@@ -89,10 +87,13 @@ def test_prune_failure_reports_partial_state_and_retry_converges(
     (consumer.root / "user-notes.txt").write_bytes(b"unowned project note\n")
     before = ArtifactSnapshot.capture(consumer.root)
     state = LifecycleStateSnapshot.capture(consumer.root)
-    runner = _runner(blocked.root, mode)
+    runner = _runner()
 
     failed = runner.run(
-        ("prune",), cwd=consumer.root, env=environment, scenario_id=f"prune-{mode}-denied"
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked.root, mode),
+        scenario_id=f"prune-{mode}-denied",
     )
     output = " ".join((failed.stdout + failed.stderr).split())
     assert "Failed to remove orphan-org/blocked" in output
@@ -121,7 +122,7 @@ def test_prune_failure_reports_partial_state_and_retry_converges(
     assert LifecycleStateSnapshot.capture(consumer.root) == state
     assert (blocked.root / package_marker).is_file()
 
-    retry_runner = _runner(blocked.root, "none")
+    retry_runner = _runner()
     retry, repeat = retry_runner.run_sequence(
         (("prune",), ("prune", "--dry-run")),
         expected_returncodes=(0, 0),
@@ -162,7 +163,7 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
         factory.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name} instruction\n")
         factory.add_relative_dependency(consumer, source)
     blocked = consumer.root / "apm_modules/_local/blocked"
-    healthy_runner = _runner(blocked, "none")
+    healthy_runner = _runner()
     installed = healthy_runner.run(
         ("install", "--target", "copilot", "--no-policy"),
         cwd=consumer.root,
@@ -185,8 +186,11 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
     assert len(state.deployment_records) == 3
     assert len(blocked_records) == 1
 
-    failed = _runner(blocked, "blocked").run(
-        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-mixed-owned-denial"
+    failed = _runner().run(
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked, "blocked"),
+        scenario_id="prune-mixed-owned-denial",
     )
     output = " ".join((failed.stdout + failed.stderr).split())
     assert failed.returncode == 1, output
@@ -225,7 +229,9 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
     recovered = ArtifactSnapshot.capture(consumer.root)
     recovered_state = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert recovered_state.deployment_records == ()
-    assert recovered_state.lockfile_bytes is None
+    # The tracked lockfile stays, empty, as uninstall keeps it (#6976 G1 S11).
+    assert recovered_state.lockfile_bytes is not None
+    assert b"dependencies: []" in recovered_state.lockfile_bytes
     assert recovered_state.manifest_bytes == state.manifest_bytes
     assert not (consumer.root / "apm_modules/_local").exists()
     assert sentinel.read_bytes() == b"# Unowned instruction\n"
@@ -245,6 +251,38 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
     assert LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",)) == recovered_state
 
 
+def test_an_incomplete_prune_names_its_remedy_after_the_failure(tmp_path: Path) -> None:
+    """#6993 (QL fold): a failed orphan removal prints the PRUNE_INCOMPLETE remedy after
+    its [x] line on stderr, as its continuation, never on stdout before it. Negative
+    control: the successful retry prints no failure remedy."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=os.environ)
+    environment = isolated.subprocess_env()
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer")
+    blocked = LocalPackageFactory(consumer.root / "apm_modules" / "orphan-org").create("blocked")
+    runner = _runner()
+
+    failed = runner.run(
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked.root, "blocked"),
+        scenario_id="prune-incomplete-remedy-order",
+    )
+
+    remedy = PRUNE_INCOMPLETE.sentence()
+    stderr = " ".join(failed.stderr.split())
+    evidence = (failed.returncode, failed.stdout, failed.stderr)
+    assert failed.returncode == 1, evidence
+    assert remedy not in " ".join(failed.stdout.split()), f"remedy before the failure: {evidence}"
+    failure = stderr.find("[x] Prune incomplete: removed 0 orphaned package(s)")
+    assert 0 <= failure < stderr.find(remedy), f"remedy not after the [x]: {evidence}"
+
+    retry = runner.run(
+        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-incomplete-retry"
+    )
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert remedy not in " ".join((retry.stdout + retry.stderr).split()), retry.stdout
+
+
 def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
     tmp_path: Path,
 ) -> None:
@@ -257,7 +295,7 @@ def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
         source = factory.create(name, targets=("copilot",))
         factory.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name} instruction\n")
         factory.add_relative_dependency(consumer, source)
-    runner = _runner(consumer.root / "apm_modules/_local/gone", "none")
+    runner = _runner()
     installed = runner.run(
         ("install", "--target", "copilot", "--no-policy"),
         cwd=consumer.root,
@@ -303,6 +341,59 @@ def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
     assert "No orphaned packages found" in repeated.stdout
 
 
+def test_a_failed_prune_lock_write_names_its_remedy_after_the_failure(
+    tmp_path: Path,
+) -> None:
+    """#6993 (TS lock-write row): what already went and the PRUNE_PARTIAL remedy follow
+    the [x] line on stderr, as its continuation, never a stdout line glued to the cleanup
+    summary before it. Negative control: the successful retry prints no remedy."""
+    from apm_cli.core.remediation import PRUNE_PARTIAL
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=os.environ)
+    environment = isolated.subprocess_env()
+    factory = LocalPackageFactory(isolated.work_root)
+    consumer = factory.create("consumer", targets=("copilot",))
+    for name in ("gone", "kept"):
+        source = factory.create(name, targets=("copilot",))
+        factory.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name} instruction\n")
+        factory.add_relative_dependency(consumer, source)
+    runner = _runner()
+    installed = runner.run(
+        ("install", "--target", "copilot", "--no-policy"),
+        cwd=consumer.root,
+        env=environment,
+        scenario_id="prune-remedy-order-install",
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    manifest = load_yaml(consumer.manifest_path)
+    manifest["dependencies"]["apm"] = [
+        entry for entry in manifest["dependencies"]["apm"] if "gone" not in str(entry)
+    ]
+    dump_yaml(manifest, consumer.manifest_path)
+
+    failed = runner.run(
+        ("prune",),
+        cwd=consumer.root,
+        env={**environment, "APM_TEST_FAIL_LOCK_REPLACE": "1"},
+        scenario_id="prune-remedy-order-failure",
+    )
+
+    remedy = PRUNE_PARTIAL.sentence()
+    stderr = " ".join(failed.stderr.split())
+    evidence = (failed.returncode, failed.stdout, failed.stderr)
+    assert failed.returncode == 1, evidence
+    assert remedy not in " ".join(failed.stdout.split()), f"remedy before the failure: {evidence}"
+    failure = stderr.find("[x] Failed to update apm.lock.yaml")
+    removed = stderr.find("Package directories already removed: _local/gone.")
+    assert 0 <= failure < removed < stderr.find(remedy), f"remedy not after the [x]: {evidence}"
+
+    retry = runner.run(
+        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-remedy-order-retry"
+    )
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert remedy not in " ".join((retry.stdout + retry.stderr).split()), retry.stdout
+
+
 def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent(
     tmp_path: Path,
 ) -> None:
@@ -319,7 +410,7 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     child = factory.create("child", targets=("copilot",))
     factory.add_relative_dependency(parent, child)
     factory.add_relative_dependency(consumer, parent)
-    healthy = _runner(consumer.root / "apm_modules", "none")
+    healthy = _runner()
     installed = healthy.run(
         ("install", "--target", "copilot", "--no-policy"),
         cwd=consumer.root,
@@ -332,8 +423,11 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     dump_yaml(manifest, consumer.manifest_path)
     blocked = next((consumer.root / "apm_modules/_local").glob("*/child"))
 
-    failed = _runner(blocked, "blocked").run(
-        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-child-failure"
+    failed = _runner().run(
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked, "blocked"),
+        scenario_id="prune-child-failure",
     )
     assert failed.returncode == 1, failed.stdout + failed.stderr
 
@@ -345,7 +439,8 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     assert "Retained" not in output, output
     assert not blocked.exists(), output
     state = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
-    assert state.lockfile_bytes is None, output
+    assert state.lockfile_bytes is not None, output  # kept, empty (#6976 G1 S11)
+    assert b"dependencies: []" in state.lockfile_bytes, output
     repeated = healthy.run(
         ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-child-failure-repeat"
     )

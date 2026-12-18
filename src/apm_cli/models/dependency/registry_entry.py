@@ -84,7 +84,9 @@ def parse_registry_object_entry(dependency_reference_cls: Any, entry: dict) -> A
     # Reject any unknown keys to catch typos early.
     known = {"registry", "id", "path", "version", "alias", "skills", "targets"}
     unknown = set(entry.keys()) - known
-    if unknown:
+    from ..manifest_contract import unknown_fields_ignored
+
+    if unknown and not unknown_fields_ignored():
         raise ValueError(
             f"Object-form registry entry has unknown fields: "
             f"{sorted(unknown)}. Known fields: {sorted(known)}"

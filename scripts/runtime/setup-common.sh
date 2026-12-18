@@ -3,14 +3,18 @@
 
 set -euo pipefail
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-HIGHLIGHT='\033[1;36m'  # Bright cyan for highlighting
-RESET='\033[0m'         # Reset all formatting
-NC='\033[0m' # No Color
+# Colors for output, on a terminal only: piped output stays printable ASCII.
+if [[ -t 1 ]]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    BLUE='\033[0;34m'
+    HIGHLIGHT='\033[1;36m'  # Bright cyan for highlighting
+    RESET='\033[0m'         # Reset all formatting
+    NC='\033[0m' # No Color
+else
+    RED='' GREEN='' YELLOW='' BLUE='' HIGHLIGHT='' RESET='' NC=''
+fi
 
 # Logging functions
 log_info() {
@@ -27,6 +31,36 @@ log_warning() {
 
 log_error() {
     echo -e "${RED}[x] $1${NC}"
+}
+
+# Setup reports success only when the installed runtime runs (#6582): one
+# --version probe; a failure exits non-zero with the caller's remedy. With an
+# expected version, the probe must also report exactly that version as a word.
+require_runnable() {
+    local binary="$1" name="$2" remedy="$3" expected="${4:-}"
+    local version word
+    if version=$("$binary" --version 2>&1); then
+        if [[ -n "$expected" ]]; then
+            local found=false
+            # Every line of the output counts: a startup notice may precede the version.
+            read -r -d '' -a words <<< "$version" || true
+            for word in "${words[@]}"; do
+                word="${word%.}"
+                [[ "${word#v}" == "$expected" ]] && found=true
+            done
+            if [[ "$found" != true ]]; then
+                log_error "$name runs but reports '$version', not the requested version $expected"
+                log_info "$remedy"
+                exit 1
+            fi
+        fi
+        log_success "$name installed successfully! Version: $version"
+        return 0
+    fi
+    log_error "$name was installed but its version check failed: ${version:-no output}"
+    log_info "$remedy"
+    log_info "Troubleshooting: https://microsoft.github.io/apm/reference/cli/runtime/"
+    exit 1
 }
 
 # Platform detection matching build-release.yml

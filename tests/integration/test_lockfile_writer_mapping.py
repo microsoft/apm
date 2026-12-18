@@ -139,6 +139,11 @@ def _writer_steps(
     world: _World, bundle: Path, apm_bundle: Path
 ) -> list[tuple[tuple[str, ...], Path, LockfileWriter]]:
     root = world.project.root
+    # init --discover --apply pins a consented skill folder in place (#6550).
+    adopt = world.consumer.root.parent / "mapping-adopt"
+    (adopt / ".claude" / "skills" / "mapping-adopt").mkdir(parents=True)
+    skill = _SKILL.replace("mapping-skill", "mapping-adopt")
+    (adopt / ".claude" / "skills" / "mapping-adopt" / "SKILL.md").write_text(skill, "utf-8")
     return [
         (("install", *_NO_POLICY), root, LockfileWriter.INSTALL),
         (("lock", "--no-policy"), root, LockfileWriter.LOCK),
@@ -155,6 +160,9 @@ def _writer_steps(
             LockfileWriter.INSTALL_BUNDLE,
         ),
         (("unpack", str(apm_bundle), "--force"), world.consumer.root, LockfileWriter.UNPACK),
+        (("init", "--discover", "--apply", "--yes"), adopt, LockfileWriter.INIT),
+        # Removing the last team target migrates to the empty team (req-mf-030 (d)).
+        (("targets", "remove", "copilot"), world.consumer.root, LockfileWriter.TARGETS),
     ]
 
 

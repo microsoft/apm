@@ -1,0 +1,37 @@
+{
+  "issue": 6472,
+  "pr": 6526,
+  "fixed_in": "Unreleased",
+  "summary": "A symlink loop under apm_modules, a package entry or a shared MCP config folder made apm audit stop with pathlib's 'Symlink loop' error or read the config as absent, and on Python 3.13+ (where Path.resolve returns a looping path silently) containment accepted an in-root loop and the uninstall survivor check could drop an unverifiable package. The resolve owner now raises on a loop on every Python, containment refuses it as a symlink loop, and audit reports it as a finding.",
+  "failure_modes": [
+    "outcome",
+    "portability"
+  ],
+  "properties": [
+    "links.loop_fails_closed"
+  ],
+  "regression_tests": [
+    "tests/unit/test_path_security.py::test_a_looping_path_is_refused_as_a_symlink_loop",
+    "tests/unit/test_path_security.py::test_a_looping_base_is_refused_as_a_symlink_loop",
+    "tests/unit/utils/test_realpath.py::test_a_symlink_loop_ends_as_pathlib_3_12_ends_it",
+    "tests/integration/test_audit_symlink_loop_lifecycle.py::test_audit_renders_its_report_when_a_package_path_is_a_symlink_loop",
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_looping_shared_config_folder_is_unverifiable_not_absent",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_a_looping_shared_config_parent_is_unverifiable_not_absent",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_a_shared_config_lstat_permission_error_is_unverifiable_not_absent",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_native_plugin_roots_with_a_looping_scratch_modules_root_never_raise",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_a_looping_workspace_config_is_unusable_not_skipped",
+    "tests/unit/install/test_mcp_write_receipts.py::test_write_evidence_of_a_looping_project_root_is_unreadable_not_a_crash",
+    "tests/unit/install/test_mcp_write_receipts.py::test_opening_write_evidence_resolves_the_project_root_once",
+    "tests/unit/test_uninstall_local_reanchor_refusals.py::test_a_survivor_whose_local_path_loops_is_kept_as_unverifiable",
+    "tests/unit/install/test_local_content_symlink_deref.py::test_a_looping_link_in_a_local_package_is_refused_on_every_python",
+    "tests/unit/install/test_local_content_symlink_deref.py::test_a_looping_link_in_an_uninstall_source_is_refused_on_every_python",
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_looping_intellij_config_folder_is_unverifiable_not_an_abort",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_looping_intellij_folder_keeps_only_the_selected_profile_s_receipt",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_shared_entry_sarif_keeps_details_and_one_rule_per_id",
+    "tests/unit/utils/test_realpath.py::test_an_answer_that_stops_on_a_link_is_a_loop_and_a_missing_one_is_not",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_kept_entry_in_a_looping_selected_intellij_folder_is_still_reported",
+    "tests/unit/utils/test_realpath.py::test_a_path_through_a_dangling_folder_link_is_missing_not_a_loop"
+  ],
+  "why_missed": "The I9 output oracle failed a Python traceback but not a top-level 'Error: Symlink loop from' line, no lifecycle scenario composed a looping path, and CI runs only Python 3.12, where pathlib still raised on a loop that 3.13+ resolves silently.",
+  "negative_control": "tests/integration/test_apm_lifecycle_runner_contract.py::test_the_output_oracle_fails_an_uncaught_symlink_loop_error"
+}

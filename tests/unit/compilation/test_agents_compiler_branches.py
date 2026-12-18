@@ -378,6 +378,41 @@ class TestMaybeEmitCopilotRootInstructions(unittest.TestCase):
     def _output_path(self) -> Path:
         return self._github_dir() / "copilot-instructions.md"
 
+    def test_a_link_diagnostic_from_the_render_reaches_the_returned_result(self) -> None:
+        """#6035: the result copied the warnings before this render; an ambiguous
+        bare name it finds is still reported, once, in the returned result."""
+        from apm_cli.primitives.models import Context
+
+        root = Path(self.tmp)
+        contexts = []
+        for package in ("first", "second"):
+            path = root / "apm_modules" / package / ".apm" / "context" / "arch.context.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(f"# {package}\n", encoding="utf-8")
+            contexts.append(Context("arch", path, f"# {package}\n", source=f"dependency:{package}"))
+        rule = root / ".apm" / "instructions" / "global.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("Rules: [arch](arch.context.md).\n", encoding="utf-8")
+        primitives = _make_primitives(
+            _make_instruction(
+                name="global",
+                apply_to=None,
+                content="Rules: [arch](arch.context.md).",
+                file_path=rule,
+            )
+        )
+        primitives.contexts = contexts
+        base_result = _make_result(stats={})
+
+        result = AgentsCompiler(self.tmp)._maybe_emit_copilot_root_instructions(
+            CompilationConfig(target="vscode"), primitives, base_result
+        )
+
+        named = [w for w in result.warnings if "first" in w and "second" in w]
+        self.assertEqual(len(named), 1, result.warnings)
+        written = self._output_path().read_text(encoding="utf-8")
+        self.assertIn("Rules: [arch](arch.context.md).", written)
+
     def test_non_compilable_target_returns_result_unchanged(self) -> None:
         compiler = AgentsCompiler(self.tmp)
         config = CompilationConfig(target="claude")
@@ -620,7 +655,9 @@ class TestGenerateOutput(unittest.TestCase):
 
         mock_resolve.assert_not_called()
 
-    def test_resolve_links_true_calls_resolver(self) -> None:
+    def test_resolve_links_true_never_resolves_the_merged_output(self) -> None:
+        """#6035: links resolve per instruction while the template data is built,
+        so the merged output is never resolved a second time from the project root."""
         from apm_cli.compilation.template_builder import TemplateData
 
         compiler = AgentsCompiler(self.tmp)
@@ -635,8 +672,8 @@ class TestGenerateOutput(unittest.TestCase):
         ) as mock_resolve:
             result = compiler.generate_output(td, config)
 
-        mock_resolve.assert_called_once()
-        self.assertEqual(result, "resolved content")
+        mock_resolve.assert_not_called()
+        self.assertIn("## Instructions\n", result)
 
 
 # ---------------------------------------------------------------------------

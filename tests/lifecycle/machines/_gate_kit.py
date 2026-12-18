@@ -36,11 +36,13 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     durable_changes,
     partition_expected,
     strict_misses,
 )
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.unit.copilot_plugins._builders import write_agent_plugin
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -221,7 +223,7 @@ class GateWorld:
         env = isolated.subprocess_env()
         env["APM_NON_INTERACTIVE"] = "1"
         # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.
-        env["COLUMNS"] = "400"
+        env["COLUMNS"] = str(WORLD_COLUMNS)
         sources = isolated.package_root
         packages = {
             "hook": _hook_package(sources / "hook-kit"),
@@ -376,6 +378,7 @@ class GateWorld:
             # it with the lock's lsp claims (#4133).
             services={"lsp": frozenset({_LSP_SERVER}) if "lsp" in deployed else frozenset()},
             surface_paths=self._surface_paths(),
+            apm_home=apm_home_snapshot(self.apm_home),
         )
 
     def _surface_paths(self) -> dict[str, frozenset[str]]:
@@ -791,7 +794,70 @@ class GateMachine(RuleBasedStateMachine):
     @rule()
     @precondition(lambda self: self.scope == "project")
     def prune(self) -> None:
-        self._step(Operation("prune", mutating=True), lambda: self.world.run(("prune",)))
+        # A plain install drops an undeclared package but keeps its apm_modules
+        # copy for prune (reference/cli/install.md, #6501): that prune has work,
+        # so it is no I2 repeat. It removes exactly those copies; then the
+        # state is converged and the next prune is a byte no-op.
+        kept = self._kept_copies() if self.converged else ()
+        if kept:
+            self.converged = False
+        result = self._step(
+            Operation("prune", mutating=True),
+            lambda: self.world.run(("prune",)),
+            reference=self._kept_copies_reference(kept) if kept else None,
+        )
+        if kept and result is not None and result.returncode == 0:
+            self.converged = True
+
+    def _kept_copies(self) -> tuple[str, ...]:
+        """``_local/<name>`` copies of packages the model no longer declares."""
+        local = self.world.workspace / "apm_modules" / "_local"
+        return tuple(
+            sorted(
+                f"_local/{path.name}"
+                for kind, path in self.world.packages.items()
+                if kind not in self.declared and (local / path.name).is_dir()
+            )
+        )
+
+    def _kept_copies_reference(self, kept: tuple[str, ...]):
+        declared = sorted(str(self.world.packages[kind]) for kind in self.declared)
+
+        def reference(before, after, result) -> list[str]:
+            if result is None:
+                return []
+            if result.returncode != 0:
+                return [f"prune of kept copies {list(kept)} exited {result.returncode}"]
+            problems = []
+            if sorted(_declared_paths(self.world.manifest())) != declared:
+                problems.append("the model's declared set differs from apm.yml")
+            if after.state.manifest_bytes != before.state.manifest_bytes:
+                problems.append("prune rewrote apm.yml")
+            modules = self.world.workspace / "apm_modules"
+            prefixes = [f"project:apm_modules/{copy}" for copy in kept]
+            changed = set(durable_changes(before, after))
+            removed = {
+                path
+                for path in changed
+                if any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
+            }
+            # The emptied parent goes with the last copy (cleanup_empty_parents).
+            if not (modules / "_local").exists():
+                removed |= {"project:apm_modules/_local"} & changed
+            # An emptied lockfile goes with the last copy (prune.py lockfile_has_persisted_state).
+            emptied = after.lock is None and not (
+                before.lock is not None and before.lock.get_package_dependencies()
+            )
+            other = changed - removed - ({"lock or manifest semantics"} if emptied else set())
+            survivors = [copy for copy in kept if (modules / copy).exists()]
+            if other or survivors or not removed:
+                problems.append(
+                    f"prune removed {sorted(removed)}, kept {survivors} and also changed "
+                    f"{sorted(other)}; expected exactly the kept copies {list(kept)}"
+                )
+            return problems
+
+        return reference
 
     @rule(json_output=st.booleans())
     @precondition(lambda self: self.scope == "project")

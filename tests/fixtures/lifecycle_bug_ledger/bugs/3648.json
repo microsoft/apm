@@ -1,0 +1,26 @@
+{
+  "issue": 3648,
+  "pr": [
+    6709,
+    6722
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "The shared registry range gate is_semver_range refused comma-AND, || and ~0.x ranges, so a registry selector like ^1 || ^2 drifted against a covered lock, a registry-routed marketplace plugin refused it as not a valid semver selector, and a git ref in that form raised Invalid semver range. #6709's single parser reads the OpenAPM range table; drift, marketplace validation and ref classification now follow it.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the gate was pinned only by a strict-xfail picker oracle; its drift, marketplace-validation and ref-classification consumers had no cell for a comma-AND, ||, ~0.x or hyphen range",
+  "negative_control": "git checkout 1bd69551 -- src/ (main before #6709's parser) -> all 12 range-table cells fail: drift reports ^1 || ^2 over 2.3.0 as drift, marketplace validation raises not a valid semver selector, ref_kind raises InvalidSemverRangeError",
+  "regression_tests": [
+    "tests/unit/test_drift_registry.py::TestRangeTableFormsDrift::test_a_range_table_form_drifts_only_when_it_stops_covering_the_lock",
+    "tests/unit/marketplace/test_registry_integration.py::TestRegistryFieldParsing::test_registry_routing_accepts_every_range_table_form",
+    "tests/unit/marketplace/test_registry_integration.py::TestRegistryFieldParsing::test_registry_routing_still_refuses_a_malformed_range",
+    "tests/unit/models/test_dependency_reference_semver_routing.py::test_a_range_table_ref_is_classified_semver_and_picks_its_tag",
+    "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver",
+    "tests/unit/registry/test_semver.py::test_registry_picker_reads_a_comma_as_and"
+  ]
+}

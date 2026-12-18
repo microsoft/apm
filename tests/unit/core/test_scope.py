@@ -342,10 +342,11 @@ class TestTargetProfileUserScope:
         assert "instructions" in KNOWN_TARGETS["windsurf"].unsupported_user_primitives
 
     def test_supports_at_user_scope_windsurf_partial(self):
-        # Windsurf supports skills, commands, hooks at user scope; agents (no native primitive) and instructions are unsupported
+        # Windsurf supports skills and commands at user scope; agents (no native primitive),
+        # instructions and hooks (Windsurf never read the file APM wrote, #6694) are not
         assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("skills") is True
         assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("commands") is True
-        assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("hooks") is True
+        assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("hooks") is False
         assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("agents") is False
         assert KNOWN_TARGETS["windsurf"].supports_at_user_scope("instructions") is False
 

@@ -23,6 +23,12 @@ from apm_cli.utils.yaml_io import load_yaml
 from tests.fixtures.perf import serve_offline
 from tests.fixtures.perf.counters import run_counted
 from tests.fixtures.perf.plugins import PluginWorld, build_plugin_world
+from tests.utils.apm_launcher import (
+    SHIPPED_ENTRY,
+    assert_entered,
+    guarded_env,
+    startup_env,
+)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -62,12 +68,13 @@ def _edit_source_keeping_stat(world: PluginWorld, config_root: Path) -> None:
 
 
 def _tamper_image(world: PluginWorld, config_root: Path) -> None:
-    skill = _image(config_root) / ".apm" / "skills" / _SKILL / "SKILL.md"
+    # #5838: the deploy reads the image's own skills/ (no .apm/skills copy is made).
+    skill = _image(config_root) / "skills" / _SKILL / "SKILL.md"
     skill.write_bytes(skill.read_bytes() + b"\nTampered in apm_modules.\n")
 
 
 def _plant_in_image(world: PluginWorld, config_root: Path) -> None:
-    planted = _image(config_root) / ".apm" / "skills" / _SKILL / "planted.md"
+    planted = _image(config_root) / "skills" / _SKILL / "planted.md"
     planted.write_text("# Planted in apm_modules\n", encoding="ascii")
 
 
@@ -354,7 +361,6 @@ def _swap_run(
     redeploy: int = 1,
     target: str = "opencode",
 ) -> dict:
-    import os
     import subprocess
 
     with serve_offline((), tmp_path / "world") as world:
@@ -362,7 +368,7 @@ def _swap_run(
         plugins = build_plugin_world(isolated.package_root / "plugins")
         deploy_root = isolated.home.joinpath(*_TARGET_ROOTS[target])
         deploy_root.mkdir(parents=True, exist_ok=True)
-        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        env = guarded_env({**world.env, "APM_GITHUB_AUTH_FIRST": "0"})
         targets = ("--target", target)
         argv = [*apm, "install", "-g", *targets, *map(str, (*plugins.pre, *plugins.new))]
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
@@ -376,16 +382,11 @@ def _swap_run(
         deployed.unlink()
         before = _state(isolated.home, isolated.config_root, target)
         snapshot_before = _snapshot(isolated.home, isolated.config_root, target)
-        inject = tmp_path / "inject"
-        inject.mkdir()
-        (inject / "sitecustomize.py").write_text(
-            _SWAP.replace("{point}", point).replace("{action}", action), encoding="ascii"
-        )
-        path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+        swap = _SWAP.replace("{point}", point).replace("{action}", action)
         run = subprocess.run(
             argv,
             cwd=isolated.home,
-            env={**env, "PYTHONPATH": path},
+            env=startup_env(env, swap, tmp_path / "inject"),
             capture_output=True,
             text=True,
             timeout=600,  # a FIFO member must never hang the install
@@ -504,7 +505,6 @@ def test_a_sealed_root_skill_whose_skill_md_is_deleted_fails_closed(
     after the seal is refused with the sealed-image error, nothing is deployed or
     recorded, and the printed remedy converges."""
     import json
-    import os
     import subprocess
 
     apm = list(apm_engine_command)
@@ -521,21 +521,19 @@ def test_a_sealed_root_skill_whose_skill_md_is_deleted_fails_closed(
         (plugin / "references").mkdir()
         (plugin / "references" / "r.md").write_text("# r\n", encoding="utf-8")
         (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
-        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        env = guarded_env({**world.env, "APM_GITHUB_AUTH_FIRST": "0"})
         argv = [*apm, "install", "-g", *_TARGET, str(plugin)]
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         before = _state(isolated.home, isolated.config_root)
         snapshot_before = _snapshot(isolated.home, isolated.config_root)
-        inject = tmp_path / "inject"
-        inject.mkdir()
-        (inject / "sitecustomize.py").write_text(
-            _SWAP.replace("{point}", "resolve").replace("{action}", "root-skill-md"),
-            encoding="ascii",
-        )
-        path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+        swap = _SWAP.replace("{point}", "resolve").replace("{action}", "root-skill-md")
         run = subprocess.run(
-            argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
+            argv,
+            cwd=isolated.home,
+            env=startup_env(env, swap, tmp_path / "inject"),
+            capture_output=True,
+            text=True,
         )
         output = run.stdout + run.stderr
         assert run.returncode != 0, output[-3000:]
@@ -595,66 +593,74 @@ def test_a_member_swapped_after_integrate_trusted_the_image_fails_closed(
 
 
 _THREE_RUNS = """
-import json, sys
+import atexit, json, os
+from importlib.metadata import entry_points
 from pathlib import Path
 
-from apm_cli.cli import cli
+def report(image):
+    from apm_cli.models.manifest_io import load_manifest
+    from apm_cli.utils.sealed_files import sealed
 
-args, plugin, lock = sys.argv[1:-2], Path(sys.argv[-2]), Path(sys.argv[-1])
+    print("SEALED", sealed(image) is not None)
+    print("VERSION", load_manifest(image)["version"])
 
+# Consume the probe once: a helper child must never inherit the install loop.
+expected = os.environ.pop("APM_TEST_EXPECTED_ENTRY", None)
+if expected:
+    plugin = Path(os.environ.pop("APM_TEST_SEAL_PLUGIN"))
+    lock = Path(os.environ.pop("APM_TEST_SEAL_LOCK"))
+    entry, = entry_points(group="console_scripts", name="apm")
+    assert entry.value == expected
+    install = entry.load()
+    # Use the console's registered entry and argv twice before the script's own
+    # dispatch. All three commands must share exactly one interpreter and seal cache.
+    for phase in ("fresh", "repass"):
+        try:
+            install()
+        except SystemExit as exit_:
+            assert not exit_.code, exit_.code
 
-def install():
-    try:
-        cli.main(["install", *args], prog_name="apm", standalone_mode=False)
-    except SystemExit as exit_:
-        assert not exit_.code, exit_.code
-
-
-install()  # fresh
-install()  # re-pass: every image is sealed for this command only
-manifest = plugin / ".claude-plugin" / "plugin.json"
-data = json.loads(manifest.read_text(encoding="utf-8"))
-manifest.write_text(json.dumps({**data, "version": "2.0.0"}), encoding="utf-8")
-install()  # the changed source rewrites its image; no seal of the last command answers
-from apm_cli.models.manifest_io import load_manifest
-from apm_cli.utils.sealed_files import sealed
-
-image = lock.parent / "apm_modules" / "_local" / plugin.name / "apm.yml"
-print("SEALED", sealed(image) is not None)
-print("VERSION", load_manifest(image)["version"])
+    manifest = plugin / ".claude-plugin" / "plugin.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(json.dumps({**data, "version": "2.0.0"}), encoding="utf-8")
+    atexit.register(report, lock.parent / "apm_modules" / "_local" / plugin.name / "apm.yml")
 """
 
 
 def test_a_long_lived_process_never_serves_a_previous_commands_seal(
     tmp_path: Path,
+    apm_engine_command: tuple[str, ...],
 ) -> None:
     """S1: seals live for one command; a later command reads the changed source."""
+    import json
     import subprocess
-    import sys
 
     with serve_offline((), tmp_path / "world") as world:
         isolated = world.isolated
         plugins = build_plugin_world(isolated.package_root / "plugins")
         (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
-        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        receipt = tmp_path / "seal-entry.jsonl"
+        env = guarded_env(
+            {
+                **world.env,
+                "APM_GITHUB_AUTH_FIRST": "0",
+                "APM_TEST_EXPECTED_ENTRY": SHIPPED_ENTRY,
+                "APM_TEST_SEAL_PLUGIN": str(plugins.new[0]),
+                "APM_TEST_SEAL_LOCK": str(isolated.config_root / "apm.lock.yaml"),
+            },
+            entry_log=receipt,
+        )
         every = [*map(str, plugins.pre), *map(str, plugins.new)]
         result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                _THREE_RUNS,
-                "-g",
-                *_TARGET,
-                *every,
-                str(plugins.new[0]),
-                str(isolated.config_root / "apm.lock.yaml"),
-            ],
+            [*apm_engine_command, "install", "-g", *_TARGET, *every],
             cwd=isolated.home,
-            env=env,
+            env=startup_env(env, _THREE_RUNS, tmp_path / "seal", after_chain=True),
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+        assert assert_entered(receipt) == 1, result.stderr[-3000:]
+        assert json.loads(receipt.read_text(encoding="utf-8"))["invocations"] == 3
         lines = result.stdout.splitlines()
         assert "SEALED False" in lines, result.stdout[-3000:]
         assert "VERSION 2.0.0" in lines, result.stdout[-3000:]

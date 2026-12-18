@@ -78,7 +78,7 @@ One run produces a manifest per harness named in `targets:`, plus a bundle:
 |---|---|
 | `.claude-plugin/plugin.json` | Claude Code |
 | `.github/plugin/plugin.json` | GitHub Copilot CLI |
-| `.codex-plugin/plugin.json` <Badge text="New in 0.37" variant="note" /> | Codex; references root `skills/` and `.mcp.json` when they exist |
+| `.codex-plugin/plugin.json` | Codex; references root `skills/` and `.mcp.json` when they exist |
 | `build/<name>-<version>/` | A self-contained plugin folder with your primitives, your dependencies' primitives and an embedded `apm.lock.yaml` |
 
 Each manifest takes `name`, `version`, `description`, `author` and `license`

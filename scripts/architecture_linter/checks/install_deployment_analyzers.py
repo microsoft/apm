@@ -19,6 +19,10 @@ from scripts.architecture_linter.checks.install_agent_render_adopt import (
     check_agent_render_then_adopt,
     check_command_render_then_adopt,
 )
+from scripts.architecture_linter.checks.install_approved_bytes import (
+    GUARD_APPROVED_BYTES,
+    check_approved_bytes,
+)
 from scripts.architecture_linter.checks.install_base_integrator_and_contraction import (
     _GUARD_BASE_INTEGRATOR,
     _GUARD_CLEANUP_RELEASE,
@@ -66,6 +70,10 @@ from scripts.architecture_linter.checks.install_deploy_write_seam import (
     check_deploy_write_seam,
 )
 from scripts.architecture_linter.checks.install_deployment_shared import _rule
+from scripts.architecture_linter.checks.install_diff_apply_personal import (
+    GUARD_DIFF_APPLY_PERSONAL,
+    check_diff_apply_personal,
+)
 from scripts.architecture_linter.checks.install_dry_run_plan import (
     _GUARD_DRY_RUN_PLAN,
     check_prospective_dry_run_plan,
@@ -89,9 +97,11 @@ from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_LIFECYCLE_SERIALIZATION,
     _GUARD_MCP_OWNERSHIP,
     _GUARD_UNINSTALL_REACHABILITY,
+    GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
     check_audit_replay,
     check_frozen,
     check_frozen_flag_reader,
+    check_lifecycle_lock_holder_marker,
     check_lifecycle_serialization,
     check_mcp_ownership_migration,
     check_uninstall_reachability,
@@ -99,6 +109,14 @@ from scripts.architecture_linter.checks.install_frozen_and_audit import (
 from scripts.architecture_linter.checks.install_gate_retirement import (
     GUARD_GATE_RETIREMENT,
     check_gate_retirement,
+)
+from scripts.architecture_linter.checks.install_harness_overlay import (
+    GUARD_HARNESS_OVERLAY,
+    check_harness_overlay_owner,
+)
+from scripts.architecture_linter.checks.install_journal_fs_safety import (
+    GUARD_JOURNAL_FS_SAFETY,
+    check_journal_fs_safety,
 )
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
@@ -168,6 +186,10 @@ from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
 )
+from scripts.architecture_linter.checks.install_overlay_cross_read import (
+    GUARD_OVERLAY_CROSS_READ,
+    check_overlay_cross_read_judge,
+)
 from scripts.architecture_linter.checks.install_overwrite_evidence import (
     GUARD_OVERWRITE_EVIDENCE,
     check_overwrite_evidence,
@@ -186,11 +208,19 @@ from scripts.architecture_linter.checks.install_package_target_authorization imp
     _GUARD_PACKAGE_TARGET,
     check_package_target_authorization,
 )
+from scripts.architecture_linter.checks.install_personal_instruction_writer import (
+    GUARD_PERSONAL_INSTRUCTIONS,
+    check_personal_instruction_writer,
+)
 from scripts.architecture_linter.checks.install_policy_cache_pin import (
     GUARD_POLICY_CACHE_PIN,
     check_policy_cache_pin,
 )
 from scripts.architecture_linter.checks.install_policy_intent import EXTRA_RULES
+from scripts.architecture_linter.checks.install_policy_opened_files import (
+    GUARD_POLICY_OPENED_FILES,
+    check_policy_opened_files,
+)
 from scripts.architecture_linter.checks.install_policy_outcome_routing import (
     GUARD_POLICY_FIELD_TYPES,
     GUARD_POLICY_OUTCOME_ROUTING,
@@ -236,9 +266,19 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_same_name_precedence import (
+    GUARD_SAME_NAME_CLAIM_SEED,
+    GUARD_SAME_NAME_PRECEDENCE,
+    check_same_name_claim_seed,
+    check_same_name_precedence,
+)
 from scripts.architecture_linter.checks.install_sealed_registry_probe import (
     GUARD_SEALED_REGISTRY_PROBE,
     check_sealed_registry_probe,
+)
+from scripts.architecture_linter.checks.install_sealed_source_reader import (
+    GUARD_SEALED_SOURCE_READER,
+    check_sealed_source_reader,
 )
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
@@ -247,6 +287,10 @@ from scripts.architecture_linter.checks.install_selection_merge import (
 from scripts.architecture_linter.checks.install_server_name_rule import (
     GUARD_SERVER_NAME_RULE,
     check_server_name_rule,
+)
+from scripts.architecture_linter.checks.install_shell_bookkeeping_env import (
+    GUARD_SHELL_BOOKKEEPING_ENV,
+    check_shell_bookkeeping_env,
 )
 from scripts.architecture_linter.checks.install_single_file import (
     GUARD as _GUARD_SINGLE_FILE,
@@ -278,25 +322,43 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_RACY_STAMP,
+    check_stat_token_racy,
+)
+from scripts.architecture_linter.checks.install_team_inference import (
+    GUARD_TEAM_INFERENCE,
+    check_team_inference,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
+    GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
     GUARD_BUNDLE_USER_SCOPE_ROOT,
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
     GUARD_TRUST_POLICY_OUTCOME,
+    GUARD_TRUST_POLICY_SKIP,
+    GUARD_TRUST_POLICY_SKIP_WRAPPERS,
     GUARD_UNPACK_EXECUTABLES,
     GUARD_UPDATE_CONTENT_INTEGRITY,
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
     GUARD_UPDATE_REGISTRY_INTEGRITY,
     check_bundle_admission_owner,
+    check_bundle_markdown_recheck_once,
     check_bundle_user_scope_root,
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
     check_trust_policy_outcome,
+    check_trust_policy_skip,
+    check_trust_policy_skip_wrappers,
     check_unpack_executable_refusal,
     check_update_content_integrity,
     check_update_marketplace_provenance,
     check_update_registry_integrity,
+)
+from scripts.architecture_linter.checks.install_unfinished_gate_liveness import (
+    GUARD_UNFINISHED_GATE_LIVENESS,
+    check_unfinished_gate_liveness,
 )
 from scripts.architecture_linter.checks.install_uninstall_absence_proof import (
     GUARD_UNINSTALL_ABSENCE_PROOF,
@@ -350,6 +412,12 @@ RULES: tuple[Rule, ...] = (
         "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
         check_replay_allowlists,
     ),
+    _rule(
+        GUARD_SHELL_BOOKKEEPING_ENV,
+        "One owner lists the shell bookkeeping variables a replay ignores; the re-pass record "
+        "derives from it.",
+        check_shell_bookkeeping_env,
+    ),
     Rule(
         id=GUARD_VERDICT_CORE_OWNER,
         group="install_deployment",
@@ -396,6 +464,11 @@ RULES: tuple[Rule, ...] = (
         check_install_lockfile_preflight,
     ),
     _rule(
+        GUARD_UNFINISHED_GATE_LIVENESS,
+        "A reader gate on a crash record asks record_owner_alive whether its own install still runs.",
+        check_unfinished_gate_liveness,
+    ),
+    _rule(
         GUARD_LOCKFILE_REQUIRED,
         "Frozen install and audit share one answer to whether a lockfile is required.",
         check_lockfile_required,
@@ -438,6 +511,21 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_TEAM_INFERENCE,
+        "The inferred team harness set has one pure owner, core/team_inference.py.",
+        check_team_inference,
+    ),
+    _rule(
+        GUARD_RACY_STAMP,
+        "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
+        check_stat_token_racy,
+    ),
+    _rule(
+        GUARD_PERSONAL_INSTRUCTIONS,
+        "A personal harness's local instruction file has one writer (#6672).",
+        check_personal_instruction_writer,
     ),
     _rule(
         GUARD_CARRY_EQUIVALENCE,
@@ -510,9 +598,24 @@ RULES: tuple[Rule, ...] = (
         check_policy_cache_pin,
     ),
     _rule(
+        GUARD_POLICY_OPENED_FILES,
+        "Only policy/opened_files.py records the policy files the loader opened (#6475).",
+        check_policy_opened_files,
+    ),
+    _rule(
         GUARD_TRUST_POLICY_OUTCOME,
         "Executables-trust readers route policy outcomes through resolve_trust_policy.",
         check_trust_policy_outcome,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP,
+        "Only entry readers that refused --no-policy may skip resolve_trust_policy.",
+        check_trust_policy_skip,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+        "Trust-reader wrappers get only refused-at-entry flags or allowlisted literals.",
+        check_trust_policy_skip_wrappers,
     ),
     _rule(
         GUARD_UPDATE_CONTENT_INTEGRITY,
@@ -538,6 +641,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_LOCAL_BUNDLE_HOOK_TRUST,
         "Local-bundle hooks are re-checked against their recorded approval on every command.",
         check_local_bundle_hook_trust,
+    ),
+    _rule(
+        GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
+        "Only the scope re-check runs the bundle Markdown hook preflight and retirement.",
+        check_bundle_markdown_recheck_once,
     ),
     _rule(
         GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
@@ -604,10 +712,18 @@ RULES: tuple[Rule, ...] = (
         "Frozen install mutation eligibility routes through InstallService before mutation.",
         check_frozen,
     ),
-    _rule(
-        _GUARD_FROZEN_FLAG_READER,
-        "Only InstallService reads the install frozen flag; phases consume its disposition.",
-        check_frozen_flag_reader,
+    Rule(
+        id=_GUARD_FROZEN_FLAG_READER,
+        group="install_deployment",
+        guard_ids=(
+            _GUARD_FROZEN_FLAG_READER,
+            # req-lk-018: both lockfile writers delegate the CI freeze (#6658 review).
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-init-pin",
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-install",
+        ),
+        description="Only InstallService reads the install frozen flag; phases consume its "
+        "disposition; both lockfile writers ask ci_frozen whether CI freezes the lockfile.",
+        check=check_frozen_flag_reader,
     ),
     _rule(
         GUARD_MANIFEST_SNAPSHOT,
@@ -620,6 +736,11 @@ RULES: tuple[Rule, ...] = (
         check_manifest_text_read,
     ),
     _rule(
+        GUARD_JOURNAL_FS_SAFETY,
+        "The unfinished-install journal, marker and store touch disk only through path_security.",
+        check_journal_fs_safety,
+    ),
+    _rule(
         GUARD_PACKAGE_HASH_WRITER,
         "Only source_helpers.record_package_digests writes ctx.package_hashes.",
         check_package_hash_writer,
@@ -628,6 +749,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_SEALED_REGISTRY_PROBE,
         "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
         check_sealed_registry_probe,
+    ),
+    _rule(
+        GUARD_SEALED_SOURCE_READER,
+        "Deploy-path readers read sealed members through utils/sealed_probe.py.",
+        check_sealed_source_reader,
+    ),
+    _rule(
+        GUARD_APPROVED_BYTES,
+        "Approval-pinned bytes are judged and written from one seal (utils/sealed_files).",
+        check_approved_bytes,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,
@@ -653,6 +784,22 @@ RULES: tuple[Rule, ...] = (
         GUARD_DEPLOY_WRITE_SEAM,
         "Every integrator file write goes through the seam the install transaction journals.",
         check_deploy_write_seam,
+    ),
+    _rule(
+        GUARD_HARNESS_OVERLAY,
+        "One owner keeps personal harness files out of git and holds their receipts.",
+        check_harness_overlay_owner,
+    ),
+    _rule(
+        GUARD_DIFF_APPLY_PERSONAL,
+        "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
+        "one matcher and the receipt's one reader.",
+        check_diff_apply_personal,
+    ),
+    _rule(
+        GUARD_OVERLAY_CROSS_READ,
+        "One judge decides whether a personal skill a team harness also reads is shared.",
+        check_overlay_cross_read_judge,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,
@@ -795,6 +942,11 @@ RULES: tuple[Rule, ...] = (
         check_lifecycle_serialization,
     ),
     _rule(
+        GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
+        "A lifecycle script's environment marks the lock-holding APM command.",
+        check_lifecycle_lock_holder_marker,
+    ),
+    _rule(
         GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
         "Every CLI command is classified once: serialized, delegated, exempt, or pending.",
         check_lifecycle_serialization_closed_world,
@@ -813,6 +965,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_LAYOUT,
         "Skill layout routes through resolve_skill_layout; rebuilds recover the recorded layout.",
         check_skill_layout,
+    ),
+    _rule(
+        GUARD_SAME_NAME_PRECEDENCE,
+        "Same-name precedence has one authority, install/skill_winners.py PrecedenceIndex.rank.",
+        check_same_name_precedence,
+    ),
+    _rule(
+        GUARD_SAME_NAME_CLAIM_SEED,
+        "The same-name claims map has one writer that seeds it first-reporter-wins.",
+        check_same_name_claim_seed,
     ),
     *EXTRA_RULES,
     *PORTABLE_TRUST_RULES,

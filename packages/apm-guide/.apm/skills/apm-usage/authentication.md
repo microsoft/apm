@@ -35,7 +35,9 @@ eval "$(apm auth github.com --export)"
 ```
 
 `apm auth` does not register a marketplace or install anything; it only
-resolves or helps you create a token for `HOST`.
+resolves or helps you create a token for `HOST`. With `--export`, stdout is
+exactly one LF-terminated `export VAR='<token>'` line with the real token;
+narration goes to stderr.
 
 ## Token precedence chain
 
@@ -141,6 +143,11 @@ a package string does not parse, which tries anonymously first and sends a
 credential only on an auth challenge: a 401, or a 404 that GHES returns for a
 private repository.
 
+Every credential value APM resolves (env var, `gh auth token`, git credential
+helper, Azure CLI, registry and catalog variables, URL userinfo) is masked in
+console, log, `--json` and Git diagnostic output, with its URL-encoded and
+Basic-auth forms. Values under 8 characters are not masked.
+
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
 ## SSH clone prerequisites
@@ -216,6 +223,14 @@ through `GITLAB_HOST` or `APM_GITLAB_HOSTS`. `type: gitlab` selects backend/API
 routing only; other hinted hosts use host-scoped `git credential fill` or
 public access and do not receive global GitLab tokens. GitHub PAT variables are
 not used for GitLab-class hosts.
+
+GitLab token scopes: a fine-grained token needs Code: Download, Repository:
+Read and Commit: Read on the projects or group (User: Read only for
+`apm auth --check`); a classic token needs `read_repository`, plus `read_api`
+for commit lookups and `--check`. On a token that cannot read `/user` (HTTP 403
+`insufficient_scope` / `insufficient_granular_scope`), `apm auth --check` keeps
+the credential, says repository access is not checked, and exits 0; a 401 or
+any other 403 is rejected (exit 1).
 See the main [authentication guide](https://microsoft.github.io/apm/getting-started/authentication/)
 for the full host-class precedence rules.
 
@@ -270,7 +285,8 @@ For the helper credential only, APM runs `git credential approve` after
 success and `git credential reject` after an HTTP 401 for it (once per
 repository per run; never for 403, sign-in redirects, network or TLS errors,
 `ADO_APM_PAT`, or `az` tokens; helper errors never fail the command). It sets
-`GCM_INTERACTIVE=0` when stdin is not a terminal or `CI` is set.
+`GCM_INTERACTIVE=0` when `APM_NON_INTERACTIVE` or `CI` is set or stdin is not
+a terminal.
 
 ```bash
 # Recommended: bearer mode (no env var needed)

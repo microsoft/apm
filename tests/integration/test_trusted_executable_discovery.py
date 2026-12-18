@@ -14,13 +14,17 @@ from typing import get_type_hints
 import pytest
 import yaml
 
+from tests.utils.apm_launcher import apm_command, guarded_env, preloaded_env
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [pytest.mark.windows_compat, pytest.mark.trusted_executable]
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
-_CLI = (sys.executable, "-c", "from apm_cli.cli import main; main()")
+
+
+def _cli() -> tuple[str, ...]:
+    return apm_command(instrumented=True)
 
 
 def test_supported_interpreter_imports_preserve_types() -> None:
@@ -72,7 +76,7 @@ def _run_cli(
     """Run a bounded real CLI subprocess, including its real Git children."""
     return subprocess.run(
         (
-            *_CLI,
+            *_cli(),
             "install",
             "--target",
             "copilot",
@@ -83,7 +87,7 @@ def _run_cli(
             *args,
         ),
         cwd=project,
-        env=environment,
+        env=guarded_env(environment),
         capture_output=True,
         text=True,
         timeout=120,
@@ -160,10 +164,8 @@ def test_install_reinstall_and_update_use_trusted_git(tmp_path: Path) -> None:
     (instructions / "fixture.instructions.md").write_text("# First\n", encoding="utf-8")
     repository = repositories.create("package", source_tree=source)
     first_commit = repositories.commit(repository, message="First package")
-    environment = _source_environment(
-        repositories.url_rewrite_subprocess_env(
-            repository, "https://github.com/acme/trusted-discovery.git"
-        )
+    environment = repositories.url_rewrite_subprocess_env(
+        repository, "https://github.com/acme/trusted-discovery.git"
     )
     project = isolated.work_root / "consumer"
     project.mkdir()
@@ -222,7 +224,7 @@ def test_install_without_trusted_git_fails_without_changing_project(tmp_path: Pa
         encoding="utf-8",
     )
     original_manifest = manifest.read_bytes()
-    environment = _source_environment(isolated.subprocess_env())
+    environment = isolated.subprocess_env()
     environment["PATH"] = str(project)
     environment["GIT_PYTHON_REFRESH"] = "quiet"
 
@@ -342,13 +344,13 @@ def test_ci_audit_never_runs_a_project_local_git(tmp_path: Path) -> None:
     (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
     (project / "apm.lock.yaml").write_text("lockfile_version: '1'\ndependencies: []\n")
     marker = _plant_project_binary(project, "git")
-    environment = _source_environment(isolated.subprocess_env())
+    environment = isolated.subprocess_env()
     environment["PATH"] = os.pathsep.join([".", str(git.parent), "/usr/bin", "/bin"])
 
     result = subprocess.run(
-        (*_CLI, "audit", "--ci", "--no-policy"),
+        (*_cli(), "audit", "--ci", "--no-policy"),
         cwd=project,
-        env=environment,
+        env=guarded_env(environment),
         capture_output=True,
         text=True,
         timeout=120,
@@ -417,19 +419,18 @@ def test_helper_owner_skips_the_working_directory_in_every_spelling(
 def test_cli_start_disables_the_implicit_working_directory_search(tmp_path: Path) -> None:
     """Every child of the CLI inherits NoDefaultCurrentDirectoryInExePath."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
-    environment = _source_environment(isolated.subprocess_env())
+    environment = isolated.subprocess_env()
     environment.pop("NoDefaultCurrentDirectoryInExePath", None)
+    # `apm --version` answers before the CLI starts, so the probe runs `apm --help`.
     probe = (
-        "import os, sys\n"
-        "sys.argv = ['apm', '--version']\n"
-        "from apm_cli.cli import main\n"
-        "try:\n    main()\nexcept SystemExit:\n    pass\n"
-        "print('SETTING=' + os.environ.get('NoDefaultCurrentDirectoryInExePath', ''))\n"
+        "import atexit, os\n"
+        "atexit.register(lambda: print("
+        "'SETTING=' + os.environ.get('NoDefaultCurrentDirectoryInExePath', '')))\n"
     )
     result = subprocess.run(
-        (sys.executable, "-c", probe),
+        (*_cli(), "--help"),
         cwd=isolated.work_root,
-        env=environment,
+        env=preloaded_env(environment, probe, tmp_path / "preload"),
         capture_output=True,
         text=True,
         timeout=90,

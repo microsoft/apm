@@ -163,17 +163,22 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
 
     Writes made before a failure are recorded too: they are APM's entries.
     """
+    from apm_cli.install.mcp.adopted_entries import adopt, adoption_journal
+
     token = _journal.set([])
+    adoptions = adoption_journal()
     try:
         yield
     finally:
         writes = _journal.get() or []
         _journal.reset(token)
+        adoptions.close()
         try:
             store = McpWriteReceipts.open_for_install(
                 project_root, user_scope=user_scope, logger=logger
             )
             store.record(writes)
+            adopt(store, adoptions.entries)
             store.forget_absent()
             store.save()
         except (OSError, ValueError) as exc:
@@ -194,6 +199,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         self.user_scope = user_scope
         self.path: Path = session.mcp_state_path
         self.writes: dict[tuple[str, str, str], McpWrite] = {}
+        self.adopted: dict[tuple[str, str, str], McpWrite] = {}
         self._existed = self.path.exists()
         self._dirty = False
         self._clients: dict[str, Any] = {}
@@ -209,9 +215,13 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         """
         from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
         from apm_cli.core.scope import InstallScope
+        from apm_cli.install.mcp.adopted_entries import load_adopted
 
         scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-        session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        try:
+            session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        except RuntimeError as exc:  # a symlink loop (#6472): unreadable, per the contract
+            raise OSError(f"MCP write evidence for {project_root} cannot be read: {exc}") from exc
         store = cls(session, Path(project_root), user_scope=user_scope)
         if store._existed:
             try:
@@ -223,6 +233,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 for write in _parse_writes(data):
                     write = replace(write, config=store._spelled(write.config))
                     store.writes[_ident(write)] = write
+                load_adopted(store, data)
             except RecreatedRootError as exc:
                 raise McpRecreatedRootError(
                     f"Invalid MCP write evidence at {store.path}: {exc}. {exc.remedy}"
@@ -283,9 +294,31 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return config_spelling(self._session.root, self.project_root, path)
 
     def _config(self, runtime: str) -> str | None:
+        """The config *runtime* selects now; None when there is none to look up, or
+        containment refuses the lookup (a looping folder, #6472): no record is judged."""
+        from apm_cli.utils.path_security import PathTraversalError
+
+        try:
+            return self._lookup_config(runtime)
+        except PathTraversalError:
+            return None
+
+    def _lookup_config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.peek_config_path() if client is not None else None  # never mkdirs
         return self._spelled(Path(path).absolute().as_posix()) if path else None
+
+    def _selected(self, write: McpWrite) -> bool:
+        """See :func:`apm_cli.install.mcp.selected_config.names_selected`."""
+        from apm_cli.install.mcp.selected_config import names_selected
+
+        return names_selected(self, write)
+
+    def written_to_selected(self, *, adopted: bool = False) -> dict[str, dict[str, str]]:
+        """See :func:`apm_cli.install.mcp.selected_config.written_to_selected`."""
+        from apm_cli.install.mcp.selected_config import written_to_selected
+
+        return written_to_selected(self, adopted=adopted)
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""
@@ -316,10 +349,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return proves_recorded_mcp_write(
             self._client(runtime), self._existing(runtime), key, content_hash
         )
-
-    def _selected(self, write: McpWrite) -> bool:
-        """Whether *write* names the config this install selects (not another profile's)."""
-        return write.config is None or write.config == self._config(write.runtime)
 
     def _presence(self, write: McpWrite) -> bool | None:
         """Whether *write*'s entry is in its config; None when that cannot be established."""
@@ -359,14 +388,16 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 if stale is not None and stale.key is None:
                     del self.writes[(runtime, write.config or "", name)]
             self.writes[_ident(write)] = write
+            self.adopted.pop(_ident(write), None)  # now this project's own write
             self._dirty = True
 
     def forget_absent(self) -> None:
         """Drop records whose entry is no longer in its config: nothing remains to prove."""
-        for ident, write in list(self.writes.items()):
-            if self._presence(write) is False:
-                del self.writes[ident]
-                self._dirty = True
+        for records in (self.writes, self.adopted):
+            for ident, write in list(records.items()):
+                if self._presence(write) is False:
+                    del records[ident]
+                    self._dirty = True
 
     def proven(self, write: McpWrite) -> bool:
         """Whether the entry *write* names is still exactly what APM wrote there."""
@@ -407,13 +438,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         exactly what APM wrote (#5633). Nothing recorded proves nothing. Later
         writes keep their per-entry checks.
         """
-        from apm_cli.core import deployment_ledger
         from apm_cli.core.receipt_root import anchored_proof_file_ok, memoized_proof
 
         session = self._session
-        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or not _same_installation(
-            session, data
-        ):
+        if not _same_installation(session, data):
             return False
 
         def prove() -> bool:
@@ -455,19 +483,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             if write.untargeted and (write.config or "", write.key) in active:
                 self.writes[ident] = replace(write, kept=False, untargeted=False)
                 self._dirty = True
-
-    def written_to_selected(self) -> dict[str, set[str]]:
-        """Servers recorded written to the config each runtime selects now, by runtime.
-
-        A record without a config path, or naming another profile's config
-        (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
-        about the selected file (#4864).
-        """
-        written: dict[str, set[str]] = {}
-        for write in self.writes.values():
-            if write.config is not None and self._selected(write):
-                written.setdefault(write.runtime, set()).add(write.name)
-        return written
 
     def forget(self, write: McpWrite) -> None:
         if self.writes.pop(_ident(write), None) is not None:
@@ -593,12 +608,13 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
 
     def save(self) -> None:
         """Persist the evidence when it changed; an empty record leaves no file behind."""
+        from apm_cli.install.mcp.adopted_entries import dump_adopted
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         if not self._dirty:
             return
         self._dirty = False
-        if not self.writes:
+        if not self.writes and not self.adopted:
             if self._existed:
                 self.path.unlink(missing_ok=True)
                 self._existed = False
@@ -609,6 +625,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         mkdir(self.path.parent, mode=0o700, parents=True, exist_ok=True)
         data = self._session.binding()
         data["writes"] = [self.writes[ident].row() for ident in sorted(self.writes)]
+        dump_adopted(self, data)
         # Machine-local evidence, not a user-editable MCP config.
         text = json.dumps(data, sort_keys=True, indent=2)  # architecture-authority-exempt: evidence
         atomic_write_text(
@@ -752,37 +769,6 @@ def announce_kept_mcp_writes(
     )
 
 
-def forget_removed_mcp_writes(project_root: Path, *, user_scope: bool) -> None:
-    """After a cleanup, drop the records of entries no longer present (best effort).
-
-    A record must never outlive its entry: a later identical entry is the user's.
-    """
-    try:
-        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
-        store.forget_absent()
-        store.save()
-    except (OSError, ValueError):
-        _log.debug("MCP write evidence left unchanged after cleanup", exc_info=True)
-
-
-def forget_mcp_writes(
-    project_root: Path, *, user_scope: bool, dropped: dict[str, set[str]]
-) -> None:
-    """Drop the records of entries a cleanup kept as the user's (#4792 ruling A), best effort.
-
-    *dropped* maps a runtime to the servers kept in its selected config, so no
-    later receipt-proven retirement acts on an entry APM stopped tracking.
-    """
-    try:
-        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
-        for write in list(store.writes.values()):
-            if write.name in dropped.get(write.runtime, ()) and store._selected(write):
-                store.forget(write)
-        store.save()
-    except (OSError, ValueError):
-        _log.debug("MCP write evidence left unchanged after a kept cleanup", exc_info=True)
-
-
 def unusable_mcp_evidence(
     project_root: Path, *, user_scope: bool, noted_only: bool = False
 ) -> str | None:
@@ -860,11 +846,12 @@ def _unbound(session: Any, data: Any, path: Path) -> ValueError:
     return ValueError("it belongs to another checkout or installation")
 
 
-def _parse_writes(data: Any) -> list[McpWrite]:
-    """The write records of evidence *data*; raises on any malformed record."""
-    if not isinstance(data["writes"], list):
-        raise TypeError("writes must be a list")
-    return [McpWrite.from_row(row) for row in data["writes"]]
+def _parse_writes(data: Any, table: str = "writes") -> list[McpWrite]:
+    """The *table* records of evidence *data* (``adopted`` optional); raises if malformed."""
+    rows = data["writes"] if table == "writes" else data.get(table, [])
+    if not isinstance(rows, list):
+        raise TypeError(f"{table} must be a list")
+    return [McpWrite.from_row(row) for row in rows]
 
 
 def _supersede_other_installation(project_root: Path, *, user_scope: bool) -> Path | None:
@@ -960,10 +947,14 @@ def _clear_unusable_note(project_root: Path, *, user_scope: bool) -> None:
 def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
     from apm_cli.core.deployment_ledger import materialization_evidence_paths
     from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.paths import resolved_or_none
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    root = resolved_or_none(Path(project_root))
+    if root is None:
+        return None
     try:
-        state_path, _ = materialization_evidence_paths(Path(project_root).resolve(), scope)
+        state_path, _ = materialization_evidence_paths(root, scope)
     except (OSError, ValueError):
         return None
     return state_path.parent / "mcp" / state_path.name

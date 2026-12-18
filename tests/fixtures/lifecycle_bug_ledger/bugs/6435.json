@@ -1,0 +1,19 @@
+{
+  "issue": 6435,
+  "pr": 6551,
+  "fixed_in": "Unreleased",
+  "summary": "When apm prune removed a dependency, a package apm.yml now declared directly stayed recorded as transitive under a parent prune kept, so the next apm install promoted it and re-recorded the rows beneath it and rewrote apm.lock.yaml. Prune now promotes such a survivor itself and re-parents the rows it becomes the nearest parent of, failing closed when it cannot match install.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps",
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_draws_a_tied_child_by_the_promoted_survivors_new_key",
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_never_deletes_a_declared_package_on_generated_graphs"
+  ],
+  "why_missed": "idempotency.byte_stable across prune then install never saw the case because the generated-graph oracle masked every row under a promoted survivor whose parent prune keeps (#6421, #6327), accepting install's re-record as convergence.",
+  "negative_control": "tests/integration/test_prune_generated_local_graphs.py::test_prune_never_rekeys_a_survivor_whose_recorded_parent_it_keeps"
+}

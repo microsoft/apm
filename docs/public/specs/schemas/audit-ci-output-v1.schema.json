@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json",
+  "title": "APM audit --ci JSON report, schema_version 1",
+  "description": "The JSON report `apm audit --ci --format json` prints on stdout, and writes to a file with `--output <path>.json`. An ordinary report names the policy it evaluated. An early lockfile refusal carries only the failed `lockfile-fields-certifiable` check, with no policy or drift. Fields may be added at any level without a new schema_version, except the reserved top-level keys ok, errors, findings and exit_code, so consumers must ignore keys they do not know. A changed meaning, a removed or renamed key, a changed type or a new enum value ships as a new schema resource at a distinct URL with a new schema_version; this file's bytes never change. Not covered: non-CI `apm audit --format json` scan reports, the `{\"ok\": false, \"errors\": [...]}` error envelope, SARIF and text output.",
+  "type": "object",
+  "required": ["schema_version", "passed", "checks", "summary"],
+  "properties": {
+    "schema_version": {
+      "description": "Version of this report's JSON contract.",
+      "type": "integer",
+      "const": 1
+    },
+    "passed": {
+      "description": "True when every check passed. A check that only warned (warned: true) counts as passed.",
+      "type": "boolean"
+    },
+    "checks": {
+      "description": "One entry per check that ran, in run order.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/check" }
+    },
+    "summary": { "$ref": "#/$defs/summary" },
+    "policy": { "$ref": "#/$defs/policy" },
+    "drift": { "$ref": "#/$defs/drift" }
+  },
+  "not": {
+    "description": "Keys of other APM JSON documents: the scan report (findings, exit_code) and the error envelope (ok, errors). A document carrying them is not an audit --ci report.",
+    "anyOf": [
+      { "required": ["ok"] },
+      { "required": ["errors"] },
+      { "required": ["findings"] },
+      { "required": ["exit_code"] }
+    ]
+  },
+  "if": {
+    "required": ["checks"],
+    "properties": {
+      "checks": {
+        "contains": {
+          "type": "object",
+          "required": ["name", "passed"],
+          "properties": {
+            "name": { "const": "lockfile-fields-certifiable" },
+            "passed": { "const": false }
+          }
+        }
+      }
+    }
+  },
+  "then": { "$ref": "#/$defs/refusal" },
+  "else": { "required": ["policy"] },
+  "$defs": {
+    "refusal": {
+      "description": "The lockfile records fields this APM cannot certify, so no other check ran (exit 1).",
+      "properties": {
+        "passed": { "const": false },
+        "checks": {
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "properties": {
+              "name": { "const": "lockfile-fields-certifiable" },
+              "passed": { "const": false }
+            }
+          }
+        }
+      },
+      "not": {
+        "anyOf": [{ "required": ["policy"] }, { "required": ["drift"] }]
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["name", "passed", "message", "details"],
+      "properties": {
+        "name": { "description": "Stable check id, also the SARIF rule id.", "type": "string", "minLength": 1 },
+        "passed": { "type": "boolean" },
+        "warned": {
+          "description": "Present and true when the check passed but reports a non-blocking warning: a policy violation allowed by enforcement: warn, or an advisory finding such as generated-file marking drift or a stale render. It never fails the run.",
+          "type": "boolean"
+        },
+        "message": { "type": "string" },
+        "details": {
+          "description": "One line per violation or observation.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "content_findings": {
+          "description": "Critical hidden-character findings behind a failed content-integrity check.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/content_finding" }
+        },
+        "primitive_coverage": {
+          "description": "The primitives content-integrity inventoried, separate from violations.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/primitive" }
+        },
+        "remediation": { "$ref": "#/$defs/remediation" },
+        "remediations": {
+          "description": "Every remedy for the check; the first equals remediation.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/remediation" }
+        },
+        "policy_attribution": {
+          "description": "For a policy check with violations: which rule triggered each violation and which policies in policy.chain (or [0] for a single policy.source) authored it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/attribution" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "passed", "failed", "warned"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "warned": {
+          "description": "Checks that carry warned: true; 0 on a run with no warnings.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "policy": {
+      "description": "The org policy the run evaluated. With no policy, enforced is false and source and enforcement are null.",
+      "type": "object",
+      "required": ["enforced", "source", "enforcement"],
+      "properties": {
+        "enforced": { "type": "boolean" },
+        "source": {
+          "description": "Credential-redacted policy reference; layers joined with ' + ' when the chain was given explicitly.",
+          "type": ["string", "null"]
+        },
+        "enforcement": { "enum": ["warn", "block", "off", null] },
+        "chain": {
+          "description": "Composed policy layers, root first, each credential-redacted.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "drift": {
+      "description": "Present unless --no-drift; an empty list means no drift.",
+      "type": "object",
+      "required": ["drift"],
+      "properties": {
+        "drift": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "kind", "package", "inline_diff"],
+            "properties": {
+              "path": { "type": "string" },
+              "kind": { "enum": ["unmanaged-conflict", "modified", "unintegrated", "orphaned", "unrecorded"] },
+              "package": { "type": "string" },
+              "inline_diff": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "content_finding": {
+      "type": "object",
+      "required": ["severity", "file", "codepoint", "category", "description"],
+      "properties": {
+        "severity": { "enum": ["critical", "warning", "info"] },
+        "file": { "type": "string" },
+        "codepoint": { "description": "For example U+200B.", "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "line": { "type": "integer" },
+        "column": { "type": "integer" },
+        "coordinate_space": { "const": "decoded-prompt" },
+        "decoded_line": { "type": "integer" },
+        "decoded_column": { "type": "integer" },
+        "pointer": { "description": "Structured pointer to the prompt value inside the file.", "type": "string" }
+      },
+      "oneOf": [
+        {
+          "description": "Physical file coordinates.",
+          "required": ["line", "column"],
+          "not": { "required": ["coordinate_space"] }
+        },
+        {
+          "description": "Offsets inside a decoded structured prompt value.",
+          "required": ["coordinate_space", "decoded_line", "decoded_column", "pointer"]
+        }
+      ]
+    },
+    "primitive": {
+      "type": "object",
+      "required": ["file", "target", "kind", "pointer", "tracked", "status", "diagnostic", "strippable", "owned_entry"],
+      "properties": {
+        "file": { "type": "string" },
+        "target": { "type": "string" },
+        "kind": { "type": "string" },
+        "pointer": { "type": "string" },
+        "tracked": { "type": "boolean" },
+        "status": { "enum": ["checked", "not-applicable", "incomplete"] },
+        "diagnostic": { "type": ["string", "null"] },
+        "strippable": { "type": "boolean" },
+        "owned_entry": { "type": "boolean" }
+      }
+    },
+    "remediation": {
+      "type": "object",
+      "required": ["id", "command", "fixes"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "command": { "description": "The command that clears the failure.", "type": "string" },
+        "fixes": { "description": "What running the command achieves.", "type": "string" },
+        "before": { "type": "string" },
+        "then": { "type": "string" }
+      }
+    },
+    "attribution": {
+      "type": "object",
+      "required": ["detail_index", "rule", "basis", "sources"],
+      "properties": {
+        "detail_index": {
+          "description": "Index into the check's details, or null for a check-level violation.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "rule": { "description": "Policy rule path, for example dependencies.deny.", "type": ["string", "null"] },
+        "basis": {
+          "description": "direct: the listed policies authored the rule; joint: only their intersection rejects; default: a built-in default decided; unknown: not proven.",
+          "enum": ["direct", "joint", "default", "unknown"]
+        },
+        "sources": {
+          "description": "Ascending positions in policy.chain (or [0] for a single policy.source).",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

@@ -545,6 +545,6 @@ apm marketplace check --offline
 ## Related
 
 - [`apm install`](../install/) -- consume packages from registered marketplaces.
-- [`apm search`](../search/) -- top-level shortcut for `QUERY@MARKETPLACE` package search across registered marketplaces.
+- [`apm search`](../search/) -- top-level shortcut for `QUERY@MARKETPLACE` package search in one registered marketplace.
 - [Publish to a marketplace](../../../producer/publish-to-a-marketplace/) -- end-to-end authoring guide.
 - [Manifest schema](../../manifest-schema/) -- shape of the `marketplace:` block in `apm.yml`.

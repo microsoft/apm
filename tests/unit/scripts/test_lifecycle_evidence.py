@@ -112,7 +112,7 @@ def test_immutable_witnesses_and_current_inventory() -> None:
     assert set(schema["properties"]["witnesses"]["items"]["enum"]) == expected
     inventory = command_inventory()
     assert set(contract["commands"]) == set(inventory)
-    assert len(inventory) == 88
+    assert len(inventory) == 95
     assert sum(e["disposition"] == "applicable" for e in contract["commands"].values()) == 22
     assert (
         command_path(["lock", "--global", "export", "--format", "spdx"], inventory) == "lock export"
@@ -178,6 +178,47 @@ def test_legacy_records_cannot_disappear(
     monkeypatch.setattr("scripts.lifecycle_contracts.read_ledger_at", lambda *_: original)
     with pytest.raises(EvidenceError, match="legacy"):
         candidate_contract(tmp_path, "a" * 40, command_inventory())
+
+
+def _legacy_bug_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, object]
+) -> int:
+    original = read_ledger(gate.ROOT)
+    base = copy.deepcopy(original)
+    for row in base["bugs"]:
+        for field in ("pr", "why_missed", "negative_control"):
+            row.pop(field, None)
+    current = copy.deepcopy(base)
+    current["bugs"][0].update(edit)
+    write_ledger(tmp_path, current)
+    monkeypatch.setattr("scripts.lifecycle_contracts.read_ledger_at", lambda *_: base)
+    candidate_contract(tmp_path, "a" * 40, command_inventory())
+    return current["bugs"][0]["issue"]
+
+
+def test_a_legacy_bug_record_may_gain_annotation_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = _legacy_bug_edit(
+        tmp_path,
+        monkeypatch,
+        {"pr": 1, "why_missed": "no cell", "negative_control": "tests/a.py::test_a"},
+    )
+
+    row = tmp_path / "tests/fixtures/lifecycle_bug_ledger/bugs" / f"{issue}.json"
+    assert '"why_missed": "no cell"' in row.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [{"summary": "rewritten"}, {"pr": 1, "fixed_in": "0.0.0"}, {"owner": "x"}],
+    ids=["changed-value", "annotation-plus-changed-value", "unknown-new-field"],
+)
+def test_a_legacy_bug_record_cannot_change_an_existing_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, object]
+) -> None:
+    with pytest.raises(EvidenceError, match="legacy bugs"):
+        _legacy_bug_edit(tmp_path, monkeypatch, edit)
 
 
 @pytest.mark.parametrize(
@@ -316,7 +357,7 @@ def test_child_root_and_source_probes_use_actual_child_environment(tmp_path: Pat
         plugin._source_identity(isolated.work_root, env, 30)
 
 
-@pytest.mark.parametrize("mutation", ["command", "interpreter", "launcher"])
+@pytest.mark.parametrize("mutation", ["command", "interpreter", "launcher", "module"])
 def test_runner_observer_refuses_unverified_execution(tmp_path: Path, mutation: str) -> None:
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
@@ -326,15 +367,17 @@ def test_runner_observer_refuses_unverified_execution(tmp_path: Path, mutation: 
     plugin.active, plugin.phase = "node", "call"
     plugin.pytest_sessionstart(SimpleNamespace())
     try:
-        command = (sys.executable, "-m", "apm_cli.cli")
+        command = (str(launcher),)
         if mutation == "command":
             command = (sys.executable, "-c", "print('not APM')")
         elif mutation == "interpreter":
             plugin.python_hash = "changed"
-        else:
-            command = (str(launcher),)
+        elif mutation == "launcher":
             launcher.write_text("changed launcher")
-        with pytest.raises(EvidenceError, match=r"Unverified|Executable changed"):
+        else:
+            command = (sys.executable, "-m", _BYPASS_MODULE)
+        refusal = {"module": "started as a module", "interpreter": "Executable changed"}
+        with pytest.raises(EvidenceError, match=refusal.get(mutation, "Unverified|Executable")):
             ApmLifecycleRunner(command).run(["--version"], cwd=tmp_path, env={})
     finally:
         plugin.patch.undo()
@@ -404,17 +447,17 @@ def test_source_profile_pins_checkout_launcher_and_interpreter(
     (foreign / "__init__.py").write_text("")
     (foreign / "cli.py").write_bytes((source / "cli.py").read_bytes())
     if os.name != "nt":
-        (tmp_path / "apm").write_text(f"#!{python}\nfrom apm_cli.cli import main\nmain()\n")
+        (tmp_path / "apm").write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\nmain()\n")
     with pytest.raises(EvidenceError, match="candidate checkout"):
         gate.source_profile(tmp_path / "foreign")
     if os.name != "nt":
         launcher = tmp_path / "apm"
-        launcher.write_text("#!/foreign/python\nfrom apm_cli.cli import cli\n")
+        launcher.write_text("#!/foreign/python\nfrom apm_cli.entrypoint import main\n")
         with pytest.raises(EvidenceError, match="this Python environment"):
             gate.source_profile(tmp_path)
-        launcher.write_text(f"#!{python}\nfrom apm_cli.cli import cli\n")
+        launcher.write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\n")
         initial = gate.source_profile(tmp_path)[1]
-        launcher.write_text(f"#!{python}\nfrom apm_cli.cli import cli\n# changed\n")
+        launcher.write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\n# changed\n")
         assert gate.source_profile(tmp_path)[1] != initial
 
 
@@ -431,7 +474,7 @@ def test_launcher_cannot_borrow_another_environment_interpreter(
     (current / "python").symlink_to(original_python)
     (foreign / "python").symlink_to(original_python)
     launcher = current / "apm"
-    launcher.write_text(f"#!{foreign / 'python'}\nfrom apm_cli.cli import cli\n")
+    launcher.write_text(f"#!{foreign / 'python'}\nfrom apm_cli.entrypoint import main\n")
     monkeypatch.setattr(sys, "executable", str(current / "python"))
     assert (current / "python").samefile(foreign / "python")
     with pytest.raises(EvidenceError, match="this Python environment"):
@@ -480,7 +523,7 @@ def test_source_profile_accepts_only_canonical_long_path_launchers(
     maker.executable = quoted
     maker.variants = {""}
     launcher = directory / "apm"
-    assert maker.make("apm = apm_cli.cli:main") == [str(launcher)]
+    assert maker.make("apm = apm_cli.entrypoint:main") == [str(launcher)]
     script = launcher.read_text(encoding="utf-8")
     assert script.startswith("#!/bin/sh\n'''exec' ")
     monkeypatch.setattr(sys, "executable", str(python))
@@ -513,7 +556,7 @@ def test_source_profile_accepts_only_canonical_long_path_launchers(
         "command-substitution": (quoted, f'"{python}$(true)"'),
         "variable-expansion": (quoted, f'"{python}$UNSET"'),
         "wrong-forwarding": (' "$0" "$@"\n', ' "$@" "$0"\n'),
-        "missing-cli": ("apm_cli.cli", "foreign.cli"),
+        "missing-cli": ("apm_cli.entrypoint", "foreign.entrypoint"),
     }
     old, new = substitutions[variant]
     changed = script.replace(old, new, 1)
@@ -1208,14 +1251,16 @@ def test_observer_requires_real_runner_and_hypothesis_execution(pytester: pytest
         from unittest.mock import patch
         from hypothesis import settings
         from hypothesis.stateful import RuleBasedStateMachine, initialize, rule, run_state_machine_as_test
+        from tests.utils.apm_launcher import apm_command, guarded_env
         from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
         from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
         def test_observed(tmp_path):
             environment = IsolatedApmEnvironment.create(tmp_path / "domain", base_env=os.environ)
-            expected_command = (sys.executable, "-m", "apm_cli.cli", "--version")
+            expected_command = (*apm_command(instrumented=True), "--version")
             expected_cwd = environment.work_root
-            expected_env = environment.subprocess_env()
-            runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+            # The runner turns the in-child entry guard on for the shipped console.
+            expected_env = guarded_env(environment.subprocess_env())
+            runner = ApmLifecycleRunner(apm_command(instrumented=True))
             class Model(RuleBasedStateMachine):
                 @initialize()
                 def start(self):
@@ -1248,7 +1293,9 @@ def test_observer_requires_real_runner_and_hypothesis_execution(pytester: pytest
     assert record["phases"] == {"setup": "passed", "call": "passed", "teardown": "passed"}
 
 
-_APM = (sys.executable, "-m", "apm_cli.cli")
+_APM = ("/venv/bin/apm",)
+# Split so the launch rule (contracts-tests-shipped-entrypoint-launch) sees no argv pair.
+_BYPASS_MODULE = "apm_cli" + ".cli"
 
 
 def _cli(args: tuple[str, ...], stdout: str = "", stderr: str = "", code: int = 0, prefix=_APM):
@@ -1375,6 +1422,77 @@ def test_output_oracle_accepts_contract_output_and_ignores_non_apm_commands(
     args, stdout, code, prefix
 ) -> None:
     check_cli_output(args, _cli(args, stdout, code=code, prefix=prefix))
+
+
+def test_apm_run_forwards_script_repeats_but_still_fails_on_a_traceback() -> None:
+    """apm run prints its script's own output; only an APM traceback is judged (I9)."""
+    args = ("run", "start")
+    check_cli_output(args, _cli(args, "tick\ntick\n[!] retry\n[i] a\n[!] retry\n"))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(args, _cli(args, "", "Traceback (most recent call last):\n", 1))
+
+
+def test_an_unresolvable_path_is_not_the_configured_binary(tmp_path, monkeypatch) -> None:
+    """A symlink loop (RuntimeError on Python 3.11/3.12) never crashes the oracle."""
+
+    def loop(self, strict=False):
+        raise RuntimeError(f"Symlink loop from {self}")
+
+    monkeypatch.setenv("APM_BINARY_PATH", str(tmp_path / "apm-renamed"))
+    monkeypatch.setattr(Path, "resolve", loop)
+    args = ("install",)
+    check_cli_output(args, _cli(args, "[+] done\n", prefix=(str(tmp_path / "loop"),)))
+
+
+def test_the_configured_binary_is_judged_whatever_its_file_name(tmp_path, monkeypatch) -> None:
+    """A renamed APM_BINARY_PATH launcher still runs APM, so its output is judged."""
+    binary = tmp_path / "apm-linux-x86_64"
+    binary.write_text("")
+    crash = _cli(("install",), "", "Traceback (most recent call last):\n", 1, (str(binary),))
+    monkeypatch.delenv("APM_BINARY_PATH", raising=False)
+    check_cli_output(("install",), crash)
+    monkeypatch.setenv("APM_BINARY_PATH", str(binary))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(("install",), crash)
+
+
+def test_wraps_are_undone_at_the_command_own_console_width() -> None:
+    """An 80-column line is a wrap at COLUMNS=80 and a whole line at COLUMNS=400."""
+    full = "[!] Policy off for this invocation because the catalog said so: ".ljust(80, "k")
+    args = ("install",)
+    result = _cli(args, f"{full}\n alpha\n[i] a\n{full}\n beta\n")
+    check_cli_output(args, result, env={"COLUMNS": "80"})
+    with pytest.raises(OutputOracleError, match=r"I9: stdout repeats a diagnostic: '\[!\] Policy"):
+        check_cli_output(args, result, env={"COLUMNS": "400"})
+
+
+@pytest.mark.parametrize("ambient", ["33", "400"])
+def test_an_ambient_columns_never_changes_the_width_of_a_command_without_env(
+    monkeypatch, ambient: str
+) -> None:
+    """Without the command's env the width is Rich's 80, whatever the runner's terminal says."""
+    monkeypatch.setenv("COLUMNS", ambient)
+    head, tail = "/" + "p" * 79, "/" + "q" * 79
+    stdout = (
+        f"[*] Validating 1 package...\n[+] \n{head}\n{tail}\n"
+        f"[>] Installing 1 new package...\n  [+] \n{head}\n{tail}\n (local)\n"
+    )
+    check_cli_output(("install",), _cli(("install",), stdout))
+
+
+def test_output_oracle_refuses_a_module_launch_instead_of_skipping_it() -> None:
+    args = ("install",)
+    with pytest.raises(EvidenceError, match="started as a module"):
+        check_cli_output(
+            args, _cli(args, "[+] done\n", prefix=(sys.executable, "-m", _BYPASS_MODULE))
+        )
+
+
+def test_output_oracle_refuses_a_mutant_script_instead_of_the_console() -> None:
+    args = ("install",)
+    prefix = (sys.executable, "tests/fixtures/gate_mutants/skip_approval_check.py")
+    with pytest.raises(EvidenceError, match=r"mutant.*preload"):
+        check_cli_output(args, _cli(args, "[+] done\n", prefix=prefix))
 
 
 def test_known_output_cell_is_a_strict_expected_failure() -> None:

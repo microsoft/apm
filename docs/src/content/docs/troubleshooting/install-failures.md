@@ -260,16 +260,9 @@ stderr and runs, and a rewrite keeps the fields your APM does not know.
 `apm audit --ci` is the exception: it fails with exit 1 when the newer APM
 wrote fields your APM does not know, and names them. Upgrade APM in CI.
 
-APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM:
-
-```text
-Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.39.2,
-newer than this APM 0.39.1. ...
-```
-
-Upgrade those installs to 0.39.2 or later (`apm self-update`,
-`brew upgrade apm`, or `python3 -m pip install --upgrade apm-cli`), CI and
-update bots first. A lockfile whose `apm_version` or `lockfile_version`
+APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM; upgrade
+them as [Upgrade order](../../reference/compatibility/#upgrade-order)
+describes. A lockfile whose `apm_version` or `lockfile_version`
 appears twice is refused: restore it from version control. From 0.39.2, an
 `apm_version` that is not a valid APM version only warns; the next rewrite
 stamps the running APM. See [Compatibility](../../reference/compatibility/).
@@ -382,7 +375,14 @@ The cache short-circuits already-downloaded packages and the integrate phase ove
 
 A failed install does not remove files it already deployed to harness directories such as `.claude/agents/`, and `apm.lock.yaml` does not track them. APM lists those paths in the failure output. Remove them, or re-run `apm install` (`apm install -g` for user scope); add `--force` if the re-run skips them as not managed by APM.
 
-Ctrl+C and SIGTERM (for example a cancelled CI job) take the same path: APM rolls back `apm.yml` and `apm_modules/` staging and stops running lifecycle scripts before it exits. A second SIGTERM terminates immediately.
+Ctrl+C or a SIGTERM (for example a cancelled CI job) that arrives before `apm.lock.yaml` is written rolls back `apm.yml` and `apm_modules/` staging and stops running lifecycle scripts before APM exits. Once the lockfile is written, neither rolls anything back: APM finishes the install so `apm.yml`, the lockfile and the deployed files agree, starts no further post-install script, and then exits as interrupted. A second Ctrl+C or SIGTERM stops it immediately.
+
+After an install is killed, every other command that reads the project exits
+without changing anything until you finish that install; `apm audit` reports it and
+exits 1. The message names the command that finishes it: the interrupted
+`apm install <package>` or `apm update`, or `apm install` (`apm install -g` for
+user scope). If the kill left a record APM cannot read, that `apm install` sets
+it aside (kept, never deleted) and finishes.
 
 If resolution rejects a cyclic dependency graph, fix the package manifests and run `apm install` again. APM rolls back only the package snapshots staged by the rejected resolution, so no manual `apm_modules/` deletion is required.
 
@@ -409,6 +409,19 @@ rm -rf apm_modules/
 apm cache clean
 apm install
 ```
+
+### Roll back a user-scope change
+
+Your user manifest is usually not in git, so each `apm install -g`, `apm update -g` or `apm uninstall -g` that changes the
+user lockfile keeps the `apm.yml` and `apm.lock.yaml` it started from in
+`~/.apm/previous/` (under `$APM_HOME` when set). To undo the last change:
+
+```bash
+cp ~/.apm/previous/apm.yml ~/.apm/previous/apm.lock.yaml ~/.apm/
+apm install -g
+```
+
+APM keeps one previous pair, and only from a command that succeeded.
 
 ### Windows file locks and incomplete recovery
 

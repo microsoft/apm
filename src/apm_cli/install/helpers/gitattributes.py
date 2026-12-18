@@ -8,6 +8,10 @@ It lists exactly the files ``apm.lock.yaml`` records as deployed, one
 outside the block is kept. A damaged block, merge-conflict markers or a
 malformed opt-out marker refuse the command before it changes anything. The
 committed line ``# apm: generated-marking off`` opts the repository out.
+APM creates the block only when it creates the project's first lock (a lock
+holding only ``init --discover`` pins has had no install), or when the committed
+line ``# apm: generated-marking on`` opts the repository in; an existing locked
+project is never given one unasked (an upgrade keeps git status clean). An existing block is always maintained.
 
 ``linguist-generated`` is presentation (GitHub collapses the diffs); it is not
 a trust or integrity signal.
@@ -16,11 +20,13 @@ a trust or integrity signal.
 from __future__ import annotations
 
 import inspect
+import os
+import posixpath
 import re
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -28,6 +34,7 @@ import click
 
 GITATTRIBUTES_FILENAME = ".gitattributes"
 OPT_OUT_LINE = "# apm: generated-marking off"
+OPT_IN_LINE = "# apm: generated-marking on"
 BEGIN_PREFIX = "# BEGIN apm generated files"
 END_PREFIX = "# END apm generated files"
 ATTRIBUTE = "linguist-generated"
@@ -40,22 +47,23 @@ OPT_OUT_HINT = (
     f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
     f"To opt out, add the line '{OPT_OUT_LINE}' to it. See {DOCS_URL}"
 )
+# The opt-in line drove creation: the opt-out replaces it (both lines would refuse).
+OPTED_IN_HINT = (
+    f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
+    f"To opt out, replace '{OPT_IN_LINE}' with '{OPT_OUT_LINE}'. See {DOCS_URL}"
+)
+OPT_IN_HINT = (
+    f"To mark deployed files as generated, add the line '{OPT_IN_LINE}' "
+    f"to {GITATTRIBUTES_FILENAME}. See {DOCS_URL}"
+)
 
-# Files users own that APM merges entries into: never marked, even when recorded.
-_MERGED_SURFACES = frozenset(
-    {
-        ".claude/settings.json",
-        ".codex-native/ownership.json",
-        ".cursor/mcp.json",
-        ".github/copilot/settings.json",
-        ".gitignore",
-        ".mcp.json",
-        ".vscode/mcp.json",
-        "apm.lock.yaml",
-        "apm.yml",
-        "opencode.json",
-        GITATTRIBUTES_FILENAME,
-    }
+# The project's own manifest and lock are never generated output (#6489).
+_PROJECT_FILES = frozenset({"apm.yml", "apm.lock.yaml"})
+# APM's own state and the files it edits in place outside any merge owner;
+# every file a hook, MCP, LSP or plugin-settings owner merges into is derived
+# from that owner's registry instead (merged_surfaces).
+_APM_EDITED = frozenset(
+    {".codex-native/ownership.json", ".gitignore", GITATTRIBUTES_FILENAME, *_PROJECT_FILES}
 )
 _BOM = "\ufeff"
 _OPT_OUT_LIKE = re.compile(r"^#\s*apm\s*:\s*generated[\s_-]*marking", re.IGNORECASE)
@@ -72,6 +80,7 @@ class GeneratedMarkingRefused(Exception):
 class _Parsed:
     opt_out: bool
     block: tuple[int, int] | None  # [start, end] line indexes of this project's block
+    opt_in: bool = False
 
 
 def find_repository_root(start: Path) -> Path | None:
@@ -114,13 +123,15 @@ def _marker_key(line: str, prefix: str, path: Path) -> str:
 def _bad_opt_out(path: Path, problem: str) -> GeneratedMarkingRefused:
     return GeneratedMarkingRefused(
         f"{path.name} {problem}; APM changed nothing. "
-        f"The opt-out is one line, exactly '{OPT_OUT_LINE}', outside the APM block."
+        f"The opt-out is one line, exactly '{OPT_OUT_LINE}' (or '{OPT_IN_LINE}' to opt in), "
+        "outside the APM block."
     )
 
 
-def _check_opt_out(lines: list[str], path: Path) -> bool:
-    """Whether the well-formed opt-out marker is present; refuse a malformed one."""
-    found = 0
+def _check_opt_out(lines: list[str], path: Path) -> str | None:
+    """The well-formed marker present (OPT_OUT_LINE or OPT_IN_LINE), or None;
+    refuse a malformed, misplaced, repeated or contradictory one."""
+    found: list[str] = []
     in_block = False
     for index, raw in enumerate(lines):
         line = _strip_eol(raw).lstrip(_BOM) if index == 0 else _strip_eol(raw)
@@ -128,20 +139,21 @@ def _check_opt_out(lines: list[str], path: Path) -> bool:
             in_block = True
         elif line.startswith(END_PREFIX):
             in_block = False
-        elif line == OPT_OUT_LINE or _OPT_OUT_LIKE.match(line.strip()):
-            if line != OPT_OUT_LINE:
+        elif line in (OPT_OUT_LINE, OPT_IN_LINE) or _OPT_OUT_LIKE.match(line.strip()):
+            if line not in (OPT_OUT_LINE, OPT_IN_LINE):
                 raise _bad_opt_out(path, f"has a malformed opt-out line '{line.strip()}'")
             if in_block:
                 raise _bad_opt_out(path, "has the opt-out line inside the APM block")
-            found += 1
-            if found > 1:
+            found.append(line)
+            if len(found) > 1:
                 raise _bad_opt_out(path, "has the opt-out line more than once")
-    return found == 1
+    return found[0] if found else None
 
 
 def _parse(lines: list[str], key: str, path: Path) -> _Parsed:
     """Validate the file's APM markers; raise on any state APM must not rewrite."""
-    if _check_opt_out(lines, path):
+    marker = _check_opt_out(lines, path)
+    if marker == OPT_OUT_LINE:
         return _Parsed(opt_out=True, block=None)
     seen: set[str] = set()
     open_key: str | None = None
@@ -166,7 +178,7 @@ def _parse(lines: list[str], key: str, path: Path) -> _Parsed:
             open_key = None
     if open_key is not None:
         raise _refuse(path, f"has an APM block start marker for '{open_key}' with no end")
-    return _Parsed(opt_out=False, block=ours)
+    return _Parsed(opt_out=False, block=ours, opt_in=marker == OPT_IN_LINE)
 
 
 def _newline(text: str) -> str:
@@ -184,24 +196,193 @@ def _representable(path: str) -> bool:
     return all(char.isascii() and char.isprintable() and not char.isspace() for char in path)
 
 
-def deployed_paths(lockfile: Any) -> list[str]:
-    """Every file path *lockfile* records as deployed, without directory entries."""
+def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]:
+    """Every file path *lockfile* records as deployed, without directory entries.
+
+    A directory claimed without any of its files (a legacy lock shape) stands
+    for the regular files under it in *project_root* (#6489): git attributes on
+    a directory never reach its contents.
+    """
+    return _marked_paths(lockfile, project_root)[0]
+
+
+def _marked_paths(
+    lockfile: Any, project_root: Path | None, kept: Iterable[str] = ()
+) -> tuple[list[str], list[str]]:
+    """The paths to mark, and the claimed directories that could not be listed.
+
+    An unlisted claim keeps the lines of *kept* (the current block) under it,
+    so a read error never deletes its marking (#6489).
+    """
     if lockfile is None:
-        return []
+        return [], []
     from ...core.deployment_ledger import DeploymentLedgerCodec
 
     recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
-    paths = sorted(
-        value
-        for value in recorded
-        if value
-        and not value.endswith("/")
-        and not value.startswith(("/", "~"))
-        and ".." not in value.split("/")
-        and value not in _MERGED_SURFACES
+    claims = {value: claim for value in recorded if (claim := _claim_path(value)) is not None}
+    paths = sorted(set(claims.values()))
+    unlisted: list[str] = []
+    directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
+    if project_root is None:
+        # A recorded directory is listed by its files, never as a blanket.
+        leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    else:
+        hashed = {
+            claim
+            for value in DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
+            if (claim := _claim_path(value, warn=False)) is not None
+        }
+        from .gitattributes_claims import _expand_claims  # keeps the install import budget
+
+        leaves, unlisted = _expand_claims(project_root, paths, hashed, kept, directories)
+    from ...utils.paths import SpellingAliasIndex
+
+    root = project_root if project_root is not None else Path.cwd()
+    merged, unnamed = _merge_owner_scan(os.fspath(root))
+    if unnamed:
+        # Fail closed: a runtime that cannot name its MCP config might own any
+        # file, so the current block stays exactly as it is (#6489).
+        return sorted(set(kept)), [_UNNAMED_OWNERS + ", ".join(unnamed)]
+    # Another spelling of a merge target is the same file on a case- or
+    # normalization-insensitive volume (.claude/Settings.json, #6489).
+    spellings = SpellingAliasIndex(merged)
+    marked = sorted(
+        {
+            p
+            for p in leaves
+            if p not in directories
+            and p not in merged
+            and spellings.alias(p, root) is None
+            and posixpath.basename(p).lower() != GITATTRIBUTES_FILENAME
+            and p.lower() not in _PROJECT_FILES
+        }
     )
-    # A recorded directory is listed by its files, never as a blanket.
-    return [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    return marked, unlisted
+
+
+def merged_surfaces(project_root: Path) -> frozenset[str]:
+    """Every file under *project_root* that a merge owner writes user content into.
+
+    Derived from the owners' registries (hook configs, MCP client adapters, LSP
+    configs and native plugin settings), never a hand list, so a new adapter is
+    covered the day it registers. These files are never marked generated.
+    *project_root* is already resolved; the set is built without a filesystem call.
+    """
+    return _merge_owner_scan(os.fspath(project_root))[0]
+
+
+@lru_cache(maxsize=8)
+def _merge_owner_scan(inside: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The merged surfaces, and the MCP runtimes whose adapter could not name its file."""
+    from ...factory import ClientFactory
+    from ...integration.hook_integrator import project_merged_hook_configs
+    from ...integration.lsp_integrator import LSPIntegrator
+    from ...integration.targets import KNOWN_TARGETS
+
+    named = ClientFactory.project_config_paths(inside, legacy=False)
+    unnamed = tuple(sorted(runtime for runtime, paths in named.items() if paths is None))
+    mcp = {
+        posixpath.relpath(Path(path).as_posix(), Path(inside).as_posix())
+        for paths in named.values()
+        for path in (os.path.normpath(raw) for raw in paths or ())  # lexical, as Git names it
+        if path.startswith(inside + os.sep)
+    }
+    plugin_settings = {
+        target.native_plugin_settings
+        for target in KNOWN_TARGETS.values()
+        if getattr(target, "native_plugin_settings", None)
+    }
+    surfaces = (
+        _APM_EDITED
+        | project_merged_hook_configs()
+        | LSPIntegrator.project_config_files()
+        | mcp
+        | plugin_settings
+    )
+    return surfaces, unnamed
+
+
+def _block_values(text: str, target: Any) -> list[str]:
+    """The project-relative paths the current block of *target* marks."""
+    begin, end = f"{BEGIN_PREFIX}: {target.key}", f"{END_PREFIX}: {target.key}"
+    base = target.prefix.strip("/")
+    inside, values = False, []
+    for raw in text.splitlines():
+        line = raw.lstrip(_BOM).rstrip()
+        if line == begin:
+            inside = True
+        elif line == end:
+            break
+        elif inside and line.startswith("/") and line.endswith(f" {ATTRIBUTE}"):
+            path = re.sub(r"\\(.)", r"\1", line[1 : -len(ATTRIBUTE) - 1])
+            if base and not path.startswith(f"{base}/"):
+                continue
+            values.append(path[len(base) + 1 :] if base else path)
+    return values
+
+
+# An "unlisted" entry with this prefix names MCP runtimes, not a claimed directory.
+_UNNAMED_OWNERS = "\x00mcp:"
+
+
+def _unlisted_reason(entry: str) -> tuple[str, str, str]:
+    """(what was kept, why, next step) for one unlisted entry, for audit and the warning."""
+    if entry.startswith(_UNNAMED_OWNERS):
+        runtimes = entry[len(_UNNAMED_OWNERS) :]
+        return (
+            "the generated marking",
+            f"the MCP config of {runtimes} could not be named",
+            "Fix the MCP settings, such as MCP_REGISTRY_URL, then run the command again.",
+        )
+    return (
+        f"the generated marking under '{entry}'",
+        "the directory could not be listed",
+        "Fix its read permissions, then run the command again.",
+    )
+
+
+def _unlisted_drift(unlisted: list[str]) -> str:
+    """The audit line for a marking that could not be fully evaluated."""
+    if unlisted[0].startswith(_UNNAMED_OWNERS):
+        _, why, _ = _unlisted_reason(unlisted[0])
+        return f"{GITATTRIBUTES_FILENAME} not fully evaluated: {why}"
+    named = ", ".join(f"'{claim}'" for claim in unlisted)
+    return f"{GITATTRIBUTES_FILENAME} not fully evaluated: could not list {named}"
+
+
+def _claim_path(value: str, *, warn: bool = True) -> str | None:
+    """*value* as a normalized project-relative path, or None when it is never marked.
+
+    An entry that points outside the project on some OS (an absolute, drive or
+    UNC anchor in any component, ``~`` or ``..``) could enumerate foreign files;
+    the project root itself and any path through a ``.git`` component (any
+    spelling a host opens as ``.git``, per ``security.gate``, at any depth)
+    would mark every file or a repository's internals. Each is
+    refused with one warning naming the entry (#6489).
+    """
+    from ...security.gate import has_vcs_metadata_part
+    from ...utils.path_security import is_anchored_path
+
+    raw = value.replace("\\", "/")
+    if (
+        raw.startswith("~")
+        or is_anchored_path(value)
+        or any(part == ".." or is_anchored_path(part) for part in raw.split("/"))
+    ):
+        reason = "it points outside the project"
+    elif (
+        not raw.strip("/")
+        or (claim := posixpath.normpath(raw)) == "."
+        or has_vcs_metadata_part(claim)
+    ):
+        reason = "it names the project root or git internals"
+    else:
+        return claim
+    if warn and value not in _WARNED_CLAIMS:
+        _WARNED_CLAIMS.add(value)
+        printable = value.encode("ascii", "backslashreplace").decode("ascii")
+        _warn(None, f"Not marking generated files for the lockfile entry '{printable}': {reason}")
+    return None
 
 
 def _has_children(paths: list[str], index: int) -> bool:
@@ -226,14 +407,30 @@ class _Outcome:
     text: str | None  # new file text, None to delete the file
     created_block: bool
     skipped: list[str]
+    withheld: bool = False  # a block APM may not create unasked (an existing project)
+    opted_in: bool = False  # the opt-in line is present
 
 
-def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _Outcome | None:
-    """The new ``.gitattributes`` text for *paths*, or None when APM leaves it alone."""
+def plan(
+    text: str,
+    *,
+    key: str,
+    prefix: str,
+    paths: list[str],
+    path: Path,
+    create: bool = True,
+) -> _Outcome | None:
+    """The new ``.gitattributes`` text for *paths*, or None when APM leaves it alone.
+
+    *create*: whether a missing block may be created (the run created the project's
+    first lock); the opt-in line allows it too. An existing block is always kept fresh.
+    """
     lines = text.splitlines(keepends=True)
     parsed = _parse(lines, key, path)
     if parsed.opt_out:
         return None
+    if parsed.block is None and not (create or parsed.opt_in):
+        return _Outcome(text=text, created_block=False, skipped=[], withheld=True)
     entries, skipped = [], []
     for value in paths:
         anchored = f"{prefix}/{value}"
@@ -255,7 +452,9 @@ def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _
     else:
         # Nothing to mark: still report paths left unmarked, never silently.
         return _Outcome(text=text, created_block=False, skipped=skipped) if skipped else None
-    return _Outcome(text=new_text or None, created_block=created, skipped=skipped)
+    return _Outcome(
+        text=new_text or None, created_block=created, skipped=skipped, opted_in=parsed.opt_in
+    )
 
 
 def _warn(logger: Any, message: str) -> None:
@@ -318,22 +517,22 @@ def marking_drift(project_root: Path) -> str | None:
     if target.path is None or text is None:
         return None
     try:
-        if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
-            return None
+        parsed = _parse(text.splitlines(keepends=True), target.key, target.path)
     except GeneratedMarkingRefused as error:
         return str(error)
+    if parsed.opt_out or (parsed.block is None and not parsed.opt_in):
+        return None  # opted out, or a locked project APM never marks unasked
     try:
         lockfile = LockFile.read(get_lockfile_path(target.project_root))
     except Exception as error:
         # Fail safe: the lockfile checks own this diagnosis; the report still renders.
         return f"not evaluated: apm.lock.yaml could not be read ({type(error).__name__})"
+    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    if unlisted:
+        return _unlisted_drift(unlisted)
     try:
         outcome = plan(
-            text,
-            key=target.key,
-            prefix=target.prefix,
-            paths=deployed_paths(lockfile),
-            path=target.path,
+            text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=False
         )
     except GeneratedMarkingRefused as error:
         return str(error)
@@ -348,12 +547,43 @@ def marking_drift(project_root: Path) -> str | None:
     )
 
 
+def block_would_change(project_root: Path) -> bool:
+    """Whether an install that changes no lock would still rewrite (or refuse) the block.
+
+    The install fast-path diagnostic asks this before it reports a no-op (#6415): a
+    no-op run syncs the block from the unchanged lock, exactly as audit judges it.
+    """
+    return marking_drift(project_root) is not None
+
+
+def decided_noop(project_root: Path, noop: str) -> str:
+    """The fast path's decide-seam no-op, unless the block would change (#6415).
+
+    A frozen run (explicit or CI-implied; ``note_frozen_run`` has already heard the
+    disposition) never writes the block, so for it a stale block is still a no-op.
+    """
+    if not _FROZEN_RUN and block_would_change(project_root):
+        return "a change (the .gitattributes block would change)"
+    return noop
+
+
 def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
     _sync(_Target(project_root), logger=logger)
 
 
-def _sync(target: _Target, *, logger: Any = None) -> None:
+def _records_files(lockfile: Any) -> bool:
+    """Whether *lockfile* records any deployed file (read without walking a claim)."""
+    if lockfile is None:
+        return False
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+
+    return bool(DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile))
+
+
+def _sync(
+    target: _Target, *, logger: Any = None, create: bool = True, lock_changed: bool = True
+) -> None:
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...integration import write_seam
 
@@ -366,13 +596,32 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
             f"Not marking generated files: {GITATTRIBUTES_FILENAME} is not a regular UTF-8 file",
         )
         return
+    parsed = _parse(text.splitlines(keepends=True), target.key, target.path)
+    if parsed.opt_out:
+        return  # GA15: an opted-out repository is never walked, warned about or written
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    if parsed.block is None and not (create or parsed.opt_in):
+        # A locked project APM never marks unasked, decided before any claim is
+        # walked or warned about; the opt-in is named once, on a run that changed
+        # a lock recording files, so a no-op stays silent.
+        if lock_changed and _records_files(lockfile) and not _WITHHELD_HINTED:
+            _WITHHELD_HINTED.append(True)
+            _info(logger, OPT_IN_HINT)
+        return
+    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    # An authorized project hears why a claim kept its marking, even when nothing
+    # else changes (an opted-in project whose every claim is unlisted).
+    for claim in unlisted:
+        if f"unlisted:{claim}" not in _WARNED_SKIPS:
+            _WARNED_SKIPS.add(f"unlisted:{claim}")
+            from ...core.remediation import kept_note
+
+            _warn(
+                logger,
+                kept_note(*_unlisted_reason(claim)),
+            )
     outcome = plan(
-        text,
-        key=target.key,
-        prefix=target.prefix,
-        paths=deployed_paths(lockfile),
-        path=target.path,
+        text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=create
     )
     if outcome is None:
         return
@@ -396,17 +645,31 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
         return
     write_seam.atomic_write_text(target.path, outcome.text, normalize_line_endings=False)
     if outcome.created_block:
-        _info(logger, OPT_OUT_HINT)
+        _info(logger, OPTED_IN_HINT if outcome.opted_in else OPT_OUT_HINT)
     else:
         _info(logger, f"Updated generated-file marking in {GITATTRIBUTES_FILENAME}")
 
 
 def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
-    """The lockfile's identity by stat, so the check opens no file (perf budgets)."""
-    from ...deps.lockfile import get_lockfile_path
+    """The lockfile's identity by stat, so the check opens no file (perf budgets).
 
+    A project still on the legacy ``apm.lock`` has a lock too (the lock-path owner
+    names it), so install migrating it never counts as creating the first lock;
+    the rename keeps the stamp. Only a missing ``apm.lock.yaml`` asks the owner.
+    """
+    from ...deps.lockfile import get_lockfile_path, resolve_lockfile_path_for_read
+
+    path = get_lockfile_path(project_root)
     try:
-        status = get_lockfile_path(project_root).stat()
+        status = path.stat()
+    except FileNotFoundError:
+        legacy = resolve_lockfile_path_for_read(project_root, read_only=True)
+        if legacy == path:
+            return None
+        try:
+            status = legacy.stat()
+        except OSError:
+            return None
     except OSError:
         return None
     return (status.st_mtime_ns, status.st_size, status.st_ino)
@@ -415,7 +678,7 @@ def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
 def _exit_refused(error: GeneratedMarkingRefused) -> None:
     from ...utils.console import _rich_error
 
-    _rich_error(str(error))
+    _rich_error(str(error), symbol="error")
     sys.exit(1)
 
 
@@ -430,6 +693,10 @@ _PENDING_REFUSAL: list[GeneratedMarkingRefused] = []
 _WARNED_SKIPS: set[str] = set()
 # Damaged-file warnings already printed for a frozen run (nested wrappers).
 _WARNED_REFUSALS: set[str] = set()
+# The opt-in hint is printed at most once per process (nested wrappers).
+_WITHHELD_HINTED: list[bool] = []
+# Refused lockfile entries already reported in this process.
+_WARNED_CLAIMS: set[str] = set()
 
 
 def note_cancelled() -> None:
@@ -443,8 +710,8 @@ def note_frozen_run(replay: bool) -> None:
     never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean,
     and a damaged file never fails it (GA14). A normal run refuses one here,
     at the frozen decision, before it deploys anything (GA10)."""
+    _FROZEN_RUN[:] = [True] if replay else []  # this run's disposition, never a past one
     if replay:
-        _FROZEN_RUN.append(True)
         if _PENDING_REFUSAL:
             _warn_refusal(_PENDING_REFUSAL.pop())
     elif _PENDING_REFUSAL:
@@ -535,6 +802,9 @@ def _run_marked(
     with _serialized(locked):
         _preflight(target, defer=defer)
     lock_before = _lock_stamp(target.project_root)
+    # Decided once, before the run: a trusted lifecycle command clears the invocation
+    # memos (core/lifecycle_scripts.py), so it is never re-read at the end (QL, #6658).
+    pins_only = lock_before is not None and _holds_only_pins(target.project_root)
     succeeded = False
     try:
         result = run(*args, **kwargs)
@@ -547,7 +817,7 @@ def _run_marked(
         succeeded = exit_.exit_code == 0
         raise
     finally:
-        _finish(target, lock_before, succeeded=succeeded, locked=locked)
+        _finish(target, lock_before, pins_only, succeeded=succeeded, locked=locked)
 
 
 def _preflight(target: _Target, *, defer: bool) -> None:
@@ -572,21 +842,44 @@ def _warn_refusal(error: GeneratedMarkingRefused) -> None:
         _warn(None, message)
 
 
-def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool) -> None:
+def _finish(
+    target: _Target, lock_before: Any, pins_only: bool, *, succeeded: bool, locked: bool
+) -> None:
     if _FROZEN_RUN or _CANCELLED:
         return
     if _PENDING_REFUSAL:  # no frozen decision was taken: refuse now, write nothing
         if succeeded:
             _exit_refused(_PENDING_REFUSAL.pop())
         return
-    if succeeded or _lock_stamp(target.project_root) != lock_before:
+    lock_after = _lock_stamp(target.project_root)
+    if succeeded or lock_after != lock_before:
         with _serialized(locked):
-            _sync_after(target, strict=succeeded)
+            # Only a run that created the project's first lock may add a block.
+            create = lock_before is None or pins_only
+            _sync_after(
+                target, strict=succeeded, create=create, lock_changed=lock_after != lock_before
+            )
 
 
-def _sync_after(target: _Target, *, strict: bool) -> None:
+def _holds_only_pins(project_root: Path) -> bool:
+    """Whether the lock this command starts with holds only init pins (#6550).
+
+    Such a lock has had no install, so its first install may create the block. Read
+    through the lockfile owner, whose read memo serves the pipeline's own read after.
+    """
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...deps.lockfile_pins import holds_only_pins
+
     try:
-        _sync(target)
+        lock = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return False  # an unreadable lock is the full run's to report; never mark unasked
+    return lock is not None and holds_only_pins(lock)
+
+
+def _sync_after(target: _Target, *, strict: bool, create: bool, lock_changed: bool) -> None:
+    try:
+        _sync(target, create=create, lock_changed=lock_changed)
     except GeneratedMarkingRefused as error:
         if strict:
             _exit_refused(error)

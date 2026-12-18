@@ -35,7 +35,12 @@ from apm_cli.lens.readers.sources import Root, ScanContext, platform_name, repo_
 from tests.lifecycle import harness_contract
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.oracles import Evidence
-from tests.lifecycle.scenarios._list_kit import Scene, _installed
+from tests.lifecycle.scenarios._list_kit import (
+    Scene,
+    _installed,
+    as_git_checkout,
+    drop_declared_targets,
+)
 from tests.lifecycle.world import World
 
 pytestmark = [
@@ -160,6 +165,33 @@ def test_hc_list_03(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-04"))
 def test_hc_list_04(lifecycle_world: World, target, scope) -> None:
+    """Declared world: a personal harness's paths come from the overlay receipt (#6608)."""
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    planted = _plant_foreign(scene, _ctx(scene))
+    if not planted:
+        before, result = scene.list_json()
+        scene.check_witness(
+            "HC-LIST-04", before, result, Evidence(json_equal=_no_root_evidence(scene))
+        )
+        return
+    expected = {
+        path: ("skill", name, "unrecorded", "none", "found") for path, name in planted.items()
+    }
+    before, result = scene.list_json()
+    scene.check_witness(
+        "HC-LIST-04",
+        before,
+        result,
+        Evidence(json_equal={"@foreign_paths": expected, "@apm_paths": scene.expected_paths()}),
+    )
+
+
+@pytest.mark.home_harnesses  # with no targets: key, the harness is detected at home
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-04", scope=harness_contract.PROJECT))
+def test_hc_list_04_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    drop_declared_targets(lifecycle_world)
     scene = _installed(lifecycle_world, target, scope)
     planted = _plant_foreign(scene, _ctx(scene))
     if not planted:

@@ -115,8 +115,25 @@ def test_a_declared_variable_left_unset_is_written_empty(
     result = scene.install(target, user=user)
 
     assert result.returncode == 0, describe(result)
+    expected = _UNSET_ARGS[shape]
+    if shape == "beside-a-supplied-variable" and not user:
+        # a4 is read from the environment: a project file holds its reference, and
+        # Codex, which expands none in args, skips the server with one warning (#6557).
+        path = scene.config_path(target, user=user)
+        config_text = path.read_text(encoding="utf-8") if path.exists() else ""
+        assert "A4VAL" not in config_text, config_text
+        if target == "codex":
+            output = " ".join(f"{result.stdout} {result.stderr}".split())
+            assert output.count(f"Skipping MCP server '{_SERVER}' for codex") == 1, output
+            assert (
+                "to install it at user scope, set a4 in the environment, then run: "
+                f"apm install -g --mcp {_SERVER} --target codex"
+            ) in output, output
+            assert scene.servers(target, user=user) == {}
+            return
+        expected = ["--o4", "${a4}:"]
     entry = next(iter(scene.servers(target, user=user).values()))
-    assert entry["args"] == ["-y", _PACKAGE, *_UNSET_ARGS[shape]], entry
+    assert entry["args"] == ["-y", _PACKAGE, *expected], entry
     config = scene.config_path(target, user=user).read_text(encoding="utf-8")
     assert not _TEMPLATE.search(config), config
     # I2: a converged repeat rewrites nothing.

@@ -1,0 +1,6 @@
+{
+  "id": "transaction.previous_user_state_kept",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A user-scope install or update that changes the user lockfile keeps the previous user manifest and lockfile; restoring that pair and reinstalling reproduces the earlier deployed bytes."
+}

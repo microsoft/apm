@@ -12,9 +12,17 @@ steps:
   - n: 1
     run: [apm install vercel-labs/agent-skills --skill deploy-to-vercel]
     exit: 0
+    # O2 (#6511): the quickstart's block for this command, in this project state.
     docs:
-      page: getting-started/coming-from.md
+      page: quickstart.mdx
       commands: [apm install vercel-labs/agent-skills --skill deploy-to-vercel]
+      output:
+        - "[i] Targets: claude, copilot  (source: apm.yml)"
+        - "  [+] vercel-labs/agent-skills #main @1a2c79d4"
+        - "  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/"
+        - "[i] Added apm_modules/ to .gitignore"
+        - "  [!] 1 dependency unpinned: vercel-labs/agent-skills#1a2c79d4b3e5f60718293a4b5c6d7e8f90123456 -- apm.lock.yaml pins the resolved commit; to pin it in apm.yml, declare the dependency at that commit as shown, or, when it publishes release tags, use a semver range such as #^1.0.0 to track releases on update (a tag like #v1.0.0 stays put)"
+        - "[*] Installed 1 APM dependency in 6.5s."
     files:
       - apm.yml
       - apm.lock.yaml
@@ -49,7 +57,11 @@ steps:
       - "Available: composition-patterns, deploy-to-vercel, preview, react-best-practices, web-design-guidelines."
       - "No install transaction changes were committed."
     remediate:
-      - {advice: apm install vercel-labs/agent-skills --skill composition-patterns}
+      - advice: apm install vercel-labs/agent-skills --skill composition-patterns
+        outcome:
+          has:
+            apm.yml: [composition-patterns]
+            .agents/skills/composition-patterns/SKILL.md: [composition-patterns]
     rerun: [apm install vercel-labs/agent-skills --skill preview]
   - n: 4
     run: ["apm install vercel-labs/agent-skills --skill '*'"]
