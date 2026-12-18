@@ -57,8 +57,9 @@ SMOKE = frozenset(
 )
 
 # Cells red on a bug outside Law B (no concurrent actor needed). Strict: the fix flips them.
+# The team-set writer's fix rides in #6970 (green with its src); #6970 drops the marks.
 _S1 = KnownFailure(
-    "#6966", "apm targets remove drops a trailing apm.yml comment", r"overwritten or lost"
+    "#6970", "apm targets remove drops a trailing apm.yml comment", r"overwritten or lost"
 )
 _S2 = KnownFailure(
     "#6966", "a failed uninstall keeps its edits and prints success", r"left paths changed"
