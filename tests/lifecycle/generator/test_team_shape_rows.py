@@ -15,7 +15,6 @@ import pytest
 
 from tests.lifecycle.generator import team_shape as ts
 from tests.lifecycle.generator.team_shape_exec import execute
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
 pytestmark = [
@@ -46,25 +45,6 @@ def _smoke() -> frozenset[str]:
 
 
 SMOKE = _smoke()
-# An uninstall or prune whose personal receipt save is refused after the lockfile commit
-# exits 0 (#6982), but leaves the personal retirement to the next command: one run does
-# not converge (#7029, 1.0.1). The install rows pass since #6980.
-_PERSONAL_SAVE_AFTER_COMMIT = KnownFailure(
-    "#7029",
-    "a refused personal receipt save leaves an uninstall or prune's retirement to the next run",
-    r"I2: rerun \('(install|prune)',\) exited 0 and changed ",
-)
-_PERSONAL_AFTER_COMMIT_CELLS = {
-    ("uninstall", "personal-save"),
-    ("prune", "personal-save"),
-}
-
-
-def _known(row: ts.TsRow) -> KnownFailure | None:
-    cell = row.cell
-    if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
-        return _PERSONAL_SAVE_AFTER_COMMIT
-    return None
 
 
 def _params():
@@ -73,9 +53,6 @@ def _params():
         if pattern and not (re.search(pattern, row.key) or re.search(pattern, row.id)):
             continue
         marks = [pytest.mark.lifecycle_smoke] if row.id in SMOKE else []
-        known = _known(row)
-        if known is not None:
-            marks.append(known.mark())
         yield pytest.param(row, id=row.id, marks=marks)
 
 

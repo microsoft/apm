@@ -6253,31 +6253,6 @@ def test_an_uninstall_whose_lock_save_fails_retires_no_personal_file(
     assert _personal_state(bob, rel) == before, args
 
 
-# The abort exits 1 after the team cleanup committed, so the driver's Law C check
-# reports it first: exactly these writes (the receipt is named by its root's digest).
-_7029_WROTE = (
-    "^"
-    + re.escape(
-        "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
-        "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
-        "'project:.gitattributes', 'project:apm_modules/_local', "
-        "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
-        "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
-        "'project:apm.yml', 'home:.apm/deployment-receipts/"
-    )
-    + "[0-9a-f]{64}"
-    + re.escape(".json']")
-    + "$"
-)
-_RELEASE_NONFATAL = KnownFailure(
-    "#7029",
-    "a personal-record write failure while releasing a tracked personal claim aborts "
-    "the team's uninstall cleanup",
-    _7029_WROTE,
-)
-
-
-@_RELEASE_NONFATAL.mark()
 def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
     """C3i: personal failures never abort. Bob's personal claim on a path the team now
     tracks is released on uninstall; when his personal record cannot be written (its

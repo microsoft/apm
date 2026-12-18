@@ -164,7 +164,11 @@ def retire_uninstalled(
     alive = proven_alive(project_root, lockfile)
     if alive is None:  # no readable lock: report-only, nothing retires
         return []
-    drop_dead_notes(project_root, alive)
+    unsaved = None
+    try:
+        drop_dead_notes(project_root, alive)
+    except OSError as error:  # a state folder APM cannot write never stops the retirement
+        unsaved = error
     dead = dead_personal(project_root, lockfile, receipt, alive=alive)
     if held := frozenset(withheld):  # never a withheld harness's file (#5955 clause 8)
         dead = frozenset(p for p in dead if not receipt[p].consumers & held)
@@ -176,13 +180,17 @@ def retire_uninstalled(
             f"install or prune retires them: {', '.join(sorted(left))}"
         )
     if not dead - left:
+        if unsaved is not None:
+            raise unsaved
         return []
-    result = retire_personal(project_root, set(receipt) - (dead - left))
+    result = retire_personal(project_root, set(receipt) - (dead - left), settled=True)
     release_team_replaced(project_root, sorted(result.deleted))  # their records go too
     if result.deleted and named is not None:
         named(retired_line(result.deleted))
     if result.deleted and counted is not None:
         counted(len(result.deleted))  # a run that retired files never reads "No changes"
+    if (unsaved := unsaved or result.unsaved) is not None:
+        raise unsaved  # named once by the post-commit owner; the files are retired (#7029)
     return kept_edit_lines(result.kept_edited) + result.unknown_lines()
 
 

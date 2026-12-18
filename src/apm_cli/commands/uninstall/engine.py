@@ -1247,7 +1247,7 @@ def _keep_former_twin_scripts(buckets, project_root, targets, logger) -> None:
 
 
 def _without_tracked_personal(
-    project_root: Path, managed: set[str] | None, user_scope: bool
+    project_root: Path, managed: set[str] | None, user_scope: bool, logger=None
 ) -> set[str] | None:
     """*managed* minus each personal output git tracks: the team's, never removed; its
     personal claim is dropped (t5a, the one ownership owner)."""
@@ -1256,7 +1256,7 @@ def _without_tracked_personal(
     from ...install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 
     kept = cleanup_keeps(project_root, sorted(managed))
-    release_tracked_personal(project_root)
+    release_tracked_personal(project_root, logger)
     return set(managed) - kept
 
 
@@ -1409,7 +1409,7 @@ def _sync_integrations_after_uninstall(
     # An empty lockfile inventory still authorizes no file removal. Only
     # installations without a lockfile may need legacy orphan detection.
     sync_managed = all_deployed_files if lockfile is not None or all_deployed_files else None
-    sync_managed = _without_tracked_personal(project_root, sync_managed, user_scope)
+    sync_managed = _without_tracked_personal(project_root, sync_managed, user_scope, logger)
     if sync_managed is not None:
         # Partition against default KNOWN_TARGETS for legacy/project-scope
         # paths, then merge with resolved targets in both skill layouts for

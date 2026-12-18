@@ -598,7 +598,7 @@ def prune(ctx, dry_run):
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
             project_root, lockfile, unclaimed_targets
         )
-        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
+        dry_run or release_tracked_personal(project_root, logger)  # a tracked path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
