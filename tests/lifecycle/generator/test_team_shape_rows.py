@@ -79,10 +79,11 @@ _PERSONAL_AFTER_COMMIT_CELLS = {
 }
 
 
-# The prune twin names 'apm prune' only on an unprefixed line of the [i] cleanup block
-# on stdout, never on its [x] failure report: no remedy the failure names (#6966).
+# A failed prune prints its remedy (error_detail, stdout) before the [x] report it
+# remedies (stderr), glued to the [i] cleanup block: the remedy must follow its
+# failure (QL ruling; G-REMEDIES).
 _PRUNE_LOCK_COMMIT = KnownFailure(
-    "#6966",
+    "#6993",
     "a failed prune lockfile commit names its remedy outside the failure report",
     r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
     r"names no remedy)",
