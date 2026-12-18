@@ -40,7 +40,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
@@ -99,7 +99,25 @@ class StatusProblem(str, Enum):
 
 # Problems that only mean "no fresh answer"; every other problem is a bad
 # record or a refused endpoint and is never overridable.
-_SOFT_PROBLEMS = frozenset({StatusProblem.UNAVAILABLE, StatusProblem.OFFLINE})
+_SOFT_PROBLEMS = frozenset(
+    {
+        StatusProblem.UNAVAILABLE,
+        StatusProblem.OFFLINE,
+        # No CURRENT record is obtainable (spec F14): unknown, never clear; policy decides.
+        StatusProblem.STALE,
+        StatusProblem.SKEW,
+        StatusProblem.MALFORMED,
+    }
+)
+# The only problems that block hard as ``status-invalid``, never overridable (spec F14).
+INVALID_PROBLEMS = frozenset(
+    {
+        StatusProblem.ROLLBACK,
+        StatusProblem.CONFLICT,
+        StatusProblem.BAD_SIGNATURE,
+        StatusProblem.UNAUTHORIZED_AUTHORITY,
+    }
+)
 
 
 class StatusFailure(str, Enum):
@@ -182,6 +200,8 @@ class StatusDecision:
     pilot_code: str | None
     hard: bool
     detail: str
+    # A status-invalid verdict (INVALID_PROBLEMS): outcome ``status-invalid``.
+    invalid: bool = False
 
     @property
     def overridable(self) -> bool:
@@ -478,7 +498,20 @@ def _decision(
 
 def _bad(problem: StatusProblem, withdrawn_seen: bool, detail: str) -> StatusDecision:
     result = StatusResult.WITHDRAWN if withdrawn_seen else StatusResult.UNKNOWN
-    return _decision(result, problem, True, detail)
+    decided = _decision(result, problem, True, detail)
+    return replace(decided, invalid=problem in INVALID_PROBLEMS)
+
+
+def _judged(
+    problem: StatusProblem, memory: StatusMemory, policy: StatusPolicy, detail: str
+) -> StatusDecision:
+    """A record problem: status-invalid (hard) for INVALID_PROBLEMS; otherwise no current
+    record is obtainable, so a remembered withdrawal stands, else unknown (never clear)."""
+    if problem in INVALID_PROBLEMS:
+        return _bad(problem, memory.withdrawn_seen, detail)
+    if memory.status is StatusValue.WITHDRAWN:
+        return _decision(StatusResult.WITHDRAWN, problem, True, f"remembered withdrawal; {detail}")
+    return _decision(StatusResult.UNKNOWN, problem, policy.on_unknown == "block", detail)
 
 
 def _without_records(
@@ -532,11 +565,11 @@ def evaluate(
             learned = store.remember(origin, digest, item.record.sequence, StatusValue.WITHDRAWN)
     for item in checked:
         if item.problem is not None:
-            return _bad(item.problem, learned.withdrawn_seen, item.detail)
+            return _judged(item.problem, learned, policy, item.detail)
     records = [item.record for item in checked]
     problem, detail, newest = _history_problem(records, memory, now)
     if problem is not None:
-        return _bad(problem, learned.withdrawn_seen, detail)
+        return _judged(problem, learned, policy, detail)
     if newest.status is StatusValue.WITHDRAWN:
         store.remember(origin, digest, newest.sequence, newest.status)  # G1: a strictening
     else:
@@ -556,8 +589,13 @@ def check_status(
     policy: StatusPolicy,
     verify: Verifier,
     offline: bool = False,
+    memory_origin: str | None = None,
 ) -> StatusDecision:
-    """Fetch (unless *offline* or no *source*) and :func:`evaluate`."""
+    """Fetch (unless *offline* or no *source*) and :func:`evaluate`.
+
+    *origin* picks the status source; *memory_origin* (default *origin*) keys what
+    is remembered, so a payload digest can be remembered across repositories.
+    """
     observation: Observation
     if offline:
         observation = StatusFailure.OFFLINE
@@ -568,4 +606,7 @@ def check_status(
             observation = list(source.fetch(origin, digest))
         except (StatusUnavailable, StatusEndpointRejected) as exc:
             observation = exc
-    return evaluate(observation, store, now, policy, origin=origin, digest=digest, verify=verify)
+    remembered = memory_origin or origin
+    return evaluate(
+        observation, store, now, policy, origin=remembered, digest=digest, verify=verify
+    )

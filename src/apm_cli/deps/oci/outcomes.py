@@ -31,6 +31,9 @@ class OciOutcome(str, Enum):
     # The signature verifier cannot run on this platform (no `cryptography`
     # wheel, e.g. macOS x86_64): a client limitation, not a publisher problem.
     UNSUPPORTED_PLATFORM = "unsupported-platform"
+    # A rolled-back, conflicting, badly signed or unentitled status record (spec F14):
+    # a hard block no override lifts. Its pilot_code is withdrawn or unknown.
+    STATUS_INVALID = "status-invalid"
     NOT_FOUND = "not-found"
     AUTH_REQUIRED = "auth-required"
     NETWORK = "network"
@@ -67,4 +70,6 @@ class OciError(Exception):
 
     @property
     def pilot_code(self) -> str | None:
+        if self.outcome is OciOutcome.STATUS_INVALID:  # the status verdict names it
+            return getattr(getattr(self, "status", None), "pilot_code", None)
         return pilot_code(self.outcome)

@@ -167,6 +167,14 @@ def test_ngc_openfold3_skill_verifies_end_to_end():
     assert artifact.manifest["artifactType"] == "application/vnd.agentpackage.skill.v1"
 
 
+def test_the_known_profile_namespaces_are_a_closed_list():
+    """req-oci-008: only the agentpackage namespace; another one is media-type-rejected."""
+    assert MEDIA_TYPE_NAMESPACES == ("application/vnd.agentpackage",)
+    with pytest.raises(OciError) as err:
+        parse_manifest(_b(_manifest("skill", "application/vnd.cncf.agent")))
+    assert err.value.outcome is OciOutcome.MEDIA_TYPE_REJECTED
+
+
 @pytest.mark.parametrize("namespace", MEDIA_TYPE_NAMESPACES)
 def test_skill_profile_accepted_in_every_namespace(namespace):
     files = _skill_files(**{"payload/scripts/run.sh": b"#!/bin/sh\n"})
@@ -219,7 +227,7 @@ def test_plugin_profile_parses_and_runs_a_registered_validator():
         _manifest(artifactType="application/vnd.example.other.v1"),
         _manifest(artifactType=None),
         _manifest(config_mt="application/vnd.oci.image.config.v1+json"),
-        _manifest(config_mt=f"{MEDIA_TYPE_NAMESPACES[1]}.config.v1+json"),
+        _manifest(config_mt="application/vnd.cncf.agent.config.v1+json"),
         _manifest(layers=[]),
         _manifest(layers=_manifest()["layers"] * 2),
         _manifest(layers=_manifest("plugin")["layers"]),

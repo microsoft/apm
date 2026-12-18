@@ -224,9 +224,10 @@ def _withdraw(digest: str = DIGEST) -> None:
 
 
 class StatusServer:
-    """Loopback HTTP status source: serves one envelope at /status/<digest>."""
+    """Loopback HTTP status source: one envelope for every digest, or (a mapping)
+    one per digest, 404 for the others."""
 
-    def __init__(self, body: bytes):
+    def __init__(self, body: bytes | dict[str, bytes]):
         self.requests: list[str] = []
         server = self
 
@@ -236,10 +237,17 @@ class StatusServer:
 
             def do_GET(self):
                 server.requests.append(self.path)
+                digest = self.path.rsplit("/", 1)[-1]
+                served = body if isinstance(body, bytes) else body.get(digest)
+                if served is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(served)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(served)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/status/{{digest}}"
@@ -781,40 +789,152 @@ def test_outdated_compares_an_oci_row_only_through_its_tag_label(tmp_path, monke
     assert len(registry.requests) == 2  # one HEAD per tagged check; nothing downloaded
 
 
+PLUGIN_TYPE = "application/vnd.agentpackage.plugin.v1"
+PLUGIN_LAYER = "application/vnd.agentpackage.plugin.payload.v1.tar+gzip"
+
+
+def _kind(value):
+    return lambda m, c: c["payload"].update(kind=value)
+
+
+def _plugin_wrapper(m, c):
+    m["artifactType"] = PLUGIN_TYPE
+    m["layers"][0]["mediaType"] = PLUGIN_LAYER
+
+
+# (case, manifest/config mutation, outcome) for the identical OMS-signed layer.
+TAMPERS = [
+    # F12 [A]: content-only evidence binds nothing in the manifest or the config.
+    (
+        "t1-aws-kind-and-permissions",
+        lambda m, c: (_kind("agent-plugin")(m, c), c.update(permissions={"network": "*"})),
+        "missing-evidence",
+    ),
+    ("extra-config-field", lambda m, c: c.update(permissions={"network": "*"}), "missing-evidence"),
+    ("config-kind-swap", _kind("agent-plugin"), "missing-evidence"),
+    ("artifact-type-swap-to-plugin-profile", _plugin_wrapper, "missing-evidence"),
+    (
+        "executable-bit-claimed",
+        lambda m, c: c["files"][0].update(executable=True),
+        "missing-evidence",
+    ),
+    # F12 [B]: any evidence class, the triple must name exactly one known profile.
+    (
+        "t2-aws-placeholder-artifact-type",
+        lambda m, c: m.update(artifactType="application/vnd.placeholder.skill.v1"),
+        "media-type-rejected",
+    ),
+    (
+        "artifact-type-only-swap",
+        lambda m, c: m.update(artifactType=PLUGIN_TYPE),
+        "media-type-rejected",
+    ),
+]
+
+
 @pytest.mark.promise("P-SPEC-oci-aps-package-config", "P-SPEC-oci-aps-media-profile")
-@pytest.mark.parametrize(
-    ("case", "outcome"),
-    [("t1-kind-flip", "profile-invalid"), ("t2-artifact-type", "media-type-rejected")],
-)
+@pytest.mark.parametrize(("case", "mutate", "outcome"), TAMPERS, ids=[t[0] for t in TAMPERS])
 def test_a_tampered_manifest_around_the_identical_signed_payload_is_refused(
-    tmp_path, monkeypatch, registry, case, outcome
+    tmp_path, monkeypatch, registry, case, mutate, outcome
 ):
-    """cncf/toc#2377 (AWS report): the manifest is rewritten, the OMS-signed layer is
-    byte-identical; under an oms-payload rule the APS profile still refuses it."""
+    """cncf/toc#2377 (AWS report) and spec round 1 F12: the manifest or config is
+    rewritten, the OMS-signed layer is byte-identical; an oms-payload rule refuses it."""
     manifest = json.loads((FIXTURE / "manifest.json").read_bytes())
-    if case == "t1-kind-flip":
-        config = json.loads((FIXTURE / "config.json").read_bytes())
-        config["payload"]["kind"] = "agent-plugin"
-        config["permissions"] = {"network": "*"}
-        config_bytes = json.dumps(config).encode()
-        config_digest = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
-        registry.blobs[config_digest] = config_bytes
-        manifest["config"].update(digest=config_digest, size=len(config_bytes))
-    else:
-        manifest["artifactType"] = "application/vnd.placeholder.skill.v1"
+    config = json.loads((FIXTURE / "config.json").read_bytes())
+    mutate(manifest, config)
+    config_bytes = json.dumps(config).encode()
+    config_digest = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+    registry.blobs[config_digest] = config_bytes
+    manifest["config"].update(digest=config_digest, size=len(config_bytes))
     manifest_bytes = json.dumps(manifest).encode()
     tampered = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
     registry.manifests[tampered] = manifest_bytes
     assert _trust(tmp_path).exit_code == 0
-    project = _project(
-        tmp_path, f"oci://127.0.0.1:{registry.port}/{NAME}:0.1.0@{tampered}", monkeypatch
-    )
+    ref = f"oci://127.0.0.1:{registry.port}/{NAME}:0.1.0@{tampered}"
+    project = _project(tmp_path, ref, monkeypatch)
 
     result = _apm("install", "--target", "copilot,claude", "-o", REPORT)
 
-    assert result.exit_code == 1
+    assert result.exit_code == 1, result.output
     assert f"outcome={outcome} digest={tampered}" in result.output
-    assert not any(LAYER in r for r in registry.requests)  # refused before the payload
     assert not any((project / d).exists() for d in SKILL_DIRS)
     (entry,) = _report(project)
     assert (entry["outcome"], entry["decision"]) == (outcome, "block")
+
+
+def _rewrap(registry) -> str:
+    """The same config and signed payload layer under a new manifest (new digest)."""
+    manifest = json.loads((FIXTURE / "manifest.json").read_bytes())
+    manifest["annotations"]["org.opencontainers.image.title"] = "rewrapped"
+    raw = json.dumps(manifest).encode()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    registry.manifests[digest] = raw
+    return digest
+
+
+@pytest.mark.promise("P-SPEC-oci-withdrawal-remembered")
+def test_a_withdrawn_payload_is_refused_under_any_new_manifest_and_remembered(
+    tmp_path, monkeypatch, registry
+):
+    """Spec F13: content-only evidence keys withdrawal on the signed payload layer too."""
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer({LAYER: _envelope(key, "withdrawn", LAYER)})
+    config = get_apm_home() / "oci.yml"
+    trusted = config.read_text()
+    config.write_text(
+        trusted + f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    rewrapped = _rewrap(registry)
+    project = _project(
+        tmp_path, f"oci://127.0.0.1:{registry.port}/{NAME}:9.9.9@{rewrapped}", monkeypatch
+    )
+    try:
+        refused = _apm("install", "--target", "copilot,claude", "-o", REPORT)
+    finally:
+        status.close()  # the source is gone: only memory can answer now
+    memory = [json.loads(p.read_text()) for p in (get_apm_home() / "oci-status").glob("*.json")]
+    clear_apm_yml_cache()
+    (project / "apm.yml").write_text(
+        (project / "apm.yml").read_text().replace(f":9.9.9@{rewrapped}", f":0.1.0@{DIGEST}")
+    )
+    remembered = _apm("install", "--target", "copilot,claude", "-o", REPORT)
+
+    assert refused.exit_code == 1, refused.output
+    assert f"outcome=withdrawn digest={rewrapped}" in refused.output
+    assert any(m["digest"] == LAYER and m["status"] == "withdrawn" for m in memory), memory
+    assert remembered.exit_code == 1, remembered.output
+    assert f"outcome=withdrawn digest={DIGEST}" in remembered.output
+    assert not any(LAYER in r for r in registry.requests)  # refused before the payload
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+
+
+def test_an_override_naming_the_withdrawn_payload_digest_installs(tmp_path, monkeypatch, registry):
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer({LAYER: _envelope(key, "withdrawn", LAYER)})
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    try:
+        result = _apm(
+            "install",
+            "--target",
+            "copilot,claude",
+            "--override",
+            "withdrawn",
+            "--digest",
+            LAYER,
+            "--reason",
+            "payload incident replay",
+        )
+    finally:
+        status.close()
+
+    assert result.exit_code == 0, result.output
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    (entry,) = _outcomes(project)
+    assert entry["outcome"] == "override-recorded"

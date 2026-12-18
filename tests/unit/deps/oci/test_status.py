@@ -344,7 +344,33 @@ def _bad_cases(base: int) -> dict:
     }
 
 
-BAD_CASE_IDS = sorted(_bad_cases(5))
+# Spec F14: only rollback, conflict, bad signature and an unentitled authority are
+# status-invalid; a refused endpoint stays hard (TAG). The rest: no current record.
+NO_CURRENT_RECORD = ("malformed", "other-subject", "skew", "stale")
+BAD_CASE_IDS = sorted(c for c in _bad_cases(5) if c not in NO_CURRENT_RECORD)
+
+
+@pytest.mark.parametrize("case", NO_CURRENT_RECORD)
+@pytest.mark.parametrize(
+    ("seed", "result", "hard"),
+    [
+        (_record("active", 5), StatusResult.UNKNOWN, False),
+        (_record("withdrawn", 5, "publisher"), StatusResult.WITHDRAWN, True),
+    ],
+    ids=["never-withdrawn", "withdrawn-before"],
+)
+def test_no_current_record_is_unknown_never_clear_and_a_remembered_withdrawal_stands(
+    case, seed, result, hard
+):
+    store = StatusStore()
+    _run([seed], store)
+    store.commit()
+    observation, problem = _bad_cases(5)[case]
+
+    decision = _run(observation, store, StatusPolicy(on_unknown="warn"))
+
+    assert _shape(decision) == (result, problem, result.value, hard, True)
+    assert decision.invalid is False
 
 
 @pytest.mark.parametrize("case", BAD_CASE_IDS)
@@ -366,6 +392,7 @@ def test_bad_record_is_a_hard_block_that_cannot_be_overridden(case, seed, result
     decision = _run(observation, store, StatusPolicy(on_unknown="warn"))
 
     assert _shape(decision) == (result, problem, result.value, True, False)
+    assert decision.invalid is (problem is not StatusProblem.POLICY_REJECTED_ENDPOINT)
     assert store.load(ORIGIN, DIGEST) == remembered
 
 

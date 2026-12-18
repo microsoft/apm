@@ -44,10 +44,10 @@ PAYLOAD_ROOT = "payload"
 KIND_SKILL = "agent-skill"
 KIND_PLUGIN = "agent-plugin"
 
-# Media-type namespaces accepted for the profile. The first is the APS
-# provisional namespace; the second is the expected CNCF home (APS open
-# question 1). Moving namespaces is a one-line change here.
-MEDIA_TYPE_NAMESPACES = ("application/vnd.agentpackage", "application/vnd.cncf.agent")
+# The closed list of known profiles (OpenAPM 1.1-02 req-oci-008): the agentpackage
+# namespace only. Another namespace is media-type-rejected until a later version adds
+# it, once the media types settle.
+MEDIA_TYPE_NAMESPACES = ("application/vnd.agentpackage",)
 
 _PROFILE_SUFFIXES = {
     KIND_SKILL: ("skill.v1", "skill.payload.v1.tar+gzip"),

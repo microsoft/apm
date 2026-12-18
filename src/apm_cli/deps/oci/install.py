@@ -169,6 +169,12 @@ def _override_for(code: OciOutcome, digest: str, settings: OciSettings) -> Overr
     return None
 
 
+def _status_outcome(decision: StatusDecision) -> OciOutcome:
+    if decision.invalid:
+        return OciOutcome.STATUS_INVALID
+    return OciOutcome.WITHDRAWN if decision.result is StatusResult.WITHDRAWN else OciOutcome.UNKNOWN
+
+
 def check_withdrawal(
     ref: OciReference, settings: OciSettings, now: datetime
 ) -> tuple[StatusDecision, Override | None]:
@@ -188,13 +194,59 @@ def check_withdrawal(
     )
     if not decision.hard:
         return decision, None
-    code = OciOutcome.WITHDRAWN if decision.result is StatusResult.WITHDRAWN else OciOutcome.UNKNOWN
+    code = _status_outcome(decision)
     override = _override_for(code, ref.digest, settings) if decision.overridable else None
     if override is None:
         refused = OciError(code, decision.detail)
         refused.status = decision  # the outcome document reports it (#6989)
         raise refused
     return decision, override
+
+
+# Remembered status of a signed payload layer digest is keyed on the digest alone (F13):
+# the same payload re-wrapped under another repository, tag or kind is still withdrawn.
+PAYLOAD_STATUS_ORIGIN = "payload/any-repository"
+
+
+def check_payload_withdrawal(
+    ref: OciReference, payload_digests: Sequence[str], settings: OciSettings, now: datetime
+) -> Override | None:
+    """Content-only evidence: refuse a signed payload layer digest the status reports withdrawn.
+
+    Only a withdrawal (fresh, or remembered) or a hard status problem acts here; a
+    payload digest with no record is no news (the manifest digest's status decides
+    unknown). An override names the manifest digest or the payload digest.
+    """
+    if settings.status_store is None:
+        return None
+    verify = settings.status_verify or (lambda _authority, _payload, _sig: False)
+    for digest in payload_digests:
+        decision = check_status(
+            settings.status_source,
+            ref.origin,
+            digest,
+            store=settings.status_store,
+            now=now,
+            policy=settings.status_policy,
+            verify=verify,
+            offline=settings.offline,
+            memory_origin=PAYLOAD_STATUS_ORIGIN,
+        )
+        withdrawn = decision.result is StatusResult.WITHDRAWN
+        if not (withdrawn or (decision.hard and not decision.overridable)):
+            continue
+        code = _status_outcome(decision)
+        override = None
+        if decision.overridable:
+            override = _override_for(code, ref.digest, settings) or _override_for(
+                code, digest, settings
+            )
+        if override is None:
+            refused = OciError(code, f"payload layer {digest[:19]}...: {decision.detail}")
+            refused.status = decision
+            raise refused
+        return override
+    return None
 
 
 def _source_for(authority: str, ref: OciReference, settings: OciSettings) -> CachedSource:
@@ -298,6 +350,7 @@ def _fetch_after_status(
     override: Override | None,
     now: datetime,
 ) -> OciFetch:
+    from .binding import check_config_bound, check_payload_bound
     from .trust_manifest import verify_manifest_evidence
     from .trust_oms import verify_oms_payload
 
@@ -320,7 +373,13 @@ def _fetch_after_status(
     manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
     if evidence is not None:
         evidence.raise_for_outcome()
-    config = validate_config(source.get_blob(_descriptor(config_desc)), manifest)
+    else:  # content-only: the signed payload's own digest may be withdrawn (F13)
+        payload_override = check_payload_withdrawal(ref, [layer_desc.digest], settings, now)
+        override = override or payload_override
+    config_bytes = source.get_blob(_descriptor(config_desc))
+    if not manifest_rule:  # content-only evidence: act only on bound fields (F12)
+        check_config_bound(config_bytes, manifest)
+    config = validate_config(config_bytes, manifest)
     artifact = extract_payload(source.get_blob(_descriptor(layer_desc)), config, manifest=manifest)
     if evidence is None:
         evidence = verify_oms_payload(
@@ -333,6 +392,7 @@ def _fetch_after_status(
             now=now.timestamp(),
         )
         evidence.raise_for_outcome()
+        check_payload_bound(artifact, manifest)
     source.commit()  # only a fully verified artifact reaches the blob cache
     return OciFetch(
         ref, artifact, evidence, status, served_by, override, source.client.requests_made

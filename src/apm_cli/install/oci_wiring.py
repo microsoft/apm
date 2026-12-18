@@ -188,7 +188,7 @@ def outcome_record(
         "outcome": code.value,
         # an allow under on_unknown: warn still reports the pilot's "unknown" (D5 A1)
         "pilot_code": getattr(status, "pilot_code", None)
-        if code is OciOutcome.OK and status is not None
+        if code in (OciOutcome.OK, OciOutcome.STATUS_INVALID) and status is not None
         else pilot_code(code),
         "decision": "allow" if code in (OciOutcome.OK, OciOutcome.OVERRIDE_RECORDED) else "block",
         "status": {
