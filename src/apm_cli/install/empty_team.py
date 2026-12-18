@@ -207,8 +207,10 @@ _KEPT_COMPILED = {
 def _retire_compiled_roots(project_root, harnesses) -> tuple[list[str], list[tuple]]:
     """Delete each retired harness's unedited APM-compiled root context file.
 
-    Deleted through the write seam, so the migration journal puts it back when
-    a later step fails. Returns ``(deleted, [(kept, why, next_step)])``.
+    The empty team still compiles its harness-neutral AGENTS.md (#6981), so that
+    file is the team's and never retired here. Deleted through the write seam, so
+    the migration journal puts it back when a later step fails. Returns
+    ``(deleted, [(kept, why, next_step)])``.
     """
     from apm_cli.compilation.root_context_protection import (
         compiled_root_context_status,
@@ -217,11 +219,13 @@ def _retire_compiled_roots(project_root, harnesses) -> tuple[list[str], list[tup
     from apm_cli.integration import write_seam
     from apm_cli.integration.targets import KNOWN_TARGETS
 
+    team_file = root_context_filename("agents")
     filenames = dict.fromkeys(
         filename
         for name in harnesses
         if (profile := KNOWN_TARGETS.get(name)) is not None
         and (filename := root_context_filename(profile.compile_family)) is not None
+        and filename != team_file
     )
     deleted: list[str] = []
     kept: list[tuple] = []

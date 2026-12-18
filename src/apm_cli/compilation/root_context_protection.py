@@ -237,19 +237,22 @@ def dedup_rule_instructions(
     *,
     info: Callable[[str], None],
     warn: Callable[[str], None],
-    team_known: bool,
+    shape: object,
 ) -> tuple[PrimitiveCollection, bool, str]:
     """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
 
-    A team's AGENTS.md never omits instructions (:func:`team_compile_families`,
-    #6981); a project with no known team keeps the check of the rules directory on disk.
+    *shape* is what AGENTS.md is compiled for: the team's families when a team is
+    known (:func:`team_compile_families`, #6981), else the compile target. Only a
+    Copilot-only shape omits what ``.github/instructions/`` already carries (as
+    released); a shape with any other AGENTS.md reader, and an empty or unknown team
+    (``{"agents"}``), keeps every instruction.
     """
     dedup_coverage = "deployed rules already cover this target"
     if config.no_dedup:
         info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
         return primitives, False, dedup_coverage
-    dedup_rules = get_dedup_rules_dir(config.target)
-    if dedup_rules is None or team_known:
+    dedup_rules = get_dedup_rules_dir(shape)
+    if dedup_rules is None:
         return primitives, False, dedup_coverage
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"

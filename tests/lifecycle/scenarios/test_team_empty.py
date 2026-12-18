@@ -1109,6 +1109,34 @@ def test_removing_the_last_team_harness_retires_its_compiled_claude_md(tmp_path:
     assert (ana.project / "AGENTS.md").read_bytes() == agents, f"AGENTS.md changed: {args}"
 
 
+def test_removing_the_last_team_harness_keeps_the_team_agents_md(tmp_path: Path) -> None:
+    """#6981 x G1 S12 (QL): targets: [] still compiles the team's harness-neutral
+    AGENTS.md, so removing the last harnesses keeps it byte for byte while their own
+    compiled root (CLAUDE.md) retires, and the next plain compile leaves it as it is."""
+    ana = _team(TeamWorld(tmp_path), "[claude, copilot]")
+    (ana.project / "CLAUDE.md").unlink()
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    assert ana.apm("install").returncode == 0
+    compiled = ana.apm("compile")
+    assert compiled.returncode == 0, _evidence("ana", compiled)
+    agents = (ana.project / "AGENTS.md").read_bytes()
+    assert b"Be terse." in agents and (ana.project / "CLAUDE.md").is_file()
+    ana.commit_push("team on claude and copilot with compiled roots")
+
+    result = ana.apm("targets", "remove", "claude", "copilot")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert (ana.project / "AGENTS.md").read_bytes() == agents, f"AGENTS.md changed: {args}"
+    assert "Removed AGENTS.md" not in output, args
+    assert not (ana.project / "CLAUDE.md").exists(), f"the compiled CLAUDE.md stayed: {args}"
+    assert "Removed CLAUDE.md: no team harness uses it now" in output, args
+    again = ana.apm("compile")
+    assert again.returncode == 0, _evidence("ana", again)
+    assert (ana.project / "AGENTS.md").read_bytes() == agents, _evidence("ana", again)
+
+
 @pytest.mark.parametrize(
     ("content", "reason"),
     [
