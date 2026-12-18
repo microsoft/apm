@@ -64,8 +64,11 @@ Reviewing a package before you add it is still your job.
 A harness is the agent tool that reads the files: GitHub Copilot, Claude Code, Cursor, Codex,
 Gemini CLI, OpenCode, Windsurf, Kiro and others. Each reads its own folder, such as `.github/`
 for Copilot and `.claude/` for Claude Code; several share `.agents/skills/`. The `targets:`
-field names the harnesses APM writes for. Without it, APM looks for harness folders, and stops
-with `No harness detected` if it finds none. `apm targets` shows the result.
+field names the team's harnesses: every teammate's install writes them and the lockfile
+records them. A harness only you use is personal: APM deploys it for you and keeps it out of
+git and the lockfile. Without `targets:`, a git checkout infers the team from `apm.lock.yaml`
+and the harness folders git tracks; with no harness found at all, `apm install` stops with
+`No harness detected`. `apm targets` shows the result.
 [Choose your harnesses](../../consumer/choose-harnesses/).
 
 ### 6. Install and frozen install
@@ -137,6 +140,10 @@ repository and never run APM, so a clone must work as checked out. Treat them li
 | Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Always |
 | Deployed skills, agents, instructions, prompts and hooks under `.github/`, `.claude/`, `.agents/` and other harness folders | Yes, by default |
 | `apm_modules/` | Never; APM adds it to `.gitignore` |
+| A personal harness's files (one outside `targets:`) and APM's section of `CLAUDE.local.md` | Never; APM keeps them out of git through `.git/info/exclude` |
+
+A team that commits no harness files declares `targets: []`: `apm install` still locks
+dependencies, and each developer deploys their own harnesses.
 
 APM marks the deployed files as generated in a block it keeps at the top of `.gitattributes`, so
 GitHub collapses them in pull request diffs. Commit that block with the files; see
@@ -169,11 +176,11 @@ places:
         - uses: microsoft/apm-action@v1
           with:
             setup-only: 'true'
-            apm-version: '0.40.4'
+            apm-version: '1.0.0'
         - run: apm install --frozen
   ```
 
-  Pin `apm-version` to a release that reads your lockfile, as in
+  Pin `apm-version` to the APM release your team runs, or newer, as in
   [Run in CI](../../consumer/run-in-ci/). For private packages, add a `GITHUB_APM_PAT`
   **Agents** secret in the repository settings; Copilot exposes it to setup steps as an
   environment variable.
@@ -181,7 +188,7 @@ places:
 ## Common questions
 
 **Should I commit the files APM writes?**
-Yes. Commit everything APM writes except `apm_modules/`; harnesses and cloud agents read the
+Yes. Commit everything APM writes except `apm_modules/` and personal harness files; harnesses and cloud agents read the
 files without running APM. Links from deployed files into `apm_modules/` still need
 `apm install --frozen` in a fresh clone. [What to commit](#what-to-commit).
 

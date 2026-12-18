@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-> **Normative reference:** this page documents the v0.2 working-draft policy schema as enforced by the current CLI. The normative, ratified contract for v0.1 is defined in [OpenAPM v0.1, Section 6 (Policy)](/apm/specs/openapm-v01/) and published as JSON Schema at [`policy-v0.1.schema.json`](/apm/specs/schemas/policy-v0.1.schema.json).
+> **Contract:** this page states the `apm-policy.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 The `apm-policy.yml` schema. One file per org or repo. Loaded by `apm install`, `apm audit --ci`, `apm policy status`, and the install preflight before any package is written to disk.
 
@@ -40,7 +40,9 @@ Discovery order, in priority:
 2. `APM_POLICY_SOURCE`: a local file or `https://` URL that replaces git-remote discovery for project-scope install, update, audit and policy status. `apm audit --ci --policy <ref>` replaces it for that audit; `apm install --policy` and `apm update --policy` add a tighter policy on top of it. `apm audit --ci --policy org` replaces it with git-remote discovery and fails closed (exit 1) when discovery resolves no org policy. Without `APM_POLICY_SOURCE`, `--policy org` is plain discovery: `policy.fetch_failure_default` decides fetch failures, and `absent`, `no_git_remote` and `empty` pass through.
 3. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
 
-User scope (`-g`) resolves no org policy: it has no git remote, and it ignores `APM_POLICY_SOURCE`.
+User scope (`-g`) has no git remote and ignores `APM_POLICY_SOURCE`: `apm install`, `update` and `uninstall` with `-g` enforce the policy named by `apm config set policy-source <file|https-url>`.
+
+An administrator's machine policy file (`/etc/apm/policy.yml`; macOS `/Library/Application Support/apm/policy.yml`; Windows `%ProgramData%\apm\policy.yml`) sits beneath every policy at user and project scope; other policies only tighten it, and `required: true` in it refuses `--no-policy` and `APM_POLICY_DISABLE=1`. `apm policy status` lists each layer.
 
 The `<ref>` accepts:
 
@@ -259,7 +261,7 @@ Under `enforcement: block`, a detected or saved [personal harness](../cli/target
 | Field                       | Type                    | Default | Notes                                                                  |
 |-----------------------------|-------------------------|---------|------------------------------------------------------------------------|
 | `required_fields`           | list of strings         | `[]`    | Top-level keys every `apm.yml` must declare (e.g. `description`, `license`). |
-| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included; `-g` resolves no org policy) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
+| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
 | `content_types`             | object or null          | `null`  | `{allow: [...]}`. Restricts primitive content types (e.g. `skill`, `prompt`). |
 | `require_explicit_includes` | boolean                 | `false` | When `true`, manifests must declare an explicit `includes:` list rather than rely on directory globs. |
 | `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares a valid `targets:` (including an explicit empty list, the team that commits no harness files) or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |

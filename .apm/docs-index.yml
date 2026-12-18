@@ -266,6 +266,22 @@ pages:
     cli: [apm audit, apm deps, apm deps list, apm install, apm marketplace, apm marketplace add, apm marketplace browse, apm marketplace list, apm marketplace remove, apm marketplace update, apm outdated, apm search, apm update]
     flags: [--frozen, --name, --path, --ref, --refresh, --target]
     schemas: [.codex-plugin/plugin.json, apm.lock.yaml, apm.yml, marketplace.json, plugin.json]
+- path: docs/src/content/docs/consumer/mixed-tool-teams.mdx
+  title: Adopt APM in a mixed-tool team
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm compile, apm install, apm list, apm profile, apm targets, apm targets add, apm targets remove]
+    flags: [--frozen, --local]
+    schemas: [CLAUDE.local.md, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/consumer/personal-setup.mdx
+  title: "Use your own skills alongside the team's"
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm install, apm list, apm policy status, apm profile, apm profile apply, apm profile delete, apm profile reset, apm profile save, apm targets add, apm uninstall, apm update]
+    flags: [--dry-run, --global, --local, --target]
+    schemas: [SKILL.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/consumer/run-in-ci.mdx
   title: Run in CI
   persona: consumer
@@ -338,6 +354,14 @@ pages:
     cli: [apm audit, apm experimental, apm experimental enable, apm export-patch, apm install, apm outdated, apm policy, apm policy status]
     flags: [--check, --ci, --external, --force, --format, --frozen, --no-policy, --policy, --policy-add]
     schemas: [apm-policy.yml, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/enterprise/govern-every-machine.mdx
+  title: Enforce policy on every developer machine
+  persona: enterprise
+  promise: 3
+  documents_symbols:
+    cli: [apm audit, apm config, apm config set, apm config unset, apm install, apm policy, apm policy status, apm update]
+    flags: [--check, --ci, --global, --json, --no-policy, --policy, --policy-add, --policy-source]
+    schemas: [apm-policy.yml, apm.yml]
 - path: docs/src/content/docs/enterprise/index.mdx
   title: Govern your organization
   persona: enterprise

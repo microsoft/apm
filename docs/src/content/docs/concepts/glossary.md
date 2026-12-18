@@ -102,7 +102,7 @@ Source: `src/apm_cli/core/auth.py`.
 
 The agent runtime that executes primitives: GitHub Copilot (CLI + IDE),
 Claude Code, Grok Build, Cursor, Codex, Gemini, Antigravity, OpenCode,
-Windsurf, Kiro, Hermes, and Grok Bot. Each harness has
+Windsurf, Kiro, Pi, Hermes, and Grok Bot. Each harness has
 its own primitive directory layout and file format.
 
 NOT the same as a target. The target is the manifest or CLI selector for
@@ -114,7 +114,7 @@ Source: `src/apm_cli/integration/targets.py` (see `KNOWN_TARGETS`).
 
 A primitive type whose contents run at a defined lifecycle event in the
 host harness (for example `PreToolUse`). Supported on every harness
-except Grok Build, OpenCode, Hermes, and Grok Bot -- see the matrix in
+except Grok Build, OpenCode, Windsurf, Pi, Hermes, and Grok Bot -- see the matrix in
 [primitives and targets](/apm/concepts/how-apm-works/).
 
 NOT an APM CLI lifecycle event. Hooks fire inside the agent runtime,
@@ -140,6 +140,20 @@ Source: `src/apm_cli/commands/install.py`.
 ### lockfile
 
 See [apm.lock.yaml](#apmlockyaml).
+
+### machine policy
+
+An administrator-owned policy file that applies at user and project scope,
+beneath every other policy: `/etc/apm/policy.yml` on Linux,
+`/Library/Application Support/apm/policy.yml` on macOS,
+`%ProgramData%\apm\policy.yml` on Windows. Other policies can only tighten
+it; `required: true` refuses every bypass.
+
+NOT an org policy. The org policy comes from discovery or a
+[policy source](#policy-source); the machine policy comes from the machine.
+
+See: [Set a machine policy](../../enterprise/apm-policy/#set-a-machine-policy-as-an-administrator).
+Source: `src/apm_cli/policy/admin_source.py`.
 
 ### manifest
 
@@ -184,6 +198,19 @@ descriptor format.
 
 Source: `src/apm_cli/models/apm_package.py`.
 
+### personal harness
+
+A harness you use that is not in the team's `targets:`. In a git checkout,
+APM deploys it for this clone only, keeps its files out of git through
+`.git/info/exclude`, and never records it in `apm.lock.yaml`. Save one with
+`apm targets add <harness> --local`.
+
+NOT a team target. Teammates and CI never see it.
+
+See: [Adopt APM in a mixed-tool team](../../consumer/mixed-tool-teams/),
+[personal harnesses](../../reference/cli/targets/#personal-harnesses---local).
+Source: `src/apm_cli/install/harness_overlay.py`.
+
 ### plugin
 
 A local-install artifact whose root contains a `plugin.json` (Claude
@@ -211,6 +238,19 @@ after the fact.
 
 See: [Governance guide](/apm/enterprise/security/).
 Source: `src/apm_cli/policy/`.
+
+### policy source
+
+The org policy that user-scope (`-g`) installs, updates and uninstalls
+enforce. Set it with `apm config set policy-source <file|https-url>`;
+`apm policy status -g` shows it.
+
+NOT project discovery. A project finds its org policy from its git remote;
+`-g` commands discover nothing, so without a policy source they enforce no
+org policy.
+
+See: [Govern user-scope installs](../../enterprise/apm-policy/#govern-user-scope-installs).
+Source: `src/apm_cli/policy/selected_source.py`.
 
 ### primitive
 
@@ -255,9 +295,11 @@ Source: `src/apm_cli/models/apm_package.py`,
 
 The `targets:` field in `apm.yml` (singular `target:` is deprecated). Names which harnesses the package
 compiles for (`copilot`, `claude`, `grok-build`, `cursor`, `codex`, `gemini`,
-`antigravity`, `opencode`, `windsurf`, `kiro`, `hermes`, `grok-bot`, or
+`antigravity`, `opencode`, `windsurf`, `kiro`, `pi`, `hermes`, `grok-bot`, or
 `agent-skills`; `vscode` is a deprecated alias of `copilot`). `all` is a CLI `--target` value only. Drives which integrator runs and
 which directories receive output during `apm install` and `apm compile`.
+The `targets:` list is the team set; a harness outside it is a
+[personal harness](#personal-harness).
 
 NOT the harness itself. Target is the declaration; the harness is the
 runtime that consumes the compiled output.
@@ -286,8 +328,8 @@ to disk. Required because an MCP server pulled in transitively by a deep
 dependency can introduce a new outbound integration the user did not
 explicitly request. Today this is enforced via `apm approve` pins in
 `apm.yml` (or a one-run `--trust-transitive-mcp`) plus `apm-policy.yml`
-allow-listing; an interactive prompt is on
-the Promise 2 roadmap.
+allow-listing; with the approval gate on, an interactive `apm install`
+also asks `Trust <package>? [y/N]`.
 
 Source: `src/apm_cli/install/mcp/`,
 `src/apm_cli/install/insecure_policy.py`.

@@ -228,6 +228,8 @@ export default defineConfig({
 					label: 'Use skills, plugins and MCP',
 					items: [
 						{ label: 'Overview', slug: 'consumer' },
+						{ label: 'Adopt APM in a mixed-tool team', slug: 'consumer/mixed-tool-teams' },
+						{ label: "Use your own skills alongside the team's", slug: 'consumer/personal-setup' },
 						{ label: 'Add and remove packages', slug: 'consumer/install-packages' },
 						{ label: 'Install from a marketplace', slug: 'consumer/installing-from-marketplaces' },
 						{ label: 'Install plugins', slug: 'consumer/install-plugins' },
@@ -257,6 +259,7 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'enterprise' },
 						{ label: 'Security model', slug: 'enterprise/security' },
 						{ label: 'Set an org policy', slug: 'enterprise/apm-policy' },
+						{ label: 'Enforce policy on every developer machine', slug: 'enterprise/govern-every-machine' },
 						{ label: 'Gate pull requests', slug: 'enterprise/enforce-in-ci' },
 						{ label: 'Control executables', slug: 'enterprise/control-executables' },
 						{ label: "Build your organization's marketplace", slug: 'enterprise/org-marketplace' },

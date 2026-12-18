@@ -17,8 +17,8 @@ apm install microsoft/apm-sample-package#v1.0.0
 APM adds the entry to `apm.yml`, downloads the package and its dependencies
 into `apm_modules/`, and writes files where each harness (the agent tool that
 reads them) looks: `.github/` for GitHub Copilot, `.claude/` for Claude Code.
-It records the commit and file hashes in `apm.lock.yaml`. A failed install
-restores `apm.yml`.
+It records the commit and file hashes in `apm.lock.yaml`. A failed or killed
+install leaves `apm.yml` unchanged.
 
 You can also edit the manifest and run a bare `apm install`:
 

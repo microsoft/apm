@@ -145,7 +145,7 @@ escapes and only ASCII. It uses the same envelope as `apm list -f json`:
 {
   "schema_version": 1,
   "command": "outdated",
-  "apm_version": "0.41.0",
+  "apm_version": "1.0.0",
   "ok": true,
   "data": {
     "scope": "project",

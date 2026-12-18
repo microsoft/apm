@@ -305,7 +305,7 @@ whole type. Once `apm.yml` holds pins, every client needs APM 0.37 or later;
 older clients reject the item form and fail closed.
 
 The legacy top-level `allowExecutables:` block is **deprecated**. It is still
-read as an alias for `executables.allow` for one minor cycle and is migrated to
+read as an alias for `executables.allow` and is migrated to
 `executables.allow` on the next `apm approve` / `apm deny` write. Prefer
 `executables.allow`.
 

@@ -8,7 +8,7 @@ sidebar:
 Execute a script defined in the `scripts:` section of `apm.yml`. Modeled on `npm run`: script bodies are shell commands, typically a prompt piped to a runtime CLI (Copilot, Claude, Codex, llm, etc.).
 
 :::caution[Experimental]
-The `run` command surface is marked experimental. Flags and behavior may change before 1.0.
+The `run` command surface is marked experimental. Flags and behavior may change in any release.
 :::
 
 ## Synopsis
@@ -108,9 +108,9 @@ Without `--list`, a bare `apm run` with no `start` script also prints the script
 $ apm run
 [x] No script specified and no 'start' script defined in apm.yml
 [i] Available scripts:
-   claude   claude -p hello-world.prompt.md
-   codex    codex exec --skip-git-repo-check hello-world.prompt.md
-   llm      llm < hello-world.prompt.md
+   claude   claude [REDACTED]
+   codex    codex [REDACTED]
+   llm      llm [REDACTED]
 ```
 
 ## Argument forwarding
