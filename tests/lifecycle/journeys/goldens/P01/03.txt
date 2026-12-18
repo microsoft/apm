@@ -13,7 +13,7 @@ $ apm compile --dry-run
 [exit 0]
 --- stdout
 [*] Starting context compilation...
-[i] Targets: all  (source: auto-detect (detected .github/ and .claude/ folders))
-[i] Compiling for AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + .claude/ + .cursor/ + .opencode/ + .codex/ + .gemini/ + .windsurf/ + .kiro/ + .grok/ + .pi/ + .agents/ - detected .github/ and .claude/ folders
+[i] Targets: claude  (source: auto-detect (detected .claude/ folder))
+[i] Compiling for AGENTS.md + CLAUDE.md + .claude/commands/ + .claude/agents/ + .claude/skills/ - detected .claude/ folder
 [i] [dry-run] showing placement without writing files
 --- stderr

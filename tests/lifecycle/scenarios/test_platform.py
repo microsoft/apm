@@ -116,7 +116,6 @@ _FIRST_INSTALL = (
     "project:apm.yml",
     "project:apm.lock.yaml",
     "project:.gitignore",
-    "project:.github",
     "project:.apm-local*",
     "project:apm_modules*",
 )

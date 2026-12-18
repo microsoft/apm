@@ -55,7 +55,7 @@ INSTALL_WRITES = (
     "project:.gitignore",
     "project:.apm-local*",
     "project:apm_modules*",
-    "project:.github",
+    # No .github: a target root is created only by a write into it (#6403).
 )
 SKILLS = tuple(f"project:.agents/skills/{name}*" for name in SUBPATHS)
 
