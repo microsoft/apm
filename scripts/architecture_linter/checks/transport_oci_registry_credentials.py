@@ -20,9 +20,7 @@ from collections.abc import Mapping
 
 from scripts.architecture_linter.checks.transport_platform_shared import (
     GROUP,
-    _forbid_scan,
-    _require_subs,
-    _src_python,
+    closed_world_and_contracts,
 )
 from scripts.architecture_linter.facts import FactsProvider
 from scripts.architecture_linter.models import Rule, Violation
@@ -60,27 +58,9 @@ _OWNER_CONTRACTS: Mapping[str, tuple[str, ...]] = {
 
 def _check_oci_registry_credentials(provider: FactsProvider) -> tuple[Violation, ...]:
     """One builder and one consumer of OCI registry credentials; 401s only from the origin."""
-    inventory = frozenset(provider.inventory)
-    findings: list[Violation] = []
-    for pattern, allowed, message in _CLOSED_WORLD:
-        findings.extend(
-            _forbid_scan(
-                provider,
-                inventory,
-                _RULE_ID,
-                _src_python(provider, exclude=allowed),
-                pattern,
-                message,
-                exempt=False,
-            )
-        )
-    for path, needles in sorted(_OWNER_CONTRACTS.items()):
-        findings.extend(
-            _require_subs(
-                provider, inventory, _RULE_ID, path, needles, "OCI credential contract changed"
-            )
-        )
-    return tuple(findings)
+    return closed_world_and_contracts(
+        provider, _RULE_ID, _CLOSED_WORLD, _OWNER_CONTRACTS, "OCI credential contract changed"
+    )
 
 
 RULES = (

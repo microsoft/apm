@@ -307,18 +307,9 @@ def test_withdrawal_under_frozen_is_remembered_through_outage_no_source_and_offl
             assert all(not s.requests for s in cell.servers), "--offline made a request"
 
 
-_OFFLINE_CACHE = KnownFailure(
-    "#6989",
-    "no OCI blob cache yet: an offline --frozen replay of a verified digest cannot re-materialize",
-    match=r"offline frozen replay blocked",
-    kind="deferred-design",
-)
-
-
-@_OFFLINE_CACHE.mark()
 def test_offline_frozen_replay_of_a_verified_digest_succeeds(cell: kit.OciCell) -> None:
-    """PROMISE P-OCI-04 with --offline: a verified digest replays from the local cache
-    with no OCI or status request (the cache is the unit after step5b)."""
+    """PROMISE P-OCI-04 with --offline: a verified digest replays from the local blob
+    cache with no OCI or status request."""
     _installed(cell)
     lock = (cell.world.project / "apm.lock.yaml").read_bytes()
     cell.wipe_outputs()
