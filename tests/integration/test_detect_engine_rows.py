@@ -187,16 +187,24 @@ def test_detect_weak_signals_never_select(world: World) -> None:
     assert not _state(world).exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#5955: the NoHarnessError refusal does not yet name the weak signals it found",
-)
 def test_detect_weak_signals_are_named_in_the_refusal(world: World) -> None:
+    """#5955: the refusal names each weak signal it found, by path, exactly once."""
     _weak_world(world)
     with pytest.raises(NoHarnessError) as refusal:
         resolve_targets(world.project)
     message = str(refusal.value)
-    assert all(name in message for name in ("AGENTS.md", ".mcp.json", ".agents/")), message
+    named = "It found .github/, AGENTS.md, .mcp.json, .agents/, which never select a harness"
+    assert message.count(named) == 1, message
+    assert message.isascii(), message
+
+
+def test_detect_a_refusal_without_weak_signals_names_none(world: World) -> None:
+    """#5955 control: with no weak signal in the project, the refusal lists none."""
+    with pytest.raises(NoHarnessError) as refusal:
+        resolve_targets(world.project)
+    message = str(refusal.value)
+    assert "No harness detected" in message, message
+    assert "It found" not in message and "never select a harness" not in message, message
 
 
 # --- team.detect_no_ambiguity_error ----------------------------------------------
