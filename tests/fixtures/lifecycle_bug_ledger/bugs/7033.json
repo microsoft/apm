@@ -1,0 +1,19 @@
+{
+  "issue": 7033,
+  "pr": 7033,
+  "fixed_in": "Unreleased",
+  "summary": "The apm update and lifecycle docs said an approved update fires pre-update, pre-install, post-install and post-update in that order. An approved update with nothing to change fires pre-update and pre-install only; post-install and post-update fire only when something changed (released behaviour). The docs (reference/cli/lifecycle.md, reference/cli/update.md, apm-guide commands.md) now say so, and an oracle pins the fired events by value. Promise: docs/src/content/docs/reference/cli/lifecycle.md:106-109.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_a_no_op_update_fires_only_the_pre_scripts[dev]",
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_a_no_op_update_fires_only_the_pre_scripts[ci]"
+  ],
+  "why_missed": "the no-op update path had no oracle pairing each pre event with its post",
+  "negative_control": "tests/lifecycle/scenarios/test_update_local_refresh.py::test_a_no_op_update_fires_only_the_pre_scripts (its second step: an update with a changed package fires all four events in order)",
+  "notes": "QL ruling: REAL, RELEASED, LOW; docs fix for 1.0. Firing post-* on a no-op update is a separate 1.0.1 card."
+}
