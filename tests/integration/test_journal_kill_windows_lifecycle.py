@@ -278,7 +278,8 @@ _ALL_READERS = (
     ("run", "start"),
     ("lock",),
     ("prune",),
-    ("uninstall", "./packages/alpha"),
+    # uninstall replays the record like install and update (G8 D, #6998); its dry run reads.
+    ("uninstall", "--dry-run", "./packages/alpha"),
     ("install", "--dry-run", "--no-policy"),
     ("approve", "alpha"),
     ("deny", "alpha"),
