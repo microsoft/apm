@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -175,6 +176,55 @@ def test_the_key_is_stored_and_unset(lifecycle_world: World) -> None:
     unset = driver.run(world, ["config", "unset", "policy-source"])
     assert unset.returncode == 0, _output(unset)
     assert str(policy) not in _output(driver.run(world, ["config", "get", "policy-source"]))
+
+
+_SIGNATURE = "c2lnbmVkLXBvbGljeS11cmwtc2VjcmV0"
+_FRAGMENT_TOKEN = "fragmenttokenvalue42"
+_SIGNED_PATH = "/policies/signed.yml"
+
+
+def _config_surface(world: World, surface: str, ref: str) -> CommandResult:
+    """Run the config surface that echoes the policy-source value."""
+    if surface == "set":
+        return driver.run(world, ["config", "set", "policy-source", ref])
+    _set_source(world, ref)
+    argv = ["config", "get", "policy-source"] if surface == "get" else ["config", "list"]
+    return driver.run(world, argv)
+
+
+def _shown_source_urls(text: str) -> list[tuple[str | None, str, str, str]]:
+    """``(hostname, path, query, fragment)`` of each printed URL on SOURCE_HOST."""
+    urls = [tok.strip("'\".,;()") for tok in text.split() if "://" in tok]
+    parsed = [urlsplit(url) for url in urls]
+    return [(p.hostname, p.path, p.query, p.fragment) for p in parsed if p.hostname == SOURCE_HOST]
+
+
+@pytest.mark.parametrize("surface", ["set", "get", "list"])
+def test_a_signed_policy_source_url_is_never_printed(lifecycle_world: World, surface: str) -> None:
+    """#6826 review FiEr6: a signed (SAS-style) policy-source URL keeps its query and
+    fragment out of ``config set``, ``config get`` and the ``apm config`` listing, on
+    stdout and stderr; the source still prints, as ``apm policy status`` shows it."""
+    world = lifecycle_world
+    signed = f"https://{SOURCE_HOST}{_SIGNED_PATH}?sv=2025-01-01&sig={_SIGNATURE}#{_FRAGMENT_TOKEN}"
+
+    result = _config_surface(world, surface, signed)
+
+    assert result.returncode == 0, _output(result)
+    for stream in (result.stdout, result.stderr):
+        for secret in (_SIGNATURE, _FRAGMENT_TOKEN):
+            assert secret not in stream, stream
+    assert _shown_source_urls(result.stdout) == [(SOURCE_HOST, _SIGNED_PATH, "", "")], result.stdout
+
+
+@pytest.mark.parametrize("surface", ["set", "get", "list"])
+def test_a_plain_policy_source_url_prints_as_before(lifecycle_world: World, surface: str) -> None:
+    """Control: a policy-source URL without query or fragment prints whole."""
+    world = lifecycle_world
+
+    result = _config_surface(world, surface, f"https://{SOURCE_HOST}{_SIGNED_PATH}")
+
+    assert result.returncode == 0, _output(result)
+    assert _shown_source_urls(result.stdout) == [(SOURCE_HOST, _SIGNED_PATH, "", "")], result.stdout
 
 
 def test_no_policy_still_skips_the_user_source(lifecycle_world: World) -> None:
