@@ -11,6 +11,14 @@ from pathlib import Path
 from typing import Any
 
 
+def prepare_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
+    """Before an install or update entry writes: refuse ``<VAR>``, then replay (#6297, #4863)."""
+    from apm_cli.install.transaction import replay_before_install_entry
+
+    refuse_removed_mcp_placeholders(scope, logger=logger)
+    replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+
+
 def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
     """Refuse the scope manifest's ``<VAR>`` MCP servers before any entry writes (#6297).
 

@@ -1286,7 +1286,9 @@ def install(  # noqa: PLR0913
             cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
             packages=bool(packages),
         )
-        commit_gate.prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
+        from ..install.removed_placeholders import prepare_install_entry
+
+        prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle

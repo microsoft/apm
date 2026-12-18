@@ -1404,8 +1404,8 @@ def _run_dep_update_locked(
     )
     # Refuse <VAR> (#6297), then recover what a killed install or migrating update left
     # before apm.yml is read: planning sees the restored root, never the migrated entry (#5676).
-    from apm_cli.install.commit_gate import prepare_install_entry
     from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.removed_placeholders import prepare_install_entry
 
     try:
         prepare_install_entry(scope, dry_run=dry_run, logger=logger)
