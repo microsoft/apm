@@ -520,3 +520,4 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
     assert sealed == []
     assert len(logger.errors) == 1 and why in logger.errors[0], logger.errors
     assert "nothing was written" in logger.errors[0], logger.errors
+    assert "reinstall with --target listing your harnesses without claude" in logger.errors[0]

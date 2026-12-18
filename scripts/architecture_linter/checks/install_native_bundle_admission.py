@@ -20,12 +20,13 @@ from scripts.architecture_linter.models import Violation
 GUARD_NATIVE_BUNDLE_ADMISSION = "install-deployment-native-bundle-admission"
 
 _OWNER = "src/apm_cli/claude_plugins/admission.py"
-_OWNER_NEEDLE = (
-    "def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible | None:"
+_OWNER_NEEDLES = (
+    "def _unsupported_capability(",
+    'exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE',
 )
 _CONSUMER = "src/apm_cli/install/local_bundle_native.py"
 _CONSUMER_NEEDLES = (
-    "unsupported = _unsupported_capability(source, manifest)",
+    'unsupported = _unsupported_capability(source, manifest, route="local-bundle")',
     "_refuse_unvetted_capability(source, manifest, slug, logger)",
 )
 
@@ -36,8 +37,9 @@ def check_native_bundle_admission(provider: FactsProvider) -> tuple[Violation, .
     findings = []
     owner, failures = _facts_for(provider, _OWNER, rule)
     findings.extend(failures)
-    if not failures and not _present(owner, _OWNER_NEEDLE):
-        findings.append(_summary(rule, _OWNER, f"The admission owner lost: {_OWNER_NEEDLE}"))
+    for needle in () if failures else _OWNER_NEEDLES:
+        if not _present(owner, needle):
+            findings.append(_summary(rule, _OWNER, f"The admission owner lost: {needle}"))
     consumer, failures = _facts_for(provider, _CONSUMER, rule)
     findings.extend(failures)
     for needle in () if failures else _CONSUMER_NEEDLES:

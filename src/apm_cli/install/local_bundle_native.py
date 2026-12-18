@@ -173,7 +173,7 @@ def _refuse_unvetted_capability(source: Path, manifest: dict, slug: str, logger:
     """The declared route's capability and containment verdict, before any write (#6826)."""
     from apm_cli.claude_plugins.admission import _unsupported_capability
 
-    unsupported = _unsupported_capability(source, manifest)
+    unsupported = _unsupported_capability(source, manifest, route="local-bundle")
     if unsupported is not None:
         from apm_cli.install.errors import InstallFailureAlreadyRendered
 
