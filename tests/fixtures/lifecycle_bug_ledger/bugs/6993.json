@@ -1,0 +1,22 @@
+{
+  "issue": 6993,
+  "pr": [
+    6993
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "P03: 'apm marketplace package remove <pkg>' deleted the apm.yml comment lines that followed the removed packages[] entry (the scaffold's 16-line '# Local-path entry' guidance, or the user's own notes), even when other packages remained: ruamel stores those lines on the deleted item. The marketplace writer now removes the entry through yaml_io.drop_sequence_items, the comment-preserving owner targets-remove already uses (S1), so only the entry's own lines go.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/unit/marketplace/test_yml_editor.py::TestRemoveKeepsUserComments::test_removing_the_first_keeps_the_comment_between_entries",
+    "tests/unit/marketplace/test_yml_editor.py::TestRemoveKeepsUserComments::test_removing_the_last_keeps_the_trailing_comment_block",
+    "tests/unit/marketplace/test_yml_editor.py::TestRemoveKeepsUserComments::test_emptying_the_list_keeps_every_user_comment",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[P03]"
+  ],
+  "why_missed": "the oracle covered targets-remove's writer, not the marketplace writer: S1's unowned_manifest_bytes_kept oracle judged apm.yml edits by `apm targets remove`, while marketplace package remove edits the same file through its own ruamel writer, and P03 asserted only the command's output lines, never the bytes it left.",
+  "negative_control": "tests/unit/marketplace/test_yml_editor.py::TestRemoveKeepsUserComments::test_removing_the_first_keeps_the_comment_between_entries (the removed entry's own end-of-line note goes with it)"
+}
