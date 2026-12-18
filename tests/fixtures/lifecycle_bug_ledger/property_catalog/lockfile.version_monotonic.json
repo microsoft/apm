@@ -2,5 +2,5 @@
   "id": "lockfile.version_monotonic",
   "phase": 0,
   "oracle_tier": "semantic",
-  "law": "A written lockfile_version is never lowered by a rewrite (req-lk-002)."
+  "law": "A lockfile_version \"2\" is never demoted to \"1\" by a rewrite (req-lk-002). A consumer providing 1.1-03/1.1-02 writes \"5\" exactly when an entry needs it (needs_v5) and otherwise the lowest version that carries the file; \"5\" -> \"4\" when no such entry remains, never below \"4\"."
 }
