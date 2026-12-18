@@ -1832,16 +1832,7 @@ def run_mcp_install(  # noqa: PLR0913
         )
     ).runtime_list()
     if target_runtimes is None:
-        if target_decision is not None and target_decision.value == []:
-            # No team target (an empty team): MCP config goes to the team's targets
-            # only, so there is nothing to configure, and the run says so (D4).
-            return 0
-        if fail_on_write_error:
-            raise RequiredIntegrationError(
-                "MCP dependencies are declared, but no effective target can accept "
-                "their configuration. Choose a supported --target and retry."
-            )
-        return 0
+        return _no_mcp_runtime(target_decision, fail_on_write_error)
 
     _validate_target_configs(
         target_runtimes,
@@ -2071,3 +2062,16 @@ def run_mcp_install(  # noqa: PLR0913
         ClaudeClientAdapter.emit_install_run_summary()
 
     return configured_count
+
+
+def _no_mcp_runtime(target_decision, fail_on_write_error: bool) -> int:
+    """No MCP runtime resolved: an empty team configures nothing (the run's [i] line says
+    so, D4); otherwise a strict run refuses, as before."""
+    if target_decision is not None and target_decision.value == []:
+        return 0
+    if fail_on_write_error:
+        raise RequiredIntegrationError(
+            "MCP dependencies are declared, but no effective target can accept "
+            "their configuration. Choose a supported --target and retry."
+        )
+    return 0

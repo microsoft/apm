@@ -2001,6 +2001,8 @@ def test_a_pending_team_notice_blocks_a_replay_only_where_it_can_be_shown(
     refusal = personal_replay_refusal(project, None, policy_constrains=False)
 
     assert refusal == (None if ci else "team notice pending")
+    # Judging never claims the notice: the clone's notices state is not written.
+    assert not (project / ".git" / "apm").exists()
 
 
 def test_a_linked_worktree_is_never_recorded(project: Path) -> None:
