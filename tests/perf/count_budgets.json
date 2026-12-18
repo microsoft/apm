@@ -1925,9 +1925,9 @@
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 111855,
-        "measured": 111791,
-        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724); hashed_bytes re-recorded from composed scratch #6894 (t4b f35b49a1 + #6824 7f4ca25f), Lifecycle Smoke Shard 4 job 154096817703 (run 49991748514). Source, not the :189 fold: pre-fold head 5dda195e already observed 180654/181070 (+42, job 154068855669) on the same main ae70dd5a where the measure scratch 679f851e (5dda195e plus count_budgets.json only) read 180612/181028; the fold adds +2 at most (3994519d: 180656/181072, job 154082425441). cost: the fold hashes no new input and adds no lstat, stat, open or spawn; the hashed_bytes run variance is named to #6856 item 2; budget = measured + 64 B: same-tree run variance in native hashed_bytes; root cause #6856 item 2 #6761 on S' (release/rc/s5 ae0feb73 merged, head aaa43e6d; run 50124490225, Lifecycle Smoke Shard 4 job 154555688169): build-identity hash covers the installed wheel RECORD; +1400 bytes from apm_cli files added by t4b/t5a, not #6761 behaviour; cost: one sha256 pass over RECORD, O(files); budget = measured + 64 (RECORD line > 64).",
+        "budget": 113013,
+        "measured": 112949,
+        "reason": "111791 -> 112949 (+1158; budget 111855 -> 113013 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 112856 (+1065 vs #6761 x S' aaa43e6d: the build-identity hash over the installed wheel RECORD gaining the lines of 9 apm_cli modules the train adds); the freeze tip f842432f adds +93 B on the CI-calibrated host (F1b, zero jitter; deltas matched CI within 18 B): the RECORD line of S' 702c177c's new module install/overlay_cross_read.py. Measured = 112856 + 93. cost: no new input, open, stat or spawn; one sha256 pass over RECORD, O(files); the faster design stays #6856 item 2.",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
@@ -1993,15 +1993,15 @@
         "pr": "#6824"
       },
       "fs.hash_objects": {
-        "budget": 809,
-        "measured": 809,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "budget": 822,
+        "measured": 821,
+        "reason": "809 -> 821 (+12; budget 809 -> 822 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs #6761 x S' aaa43e6d, attributed by a per-call-site diff over hashlib.new, the sha factories and update (totals equal the counters). cost: +12 objects, all from #6616 R_D2 step fab80d5f (0fd07919, the replay key carries the index stat token and HEAD's commit) adds the verdict input team-git (verdict_record._inputs: digest.put('team-git', team_git_inputs(root))); on a record write the tagged digest also builds each input's keyed diagnostic hmac (inner, outer, copy), so every _inputs pass pays it; a hit still pays one MAC (#6578 design). faster design keeping the invariant (owner L3207, with card PERF-HOME-PROBE): build the per-input diagnostic hmacs lazily, only when a miss is explained, never on every record write; #6342 step R's anchored walk and the verdict_policy move are hash-neutral, and #6940's exec typing hashes nothing. Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 187769,
-        "measured": 187705,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724); hashed_bytes re-recorded from composed scratch #6894 (t4b f35b49a1 + #6824 7f4ca25f), Lifecycle Smoke Shard 4 job 154096817703 (run 49991748514). Source, not the :189 fold: pre-fold head 5dda195e already observed 180654/181070 (+42, job 154068855669) on the same main ae70dd5a where the measure scratch 679f851e (5dda195e plus count_budgets.json only) read 180612/181028; the fold adds +2 at most (3994519d: 180656/181072, job 154082425441). cost: the fold hashes no new input and adds no lstat, stat, open or spawn; the hashed_bytes run variance is named to #6856 item 2; budget = measured + 64 B: same-tree run variance in native hashed_bytes; root cause #6856 item 2 #6761 on S' (release/rc/s5 ae0feb73 merged, head aaa43e6d; run 50124490225, Lifecycle Smoke Shard 4 job 154555688169): build-identity hash covers the installed wheel RECORD; +1403 bytes from apm_cli files added by t4b/t5a, not #6761 behaviour; cost: one sha256 pass over RECORD, O(files); budget = measured + 64 (RECORD line > 64).",
+        "budget": 189985,
+        "measured": 189921,
+        "reason": "187705 -> 189921 (+2216; budget 187769 -> 189985 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 189830 (+2125 vs #6761 x S' aaa43e6d: about +1065 B wheel RECORD lines of the 9 apm_cli modules the train adds, and about +1060 B from the #6616 R_D2 step fab80d5f (0fd07919) verdict input team-git under the record write's tagged digest, keyed diagnostic hmac per _inputs pass); the freeze tip f842432f adds +91 B on the CI-calibrated host (F1b, zero jitter; its hashed_bytes deltas matched CI within 18 B): S' 702c177c adds the wheel RECORD line of the new module install/overlay_cross_read.py and longer verdict-input text, no new hashing site (B2 R'''' and R_6934: -29 B, shorter verdict inputs). Measured = 189830 + 91. cost: one sha256 pass over RECORD, O(files), plus the team-git input's MAC; faster design: build the per-input diagnostic hmacs lazily, only when a miss is explained (owner L3207, with card PERF-HOME-PROBE); the RECORD pass stays #6856 item 2.",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
@@ -2011,21 +2011,21 @@
         "pr": "#6824"
       },
       "fs.lstat_calls": {
-        "budget": 636,
-        "measured": 636,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "budget": 746,
+        "measured": 742,
+        "reason": "636 -> 742 (+106; budget 636 -> 746 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (650). cost: #6940 2e40f545 exec typing re-walked per locked-decision consumer (scan_package_executables > _skill_dirs_any_route +38, _publisher_skill_bins > plugin_parser +30: +68; card PERF-EXEC-TYPE-MEMO, C2: one walk per plugin root and seal per invocation); #6342 step R 799f7259 _members_signature, one lstat per listed member, run for both the native hash and the pin (+24; card PERF-MEMBERS-SIGNATURE, L3207: take member stats from the anchored walk or share one signature for hash and pin). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
         "pr": "#6824"
       },
       "fs.open_reads": {
-        "budget": 181,
-        "measured": 181,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "budget": 195,
+        "measured": 191,
+        "reason": "181 -> 191 (+10; budget 181 -> 195 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 183 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing reading plugin and skill manifests per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation removes the repeats). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
         "pr": "#6824"
       },
       "fs.realpath_calls": {
-        "budget": 89,
-        "measured": 89,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "budget": 100,
+        "measured": 99,
+        "reason": "89 -> 99 (+10; budget 89 -> 100 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 91 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing resolving each plugin root per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
         "pr": "#6824"
       },
       "fs.scandir_calls": {
@@ -2035,9 +2035,9 @@
         "pr": "#6824"
       },
       "fs.stat_calls": {
-        "budget": 661,
-        "measured": 661,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724) Carries #6940's measured +64 stat (its row 627/659 on S', replaced by this split; carried, not re-measured on the split; S6's composed Smoke 4 confirms): #6940 trust-area vehicle composed on S' ae0feb73 (main 3bea03aa + #6956 + #6926 + #6957 + t5a): S' alone 563, #6940 627 (+64 stat; +30 lstat, +4 open_reads, +4 realpath, all within their rows), measured isolated on Python 3.12 (F1b) and in CI Lifecycle Smoke Shard 4 jobs 154558092142 and 154577493005, Linux. cost: a no-op install replays each locked native plugin's whole-plugin exec classification (security.trust.native_plugin_exec_types via install.plan_admission.locked_exec_decision -> exec_gate.current_exec_decision -> plan_admission._declared_exec_types) once per locked-decision consumer (exec_gate.stale_exec_decisions and withheld_hooks.locked_withheld_hook_files), where S' ran only the split scan; stat by site: native_root_exec_types +16, scan_package_executables +12, _publisher_skill_bins +10, native_plugin_exec_types +9 per consumer (x2), plugin_parser._immediate_skill_dirs +8, component_sources +6, old split scan -6; lstat: component_sources +16, plugin_skill_dirs +14 (F1b stack diff S' ae0feb73 vs 1d6991da). Faster design, on the 1.0.x card 'no-op native admission short-circuit' (owner C2, first 1.0.x train, mandatory security review): first memoize native_plugin_exec_types per plugin root and sealed digest in the invocation memo (the second consumer is free, about half), then a no-op install short-circuits native admission on an unchanged lock and sealed-tree digest instead of re-judging the plugin; deferred because it changes when sealed trust is re-judged and needs its own security review. Was 626 (#6376 baseline, measured 596).",
+        "budget": 697,
+        "measured": 691,
+        "reason": "661 -> 691 (+30; budget 661 -> 697 = measured + 6, AA_JITTER 5 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214; the freeze tip adds no src), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (613; stack lines equal the counters). cost: #6940 2e40f545 exec typing on the seal, re-run per locked-decision consumer (trust.native_plugin_exec_types: about +70; faster design card PERF-EXEC-TYPE-MEMO, C2, tag-hold if capacity else 1.0.x: memo per plugin root and seal per invocation); #6616 R_D2 home probe (native_personal_declines > personal_choice > targets.user_root_exists, one stat per home harness root: +12; card PERF-HOME-PROBE, L3207: skip the probe when a choice is saved, or memo personal_choice per command); #6342 step R _members_signature (-4). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
         "pr": "#6824"
       },
       "git.remote": {

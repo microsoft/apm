@@ -383,6 +383,7 @@ def receipt_cleanup_pending(
     lockfile: LockFile | None,
     *,
     target: str | list[str] | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Whether a full install of *project_root* would remove a receipted leftover (#3188).
 
@@ -391,7 +392,8 @@ def receipt_cleanup_pending(
     the install's ``--target`` selection, which wins over apm.yml's. A receipt
     whose unclaimed file is already gone is work too: cleanup retires it (I1).
     Doubt (no lock, no receipt, unresolvable targets) answers ``False``: the
-    no-op keeps every file.
+    no-op keeps every file. *changes_only*: only what cleanup would change counts, not
+    an edited leftover it merely keeps and names (a dry run never advertises that).
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
@@ -409,9 +411,20 @@ def receipt_cleanup_pending(
     except Exception:
         return False
     missing: list[Path] = []
-    return bool(
-        _select(session, (lockfile,), (), targets, held_only=True, missing=missing) or missing
-    )
+    orphans = _select(session, (lockfile,), (), targets, missing=missing)
+    held = [orphan for orphan in orphans if orphan.held]
+    # A force-added personal output is the team's: cleanup vetoes it, so it is no work.
+    if missing or (held and _untracked(project_root, False, held)):
+        return True
+    # An edited leftover is work too: cleanup keeps it and names it (req-lk-024),
+    # unless the personal layer claims it, which names its own edits.
+    if changes_only or not orphans:
+        return False
+    from apm_cli.install.overlay_pull_risk import personal_claims  # the owner reads it
+
+    personal = personal_claims(project_root)
+    edited = [orphan for orphan in orphans if orphan.path not in personal]
+    return bool(edited and _untracked(project_root, False, edited))
 
 
 def remove_receipt_orphans(
@@ -434,6 +447,7 @@ def remove_receipt_orphans(
     deleted files retire their receipt rows, and only directories left
     empty are removed.
     """
+    from apm_cli.install.overlay_pull_risk import withheld_personal  # the ownership owner
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import (
         CleanupResult,
@@ -462,7 +476,7 @@ def remove_receipt_orphans(
     if orphans and not user_scope:
         # A *withheld* (policy-refused) harness's receipted personal file is the overlay
         # owner's to keep, never a team orphan (#5955 clause 8); any other is cleaned.
-        kept = _withheld_personal(deploy_root, [o.path for o in orphans], withheld)
+        kept = withheld_personal(deploy_root, [o.path for o in orphans], withheld)
         orphans = [orphan for orphan in orphans if orphan.path not in kept]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
@@ -487,30 +501,6 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
-
-
-def _withheld_personal(
-    project_root: Path, paths: list[str], withheld: Iterable[str]
-) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
-    writer or a shared reader); none when nothing is withheld (no receipt read). When the
-    record is unreadable (even once this command named it: unreadable_state reads past
-    the memo), every shared-root path."""
-    harnesses = frozenset(withheld)
-    if not harnesses:
-        return frozenset()
-    from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
-
-    if unreadable_state(project_root) is not None:
-        return _shared_root_paths(paths)
-    try:
-        receipt = load_receipt(project_root)
-    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
-        return _shared_root_paths(paths)
-    return frozenset(
-        path for path in paths if path in receipt and receipt[path].consumers & harnesses
-    )
 
 
 def _shared_root_paths(paths: list[str]) -> frozenset[str]:
