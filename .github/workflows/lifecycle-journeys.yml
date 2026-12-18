@@ -136,12 +136,17 @@ jobs:
             tests/quality/test_promise_obligations.py::test_merged_receipts_hold_the_ratchet
 
   lifecycle-full:
-    name: Lifecycle Full Suite (Linux)
+    name: Lifecycle Full Suite (Linux, shard ${{ matrix.shard }})
     needs: resolve-ref
     runs-on: ubuntu-24.04
-    # The suite grew past 60 min after the 1.0 t4b train (44-46 min nightly before;
-    # dispatches on a574bc13 were cancelled at 80%). Sharding is a 1.0.x follow-up.
-    timeout-minutes: 120
+    # The suite outgrew one 120-minute job on the 1.0 final train (5fe1eb9a and
+    # #6996 hit the cap); four duration-balanced file shards keep each well under
+    # it, and lifecycle-full-receipts merges every shard's witness receipts.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,17 +189,68 @@ jobs:
           APM_E2E_TESTS: "1"
           APM_REQUIRE_CODEX: "1"
           APM_LIFECYCLE_RECEIPTS_DIR: ${{ runner.temp }}/lifecycle-receipts
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
+          uv run --frozen --extra dev python -m scripts.ci_sharding files \
+            --shard-count "$SHARD_COUNT" --shard-index "$SHARD" \
+            --shard-durations .github/ci-durations/linux-x86_64.json \
+            -m "not live" --out shard-all.txt tests/lifecycle
+          # The journeys job above covers tests/lifecycle/journeys on every OS.
+          grep -v '^tests/lifecycle/journeys/' shard-all.txt > shard-files.txt || true
+          echo "lifecycle-full shard $SHARD/$SHARD_COUNT: $(wc -l < shard-files.txt) file(s)"
+          if [ ! -s shard-files.txt ]; then echo "[i] no non-journey files in this shard"; exit 0; fi
           uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
             -n 4 --dist loadgroup --durations=20 -m "not live" \
-            --ignore=tests/lifecycle/journeys tests/lifecycle
+            -o faulthandler_timeout=600 --ignore=tests/lifecycle/journeys @shard-files.txt
 
-      # This job runs every required witness under tests/lifecycle outside journeys
-      # (promise witnesses and the generated security, replay and machine rows), so
-      # each must have reported a receipt (#4586); the journeys job above requires the
-      # journey family. The PR lifecycle smoke shards (ci.yml) and
-      # gate-machine-nightly.yml run subsets and do not set
-      # APM_LIFECYCLE_RECEIPTS_REQUIRED.
+      - name: Upload this shard's witness receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lifecycle-receipts-${{ matrix.shard }}
+          path: ${{ runner.temp }}/lifecycle-receipts/
+          retention-days: 3
+          if-no-files-found: ignore
+          overwrite: true
+
+  # lifecycle-full runs every required witness under tests/lifecycle outside journeys
+  # (promise witnesses and the generated security, replay and machine rows), so
+  # each must have reported a receipt (#4586); the journeys job requires the
+  # journey family. The PR lifecycle smoke shards (ci.yml) and
+  # gate-machine-nightly.yml run subsets and do not set
+  # APM_LIFECYCLE_RECEIPTS_REQUIRED.
+  lifecycle-full-receipts:
+    name: Lifecycle Full Suite receipts (Linux)
+    needs: [resolve-ref, lifecycle-full]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-ref.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Merge every shard's witness receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lifecycle-receipts-*
+          path: ${{ runner.temp }}/lifecycle-receipts
+          merge-multiple: true
+
       - name: Require a receipt from every required witness
         env:
           APM_LIFECYCLE_RECEIPTS_DIR: ${{ runner.temp }}/lifecycle-receipts
@@ -348,7 +404,7 @@ jobs:
 
   signal:
     name: Lifecycle Journeys Nightly Signal
-    needs: [journeys, lifecycle-full, engine-parity-windows, architecture-cache-full-matrix, twin-fidelity-live]
+    needs: [journeys, lifecycle-full, lifecycle-full-receipts, engine-parity-windows, architecture-cache-full-matrix, twin-fidelity-live]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -358,7 +414,7 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          RESULT: ${{ needs.journeys.result != 'success' && needs.journeys.result || needs.lifecycle-full.result != 'success' && needs.lifecycle-full.result || needs.engine-parity-windows.result != 'success' && needs.engine-parity-windows.result || needs.architecture-cache-full-matrix.result != 'success' && needs.architecture-cache-full-matrix.result || needs.twin-fidelity-live.result }}
+          RESULT: ${{ needs.journeys.result != 'success' && needs.journeys.result || needs.lifecycle-full.result != 'success' && needs.lifecycle-full.result || needs.lifecycle-full-receipts.result != 'success' && needs.lifecycle-full-receipts.result || needs.engine-parity-windows.result != 'success' && needs.engine-parity-windows.result || needs.architecture-cache-full-matrix.result != 'success' && needs.architecture-cache-full-matrix.result || needs.twin-fidelity-live.result }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
