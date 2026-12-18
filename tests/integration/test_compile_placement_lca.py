@@ -10,6 +10,7 @@ instruction, by value.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,12 +41,13 @@ def _project(root: Path, target: str, apply_to: str, files: tuple[str, ...]) -> 
     return project
 
 
-def _compile(command: tuple[str, ...], project: Path) -> subprocess.CompletedProcess:
+def _compile(command: tuple[str, ...], project: Path, *flags: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
     for home in ("HOME", "USERPROFILE"):
         env[home] = str(project.parent / "home")
+    env["COLUMNS"] = "200"  # the placement table prints each path whole
     return subprocess.run(
-        [*command, "compile", "--local-only"],
+        [*command, "compile", "--local-only", *flags],
         cwd=project,
         env=env,
         capture_output=True,
@@ -120,3 +122,26 @@ def test_a_pattern_that_matches_nothing_still_lands_at_the_root(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _carriers(project) == {"AGENTS.md"}, result.stdout
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_the_placement_table_names_the_common_ancestor_with_its_relevance(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], target: str
+) -> None:
+    """#7039: the placement table names the file-less common ancestor and a non-zero
+    relevance. Before the fix claude wrote apps/skills/AGENTS.md while this table said
+    apps/AGENTS.md at rel 0%, so only the table showed its wrong placement."""
+    project = _project(tmp_path, target, "apps/skills/**", _SKILLS)
+
+    result = _compile(apm_engine_command, project, "--dry-run", "-v")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = re.findall(
+        r"^\|\s*apps/skills/\*\*\s*\|[^|]*\|[^|]*\|\s*(\S+)\s*\|\s*rel: (\d+)%",
+        result.stdout,
+        re.MULTILINE,
+    )
+    assert rows, result.stdout
+    assert {(placement, int(rel) > 0) for placement, rel in rows} == {
+        ("apps/skills/AGENTS.md", True)
+    }, result.stdout
