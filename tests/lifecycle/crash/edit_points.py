@@ -40,7 +40,7 @@ WRITER_SEAMS: dict[str, str] = {
     # lockfile commit (#6966): its seam is the deferred commit.
     "apm_cli.commands.uninstall.manifest_commit:stage_manifest": DEFERRED_COMMIT,
     "apm_cli.commands.uninstall.manifest_commit:write_manifest": DEFERRED_COMMIT,
-    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,
+    "apm_cli.core.team_targets:_stage": TEAM_SET_WRITE,
     "apm_cli.install.manifest_helpers:_merge_packages_into_yml": _PUBLISH,
     "apm_cli.install.manifest_journal:publish_journaled_manifest": _PUBLISH,
     "apm_cli.install.package_resolution:persist_dependency_list_if_changed": _PUBLISH,
