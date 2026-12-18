@@ -169,7 +169,9 @@ def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
     except Exception:
         return None
     if declaration is not None and declaration.explicit:
-        return () if declaration.empty_team else tuple(declaration.restriction() or ())
+        # The declaration's canonical names: the legacy `target: agents` alias reads as
+        # copilot, as install and the deprecation warning read it (HOLD 1.0 REMOVALS).
+        return () if declaration.empty_team else declaration.canonical
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
 
