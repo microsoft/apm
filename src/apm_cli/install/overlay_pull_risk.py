@@ -385,7 +385,9 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
 
     try:
         unreadable = unreadable_state(project_root) is not None
-        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+        claimed = (
+            frozenset(paths) if unreadable else frozenset(load_receipt(project_root, strict=True))
+        )
     except OverlayStateUnreadable:
         claimed = frozenset(paths)
     memo = invocation_memo(_REPLACED_MEMO)

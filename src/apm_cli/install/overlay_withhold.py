@@ -651,11 +651,26 @@ def unstated_personal(project_root: Path, personal: Iterable[str], team: Iterabl
     """Receipted harnesses this run does not deploy, the clone never saved and the
     team does not own: a --target override (#6608 :634), retired once not stated."""
     from apm_cli.install.harness_overlay import read_saved_choice
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
 
-    receipted = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
-    saved = set(read_saved_choice(project_root) or ())
-    return receipted - set(personal) - saved - set(team)
+    stated = {*personal, *(read_saved_choice(project_root) or ()), *team}
+    pending = {
+        path: entry
+        for path, entry in load_receipt(project_root).items()
+        if not entry.consumers <= stated
+    }
+    if not pending:
+        return set()
+    try:
+        # A file force-added to git is the team's now: its claim only vetoes cleanup
+        # and is no personal work to retire (8eXZ, J29), so replay is never refused.
+        adopted = tracked_paths(project_root, pending)
+    except TrackingUnknownError:
+        adopted = frozenset()  # git cannot say: the full run decides
+    names = {
+        name for path, entry in pending.items() if path not in adopted for name in entry.consumers
+    }
+    return names - stated
 
 
 def retire_unstated(ctx, gone: set[str]) -> None:
