@@ -496,3 +496,34 @@ def test_pack_keeps_packing_a_package_whose_own_targets_exclude_claude(
         assert "apm_modules/guard-kit is missing" not in output, output
         (bundle,) = [path for path in out.iterdir() if path.is_dir()]
         assert not (bundle / _RULE).exists(), sorted(_files(bundle))
+
+
+@pytest.mark.parametrize("fmt", [(), ("--format", "apm")], ids=["plugin", "apm"])
+def test_a_compiled_claude_only_producer_packs_the_legacy_bundle(
+    tmp_path: Path, apm_binary_path: Path, fmt: tuple[str, ...]
+) -> None:
+    """#7014 leaves pack alone: a declared [claude] producer that installed, compiled
+    and installed again ships the bundle a legacy-layout producer ships."""
+    scenario = _new_scenario(tmp_path / "compiled-pack", apm_binary_path)
+    source = _publish(scenario, "guard-kit", instruction="guard")
+    legacy = scenario.consumers.create(
+        "legacy-consumer", dependencies=(source.dependency,), targets=("claude",)
+    )
+    (legacy.root / "CLAUDE.md").write_text("# Team notes\n", encoding="ascii")
+    producer = scenario.consumers.create(
+        "producer", dependencies=(source.dependency,), targets=("claude",)
+    )
+    steps = ((legacy, _INSTALL_ARGS), (producer, _INSTALL_ARGS), (producer, ("compile",)))
+    for index, (consumer, args) in enumerate((*steps, (producer, _INSTALL_ARGS))):
+        _run_success(
+            scenario, consumer, args, environment=source.environment, scenario_id=f"step-{index}"
+        )
+
+    expected = _files(_pack(scenario, legacy, source, tmp_path / "legacy-out", *fmt))
+    shipped = _files(_pack(scenario, producer, source, tmp_path / "producer-out", *fmt))
+
+    assert shipped == expected
+    assert any(path.endswith("guard.md") for path in expected), sorted(expected)
+    # The producer keeps its Claude rule through compile and reinstall (#7014).
+    kept = (producer.root / _RULE).read_text(encoding="utf-8")
+    assert kept == (legacy.root / _RULE).read_text(encoding="utf-8"), kept

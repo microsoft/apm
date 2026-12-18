@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.48 selects a [corrected dependency/MCP schema](/apm/specs/schemas/manifest-v0.1.48.schema.json). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.89 selects a [manifest schema](/apm/specs/schemas/manifest-v0.1.89.schema.json) (the 0.1.48 dependency/MCP correction that also admits `targets: []`). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
 
 <dl>
 <dt>Version</dt><dd>0.3 (Working Draft)</dd>
@@ -77,7 +77,8 @@ Two fields are REQUIRED at parse time: `name` and `version`. All other fields ar
 
 The standard `$schema` key selects the manifest contract; omission selects
 APM's current working draft. The corrected OpenAPM v0.1 candidate uses
-`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json`.
+`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json`
+(0.1.48 also remains accepted; it rejects `targets: []`).
 Adopt that explicit URL only after the resource is published and with a CLI
 version that recognizes it; its presence in this reference does not announce
 either event. Unknown identities fail closed, not
@@ -204,8 +205,8 @@ For project-scope commands, when both fields are omitted, APM auto-detects from 
 Once set, the field is authoritative.
 An org policy can require the declaration: with
 [`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
-fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
-auto-detect.
+fails unless `apm.yml` has a valid `targets:` declaration, including an explicit empty
+list. Install and compile still auto-detect.
 
 ```yaml
 # Single target
@@ -222,12 +223,27 @@ targets:
 
 When a list is specified, only those targets are compiled, installed, and packed; no output is generated for unlisted targets.
 
+`targets: []` declares that the team commits no harness files: every harness is
+the developer's own ([req-mf-030](../../specs/openapm-editors-draft/#req-mf-030)). `apm install`
+locks the dependencies and deploys nothing for the team. A harness of your own
+(saved for this clone, in your home folder, or an untracked project folder) gets
+the team's content as personal output: kept out of git and out of
+`apm.lock.yaml`, with native plugins deployed loose. With no harness of your own
+(CI, a fresh clone) the install prints
+`Targets: none, the team commits no harness files`. A lockfile written earlier keeps
+its records and files until you remove the last team harness with
+`apm targets remove <harness>`; after a hand edit to `[]`, name a harness the
+lockfile still records. An empty list in `~/.apm/apm.yml`, and `targets: null`
+or `""`, are parse errors. The empty list needs the first APM release that
+implements req-mf-030; older releases refuse it before writing anything.
+
 Use `targets:` with a YAML list in new manifests. A scalar remains accepted
 as a one-item compatibility input. Declaring both fields is a parse error.
 The deprecated `target:` key still works. `vscode` is a deprecated alias of `copilot` in either
 form: it selects exactly what `copilot` selects, including the project MCP file (root `.mcp.json`),
 is recorded as `copilot` in `apm.lock.yaml`, and prints one warning per run
-(`` apm.yml: replace `vscode` with `copilot` ``). `agents` remains a CLI-only alias.
+(`` apm.yml: replace `vscode` with `copilot` ``). `agents` is accepted only under singular `target:`;
+the `--target agents` flag was removed in v1.0.0.
 MCP-only `--target` values such as `intellij` are not manifest targets:
 `apm install` rejects them in `apm.yml` before writing any file. An
 experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is
@@ -413,6 +429,8 @@ Unknown keys under a registry entry MUST be rejected at parse time (typo guard);
 
 **Effective default registry:** project `registries.default` if present; otherwise the registry marked `"default": true` in `~/.apm/config.json` (via `apm config set registry.<name>.default true`). Only one default is active at a time.
 
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
+
 For full client semantics - auth, lockfile fields, and routing rules - see the [Registries guide](../registries/). For the wire contract servers implement, see the [Registry HTTP API](../registry-http-api/).
 
 ### 3.12. Extension keys
@@ -558,6 +576,8 @@ The `host:port` shorthand resolves as HTTPS. SSH custom ports require the
 `ssh://` URL form.
 
 When a default registry is configured - via `registries.default` in `apm.yml` or `registry.<name>.default true` in `~/.apm/config.json` - plain `shorthand_form` entries with a `#<selector>` route through that registry instead of Git.
+
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
 
 `clone-url` MAY include a `:port` segment on `https://`, `http://`, and `ssh://git@` forms (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand `git@host:path` cannot carry a port - `:` is the path separator in that form. When a port is present, APM preserves it across all clone attempts: the SSH attempt uses `ssh://host:PORT/...` and the HTTPS fallback uses `https://host:PORT/...` (same port on both protocols). For HTTPS custom-port dependencies, APM writes the scheme-free shorthand `host:PORT/owner/repo[#ref]` to `apm.yml` and can parse that form on the next run. The shorthand port `:443` normalizes to no port.
 
@@ -894,17 +914,17 @@ configurations.
 | `${VAR}` | host environment | Translated to `${env:VAR}` | Native; passed through verbatim | Gemini: kept as `${VAR}`. Codex `env`: forwarded by name when written as `KEY: ${KEY}`. Codex `headers`: see note below | Translated to `${env:VAR}`; resolved by Cursor at runtime |
 | `${env:VAR}` | host environment | Native; passed through verbatim | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}`. Codex `headers`: see note below | Native; passed through verbatim and resolved at runtime |
 | `${input:<id>}` | user prompt | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead |
-| `<VAR>` (legacy) | host environment | Translated to `${env:VAR}` | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}` | Translated to `${env:VAR}`; resolved by Cursor at runtime |
+| `<VAR>` | -- | Removed in v1.0.0: install fails and names the server, field and `${VAR}` fix | same | same | same |
 
-- **JetBrains Copilot** has native `${env:VAR}` interpolation in `mcp.json`; APM normalizes `${VAR}` and legacy `<VAR>` to `${env:VAR}`.
-- **Copilot (project `.mcp.json` and user `mcp-config.json`) and Kiro** have native `${VAR}` interpolation in their MCP config files; APM normalizes `${env:VAR}` and legacy `<VAR>` to `${VAR}`.
-- **Gemini** expands `$VAR` and `${VAR}` in every settings string value when it loads them, so APM writes `${VAR}` (normalizing `${env:VAR}` and legacy `<VAR>`) and never writes a referenced value. Static values stay as authored.
-- **Codex** has no interpolation: it forwards a variable from the launching environment when its name is listed in `env_vars`. APM writes an `env` entry authored as `KEY: ${KEY}` (any of the three syntaxes) as `env_vars = ["KEY"]` at project and user scope. Any other `env` reference (another variable's name, or a reference inside text) cannot be forwarded, so the server is skipped for Codex with a warning naming the keys; APM does not write resolved values. Static values stay as authored.
-- **Claude Code** expands `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers` of the project-scoped `.mcp.json` when it starts a server. An unset variable without a default stays as literal text, and `claude mcp list` warns about it. At project scope APM keeps these references, normalizing `${env:VAR}` and legacy `<VAR>` to `${VAR}`, keeps static values as authored, and never writes referenced values into `.mcp.json` or `apm.lock.yaml`. Reinstall replaces values an earlier APM release expanded into `.mcp.json` when APM can confirm it wrote them; otherwise the entry is kept and install names the affected fields. User-scope installs (`-g`, `~/.claude.json`) write the same references; the next `apm install -g` rewrites entries an earlier release wrote with resolved values and keeps keys you added by hand. Set each variable in the environment Claude Code starts in. See [MCP variable compatibility](../mcp-variable-compatibility/) for every harness.
-- **Cursor** resolves `${env:VAR}` references at runtime. APM translates `${VAR}` and legacy `<VAR>` into that native form in `env`, `args`, and `headers`, so referenced values are not written into the project-local Cursor config. This normalization does not cover `command` or `url`; their existing behavior is unchanged.
+- **JetBrains Copilot** has native `${env:VAR}` interpolation in `mcp.json`; APM normalizes `${VAR}` to `${env:VAR}`.
+- **Copilot (project `.mcp.json` and user `mcp-config.json`) and Kiro** have native `${VAR}` interpolation in their MCP config files; APM normalizes `${env:VAR}` to `${VAR}`.
+- **Gemini** expands `$VAR` and `${VAR}` in every settings string value when it loads them, so APM writes `${VAR}` (normalizing `${env:VAR}`) and never writes a referenced value. Static values stay as authored.
+- **Codex** has no interpolation: it forwards a variable from the launching environment when its name is listed in `env_vars`. APM writes an `env` entry authored as `KEY: ${KEY}` (or `${env:KEY}`) as `env_vars = ["KEY"]` at project and user scope. Any other `env` reference (another variable's name, or a reference inside text) cannot be forwarded, so the server is skipped for Codex with a warning naming the keys; APM does not write resolved values. Static values stay as authored.
+- **Claude Code** expands `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers` of the project-scoped `.mcp.json` when it starts a server. An unset variable without a default stays as literal text, and `claude mcp list` warns about it. At project scope APM keeps these references, normalizing `${env:VAR}` to `${VAR}`, keeps static values as authored, and never writes referenced values into `.mcp.json` or `apm.lock.yaml`. Reinstall replaces values an earlier APM release expanded into `.mcp.json` when APM can confirm it wrote them; otherwise the entry is kept and install names the affected fields. User-scope installs (`-g`, `~/.claude.json`) write the same references; the next `apm install -g` rewrites entries an earlier release wrote with resolved values and keeps keys you added by hand. Set each variable in the environment Claude Code starts in. See [MCP variable compatibility](../mcp-variable-compatibility/) for every harness.
+- **Cursor** resolves `${env:VAR}` references at runtime. APM translates `${VAR}` into that native form in `env`, `args`, and `headers`, so referenced values are not written into the project-local Cursor config. This normalization does not cover `command` or `url`; their existing behavior is unchanged.
 - **Codex `headers` are the exception.** Codex does read a remote server's headers from the environment, through dedicated fields rather than from inside `http_headers`, which it documents as static values. APM writes `Authorization: "Bearer ${VAR}"` as `bearer_token_env_var` and a value that is exactly `${VAR}` as `env_http_headers`; Codex resolves both at server start, so no token is written to `config.toml`. A value Codex cannot express that way -- literal text around the reference, or a shell-style default such as `${VAR:-}` -- is skipped with a warning instead of being written as static text.
-- **OpenCode** translates `${VAR}`, `${env:VAR}`, and legacy `<VAR>` to native `{env:VAR}` in remote `headers`, local `environment` (manifest `env`), and command arguments. Already-native references, authored static values, command executables, and URLs stay unchanged. Registry `env` overlays preserve authored values only for declared, emitted keys. Export referenced variables when launching OpenCode: APM writes references, not their resolved values. Keep secrets out of authored static values. See [OpenCode config substitution](https://opencode.ai/docs/config/#env-vars).
-- **Recommended:** Use `${VAR}` or `${env:VAR}` in all new manifests - they work on every target that supports remote MCP servers. `<VAR>` is legacy.
+- **OpenCode** translates `${VAR}` and `${env:VAR}` to native `{env:VAR}` in remote `headers`, local `environment` (manifest `env`), and command arguments. Already-native references, authored static values, command executables, and URLs stay unchanged. Registry `env` overlays preserve authored values only for declared, emitted keys. Export referenced variables when launching OpenCode: APM writes references, not their resolved values. Keep secrets out of authored static values. See [OpenCode config substitution](https://opencode.ai/docs/config/#env-vars).
+- **`<VAR>` was removed in v1.0.0.** In your own `apm.yml` it fails the install before anything is written; write `${VAR}` instead. A dependency's server that still uses it is held back with one warning, and the rest of the install proceeds. Values an MCP registry returns are unchanged.
 - **Registry-backed servers** - APM auto-generates input prompts from registry metadata only for required variables. Optional variables do not generate prompts or runtime config entries when no value is available. APM reads the registry's `isRequired` marker, then `is_required`, then `required`; when they disagree, `isRequired` decides and install prints one warning for the server. If a user has already edited an optional value in runtime config, reinstall preserves that value rather than overwriting it.
 
 APM does not evaluate GitHub Actions templates (`${{ ... }}`). Codex skips remote headers containing them with a warning.

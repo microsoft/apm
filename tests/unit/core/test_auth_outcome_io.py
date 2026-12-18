@@ -6,8 +6,8 @@ import subprocess
 
 import pytest
 
-import apm_cli.core.token_manager as token_manager_module
 from apm_cli.core.token_manager import GitHubTokenManager
+from tests.utils.credential_popen import credential_popen
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-host-credential-resolution")]
 
@@ -18,7 +18,7 @@ def test_helper_credential_keeps_username_and_request_scope(monkeypatch) -> None
             args, 0, stdout="username=bob\npassword=secret-value\n", stderr=""
         )
 
-    monkeypatch.setattr(token_manager_module.subprocess, "run", _fill)
+    monkeypatch.setattr(subprocess, "Popen", credential_popen(_fill))
     credential = GitHubTokenManager.resolve_git_helper_credential(
         "dev.azure.com", path="/org/proj/_git/repo"
     )

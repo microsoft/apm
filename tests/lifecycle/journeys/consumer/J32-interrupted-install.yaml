@@ -1,0 +1,119 @@
+# J32 An install killed part way: readers stop on any record it left, and name its own
+# rerun (#6617, #6277 lane 3, #6383). Schema: test_journeys.py.
+# Kills are named seams (engine preload), as a SIGKILL there would leave them. Rewritten
+# for the #6383 overlay (QL rule (e)): apm.yml stays staged until the lock commits.
+schema: 1
+id: J32
+persona: consumer
+title: Interrupted install recovery
+docs: [consumer/install-packages.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+steps:
+  # Step 1: killed at its seal, apm.yml still staged: only the project marker lands.
+  - n: 1
+    edit:
+      - {append: pkg/apm.yml, text: "name: pkg\nversion: 1.0.0\n"}
+      - {append: pkg/.apm/skills/s1/SKILL.md, text: "---\nname: s1\ndescription: S1.\n---\nS1.\n"}
+    seam: killed-after-manifest-seal
+    run: [apm install ./pkg]
+    exit: 137
+    files: [apm_modules/]
+  # Step 2 (rule (e), #6649 G2): apm.yml is as it was, but the dead install's record is
+  # left, so a reader stops on it and names that install's own retry.
+  - n: 2
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["Run 'apm install ./pkg' to add it again."]
+  # Step 3 runs that retry and is killed again, after apm.yml reached disk and before
+  # its lockfile; step 5 runs it once more and converges.
+  - n: 3
+    seam: killed-after-manifest-publish
+    run: [apm install ./pkg]
+    exit: 137
+    files: [apm.yml, apm_modules/, .gitignore, .claude/skills/s1/SKILL.md]
+  # Step 4: a reader stops on the record the kill left and names the rerun.
+  - n: 4
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["Run 'apm install ./pkg' to add it again."]
+  # Step 5 runs step 4's rerun as printed: the package installs and locks.
+  - n: 5
+    hint:
+      from: 4
+      advice: apm install <packages>
+      values: {<packages>: ./pkg}
+      outcome:
+        has: {.claude/skills/s1/SKILL.md: [S1.], apm.lock.yaml: [_local/pkg]}
+    run: [apm install ./pkg]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, apm_modules/]
+  # Step 6: an install killed while its record was being written leaves it torn.
+  - n: 6
+    edit:
+      - {append: pkg2/apm.yml, text: "name: pkg2\nversion: 1.0.0\n"}
+      - {append: pkg2/.apm/skills/s2/SKILL.md, text: "---\nname: s2\ndescription: S2.\n---\nS2.\n"}
+    seam: killed-record-torn
+    run: [apm install ./pkg2]
+    exit: 137
+    files: [apm_modules/]
+  - n: 7
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["An interrupted install left a record APM cannot read:"]
+  # Step 8 runs step 7's install as printed: the torn record is set aside (kept), and
+  # apm.yml, which the killed add never changed, stays locked as it was.
+  - n: 8
+    hint:
+      from: 7
+      advice: apm install
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [_local/pkg]}
+    run: [apm install]
+    exit: 0
+    files: [apm_modules/]
+    key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
+  # Step 9: an uninstall whose lockfile commit fails (#6966) exits 1, never claims
+  # "Uninstall complete", leaves apm.yml and apm.lock.yaml as they were (its apm.yml
+  # edit rides the manifest journal), and names the one install that converges.
+  - n: 9
+    run: [apm uninstall ./pkg]
+    env: {APM_TEST_FAIL_LOCK_REPLACE: "1"}
+    exit: 1
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]
+    key_lines: ["Run 'apm install' to bring apm.lock.yaml in line with apm.yml."]
+    forbidden_lines: ["Uninstall complete"]
+  # Step 10 runs step 9's advice as printed: one install redeploys what step 9 deleted.
+  - n: 10
+    hint:
+      from: 9
+      advice: apm install
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [_local/pkg]}
+    run: [apm install]
+    exit: 0
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]
+  # Step 11 (G8, R9): removing the last team harness is killed before its deploy journal
+  # records a write. The R9 crash promise (QL ruling) allows the command's own write
+  # (apm.yml) at the kill but does not require it: #6998 stages apm.yml and publishes
+  # it with the lockfile commit, so a kill here leaves every byte as it was. No user
+  # byte may change, and the rerun must converge.
+  - n: 11
+    seam: killed-before-deploy-record
+    run: [apm targets remove claude]
+    exit: 137
+    files: []
+  # Step 12 runs it again uninterrupted: the removal converges.
+  - n: 12
+    run: [apm targets remove claude]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/skills/s1/SKILL.md, .gitattributes]
+    key_lines: ["Team targets in apm.yml: none (the team commits no harness files)"]

@@ -45,26 +45,43 @@ steps:
     files: []
     key_lines: ["Error: Applying discovery requires consent. Review --discover, then rerun --apply --yes."]
     note: help says --apply implies --discover; without --yes a non-interactive apply is refused (exit 1, init.md exit codes)
+  # Steps 5-6 (1.0 team model, QL 22:50; reference/cli/targets.md): with no team
+  # recorded, '--target claude' is the developer's own harness, so the identical
+  # hand-copied skill deploys as a personal file and nothing team-side changes
+  # (step 5). Declaring claude for the team then adopts that copy (step 6). Step 5
+  # already recorded the package in apm.lock.yaml, so step 6 is not the install
+  # that creates the project's first lockfile: it writes no .gitattributes block and
+  # prints the opt-in line instead (consumer/install-packages.md, generated marking).
   - n: 5
     run:
       - mkdir -p .claude/skills/p-skill
       - cp ../../packages/p-skill/skills/p-skill/SKILL.md .claude/skills/p-skill/SKILL.md
       - apm install lifecycle/p-skill#v1.0.0 --target claude
     exit: 0
-    files: [apm.yml, apm.lock.yaml, .gitignore, .gitattributes, apm_modules/, .claude/skills/p-skill/SKILL.md]
-    key_lines: ["[+] lifecycle/p-skill #v1.0.0 @<SHA8>", adopted]
-    forbidden_lines: [1 file skipped, "[!]", "[x]"]
+    files: [apm.yml, apm.lock.yaml, .gitignore, apm_modules/, .claude/skills/p-skill/SKILL.md]
+    key_lines:
+      - "[+] lifecycle/p-skill #v1.0.0 @<SHA8>"
+      - "|-- 1 personal file -> .claude/skills/p-skill/SKILL.md"
+    forbidden_lines: [adopted, 1 file skipped, "[!]", "[x]"]
   - n: 6
+    run: [apm targets add claude, apm install]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines:
+      - "|-- 1 skill(s) adopted -> .claude/skills/"
+      - "add the line '# apm: generated-marking on' to .gitattributes"
+    forbidden_lines: [1 file skipped, "[!]", "[x]"]
+  - n: 7
     run: [apm audit]
     exit: 0
     key_lines: ["[+] No drift detected"]
-  - n: 7
+  - n: 8
     run:
-      - "python -c \"import yaml; from pathlib import Path as P; f = P('apm.lock.yaml'); d = yaml.safe_load(f.read_text()); d['lockfile_version'] = '1'; [r.update(content_hash='sha256:' + '0' * 64) if r.get('local_path') else r.pop('content_hash', None) for r in d['dependencies']]; f.write_text(yaml.safe_dump(d, sort_keys=False))\""
+      - "python -c \"import re; from pathlib import Path as P; N = chr(10); f = P('apm.lock.yaml'); t = f.read_bytes().decode('utf-8'); head, sep, rest = t.partition(N + 'dependencies:' + N); m = re.search('(?m)^[A-Za-z_]', rest); deps, tail = (rest[:m.start()], rest[m.start():]) if m else (rest, ''); zero = '  content_hash: sha256:' + '0' * 64; rows = [re.sub('(?m)^  content_hash: [^' + N + ']*', zero, r) if re.search('(?m)^  local_path: ', r) else re.sub('(?m)^  content_hash: [^' + N + ']*' + N, '', r) for r in re.split('(?m)^(?=- )', deps)]; head = re.sub('(?m)^lockfile_version: [^' + N + ']*', 'lockfile_version: ' + repr('1'), head); f.write_bytes((head + sep + ''.join(rows) + tail).encode('utf-8'))\""
     exit: 0
     files: [apm.lock.yaml]
     note: the lock an APM v0.8.6-v0.31 install wrote (lockfile_version '1', legacy content-hash stream on local rows)
-  - n: 8
+  - n: 9
     edit:
       - {append: .github/skills/notes/SKILL.md, text: "---\nname: notes\ndescription: Notes.\n---\n\nKeep notes.\n"}
     run: [apm init --discover --apply --yes]
@@ -77,22 +94,22 @@ steps:
       - advice: apm install
         outcome:
           has: {apm.lock.yaml: ["lockfile_version: '4'"]}
-  - n: 9
-    remediate_from: 8
+  - n: 10
+    remediate_from: 9
     run: [apm init --discover --apply --yes]
     exit: 0
     files: [apm.yml, apm.lock.yaml]
     key_lines: ["[i] apm.yml dependencies.apm: path: ./.github/skills/notes"]
     note: the step-8 advice (apm install, which promotes the lock to format 4) runs first, then apply pins the skill
-  # Steps 10-15 (#6608): Bob starts his own clone of a team project that declares
+  # Steps 11-16 (#6608): Bob starts his own clone of a team project that declares
   # claude and tracks .cursor/mcp.json, adds cursor for himself, then follows the
   # two hints the install prints, exactly as printed.
-  - n: 10
+  - n: 11
     run: [git init -q --initial-branch=main ../bob]
     exit: 0
     chdir: ../bob
     files: []
-  - n: 11
+  - n: 12
     edit:
       - {append: packages/style/apm.yml, text: "name: style\nversion: 1.0.0\n"}
       - {append: packages/style/.apm/instructions/style.instructions.md, text: "---\napplyTo: \"**\"\ndescription: Style\n---\nUse tabs.\n"}
@@ -105,18 +122,19 @@ steps:
     files: ["*"]
     key_lines: ["[*] Installed 1 APM dependency and 1 MCP server"]
     forbidden_lines: ["[x]"]
-  - n: 12
+  - n: 13
     run:
       - git add -A
       - git -c user.name=ana -c user.email=ana@example.com commit -qm team
       - apm targets add cursor --local
     exit: 0
-    files: ["*"]
+    # Step 12's detection already saved cursor for this clone: the add is a no-op.
+    files: []
     key_lines: ["Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
-  # Step 13: codex appears in the home folder after the choice was saved, and the
+  # Step 14: codex appears in the home folder after the choice was saved, and the
   # team's tracked .cursor/mcp.json is never written for one developer.
-  - n: 13
+  - n: 14
     edit:
       - {append: $HOME/.codex/config.toml, text: "model = \"o4\"\n"}
     run: [apm install]
@@ -126,21 +144,23 @@ steps:
       - "Found codex (installed in your home folder); to deploy to it too, run: apm targets add codex --local"
       - "Not writing your cursor MCP servers: git tracks .cursor/mcp.json, and APM never writes your entries into a shared file. To share cursor with the team, run: apm targets add cursor"
     forbidden_lines: ["[x]"]
-  # Step 14 runs step 13's found-harness hint as printed: the clone's saved choice gains codex.
-  - n: 14
+  # Step 15 runs step 14's found-harness hint as printed: the clone's saved choice gains codex.
+  - n: 15
     hint:
-      from: 13
+      from: 14
       advice: apm targets add codex --local
       outcome: {has: {.git/apm/harness-overlay.json: ["\"codex\""]}}
     run: [apm targets add codex --local]
     exit: 0
-    files: [.git/apm/harness-overlay.json]
+    # The saved choice lives under .git/ (outside O9's project view); the hint
+    # outcome above proves it gains codex.
+    files: []
     key_lines: ["Your harnesses in this clone: codex, cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
-  # Step 15 runs step 13's share hint as printed: apm.yml targets: gains cursor.
-  - n: 15
+  # Step 16 runs step 14's share hint as printed: apm.yml targets: gains cursor.
+  - n: 16
     hint:
-      from: 13
+      from: 14
       advice: apm targets add cursor
       outcome: {has: {apm.yml: ["targets: [claude, cursor]"]}}
     run: [apm targets add cursor]
@@ -148,4 +168,42 @@ steps:
     files: [apm.yml]
     key_lines: ["Team targets in apm.yml: claude, cursor"]
     forbidden_lines: ["[x]"]
-known_cells:
+  # Steps 17-20: Carol pins a hand-copied skill with discovery (#6550) and the CI gate
+  # sees the pin was never installed. Under CI a plain install resolves frozen and
+  # refuses the same lock, so the gate names --no-frozen; run as printed, still
+  # under CI, it converges.
+  - n: 17
+    run: [git init -q --initial-branch=main ../carol]
+    exit: 0
+    chdir: ../carol
+    files: []
+  - n: 18
+    edit:
+      - {append: .claude/skills/review/SKILL.md, text: "---\nname: review\ndescription: Review code.\n---\n\nReview the change.\n"}
+    run: [apm init --discover --apply --yes]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines: ["[i] apm.yml dependencies.apm: path: ./.claude/skills/review"]
+  - n: 19
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install --no-frozen' to install the dependencies apm.yml declares, then commit apm.lock.yaml."
+  # Step 20 runs step 19's install as printed, still under CI: the pin is locked and
+  # the gate passes. Nothing shared in git names a harness, so the team is none: install
+  # deploys nothing for the team and audit agrees (#6968, QL 23:35); deploying for the
+  # team is the user's own `apm targets add` decision.
+  - n: 20
+    hint:
+      from: 19
+      advice: apm install --no-frozen
+      values: {}
+      outcome: {has: {apm.lock.yaml: ["./.claude/skills/review"]}}
+    env: {CI: "true"}
+    run: [apm install --no-frozen, apm audit --ci]
+    exit: 0
+    files: ["*"]
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]

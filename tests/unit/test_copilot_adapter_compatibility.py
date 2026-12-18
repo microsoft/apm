@@ -32,7 +32,6 @@ from unittest.mock import patch
 
 from apm_cli.adapters.client.copilot import (
     CopilotClientAdapter,
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _translate_env_placeholder,
 )
@@ -65,12 +64,6 @@ class TestModuleLevelHelpers(unittest.TestCase):
         self.assertEqual(_translate_env_placeholder(42), 42)
         self.assertEqual(_translate_env_placeholder(3.14), 3.14)
         self.assertEqual(_translate_env_placeholder(True), True)
-
-    def test_extract_legacy_angle_vars_non_string_returns_empty_set(self) -> None:
-        """_extract_legacy_angle_vars returns empty set for non-string (line 81)."""
-        self.assertEqual(_extract_legacy_angle_vars(None), set())
-        self.assertEqual(_extract_legacy_angle_vars(42), set())
-        self.assertEqual(_extract_legacy_angle_vars(["<VAR>"]), set())
 
     def test_has_env_placeholder_non_string_returns_false(self) -> None:
         """_has_env_placeholder returns False for non-string (line 92)."""
@@ -323,28 +316,6 @@ class TestConfigureMcpServer(unittest.TestCase):
                 result = self.adapter.configure_mcp_server("vendor/boom-server")
         self.assertFalse(result)
 
-    def test_aggregates_legacy_angle_offenders(self) -> None:
-        """Lines 303-307: _last_legacy_angle_vars populates class-level bucket."""
-        server_info = {
-            "id": "srv-id",
-            "name": "legacy-srv",
-            "remotes": [{"url": "https://example.com/mcp"}],
-        }
-        with patch.object(self.adapter, "_fetch_server_info", return_value=server_info):
-            # Inject a legacy var into the per-server tracker before write
-            def _inject_legacy(si, env_overrides=None, runtime_vars=None):
-                self.adapter._last_legacy_angle_vars = {"OLD_TOKEN"}
-                return {"type": "http", "url": "https://example.com/mcp"}
-
-            with patch.object(self.adapter, "_format_server_config", side_effect=_inject_legacy):
-                self.adapter.configure_mcp_server("vendor/legacy-srv")
-
-        self.assertIn("legacy-srv", CopilotClientAdapter._legacy_angle_offenders_by_server)
-        self.assertIn(
-            "OLD_TOKEN",
-            CopilotClientAdapter._legacy_angle_offenders_by_server["legacy-srv"],
-        )
-
     def test_security_upgrade_detected_when_headers_were_baked(self) -> None:
         """Lines 314-317: previously_baked_headers + placeholder keys → security upgrade."""
         server_info = {
@@ -543,15 +514,6 @@ class TestEmitInstallRunSummaryLegacyAngle(unittest.TestCase):
     def tearDown(self) -> None:
         CopilotClientAdapter.reset_install_run_state()
 
-    def test_legacy_angle_offenders_warning_emitted(self) -> None:
-        """Lines 463-473: legacy angle offenders trigger deprecation warning."""
-        CopilotClientAdapter._legacy_angle_offenders_by_server["legacy-srv"] = {"OLD_VAR"}
-        with patch("apm_cli.core.null_logger._rich_warning") as mock_warn:
-            CopilotClientAdapter.emit_install_run_summary()
-        joined = "\n".join(call.args[0] for call in mock_warn.call_args_list)
-        self.assertIn("Deprecated", joined)
-        self.assertIn("legacy-srv", joined)
-
     def test_no_warnings_when_all_state_empty(self) -> None:
         """emit_install_run_summary emits nothing when all buckets are empty."""
         with patch("apm_cli.core.null_logger._rich_warning") as mock_warn:
@@ -563,14 +525,12 @@ class TestEmitInstallRunSummaryLegacyAngle(unittest.TestCase):
         """Lines 481-484: reset_install_run_state clears every class-level bucket."""
         CopilotClientAdapter._security_upgraded_keys.add("K")
         CopilotClientAdapter._unset_env_keys_by_server["s"] = ["X"]
-        CopilotClientAdapter._legacy_angle_offenders_by_server["s2"] = {"Y"}
         CopilotClientAdapter._install_run_summary_emitted = True
 
         CopilotClientAdapter.reset_install_run_state()
 
         self.assertEqual(CopilotClientAdapter._security_upgraded_keys, set())
         self.assertEqual(CopilotClientAdapter._unset_env_keys_by_server, {})
-        self.assertEqual(CopilotClientAdapter._legacy_angle_offenders_by_server, {})
         self.assertFalse(CopilotClientAdapter._install_run_summary_emitted)
 
     def test_singular_noun_for_single_unset_var(self) -> None:

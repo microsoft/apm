@@ -19,6 +19,7 @@ from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
 from apm_cli.deps.lockfile_write_authority import (
     LockfileWriter,
     discard_staged_lockfile_writes,
+    flush_lockfile_writes,
     lockfile_write_scope,
 )
 from apm_cli.install.context import InstallContext
@@ -30,6 +31,7 @@ from apm_cli.install.errors import (
 from apm_cli.install.phases import claude_plugins, services
 from apm_cli.models.results import InstallDisposition
 from apm_cli.utils.diagnostics import DiagnosticCollector
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 pytestmark = [
     pytest.mark.component,
@@ -338,3 +340,39 @@ def test_a_rollback_after_the_rekeyed_lock_reached_disk_keeps_the_moved_slot(
     assert list(LockFile.read(get_lockfile_path(tmp_path)).dependencies) == ["local:vendor/lib"]
     assert (slot / "apm.yml").is_file()
     assert not legacy_slot.exists()
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [ClaudeNativePluginError("could not write Claude settings"), SealedImageChangedError("x")],
+    ids=["declaration-failed", "sealed-image-changed"],
+)
+def test_a_refused_native_registration_restores_the_previous_lock(
+    tmp_path: Path, refusal: Exception
+) -> None:
+    """#6825 review (FaZ_o): the lock and the harness declarations are one rollback
+    unit. A sealed-image refusal mid-registration restores the lock this command
+    started from, as a failed declaration does (the control), byte for byte."""
+    ctx = _ctx(tmp_path, None)
+    lock_path = get_lockfile_path(tmp_path)
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        LockFile().write(lock_path)
+        flush_lockfile_writes()
+    ctx.existing_lockfile = LockFile.read(lock_path)
+    before = lock_path.read_bytes()
+
+    def declare(**_kwargs) -> None:
+        published = LockFile.read(lock_path)
+        published.mcp_servers = ["half-registered"]
+        published.write(lock_path)
+        flush_lockfile_writes()
+        raise refusal
+
+    with (
+        patch.object(claude_plugins, "reconcile_native_plugins", side_effect=declare),
+        lockfile_write_scope(LockfileWriter.INSTALL),
+        pytest.raises(type(refusal)),
+    ):
+        claude_plugins.run(ctx)
+
+    assert lock_path.read_bytes() == before

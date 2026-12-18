@@ -1,0 +1,19 @@
+{
+  "issue": 6946,
+  "pr": 6946,
+  "fixed_in": "Unreleased",
+  "summary": "With .git/apm unsearchable (EACCES), apm install failed the whole team install with a raw \"[Errno 13] Permission denied: .git/apm/harness-overlay.json\". The link check on the state path reads the denial as a link (ProfileError), and state_path's handler then probed the record with Path.is_symlink(), which re-raises EACCES. state_path, the one owner that maps state-path problems to OverlayStateUnreadable, now lstats the folder and record: a link still reads as a link, any other error is an unusable record, so only the personal layer is disabled under one [!] with the chmod remedy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.unusable_personal_record_never_fails_team_install"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer",
+    "tests/integration/test_apm_lifecycle_runner_interrupt.py::test_an_interrupted_run_kills_the_whole_child_process_group"
+  ],
+  "why_missed": "the ENOTDIR cell (a file at .git/apm) covered only the strict-read path through load_state, never the resolution-time reader that reaches the record through state_path's link check; and a red run of the aside-name hang on a pre-fix tree left its apm child spinning because the runner killed the process group only on its own timeout, not when the run was interrupted",
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer[linked] (a real link at .git/apm still reads as a link); tests/lifecycle/scenarios/test_team_overlay.py::test_a_regular_file_at_the_state_folder_never_hangs_the_install (ENOTDIR unchanged)",
+  "notes": "#6859 review thread on overlay_state_file.py:59 (the aside-name hang, fixed in t4b e0b56385 and 9e3189d2); QL ruled the EACCES team-install failure a pre-tag fix. cost: one or two lstat calls, only when the state path was already refused; none on the healthy path."
+}

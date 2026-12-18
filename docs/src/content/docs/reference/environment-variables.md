@@ -32,7 +32,7 @@ PAT / bearer credentials APM reads when cloning packages, calling host APIs, or 
 | `APM_ADO_HOSTS` | Comma-separated list of on-prem ADO Server FQDNs, all classified as ADO-class. | unset | Entries are trimmed and matched case-insensitively; use for multiple Server instances. |
 | `ARTIFACTORY_APM_TOKEN` | JFrog Artifactory token for `artifactory_modules`. | unset | Deprecated alias of `PROXY_REGISTRY_TOKEN`; sent only to the `PROXY_REGISTRY_URL` (or `ARTIFACTORY_BASE_URL`) origin; ignored with a warning when no proxy URL is set. |
 | `GIT_SSH_COMMAND` | Standard git SSH command override. APM reads it before composing its own SSH env. | unset | If you set it, APM preserves your value. |
-| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
+| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response; on a timeout APM stops git and the helper's whole process tree. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
 
 ## Transport and credential order
 

@@ -7,9 +7,10 @@ https://github.com/microsoft/apm/issues/4792#issuecomment-7660616902
 CELL: OP=install (stale: the server leaves apm.yml | deselect: its ``targets:``
 drops the runtime) SRC=self-defined http MCP PRIM=mcp SCOPE=project|user
 TGT=every MCP target. An entry the user edited after APM wrote it (a header
-added, its type changed) is kept byte for byte, the install exits 1 and says
-"Preserved MCP connection(s)"; an unedited entry is removed and the install
-exits 0. The baseline is the lock's existing record; the lock format is unchanged.
+added, its type changed) is kept byte for byte: a deselect exits 1 and says
+"Preserved MCP connection(s)"; a server no longer declared is named "Kept your
+edited MCP server" and released, and the install exits 0 (#4864 M1, QL (1)). An unedited entry is removed and the install exits 0. The baseline
+is the lock's existing record; the lock format is unchanged.
 """
 
 from __future__ import annotations
@@ -207,10 +208,18 @@ def test_an_edited_entry_is_preserved_and_an_unedited_one_removed(
     if edit == "unedited":
         assert result.returncode == 0, output
         assert not _has_server(config), output
-    else:
+    elif mode == "deselect":
         assert result.returncode == 1, output
         assert f"Preserved MCP connection(s) {NAME}" in output, output
         assert config.read_bytes() == before, output
+    else:
+        # No longer declared: the proven edit is kept, named, released (#4864 M1, QL (1)).
+        assert result.returncode == 0, output
+        assert f"Kept your edited MCP server '{NAME}' entry in the {target} config" in output
+        assert config.read_bytes() == before, output
+        converged = world.install()
+        assert converged.returncode == 0, converged.stdout + converged.stderr
+        assert config.read_bytes() == before
 
 
 @pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
@@ -277,24 +286,27 @@ def test_an_edited_legacy_copy_the_owner_view_hides_is_preserved(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """A JetBrains obsolete-file entry or an OpenCode v1 entry in a v2 file is proven on
-    its own bytes by the same owner as the canonical entry (#4792 threads T1/T2)."""
+    its own bytes by the same owner as the canonical entry (#4792 threads T1/T2). Its
+    server is no longer declared, so the proven edit is kept, named with its file, and
+    released; the next command converges with it untouched (#4864 M1)."""
     world = _world(tmp_path, apm_binary_path, target, False)
     world.declare([_server()])
     assert world.install().returncode == 0
     legacy = _seed_edited_legacy_copy(world)
-    files = sorted({world.config(), legacy})
-    before = {path: path.read_bytes() for path in files}
+    edited = legacy.read_bytes()
 
     world.declare([])
     result = world.install()
     output = result.stdout + result.stderr
 
-    assert result.returncode == 1, output
-    lines = [line for line in output.splitlines() if "Preserved MCP connection(s)" in line]
+    assert result.returncode == 0, output  # converged: a warning (QL (1))
+    lines = [line for line in output.splitlines() if "Kept your edited MCP server" in line]
     (line,) = lines
-    assert f"{NAME} in {target} config ({legacy})" in " ".join(output.split()), output
+    assert f"{NAME}' entry in the {target} config ({legacy})" in " ".join(output.split()), output
     assert output.isascii() and "mine" not in output, output
-    assert {path: path.read_bytes() for path in files} == before, line
+    assert legacy.read_bytes() == edited, line
+    if world.config() != legacy:
+        assert not _has_server(world.config()), output
 
     environment = world.isolated.subprocess_env(
         overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(world.isolated.home / ".codex")}
@@ -304,17 +316,14 @@ def test_an_edited_legacy_copy_the_owner_view_hides_is_preserved(
         ("audit", "--ci"),
     ):
         check = world.runner.run(argv, cwd=world.project, env=environment, scenario_id="x")
-        assert check.returncode == 1, check.stdout + check.stderr
-    assert {path: path.read_bytes() for path in files} == before
-
-    _drop_by_hand(legacy)
-    fixed = world.install()
-    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
-    assert not any(_has_server(path) for path in files), fixed.stdout
-    settled = {path: path.read_bytes() for path in files if path.exists()}
+        assert check.returncode == 0, check.stdout + check.stderr  # I3: both agree
+    assert legacy.read_bytes() == edited
+    converged = world.install()
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert legacy.read_bytes() == edited
     again = world.install()
     assert again.returncode == 0, again.stdout + again.stderr
-    assert {path: path.read_bytes() for path in files if path.exists()} == settled
+    assert legacy.read_bytes() == edited
 
 
 OTHER_URL = "http://127.0.0.1:8000/other"

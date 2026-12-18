@@ -715,20 +715,49 @@ def _hand_author_agents_md(world: _World) -> None:
     (world.consumer.root / "AGENTS.md").write_text("# mine\n", encoding="ascii")
 
 
+def _opt_into_team_section(world: _World) -> None:
+    # The advice's manual step: markers where APM writes, and managed_section mode.
+    agents = world.consumer.root / "AGENTS.md"
+    agents.write_text("# mine\n\n<!-- apm:start -->\n<!-- apm:end -->\n", encoding="ascii")
+    manifest = load_yaml(world.consumer.manifest_path)
+    manifest["compilation"] = {"agents_md": {"mode": "managed_section"}}
+    dump_yaml(manifest, world.consumer.manifest_path)
+
+
+def _team_section_written(world: _World, result) -> None:
+    _expect_ok(world, result)
+    text = (world.consumer.root / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# mine\n"), text
+    start, end = text.index("<!-- apm:start -->"), text.index("<!-- apm:end -->")
+    assert "# local" in text[start:end], text
+
+
+def _gemini_compile_world(tmp_path: Path, apm_binary_path: Path) -> _World:
+    scenario = _new_scenario(tmp_path / "remediation", apm_binary_path)
+    source = _publish(scenario, "advice-kit", instruction="advice")
+    consumer = scenario.consumers.create("gemini-consumer", targets=("gemini",))
+    scenario.consumers.add_instruction(consumer, "local", _LOCAL_INSTRUCTION)
+    return _World(scenario=scenario, source=source, consumer=consumer)
+
+
+def _hand_author_gemini_md(world: _World) -> None:
+    (world.consumer.root / "GEMINI.md").write_text("# mine\n", encoding="ascii")
+
+
+def _gemini_md_generated(world: _World, result) -> None:
+    from apm_cli.compilation.constants import GEMINI_MD_GENERATED_MARKER
+
+    _expect_ok(world, result)
+    text = (world.consumer.root / "GEMINI.md").read_text(encoding="utf-8")
+    assert GEMINI_MD_GENERATED_MARKER in text, text
+
+
 def _orphan_agents_md(world: _World) -> None:
     from apm_cli.compilation.constants import DISTRIBUTED_AGENTS_MD_GENERATED_MARKER
 
     orphan = world.consumer.root / "docs" / "AGENTS.md"
     orphan.parent.mkdir()
     orphan.write_text(f"# AGENTS.md\n{DISTRIBUTED_AGENTS_MD_GENERATED_MARKER}\n", encoding="ascii")
-
-
-def _agents_md_generated(world: _World, result) -> None:
-    from apm_cli.compilation.constants import DISTRIBUTED_AGENTS_MD_GENERATED_MARKER
-
-    _expect_ok(world, result)
-    text = (world.consumer.root / "AGENTS.md").read_text(encoding="utf-8")
-    assert DISTRIBUTED_AGENTS_MD_GENERATED_MARKER in text, text
 
 
 def _orphan_removed(world: _World, result) -> None:
@@ -739,8 +768,10 @@ def _orphan_removed(world: _World, result) -> None:
 def _claude_blocked_world(tmp_path: Path, apm_binary_path: Path) -> _World:
     scenario = _new_scenario(tmp_path / "remediation", apm_binary_path)
     source = _publish(scenario, "advice-kit", instruction="advice")
+    # A team that shares AGENTS.md with another harness routes always-on instructions
+    # to it; a declared Claude-only team keeps every rule and never needs the route (#7014).
     consumer = scenario.consumers.create(
-        "claude-consumer", dependencies=(source.dependency,), targets=("claude",)
+        "claude-consumer", dependencies=(source.dependency,), targets=("claude", "codex")
     )
     return _World(scenario=scenario, source=source, consumer=consumer)
 
@@ -773,20 +804,15 @@ def _claude_directory_world(tmp_path: Path, apm_binary_path: Path) -> _World:
 
 
 def _route_directory_instruction(world: _World) -> None:
-    # A compile-only project: install keeps a directory rule, and compile then
-    # omits it from AGENTS.md (#5343), so the state needs no install yet.
+    # A compile-only project: a single-file compile has nowhere to put a directory
+    # instruction, whatever .claude/rules/ holds (#6981), so no install is needed.
     assert not (world.consumer.root / ".claude/rules/srcdir.md").exists()
 
 
-def _declare_single_file(world: _World) -> None:
-    manifest = load_yaml(world.consumer.manifest_path)
-    manifest["compilation"] = {"strategy": "single-file"}
-    dump_yaml(manifest, world.consumer.manifest_path)
-
-
-def _directory_rule_kept(world: _World, result) -> None:
+def _directory_agents_md_written(world: _World, result) -> None:
     _expect_ok(world, result)
-    assert (world.consumer.root / ".claude/rules/srcdir.md").is_file()
+    text = (world.consumer.root / "src" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "# src" in text, text
 
 
 W3_DEPS_COMPILATION_PROOFS: tuple[_TextProof, ...] = (
@@ -800,22 +826,32 @@ W3_DEPS_COMPILATION_PROOFS: tuple[_TextProof, ...] = (
         before=_import_agents_md,
     ),
     _TextProof(
-        "claude-directory-instruction-single-file",
+        "claude-directory-instruction-distributed",
         _claude_directory_world,
         _route_directory_instruction,
         lambda _world: ("compile", "--single-agents"),
         0,
-        _directory_rule_kept,
-        before=_declare_single_file,
+        _directory_agents_md_written,
+        # The manual step drops --single-agents; nothing is declared in apm.yml.
+        reprobe=lambda _world: ("compile",),
     ),
     _TextProof(
         "root-context-hand-authored",
+        _gemini_compile_world,
+        _hand_author_gemini_md,
+        lambda _world: ("compile",),
+        0,
+        _gemini_md_generated,
+        before=_unlink("GEMINI.md"),
+    ),
+    _TextProof(
+        "agents-md-hand-authored",
         _compile_world,
         _hand_author_agents_md,
         lambda _world: ("compile",),
         0,
-        _agents_md_generated,
-        before=_unlink("AGENTS.md"),
+        _team_section_written,
+        before=_opt_into_team_section,
     ),
     _TextProof(
         "orphaned-agents-md",
@@ -1509,6 +1545,45 @@ def test_area_remediation_clears_the_reported_state(
     tmp_path: Path, apm_binary_path: Path, proof: _TextProof
 ) -> None:
     _check_text_proof(tmp_path, apm_binary_path, proof)
+
+
+_BLOCKED_ADVICE = "Always-on and directory instructions stay in .claude/rules/"
+_USER_AGENTS_MD = "# Our team notes\n\nHand-written, not managed by APM.\n"
+
+
+@pytest.mark.parametrize(
+    "targets", [("claude",), ("claude", "codex")], ids=["claude-only", "claude-codex"]
+)
+def test_claude_agents_md_blocked_advice_needs_a_team_that_routes(
+    tmp_path: Path, apm_binary_path: Path, targets: tuple[str, ...]
+) -> None:
+    """#7014: a declared Claude-only team keeps every instruction as its .claude/rules/
+    rule and never routes to AGENTS.md, so a user-authored root AGENTS.md blocks
+    nothing: install and compile succeed with no blocked advice, the file keeps its
+    bytes and every rule stays. Negative control: [claude, codex] routes to AGENTS.md,
+    so the same file still prints the claude-agents-md-blocked advice."""
+    scenario = _new_scenario(tmp_path / "remediation", apm_binary_path)
+    source = _publish(scenario, "advice-kit", instruction="advice")
+    consumer = scenario.consumers.create(
+        "agents-consumer", dependencies=(source.dependency,), targets=targets
+    )
+    agents_md = consumer.root / "AGENTS.md"
+    agents_md.write_text(_USER_AGENTS_MD, encoding="ascii")
+    world = _World(scenario=scenario, source=source, consumer=consumer)
+
+    installed = _run(world, _INSTALL_ARGS, "install")
+    compiled = _run(world, ("compile",), "compile")
+    text = " ".join((installed.stdout + installed.stderr).split())
+
+    assert installed.returncode == 0, _result_evidence(installed)
+    assert compiled.returncode == 0, _result_evidence(compiled)
+    assert agents_md.read_text(encoding="ascii") == _USER_AGENTS_MD
+    assert (consumer.root / ".claude/rules/advice.md").is_file()
+    if targets == ("claude",):
+        assert _BLOCKED_ADVICE not in text, text
+        assert "AGENTS.md is hand-authored" not in text, text
+    else:
+        assert _BLOCKED_ADVICE in text, text
 
 
 def test_local_bundle_approval_hint_is_the_catalog_remedy_and_runs(

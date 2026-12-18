@@ -1,0 +1,6 @@
+{
+  "id": "team.many_harnesses_never_block",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Having several harnesses never causes an ambiguity error."
+}

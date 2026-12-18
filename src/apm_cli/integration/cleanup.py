@@ -898,6 +898,10 @@ class CleanupResult:
     """Paths skipped because the on-disk content no longer matches the
     hash APM recorded at deploy time -- treated as user-edited."""
 
+    unreadable: list[str] = field(default_factory=list)
+    """The subset of ``skipped_user_edit`` kept because APM could not read the
+    content to verify it: kept, never reported as edited."""
+
     skipped_unmanaged: list[str] = field(default_factory=list)
     """Paths refused by the safety gates (validation failure, directory
     entry, etc.). Callers retain the prior ownership row when it exists."""
@@ -1377,7 +1381,11 @@ def _keep_without_evidence(
         result.unproven.append(stale_path)
     else:
         result.skipped_user_edit.append(stale_path)
-    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
+        if verdict == UNREADABLE:
+            result.unreadable.append(stale_path)
+    named = getattr(diagnostics, "named_elsewhere", None)
+    if not (named and named(stale_path)):  # one line per kept edit (#6972)
+        diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 @write_seam.pinning_deletes

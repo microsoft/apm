@@ -107,22 +107,26 @@ def _warning(line: str) -> None:
 
 
 def name_unreadable(
-    error: OverlayStateUnreadable, warn: Callable[[str], None] | None = _warning
+    error: OverlayStateUnreadable,
+    warn: Callable[[str], None] | None = _warning,
+    *,
+    shown: bool = True,
 ) -> None:
     """Name *error* once per command through *warn* (``None``: the caller shows it).
 
     Once named, a read of the same file in this command sees no state; a write still
-    refuses, so the file keeps its bytes.
+    refuses, so the file keeps its bytes. A silent preview (*shown* False) only holds
+    the reads: the first caller that does show it still prints the line once.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_NAMED)
     key = os.fspath(error.path)
     if memo is not None:
-        if key in memo:
+        if memo.get(key) is True:
             return
-        memo[key] = True
-    if warn is not None:
+        memo[key] = shown or memo.get(key, False)
+    if warn is not None and shown:
         warn(unreadable_line(error))
 
 
@@ -157,7 +161,79 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
         raise OverlayStateUnreadable(path, "not valid JSON") from error
     if not isinstance(data, dict):
         raise OverlayStateUnreadable(path, "not a JSON object")
+    for section, shape in _SECTION_SHAPES.items():
+        if section in data and not isinstance(data[section], shape):
+            raise OverlayStateUnreadable(path, f"its {section!r} section is not a JSON array")
+    if not _receipt_rows_well_formed(data.get("receipt")):
+        # A row read as none would drop its claim on the next write (Copilot on #6934).
+        raise OverlayStateUnreadable(path, "a receipt row is malformed")
     return data, raw
+
+
+# Sections whose readers iterate them: any other shape is an unreadable record, named
+# once and kept, never a TypeError after the install commits (#6616).
+_SECTION_SHAPES = {"rendered": list}
+
+
+def _receipt_rows_well_formed(receipt: object) -> bool:
+    """Whether every receipt row the decoder reads (its files and each usable orphan, one a
+    displaced project left with a path) has the type each field needs."""
+    if not isinstance(receipt, dict):
+        return True  # no receipt: the readers treat it as none
+    files = receipt.get("files")
+    if isinstance(files, dict) and not all(
+        isinstance(row, dict) and _row_well_formed(row) for row in files.values()
+    ):
+        return False
+    if files and not isinstance(receipt.get("roots"), dict):
+        return False  # rows with no identity map read as none (Copilot on #6934)
+    orphans = receipt.get("orphans")
+    usable = [
+        orphan
+        for orphan in (orphans if isinstance(orphans, list) else ())
+        if isinstance(orphan, dict) and isinstance(orphan.get("path"), str)
+    ]
+    return all(_row_well_formed(orphan) for orphan in usable)
+
+
+def _row_well_formed(row: dict) -> bool:
+    """Every field the receipt decoder reads has its type: absent optional fields aside."""
+
+    def ints(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(part, int) and not isinstance(part, bool) for part in value
+        )
+
+    return (
+        # A present root identity is (dev, ino) plus each git dir's (dev, ino); a legacy
+        # row has none and is matched by offset.
+        ("root" not in row or _identity_well_formed(row["root"]))
+        and isinstance(row.get("harness"), str)
+        and isinstance(row.get("sha256"), str)
+        and isinstance(row.get("owner", ""), str)
+        and isinstance(row.get("project", "."), str)
+        and isinstance(row.get("shared", []), list)
+        and all(isinstance(name, str) for name in row.get("shared", []))
+        and ints(row.get("stamp", []))
+        and isinstance(row.get("verified_at", 0), int)
+        and not isinstance(row.get("verified_at", 0), bool)
+    )
+
+
+def _identity_well_formed(value: object) -> bool:
+    """A root identity as _root_identity writes it: a non-empty list of ints or int lists."""
+
+    def number(part: object) -> bool:
+        return isinstance(part, int) and not isinstance(part, bool)
+
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            number(part) or (isinstance(part, list) and all(number(sub) for sub in part))
+            for part in value
+        )
+    )
 
 
 def unreadable_state(project_root: Path) -> OverlayStateUnreadable | None:

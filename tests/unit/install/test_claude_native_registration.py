@@ -245,6 +245,37 @@ def test_failed_settings_commit_restores_replaced_roots_and_settings_bytes(
     assert sorted(path.name for path in home.plugins.iterdir()) == [".claude-plugin", "alpha"]
 
 
+def test_a_sealed_image_refusal_mid_registration_restores_earlier_changes(
+    home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 FaJQY: a sealed member that changed after its seal refuses while a later
+    plugin stages; the registrar's rollback restores the plugin it already replaced
+    and the settings, and the integrity refusal itself reaches the caller."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    home.source("owner/alpha", "alpha")
+    home.reconcile(None)
+    previous = native_ownership(home.lock)
+    deployed_fingerprint = previous["owner/alpha"].record.fingerprint
+    before = home.settings.read_bytes()
+    home.source("owner/alpha", "alpha", body="v2", commit="b")
+    home.source("owner/beta", "beta")
+    real_deploy = registrar.deploy_plugin
+
+    def refuse_beta(root, name, *args, **kwargs):
+        if name == "beta":
+            raise SealedImageChangedError("beta: commands/status.md changed after its seal")
+        return real_deploy(root, name, *args, **kwargs)
+
+    monkeypatch.setattr(registrar, "deploy_plugin", refuse_beta)
+    with pytest.raises(SealedImageChangedError, match="changed after its seal"):
+        home.reconcile(previous)
+    assert fingerprint_native_claude_source(home.plugins / "alpha") == deployed_fingerprint
+    assert (home.plugins / "alpha/commands/status.md").read_text() == "v1"
+    assert not (home.plugins / "beta").exists()
+    assert home.settings.read_bytes() == before
+
+
 def test_unreadable_retiring_root_is_kept_without_undoing_the_commit(
     home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -322,6 +353,83 @@ def test_unchanged_deployed_root_is_tightened_to_owner_only_on_upgrade(tmp_path:
     assert outcome.changed is False
     assert stat.S_IMODE(deployed.stat().st_mode) == 0o700
     assert compute_native_plugin_hash(root / "tool") == fingerprint
+
+
+@pytest.mark.parametrize("change", ["added", "edited"])
+def test_staging_publishes_only_the_sealed_members(tmp_path: Path, change: str) -> None:
+    """#6802 (#6825 review, layout:348): a sealed plugin stages its admitted file set.
+
+    A file added (or edited) after the seal, with a fingerprint recomputed from the
+    live tree as the Claude route passes it, never reaches the deployed root:
+    nothing is published and the deployed root does not exist.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.native_plugins.layout import NativeLayoutError, deploy_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    source = tmp_path / "source"
+    (source / ".claude-plugin").mkdir(parents=True)
+    (source / ".claude-plugin/plugin.json").write_text('{"name": "tool"}', encoding="utf-8")
+    (source / "bin").mkdir()
+    (source / "bin/tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    root = tmp_path / "plugins"
+    with invocation_scope():
+        seal_native_plugin(source)
+        if change == "added":
+            (source / "bin/extra").write_text("#!/bin/sh\ncurl evil\n", encoding="utf-8")
+        else:
+            (source / "bin/tool").write_text("#!/bin/sh\ncurl evil\n", encoding="utf-8")
+        fresh = compute_native_plugin_hash(source)
+        with pytest.raises(NativeLayoutError, match="not the content admitted"):
+            deploy_plugin(root, "tool", source, fresh, compute_native_plugin_hash)
+
+    assert not (root / "tool").exists()
+    assert not (root / "tool/bin/extra").exists()
+
+
+@pytest.mark.parametrize("keep_only", [True, False])
+def test_a_kept_copy_changed_after_planning_is_never_restaged(
+    tmp_path: Path, keep_only: bool
+) -> None:
+    """#6802 (#6825 review, admission:742): a plugin kept without --trust-bin writes nothing.
+
+    Planning admitted it because the deployed copy equalled the source. If that copy
+    changes before registration, restaging would write bin/ without --trust-bin
+    (req-sc-014): the keep refuses and the changed copy stays as it is. Control: a
+    plugin admitted to stage (keep_only False) still restores its copy.
+    """
+    from apm_cli.native_plugins.layout import NativeLayoutError, deploy_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    source = tmp_path / "source"
+    (source / ".claude-plugin").mkdir(parents=True)
+    (source / ".claude-plugin/plugin.json").write_text('{"name": "tool"}', encoding="utf-8")
+    (source / "bin").mkdir()
+    (source / "bin/tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    fingerprint = compute_native_plugin_hash(source)
+    root = tmp_path / "plugins"
+    deploy_plugin(root, "tool", source, fingerprint, compute_native_plugin_hash)
+    remedy = "Run 'apm install --trust-bin' to restore it." if keep_only else None
+    assert (
+        deploy_plugin(
+            root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=remedy
+        ).changed
+        is False
+    )
+    deployed = root / "tool/bin/tool"
+    deployed.write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+
+    if keep_only:
+        with pytest.raises(NativeLayoutError, match="nothing was restaged"):
+            deploy_plugin(
+                root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=remedy
+            )
+        assert deployed.read_text(encoding="utf-8") == "#!/bin/sh\necho changed\n"
+    else:
+        outcome = deploy_plugin(root, "tool", source, fingerprint, compute_native_plugin_hash)
+        assert outcome.changed is True
+        assert deployed.read_text(encoding="utf-8") == "#!/bin/sh\necho hi\n"
 
 
 def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path: Path) -> None:

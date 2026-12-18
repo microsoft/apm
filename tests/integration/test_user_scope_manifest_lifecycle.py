@@ -471,3 +471,58 @@ def test_lock_and_deps_update_refuse_duplicate_local_spellings_before_pre_instal
     assert expected in result.stderr.replace("\r\n", "\n"), output(result)
     assert not marker.exists(), output(result)
     assert _user_tree(apm_home) == before
+
+
+# Not install state: the CLI's update-check stamp (and, by name, the empty
+# per-command mutex every command takes).
+_NOT_STATE = frozenset({".cache/apm/last_version_check"})
+
+
+def _bytes_under(root: Path) -> dict[str, bytes]:
+    found = {
+        p.relative_to(root).as_posix(): p
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not p.is_symlink()
+    }
+    return {
+        rel: p.read_bytes()
+        for rel, p in found.items()
+        if rel not in _NOT_STATE and p.name != ".apm-lifecycle.lock"
+    }
+
+
+@pytest.mark.parametrize("command", ["install", "update"])
+def test_an_empty_user_target_list_refuses_before_pre_install(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """FSjWe, req-mf-030 (g): `targets: []` in the user manifest is refused before any
+    lifecycle script runs; the script's marker is never written and nothing changes."""
+    world, _pkg, home, apm_home, runner = _user_world(tmp_path, apm_binary_path)
+    marker = tmp_path / "pre-script.log"
+    hook = {"type": "command", "bash": f"echo ran >> '{marker.as_posix()}'"}
+    local = tmp_path / "local-pkg"
+    skill_package_tree(local, "local-pkg")
+    _manifest(
+        apm_home,
+        targets=[],
+        lifecycle={"pre-install": [hook], "pre-update": [hook]},
+        dependencies={"apm": [local.as_posix()]},
+    )
+    before = (_bytes_under(apm_home), _bytes_under(home))
+    env = {**world.isolated.subprocess_env(), "APM_HOME": str(apm_home), "COLUMNS": "400"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    args = ("install", "-g") if command == "install" else ("update", "-g", "--yes")
+
+    result = _step(
+        runner,
+        args,
+        cwd=world.isolated.work_root,
+        env=env,
+        step=f"{command}-empty-user",
+        expected=(1, 2),
+    )
+
+    assert result.returncode != 0, output(result)
+    assert "'targets: []' in the user manifest" in output(result), output(result)
+    assert not marker.exists(), output(result)
+    assert (_bytes_under(apm_home), _bytes_under(home)) == before, output(result)

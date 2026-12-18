@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_tracked_folder_is_team",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A harness folder git tracks in the repository is the team's signal and never becomes a developer's personal harness.",
+  "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:292 replace 'folder not in tracked | recorded' with 'folder not in recorded' in detected_choice -> tests/integration/test_detect_engine_rows.py::test_detect_tracked_folder_is_team 'assert world.personal().harnesses == (\"codex\",)' fails (the tracked .cursor/ turns personal)"
+}

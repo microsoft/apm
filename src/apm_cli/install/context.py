@@ -80,10 +80,21 @@ class InstallContext:
     promoted_claims: dict[str, tuple] = field(default_factory=dict)
     # Kept edits of a promoted harness -> the digest of this run's render (#6608 8eW4).
     promoted_render: dict[str, str] = field(default_factory=dict)
+    # Receipt-owned personal files the developer edited: kept per file, never retired (G4).
+    kept_edits: frozenset[str] = frozenset()
+    # The overlay state existed (or a personal harness was selected) at the targets phase.
+    overlay_state_seen: bool = False
+    # route_personal_records ran: its publish retires dead owners itself.
+    personal_routed: bool = False
     # Personal files this run wrote, receipted when it commits (unmanaged_files counts them).
     personal_outputs: frozenset[str] = frozenset()
     personal_source: str = ""
     personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The run's one team split and the team it inferred (install/team_split.py).
+    target_split: Any = None  # TargetSplit
+    inferred_team: Any = None  # InferredTeam
+    # Detected personal harnesses a blocking org target rule withheld (install/overlay_policy.py).
+    policy_withheld: tuple[str, ...] = ()
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

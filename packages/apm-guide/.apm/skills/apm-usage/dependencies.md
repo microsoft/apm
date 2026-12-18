@@ -628,6 +628,12 @@ Routing rules when a default registry is active:
 | `- git:` object | Git (explicit override) |
 | `- path:` object | Local filesystem |
 
+A project's `registries.default` routes only that manifest's own
+shorthand dependencies; a transitive shorthand uses the registry only if
+its intermediate package's `apm.yml` declares `registries.default`, or a
+user-scope default (`apm config set registry.<name>.default true`) is
+set, which applies to direct and transitive dependencies alike.
+
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
 registry -- a semver version selector is always required. Non-semver refs
 (labels, `v`-prefixed tags, branch names) are also rejected for registry
@@ -814,7 +820,7 @@ dependencies:
         #                            Gemini: kept as ${VAR}; Gemini expands it.
         #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
-        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            is exactly KEY: ${KEY} (or ${env:KEY})
         #                            becomes env_vars = ["KEY"], read from the
         #                            environment that launches Codex and never
         #                            written. Any other env reference cannot be
@@ -835,7 +841,9 @@ dependencies:
         #                            and reinstall with the same scope/targets.
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
-        #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        #   <VAR>                 -> removed in v1.0.0: install fails and names
+        #                            the ${VAR} fix; a dependency's server is
+        #                            held back with one warning
         # A server a DEPENDENCY declares with a value starting with "!" is not
         # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
@@ -1047,9 +1055,13 @@ fail with both dependency paths and requested refs; unequal ref strings alone
 are not a conflict when they resolve to the same commit. Align the root or
 parent manifest refs, then run `apm install` to regenerate the lockfile.
 `--frozen` rejects locked commits that drop an immutable transitive requirement.
-Semver ranges keep the release the shallowest declaration selects; when that
-release misses another declared range, install and `--frozen` fail naming both
-chains. APM does not search for a release that satisfies every range.
+Semver ranges keep the release the shallowest declaration selects when it
+satisfies every range; otherwise install takes the highest release that
+satisfies them all, and a deeper range that excludes a selected release makes
+APM select that package again, only lower (a locked release that a new range
+excludes is selected fresh once, which can be higher). No common release fails naming each
+range and chain; `--frozen` keeps the locked release and fails if a range
+misses it.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
 use recorded commits without ref discovery, including moved or deleted tags.
 New named refs may need a Git lookup to establish equivalence.

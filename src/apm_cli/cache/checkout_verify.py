@@ -69,14 +69,9 @@ def _io_path(path: Path) -> Path:
     A staged file can sit past the classic 260-character limit; Win32 opens the
     ``\\\\?\\`` form whatever ``LongPathsEnabled`` says. A string transform only.
     """
-    if os.name != "nt":
-        return path
-    full = os.path.abspath(path)
-    if full.startswith(("\\\\?\\", "\\\\.\\")):  # already extended, or a device path
-        return Path(full)
-    if full.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + full[2:])
-    return Path("\\\\?\\" + full)
+    from ..utils.paths import extended_length_path
+
+    return path if os.name != "nt" else Path(extended_length_path(path))
 
 
 def _walk(root: Path) -> Iterator[tuple[str, list[str], list[str]]]:

@@ -1,0 +1,17 @@
+{
+  "issue": 6614,
+  "pr": 6614,
+  "fixed_in": "Unreleased",
+  "summary": "A team project installed by the latest release, then opened by a teammate whose clone has an untracked .cursor/ beside the team's committed .claude/: on this build's first install Cursor entered the team lockfile (and, earlier, the install stopped on a multiple-harness error), so the upgrade rewrote committed bytes. With the team model (team set from apm.yml and the lock, personal harness overlay, one Targets line per run) the upgrade is seamless: Cursor deploys as the developer's own harness, the lock and git status stay unchanged.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.upgrade_is_seamless"
+  ],
+  "why_missed": "the migrate journey was bounded as a known failure until the team model existed; no strict cell proved it",
+  "regression_tests": [
+    "tests/lifecycle/upgrade/test_team_migrate_journey.py::test_j_migrate_a_released_team_project_upgrades_seamlessly"
+  ],
+  "negative_control": "Red first: the strict cell (no known-failure marker) fails at d1d3f3be, #6614 before the #6616 team-model merge, with 'cursor entered the lock' (lockfile_version differs, b'2' != b'1'); it passes once the team model composes (t4b plus #6616). Its converged-output oracle is pinned by tests/unit/test_team_migrate_oracle.py, where an extra information line, two Targets lines or none each fail."
+}

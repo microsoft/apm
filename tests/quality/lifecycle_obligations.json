@@ -28558,10 +28558,10 @@
   "U-BIN-SRC": {
    "evidence": [
     "src/apm_cli/install/exec_gate.py::plugin_bin_deployable",
-    "src/apm_cli/claude_plugins/admission.py::plan_native_claude_plugin",
+    "src/apm_cli/claude_plugins/admission.py::native_claude_harnesses",
     "src/apm_cli/models/format_detection.py::NormalizationPlanner.plan"
    ],
-   "text": "a local path whose package can deploy bin/ is a Claude plugin directory, which is the native-plugin source: bin/ deploys only for a MARKETPLACE_PLUGIN package, loose at user scope (exec_gate.plugin_bin_deployable) or whole at project scope (admission.plan_native_claude_plugin), and a local directory with an eligible apm.yml is an APM package (format_detection.NormalizationPlanner.plan), never a marketplace plugin. So OP x SRC=local-path x PRIM=bin maps to the same cell with SRC=native-plugin, which the M-SOURCE bin spine witnesses. Self-reinstating: the mapping holds only while the U-BIN pin holds (generator/bin_pin.py)"
+   "text": "a local path whose package can deploy bin/ is a Claude plugin directory, which is the native-plugin source: bin/ deploys only for a MARKETPLACE_PLUGIN package, loose at user scope (exec_gate.plugin_bin_deployable) or whole at project scope (admission.native_claude_harnesses, the route plan_native_claude_plugin takes), and a local directory with an eligible apm.yml is an APM package (format_detection.NormalizationPlanner.plan), never a marketplace plugin. So OP x SRC=local-path x PRIM=bin maps to the same cell with SRC=native-plugin, which the M-SOURCE bin spine witnesses. Self-reinstating: the mapping holds only while the U-BIN pin holds (generator/bin_pin.py)"
   },
   "U-FIRST-PARTY-MCP": {
    "evidence": [

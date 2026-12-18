@@ -1,0 +1,6 @@
+{
+  "id": "transaction.failed_command_keeps_concurrent_user_edit",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A command that fails and puts its own edits back never overwrites a file the user saved while it ran: it restores only the exact file it wrote (a regular file with the same write token and bytes) and otherwise keeps the user's save and names it once."
+}

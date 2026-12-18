@@ -62,8 +62,8 @@ steps:
   # Steps 6-8 (#6460): a trust change run from a lifecycle script is refused at
   # once (its runner holds the lifecycle lock), and the commands the refusal
   # names succeed after the script ends (#6277 lane 3). Each trust change is its
-  # own post-install script: command scripts run through the platform shell
-  # (cmd.exe on Windows), which has no ";" separator.
+  # own post-install script (each portable: no ";", which cmd.exe lacks); both are
+  # refused, and each failure names its script, so the two lines differ (I9, #6997).
   - n: 6
     edit:
       - replace: apm.yml
@@ -73,7 +73,8 @@ steps:
     exit: 0
     files: []
     key_lines:
-      - "[!] Lifecycle post-install command script exited with code 1; continuing."
+      - "[!] Lifecycle post-install command script exited with code 1; continuing (script 1 of 2)."
+      - "[!] Lifecycle post-install command script exited with code 1; continuing (script 2 of 2)."
       - "is running this command from one of its lifecycle scripts and holds the lifecycle lock until the script ends. Nothing was changed; run 'apm lifecycle trust' again after it finishes."
       - "is running this command from one of its lifecycle scripts and holds the lifecycle lock until the script ends. Nothing was changed; run 'apm lifecycle untrust' again after it finishes."
       - "Trust status: [trusted]"

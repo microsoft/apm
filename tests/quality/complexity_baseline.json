@@ -201,7 +201,6 @@
     },
     "src/apm_cli/commands/uninstall/cli.py": {
       "uninstall": [
-        "C901",
         "PLR0915"
       ]
     },
@@ -307,11 +306,6 @@
       "LockedDependency.to_dict": [
         "C901",
         "PLR0912"
-      ]
-    },
-    "src/apm_cli/deps/plugin_parser.py": {
-      "_map_plugin_artifacts": [
-        "C901"
       ]
     },
     "src/apm_cli/deps/registry/outdated.py": {
