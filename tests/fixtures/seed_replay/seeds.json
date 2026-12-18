@@ -44,15 +44,18 @@
       "summary": "t5a orphan cleanup deletes a team-tracked file after pull [edited-same-bytes]",
       "seed_class": "data-loss",
       "law": "A",
-      "pre_fix": "531c813d",
-      "fix": "98d5bbce3922d8ae0b36a7ecd8ccfc05182eff23",
+      "pre_fix": "e6c9e959d26c4cd944930632a4de09702b8a5c0f",
+      "fix": "77ed86b6da4daf0d4c2333cd4484ed60a7eec39a",
       "reference_cells": [
         "tests/unit/install/test_cleanup_keeps_owner.py::test_every_deleter_consults_the_one_ownership_predicate"
       ],
-      "notes": "introduced f4718462 (#6886 J29); src also red at 4cfd79e7; fix step A 77ed86b6 + step B grid 98d5bbce (9 red at 00a64609); bugs/6886.json; 531c813d is not on origin yet",
+      "notes": "introduced f4718462 (#6886 J29); src also red at 4cfd79e7; fix step A 77ed86b6 + step B grid 98d5bbce (9 red at 00a64609); bugs/6886.json; 531c813d is not on origin yet; pre is now e6c9e959 (the fix's parent): 531c813d is not an ancestor of 77ed86b6, so it replayed green. Law A cell by B2 (nightly run 50097859666's data-loss cell, through the driver); also RED at f4718462 and 3430fb9e (B2); QL case (a); seed replay 2026-12-18: ADEQUATE 38s (fix 77ed86b6 = step A, parent e6c9e959), A1 fired",
       "status": "pending-law:A",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it[edited-same-bytes]"
+      ],
+      "oracle_ref": "d8c755d849da2a27c1ca10e3d1543361aaf7d281",
+      "fires": "A1 removed dual-owned"
     },
     {
       "id": "04-team-record-erased",
