@@ -603,8 +603,10 @@ def owner(state: Ownership, path: str) -> str:
 
 
 def _lock_row_holds(state: Ownership, path: str, data: bytes) -> bool:
-    """A lock row claims *path* and records exactly *data* (QL 13:15: the lock alone)."""
-    return path in state.team and bool(_same(data, state.team[path]))
+    """A lock row claims *path* and records exactly *data* (QL 13:15: the lock alone).
+    A hashless row (no recorded digest) proves no bytes, so it never wins (PGM 13:2x)."""
+    recorded = state.team.get(path)
+    return recorded is not None and bool(_same(data, recorded))
 
 
 def _user_lines(data: bytes) -> list[str]:
