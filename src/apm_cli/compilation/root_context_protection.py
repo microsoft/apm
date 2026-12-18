@@ -140,6 +140,8 @@ def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
         if declaration is None or not declaration.explicit:
             return False
         team = {family(name) for name in declaration.restriction() or ()}
+        if declaration.empty_team:
+            team = {"agents"}  # the empty team's AGENTS.md is team content (0.1.105)
     except Exception:
         return True
     names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
@@ -374,6 +376,20 @@ def hand_authored_root_context_blocks_write(
     protected_paths.add(path)
     warnings.append(
         f"Protected {rel_path}: hand-authored file will not be overwritten. "
-        f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}"
+        f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}{_managed_section_hint(canonical_name, base_dir)}"
     )
     return True
+
+
+def _managed_section_hint(name: str, base_dir: Path) -> str:
+    """For a hand-written AGENTS.md: how to let APM write its team section into it (#6981)."""
+    if name != "AGENTS.md":
+        return ""
+    from .claude_agents_md import _managed_section_markers
+
+    start, end = _managed_section_markers(base_dir)
+    return (
+        f" To keep your text and let APM write the team's section, add '{start}' and "
+        f"'{end}' where APM should write and set 'compilation.agents_md.mode: "
+        "managed_section' in apm.yml."
+    )

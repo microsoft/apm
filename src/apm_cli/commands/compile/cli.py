@@ -366,12 +366,11 @@ def _resolve_effective_target(
 
     compile_target = _resolve_compile_target(target)
     if config_target == []:
-        # targets: [] declares no team harness (req-mf-030): only --target selects one.
+        # targets: [] declares no team harness (req-mf-030), yet AGENTS.md is
+        # harness-neutral team content (amendment 0.1.105, #6981): a plain compile
+        # writes AGENTS.md only, never a harness's own root file.
         if compile_target is None:
-            raise click.UsageError(
-                "apm.yml declares targets: [] (the team commits no harness files). "
-                "Pass --target <harness> to compile for your own harness."
-            )
+            return frozenset({"agents"}), "apm.yml targets: [] (team AGENTS.md only)", config_target
         compile_config_target = None
     else:
         compile_config_target = _resolve_compile_target(config_target)

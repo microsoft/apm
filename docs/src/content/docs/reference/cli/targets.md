@@ -60,6 +60,10 @@ apm targets remove copilot       # remove from apm.yml targets:
   it deployed unchanged is deleted, each edited file is kept and named once,
   and `apm.lock.yaml` keeps the dependencies with no harness output. Editing
   `apm.yml` to `targets: []` by hand changes no file until you run this.
+  `AGENTS.md` is not a harness file: under `targets: []`, a plain
+  `apm compile` still writes the team's `AGENTS.md` (and no `CLAUDE.md`,
+  `GEMINI.md` or Copilot file); `apm compile --target <harness>` writes only
+  your personal file.
 - With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`
