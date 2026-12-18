@@ -10474,10 +10474,8 @@ def test_explicitly_inherited_child_streams_are_caught(destinations: str) -> Non
 def test_scripts_log_redaction_cannot_drop_the_shared_owner() -> None:
     """Copilot sinks:80: scripts.log masks every resolved credential, not env values only."""
     path = "src/apm_cli/core/script_executors.py"
-    original = (
-        "    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))\n"
-    )
-    replacement = "    return mask_known_values(text, credential_env_values(os.environ))\n"
+    original = "    return redact_secrets(mask_known_values(text, known))\n"
+    replacement = "    return mask_known_values(text, known)\n"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "transport-platform-resolved-value-sinks"
