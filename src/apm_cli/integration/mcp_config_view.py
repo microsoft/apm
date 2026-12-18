@@ -882,6 +882,14 @@ def _bundle_owned_baseline(
     }
 
 
+def bundle_mcp_owners(lockfile: LockFile | None) -> frozenset[str]:
+    """The local-bundle owners whose MCP servers the lock still holds as baseline (#6826)."""
+    return frozenset(
+        token[len(BUNDLE_MCP_OWNER_PREFIX) :]
+        for token in _bundle_owned_baseline(lockfile, declared={}).values()
+    )
+
+
 def mcp_package_owner(*names: str | None, package_dir: Path) -> str:
     """Return the ``mcp_config_provenance`` token for a package's MCP servers.
 

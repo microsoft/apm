@@ -505,6 +505,33 @@ def publish_bundle_native(
     )
 
 
+def native_projected_writes(
+    plan: NativeBundlePlan | None, deploy_root: Path, *, user_scope: bool
+) -> tuple[str, ...]:
+    """The files :func:`publish_bundle_native` writes, as ``unmanaged_files`` judges them.
+
+    The plugin copy, its catalog, the Claude settings declaration and, at
+    project scope, the Copilot suppression. Nothing for a declared plugin,
+    which this route only retires.
+    """
+    if plan is None or plan.declared:
+        return ()
+    from apm_cli.install.config_writes import _client_root_label, _project_relative
+    from apm_cli.native_plugins.layout import CATALOG_RELATIVE
+    from apm_cli.native_plugins.scopes import COPILOT, settings_path
+
+    root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
+    paths = [
+        root / plan.name,
+        root / CATALOG_RELATIVE,
+        _settings_file(deploy_root, user_scope=user_scope),
+    ]
+    if not user_scope:
+        paths.append(settings_path(COPILOT, user_scope=False, project_root=Path(deploy_root)))
+    found = (_project_relative(p, Path(deploy_root)) or _client_root_label(p) for p in paths)
+    return tuple(rel for rel in found if rel is not None)
+
+
 def _refuse_unowned(target: Path, fingerprint: str, digest: Callable[[Path], str]) -> None:
     """A plugin folder no receipt owns is replaced only by its own bytes, never discarded."""
     if target.is_dir() and not target.is_symlink() and digest(target) == fingerprint:

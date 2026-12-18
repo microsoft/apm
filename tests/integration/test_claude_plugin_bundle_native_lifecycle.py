@@ -866,3 +866,57 @@ def test_the_printed_approve_command_grants_inline_manifest_hooks(
     assert plugin is not None
     shipped = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert shipped.get("hooks"), shipped
+
+
+@_SCOPES
+def test_unmanaged_files_policy_judges_the_native_writes_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """A Claude-only native bundle writes settings, catalog and copy: the deny judges them (#6826)."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, scope_name)
+    bundle, key = world.pack()
+    scope.grant(key)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nunmanaged_files:\n"
+        "  action: deny\n  directories: ['.claude/settings.json']\n",
+        encoding="utf-8",
+    )
+    if scope.user:  # APM_POLICY_SOURCE does not apply to -g commands
+        configured = scope.apm("config", "set", "policy-source", str(policy))
+        assert configured.returncode == 0, _evidence(configured)
+    else:
+        world.env["APM_POLICY_SOURCE"] = str(policy)
+    before = scope.settings.read_bytes() if scope.settings.exists() else None
+
+    result = scope.apm("install", *scope.flags, "--target", "claude", str(bundle))
+
+    assert result.returncode != 0, _evidence(result)
+    assert ".claude/settings.json" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert (scope.settings.read_bytes() if scope.settings.exists() else None) == before
+    assert not scope.receipt().exists()
+
+
+@_SCOPES
+def test_uninstalling_a_native_bundle_retires_its_parked_mcp_record(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Hooks granted, MCP parked: after uninstall no parked type of the bundle is left (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+    installed = scope.install(bundle)
+    assert installed.returncode == 0, _evidence(installed)
+    parked = scope.apm("approve", *scope.flags, "--pending")
+    assert key in _text(parked), _evidence(parked)
+
+    removed = scope.apm("uninstall", *scope.flags, str(bundle))
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _registered(scope.settings) is None
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    assert pending.returncode == 0, _evidence(pending)
+    assert key not in _text(pending), _evidence(pending)
+    assert f"'{_PLUGIN}'" not in _text(pending), _evidence(pending)

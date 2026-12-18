@@ -344,27 +344,51 @@ def _refuse_unproven_bundle_hooks(
 _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 
 
-def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any) -> bool:
+def _finish_records(
+    slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any, native: bool = False
+) -> bool:
     """Drop the hooks entry of each bundle whose hooks are gone; ``True`` when one failed.
 
+    A *native* bundle's uninstall retired its whole plugin, so every type it
+    recorded goes, but one a loose server in the lock still holds (#6826).
     A failed update keeps the retiring note, so the same uninstall finishes it (#4987).
     """
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_pending import drop_bundle_exec_type
+    from ...install.local_bundle_pending import drop_bundle_exec_type, drop_bundle_record
 
     command = "apm uninstall -g" if is_user_scope(scope) else "apm uninstall"
+    served = _loosely_served(lock_dir) if native and slugs else None
     failed = False
     for slug in slugs:
         try:
-            drop_bundle_exec_type(lock_dir, slug, "hooks")
+            if served is not None:
+                drop_bundle_record(lock_dir, slug, served)
+            else:
+                drop_bundle_exec_type(lock_dir, slug, "hooks")
         except (OSError, ValueError) as exc:
             failed = True
             logger.error(
-                f"Removed hooks from local bundle '{slug}', but {_PENDING_RECORD} could not "
+                f"Removed {'' if native else 'hooks from '}local bundle '{slug}', but "
+                f"{_PENDING_RECORD} could not "
                 f"be updated ({exc}). Fix access to that file, then run '{command} {slug}' "
                 "again to finish."
             )
     return failed
+
+
+def _loosely_served(lock_dir: Path) -> Callable[[str, str], bool]:
+    """Whether the scope's lock still holds a bundle owner's MCP or LSP server, by type."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.lsp.integration import bundle_lsp_owner_holds
+    from ...integration.mcp_config_view import bundle_mcp_owners
+    from ...security.executables import EXEC_TYPE_LSP, EXEC_TYPE_MCP
+
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    mcp_owners = bundle_mcp_owners(lockfile)
+    return lambda owner, exec_type: (
+        (exec_type == EXEC_TYPE_MCP and owner in mcp_owners)
+        or (exec_type == EXEC_TYPE_LSP and bundle_lsp_owner_holds(lockfile, owner))
+    )
 
 
 def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
@@ -406,9 +430,9 @@ def _retire_native(
     if kept:
         sys.exit(1)
     native_only = [s for s in native if s not in deployed and s not in resuming]
-    # Its pending executable record goes with it, as a hook uninstall's does.
+    # Its pending executable record goes with it: every type no loose server still holds.
     if not dry_run and _finish_records(
-        native_only, bundle_scope.lock_dir, scope=scope, logger=logger
+        native_only, bundle_scope.lock_dir, scope=scope, logger=logger, native=True
     ):
         sys.exit(1)
     return [slug for slug in slugs if slug not in native or slug in deployed or slug in resuming]

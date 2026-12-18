@@ -19,6 +19,7 @@ from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.core.target_detection import EffectiveTargetDecision
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.install.lsp.integration import (
+    bundle_lsp_owner_holds,
     reconcile_lsp_after_uninstall,
     run_lsp_integration,
     run_owned_lsp_integration,
@@ -1247,3 +1248,14 @@ class TestLspCapabilityPreflight:
 
         run_mcp.assert_not_called()
         assert list(tmp_path.iterdir()) == []
+
+
+def test_bundle_lsp_owner_holds_only_its_own_recorded_servers() -> None:
+    """The canonical and legacy tokens of one bundle hold its LSP server; others do not (#6826)."""
+    lockfile = LockFile()
+    lockfile.lsp_config_provenance = {"ls": "bundle:pkg", "legacy": "old-pkg"}
+
+    assert bundle_lsp_owner_holds(lockfile, "pkg")
+    assert bundle_lsp_owner_holds(lockfile, "old-pkg")
+    assert not bundle_lsp_owner_holds(lockfile, "other")
+    assert not bundle_lsp_owner_holds(None, "pkg")
