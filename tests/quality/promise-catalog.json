@@ -329,7 +329,7 @@
     "P-SPEC-amendment-0193-local-path-trust": "#2818 proposed OpenAPM amendment 0.1.93 (editor's draft), shipped ahead of adoption under R-AHEAD: a local path anchors on its declaring manifest, and unanchored user-scope input, non-local declarers, escaping links and unsafe destinations are refused",
     "P-SPEC-newer-minor-manifest": "#6625: an apm.yml whose $schema names a later OpenAPM version of a major APM reads loads under the newest known version with one [i] line, ignoring and keeping unknown fields at every depth",
     "P-SPEC-schema-bytes-immortal": "#6299 and openapm-v0.1 Citing this specification: a published schema resource never changes its bytes or $id; a corrected contract ships as a new resource with a new $id",
-    "P-TEAM-T1": "Your install never rewrites the team lockfile; only a change to the team's intent (apm.yml, or an explicit team command) does.",
+    "P-TEAM-T1": "Your install never rewrites the team lockfile; only a change to the team's intent (apm.yml, a committed harness marker, or an explicit team command) does.",
     "P-TEAM-T10": "Any developer's clone + install reaches the same lockfile and team files as the author's.",
     "P-TEAM-T11": "`apm init` treats committed harness folders as the team's and never records a harness without asking.",
     "P-TEAM-T12": "Committed team files are verified in CI; a drift fails with the file named.",
