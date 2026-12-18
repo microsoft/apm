@@ -506,6 +506,12 @@ class AuthResolver:
         return {"Authorization": f"Bearer {token}"}
 
     @staticmethod
+    def oci_registry_credentials():  # OCI (#6989): Docker config + helpers, one lookup per registry
+        from apm_cli.deps.oci.credentials import DockerConfigCredentials, MemoizedCredentials
+
+        return MemoizedCredentials(DockerConfigCredentials())
+
+    @staticmethod
     def resolve_marketplace_catalog_credential(
         *,
         marketplace: str,

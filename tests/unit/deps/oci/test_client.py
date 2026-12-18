@@ -23,7 +23,7 @@ from apm_cli.deps.oci.client import (
     RegistryEndpoint,
     parse_challenges,
 )
-from apm_cli.deps.oci.credentials import DockerConfigCredentials
+from apm_cli.deps.oci.credentials import DockerConfigCredentials, MemoizedCredentials
 from apm_cli.deps.oci.outcomes import OciError, OciOutcome
 
 pytestmark = [
@@ -356,6 +356,50 @@ def test_cross_origin_redirect_drops_credentials(registry, second_registry):
     assert hosts == ["127.0.0.1"]
 
 
+def test_a_redirect_target_challenge_never_triggers_a_token_request(registry, second_registry):
+    """SEC-1: a CDN answering 401 must not name a realm that receives the registry secret."""
+    evil = next(_serve())
+    try:
+        evil.static("GET", "/token", body=json.dumps({"token": "stolen"}).encode())
+        location = {"Location": f"{second_registry.base}/cdn/blob"}
+        registry.static("GET", _blob_path(BLOB_DESC.digest), 307, location)
+        challenge = f'Bearer realm="{evil.base}/token",service="x"'
+        second_registry.static("GET", "/cdn/blob", 401, {"WWW-Authenticate": challenge})
+        client = registry.client(credentials=StaticCredentials())
+
+        with pytest.raises(OciError) as err:
+            client.get_blob(BLOB_DESC)
+    finally:
+        evil.server.shutdown()
+        evil.server.server_close()
+
+    assert evil.log == []  # no token request, so the registry secret never left
+    assert err.value.outcome is OciOutcome.AUTH_REQUIRED
+    assert "redirected request" in err.value.detail
+    assert second_registry.auth_headers("/cdn/blob") == [None]
+
+
+def test_the_registry_own_challenge_may_name_a_realm_on_another_host(registry, second_registry):
+    tokens: list[dict] = []
+
+    def manifest(headers, _query):
+        if headers.get("authorization") == "Bearer tok-2":
+            return 200, {}, MANIFEST
+        return 401, {"WWW-Authenticate": f'Bearer realm="{second_registry.base}/token"'}, b""
+
+    def token(headers, query):
+        tokens.append({"auth": headers.get("authorization")})
+        return 200, {}, json.dumps({"token": "tok-2"}).encode()
+
+    registry.routes[("GET", _manifest_path(MANIFEST_DIGEST))] = manifest
+    second_registry.routes[("GET", "/token")] = token
+
+    assert (
+        registry.client(credentials=StaticCredentials()).get_manifest(MANIFEST_DIGEST) == MANIFEST
+    )
+    assert tokens[0]["auth"].startswith("Basic ")
+
+
 def test_redirect_back_to_the_registry_origin_keeps_credentials(registry):
     _blob_redirect(registry, "/storage/blob")
     registry.static("GET", "/storage/blob", body=BLOB)
@@ -574,6 +618,42 @@ def test_creds_store_miss_falls_back_to_auths(tmp_path):
 
     provider = DockerConfigCredentials(path, runner=runner, locate=lambda name: f"/bin/{name}")
     assert provider.get("ghcr.io") == ("robot", SECRET)
+
+
+def test_one_install_reads_and_spawns_at_most_once_per_registry(tmp_path):
+    """SEC-3: the shared provider memoizes answers and refusals per registry."""
+    spawns: list[str] = []
+
+    def runner(argv, **kwargs):
+        spawns.append(kwargs["input"])
+        if kwargs["input"] == "bad.example":
+            return subprocess.CompletedProcess(argv, 0, "not json", "")
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps({"Username": "u", "Secret": SECRET}), ""
+        )
+
+    path = _config(tmp_path, {"credsStore": "desktop"})
+    provider = MemoizedCredentials(
+        DockerConfigCredentials(path, runner=runner, locate=lambda name: f"/bin/{name}")
+    )
+
+    assert provider.get("ghcr.io") == provider.get("ghcr.io") == ("u", SECRET)
+    for _ in range(2):
+        with pytest.raises(OciError):
+            provider.get("bad.example")
+    assert spawns == ["ghcr.io", "bad.example"]
+
+
+def test_oversized_helper_output_is_refused(tmp_path):
+    def runner(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, " " * (1024 * 1024 + 1), "")
+
+    path = _config(tmp_path, {"credsStore": "chatty"})
+    provider = DockerConfigCredentials(path, runner=runner, locate=lambda name: f"/bin/{name}")
+
+    with pytest.raises(OciError) as err:
+        provider.get("ghcr.io")
+    assert "too much output" in err.value.detail
 
 
 def test_helper_timeout_or_absence_is_auth_required(tmp_path):

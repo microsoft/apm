@@ -23,6 +23,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
@@ -168,6 +169,10 @@ class DockerConfigCredentials:
         # output is never surfaced because it may hold a secret.
         if completed.returncode != 0:
             return None
+        if len(completed.stdout or "") > _MAX_CONFIG_BYTES:
+            raise OciError(
+                OciOutcome.AUTH_REQUIRED, f"credential helper {program} returned too much output"
+            )
         try:
             answer = json.loads(completed.stdout or "")
         except ValueError:
@@ -180,3 +185,29 @@ class DockerConfigCredentials:
         if isinstance(username, str) and isinstance(secret, str) and username and secret:
             return username, secret
         return None
+
+
+class MemoizedCredentials:
+    """One lookup per registry for the life of one install (#6989, SEC-3).
+
+    Every OCI client of a run shares this provider through ``OciSettings``, so
+    the Docker config is read and a credential helper is spawned at most once
+    per registry; a refusal is remembered too, never retried in the same run.
+    """
+
+    def __init__(self, inner: CredentialProvider) -> None:
+        self._inner = inner
+        self._answers: dict[str, tuple[tuple[str, str] | None, OciError | None]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, registry: str) -> tuple[str, str] | None:
+        with self._lock:
+            if registry not in self._answers:
+                try:
+                    self._answers[registry] = (self._inner.get(registry), None)
+                except OciError as exc:
+                    self._answers[registry] = (None, exc)
+            value, error = self._answers[registry]
+        if error is not None:
+            raise error
+        return value

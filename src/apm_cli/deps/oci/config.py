@@ -278,10 +278,11 @@ def load_oci_settings(
 ):
     """Build :class:`~apm_cli.deps.oci.install.OciSettings` from user scope.
 
-    Registry credentials default to the Docker client config (``DOCKER_CONFIG``
-    honoured) and its credential helpers; they go only to the registry origin.
+    Registry credentials come from the auth owner (``AuthResolver.oci_registry_credentials``:
+    the Docker client config and its helpers, one lookup per registry); they go only
+    to the registry origin.
     """
-    from .credentials import DockerConfigCredentials
+    from ...core.auth import AuthResolver
     from .install import OciSettings
     from .status import StatusPolicy, StatusStore
 
@@ -315,7 +316,9 @@ def load_oci_settings(
         overrides=tuple(overrides),
         offline=offline,
         cache=CryptoResultCache(_home(home) / CACHE_DIRNAME),
-        credentials=credentials if credentials is not None else DockerConfigCredentials(),
+        credentials=credentials
+        if credentials is not None
+        else AuthResolver.oci_registry_credentials(),
     )
 
 
