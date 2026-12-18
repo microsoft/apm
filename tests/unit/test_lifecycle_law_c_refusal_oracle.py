@@ -1,0 +1,476 @@
+"""Law C: a refusal writes nothing, at any exit code (1.0 tag hold, rock R9).
+
+I7 judges only commands that exit non-zero, compares against the pre-command
+snapshot and exempts failure bookkeeping (receipts, logs, .apm-local). Law C
+is a separate law: any refusal (a non-zero exit)
+leaves every observed root byte-identical, APM_HOME and the overlay state
+under .git included. These cells plant one write per shape and keep the law
+red on it, and silent on the per-process files and git internals it exempts.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver, law_c, oracles
+from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
+
+
+class _World:
+    def __init__(self, tmp_path: Path) -> None:
+        self.project = tmp_path / "project"
+        self.home = tmp_path / "home"
+        self.apm_home = tmp_path / "apm-home"  # outside HOME (#6635)
+        for folder in (self.project / ".git" / "apm", self.home, self.apm_home):
+            folder.mkdir(parents=True)
+        (self.project / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+        (self.project / ".git" / "index").write_bytes(b"index")
+        (self.apm_home / "approvals.json").write_text("{}", encoding="utf-8")
+        (self.apm_home / "verdicts").mkdir()
+        (self.apm_home / "verdicts" / "old.json").write_text("{}", encoding="utf-8")
+
+    def observe(self) -> oracles.Observation:
+        return oracles.Observation(
+            state=LifecycleStateSnapshot.capture(self.project),
+            artifacts=ArtifactSnapshotSet.capture({"project": self.project, "home": self.home}),
+            deployed=frozenset(),
+            deploy_root=self.project,
+            lock=None,
+            apm_home=oracles.apm_home_snapshot(self.apm_home),
+        )
+
+
+def _law_c(world: _World, write, returncode: int, stdout: str = "") -> list[str] | None:
+    before = world.observe()
+    write(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), returncode, stdout, "", world.project)
+    op = oracles.Operation(name="install", command="install")
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+    return None if found is None else [violation.message for violation in found]
+
+
+def _receipt(world: _World) -> None:
+    receipts = world.home / ".apm" / "deployment-receipts"
+    receipts.mkdir(parents=True)
+    (receipts / "r.json").write_text("{}", encoding="utf-8")
+
+
+def _overlay(world: _World) -> None:
+    (world.project / ".git" / "apm" / "harness-overlay.json").write_text("{}", encoding="utf-8")
+
+
+def _consent(world: _World) -> None:
+    (world.apm_home / "approvals.json").write_text('{"p": "allow"}', encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("write", "returncode", "stdout", "hit"),
+    [
+        (_receipt, 1, "[x] refused", "home:.apm/deployment-receipts/r.json"),
+        (_overlay, 1, "[x] refused", "project:.git/apm/harness-overlay.json"),
+        (_consent, 2, "[x] refused", "apm_home:approvals.json"),
+    ],
+    ids=["failure-bookkeeping", "overlay-state", "apm-home-consent"],
+)
+def test_a_refusal_that_writes_is_red(
+    tmp_path: Path, write, returncode: int, stdout: str, hit: str
+) -> None:
+    """Each planted write is red: I7's failure-bookkeeping exemption does not apply, the
+    APM_HOME capture sees consent outside HOME."""
+    found = _law_c(_World(tmp_path), write, returncode, stdout)
+
+    assert found is not None and len(found) == 1, found
+    assert hit in found[0], found
+
+
+def _git_and_process_files(world: _World) -> None:
+    (world.project / ".git" / "index").write_bytes(b"refreshed")
+    (world.home / ".apm-lifecycle.lock").write_text("", encoding="utf-8")
+
+
+def test_a_refusal_may_touch_only_git_internals_and_per_process_files(tmp_path: Path) -> None:
+    assert _law_c(_World(tmp_path), _git_and_process_files, 1, "[x] refused") == []
+
+
+def test_a_success_is_not_judged(tmp_path: Path) -> None:
+    """Negative control: exit 0 is no refusal, even with an [x] line (QL: Law C judges by
+    exit code; an [x] line at exit 0 is an output-contract matter); Law C stays silent."""
+    assert _law_c(_World(tmp_path), _overlay, 0, "[+] installed") is None
+    assert _law_c(_World(tmp_path / "x"), _overlay, 0, "[x] could not save the record") is None
+
+
+def test_a_generated_step_that_refuses_and_writes_fails_its_obligation(tmp_path: Path) -> None:
+    """check_obligation (the generator's credit path) runs Law C too."""
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+
+    with pytest.raises(AssertionError, match=r"C: refused T3\|install"):
+        oracles.check_obligation(
+            "T3|install|plain|skill",
+            strength="e2e",
+            before=before,
+            after=after,
+            result=result,
+            evidence=oracles.Evidence(exit=1, ascii_output=True),
+        )
+
+    assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_a_step_of_several_commands_is_judged_per_command_not_as_one(tmp_path: Path) -> None:
+    """A journey step (apm deny; apm install --frozen): the deny's apm.yml edit is not the
+    refused install's write; each command had its own Law C window."""
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install", "--frozen"), 1, "[x] out of sync", "", world.project)
+
+    oracles.check_obligation(
+        "T3|install|plain|skill",
+        strength="e2e",
+        before=before,
+        after=after,
+        result=result,
+        evidence=oracles.Evidence(exit=1, ascii_output=True),
+        single_command=False,
+    )
+
+    assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def _new_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "new.json").write_text('{"ok": true}', encoding="utf-8")
+
+
+def _changed_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "old.json").write_text('{"ok": true}', encoding="utf-8")
+
+
+def _dropped_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "old.json").unlink()
+
+
+@pytest.mark.parametrize(
+    ("write", "hit"),
+    [
+        (_new_verdict, "apm_home:verdicts/new.json"),
+        (_changed_verdict, "apm_home:verdicts/old.json"),
+    ],
+    ids=["verdict-added", "verdict-changed"],
+)
+def test_a_refusal_that_records_a_replayable_verdict_is_red(
+    tmp_path: Path, write, hit: str
+) -> None:
+    """QL: the entrypoint verdict store is judged, not exempt. A refusal that adds or
+    changes an entry a later run could replay as success writes durable state."""
+    found = _law_c(_World(tmp_path), write, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1 and hit in found[0], found
+
+
+def test_a_refusal_may_drop_a_verdict(tmp_path: Path) -> None:
+    """Negative control: removing or invalidating a verdict entry is fail-safe."""
+    assert _law_c(_World(tmp_path), _dropped_verdict, 1, "[x] refused") == []
+
+
+# QL rulings on Law C's first full-suite run: APM may create its empty home and cache
+# roots (A1); a kept-edit install's I7-X2 contract covers its lockfile and receipt (B).
+_KEPT = "[!] Kept .github/skills/s/SKILL.md: edited since install\n"
+
+
+def _empty_apm_roots(world: _World) -> None:
+    for folder in (".apm", ".apm-local", ".cache/apm"):
+        (world.home / folder).mkdir(parents=True)
+
+
+def test_a_refusal_may_create_the_empty_apm_home_and_cache_roots(tmp_path: Path) -> None:
+    assert _law_c(_World(tmp_path), _empty_apm_roots, 1, "[x] refused") == []
+
+
+def _apm_roots_with_process_files(world: _World) -> None:
+    _empty_apm_roots(world)
+    (world.home / ".apm-local" / "device-id").write_text("d", encoding="utf-8")
+    (world.home / ".apm" / "last_version_check").write_text("0", encoding="utf-8")
+
+
+def test_a_root_holding_only_per_process_files_is_still_empty(tmp_path: Path) -> None:
+    """A fresh HOME's first refused run writes its device id: the folder is no write."""
+    assert _law_c(_World(tmp_path), _apm_roots_with_process_files, 1, "[x] refused") == []
+
+
+def _file_in_cache(world: _World) -> None:
+    _empty_apm_roots(world)
+    (world.home / ".cache" / "apm" / "entry").write_text("x", encoding="utf-8")
+
+
+def _empty_dir_elsewhere(world: _World) -> None:
+    (world.home / ".config" / "apm").mkdir(parents=True)
+
+
+def _bare_cache_parent(world: _World) -> None:
+    (world.home / ".cache").mkdir()
+
+
+@pytest.mark.parametrize(
+    ("write", "hit"),
+    [
+        (_file_in_cache, "home:.cache/apm/entry"),
+        (_empty_dir_elsewhere, "home:.config/apm"),
+        (_bare_cache_parent, "home:.cache"),
+    ],
+    ids=["file-under-a-root", "empty-dir-elsewhere", "cache-parent-alone"],
+)
+def test_only_empty_apm_roots_are_exempt(tmp_path: Path, write, hit: str) -> None:
+    found = _law_c(_World(tmp_path), write, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1, found
+    assert hit in found[0], found
+
+
+def _lockfile_and_receipt(world: _World) -> None:
+    (world.project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    _receipt(world)
+
+
+def test_a_kept_install_with_no_writes_may_record_its_lockfile_and_receipt(
+    tmp_path: Path,
+) -> None:
+    """I7-X2: a Kept line with zero writes is a contract (an empty set), not no Kept line."""
+    assert _law_c(_World(tmp_path), _lockfile_and_receipt, 1, _KEPT) == []
+
+
+def test_without_a_kept_line_the_lockfile_and_receipt_are_red(tmp_path: Path) -> None:
+    found = _law_c(_World(tmp_path), _lockfile_and_receipt, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1, found
+    assert "project:apm.lock.yaml" in found[0] and "deployment-receipts/r.json" in found[0]
+
+
+def test_the_driver_message_never_echoes_command_arguments(tmp_path: Path) -> None:
+    """A violation names the command, never its arguments (they may carry credentials)."""
+    world = _World(tmp_path)
+    roots = {"project": world.project, "home": world.home}
+    before = law_c.capture(roots)
+    _overlay(world)
+    after = law_c.capture(roots)
+    secret = "https://user:s3cr3t@example.com/repo"
+    result = CommandResult(("apm", "install", secret), 1, "[x] refused", "", world.project)
+
+    with pytest.raises(law_c.LawCViolation) as raised:
+        driver._judge_law_c(("install", secret), result, before, after)
+
+    assert str(raised.value).startswith("Law C: refused install (exit 1) wrote"), raised.value
+    assert "s3cr3t" not in str(raised.value)
+
+
+def test_the_driver_judges_the_empty_apm_roots_as_the_oracle_does(tmp_path: Path) -> None:
+    world = _World(tmp_path)
+    roots = {"project": world.project, "home": world.home}
+    before = law_c.capture(roots)
+    _empty_apm_roots(world)
+    empty = law_c.capture(roots)
+    (world.home / ".apm-local" / "state").write_text("x", encoding="utf-8")
+    written = law_c.capture(roots)
+
+    assert law_c.unexempt(before, empty) == []
+    assert law_c.unexempt(before, written) == ["home:.apm-local", "home:.apm-local/state"]
+
+
+def _unexempt_after(tmp_path: Path, plant, output: str) -> list[str]:
+    """Law C's driver path over HOME and the world's APM cache root, for one planted run."""
+    roots = {"home": tmp_path / "home", "cache": tmp_path / "cache"}
+    for root in roots.values():
+        root.mkdir(parents=True)
+    before = law_c.capture(roots)
+    plant(roots)
+    result = CommandResult(("apm", "install"), 1, output, "", tmp_path)
+    return law_c.unexempt(before, law_c.capture(roots), result=result)
+
+
+def _skeletons(roots) -> None:
+    for folder in (".cache/apm/git/checkouts_v1", ".cache/apm/git/db_v1", ".apm"):
+        (roots["home"] / folder).mkdir(parents=True)
+    for folder in ("git/checkouts_v1", "git/db_v1", "http_v1"):
+        (roots["cache"] / folder).mkdir(parents=True)
+
+
+def _fetched(roots) -> None:
+    checkout = roots["home"] / ".cache/apm/git/checkouts_v1/ab/cd/full"
+    checkout.mkdir(parents=True)
+    (checkout / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (roots["cache"] / "http_v1").mkdir()
+    (roots["cache"] / "http_v1" / "entry").write_text("{}", encoding="utf-8")
+
+
+def test_empty_cache_skeletons_are_exempt_even_on_a_denial(tmp_path: Path) -> None:
+    """QL A1: a skeleton of folders with zero files is no write (the egress cells: a
+    denial leaves only APM's empty cache layout)."""
+    denied = "[x] lifecycle/p-skill is blocked by org policy"
+
+    assert _unexempt_after(tmp_path, _skeletons, denied) == []
+
+
+def test_an_allowed_source_fetched_before_an_unrelated_refusal_is_exempt(tmp_path: Path) -> None:
+    """QL A2: content-addressed git/ and http_v1/ entries, when the refusal is no denial."""
+    found = _unexempt_after(tmp_path, _fetched, "[x] refspec-shaped ref '+main' refused")
+
+    assert found == []
+
+
+def test_a_cache_entry_left_by_a_policy_or_egress_denial_is_red(tmp_path: Path) -> None:
+    found = _unexempt_after(tmp_path, _fetched, "[x] lifecycle/p-skill is blocked by org policy")
+
+    assert "home:.cache/apm/git/checkouts_v1/ab/cd/full/HEAD" in found
+    assert "cache:http_v1/entry" in found
+
+
+@pytest.mark.parametrize("returncode", [137, -9])
+def test_a_killed_command_is_not_a_refusal(tmp_path: Path, returncode: int) -> None:
+    """A SIGKILL (137, or -9 from the runner) is a crash for I7 and the kill points."""
+    assert _law_c(_World(tmp_path), _overlay, returncode) is None
+    found = _law_c(_World(tmp_path / "refused"), _overlay, 2, "[x] refused")
+    assert found is not None and "project:.git/apm/harness-overlay.json" in found[0]
+
+
+def _actor_and_apm_write(roots) -> None:
+    image = roots["project"] / "apm_modules" / "_local" / "kit"
+    image.mkdir(parents=True)
+    (image / "package.json").write_text('{"type": "commonjs"}\n', encoding="utf-8")
+    (image / "apm.yml").write_text("name: kit\n", encoding="utf-8")
+
+
+def test_a_declared_test_actor_write_is_not_the_refusals(tmp_path: Path) -> None:
+    """QL D: an in-process test actor's declared writes are the test's; any other write in
+    the same run stays a write."""
+    roots = {"project": tmp_path / "project"}
+    roots["project"].mkdir()
+    before = law_c.capture(roots)
+    _actor_and_apm_write(roots)
+    after = law_c.capture(roots)
+
+    found = law_c.unexempt(before, after, actor=("project:apm_modules",))
+    narrow = law_c.unexempt(before, after, actor=("project:apm_modules/_local/kit/package.json",))
+
+    assert found == []
+    assert narrow == [
+        "project:apm_modules",
+        "project:apm_modules/_local",
+        "project:apm_modules/_local/kit",
+        "project:apm_modules/_local/kit/apm.yml",
+    ]
+
+
+def _staging_and_image(world: _World) -> None:
+    staging = world.project / "apm_modules" / ".apm-resolution-staging" / "run" / "replacements"
+    staging.mkdir(parents=True)
+    (staging / "apm.yml").write_text("name: p\n", encoding="utf-8")
+    (world.project / "apm_modules" / "_local").mkdir()
+    (world.project / "apm_modules" / "_local" / "image.json").write_text("{}", encoding="utf-8")
+
+
+def test_only_resolution_staging_the_next_run_reclaims_is_exempt(tmp_path: Path) -> None:
+    """QL F: apm_modules/.apm-resolution-staging/** (reclaimed by the next install, #7004);
+    nothing else under apm_modules."""
+    found = _law_c(_World(tmp_path), _staging_and_image, 1, "[x] activation failed")
+
+    assert found is not None and len(found) == 1, found
+    assert "project:apm_modules/_local/image.json" in found[0]
+    assert ".apm-resolution-staging" not in found[0]
+
+
+def _locks(world: _World, hashed: bool) -> None:
+    row = {"repo_url": "_local/kit", "name": "kit", "source": "local", "local_path": "./kit"}
+    row |= {"content_hash": "sha256:00"} if hashed else {}
+    lock = {"lockfile_version": "4", "dependencies": [row]}
+    (world.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    (world.project / "apm_modules" / "_local").mkdir(parents=True)  # an installed project
+
+
+def _refresh_image(world: _World) -> None:
+    image = world.project / "apm_modules" / "_local" / "kit" / ".apm" / "hooks"
+    image.mkdir(parents=True)
+    (image / "kit.json").write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("hashed", [False, True], ids=["unlocked", "lock-recorded"])
+def test_a_local_image_is_judged_against_the_lock(tmp_path: Path, hashed: bool) -> None:
+    """QL D clause: an image whose dependency the lock records no digest for cannot desync;
+    a lock-recorded image stays judged, on the oracle and the driver path alike."""
+    world = _World(tmp_path)
+    _locks(world, hashed)
+    roots = {"project": world.project}
+    before = law_c.capture(roots)
+    oracle = _law_c(world, _refresh_image, 1, "[x] content_types refused")
+    driver_found = law_c.unexempt(before, law_c.capture(roots))
+
+    assert (oracle == []) is not hashed, oracle
+    assert (driver_found == []) is not hashed, driver_found
+
+
+def _fetched_with_a_process_file(roots) -> None:
+    _fetched(roots)
+    (roots["home"] / ".cache" / "apm" / "last_version_check").write_text("0", encoding="utf-8")
+
+
+def test_a_per_process_file_keeps_the_cache_parents_exempt(tmp_path: Path) -> None:
+    """A fetch of an allowed source plus the version check under ~/.cache/apm: no write."""
+    found = _unexempt_after(tmp_path, _fetched_with_a_process_file, "[x] ref '+main' refused")
+
+    assert found == []
+
+
+@pytest.mark.parametrize("root", [".cache/apm", "Library/Caches/apm", "AppData/Local/apm/Cache"])
+def test_every_os_cache_root_is_judged_alike(tmp_path: Path, root: str) -> None:
+    """APM's cache root per OS (cache/paths.py): an allowed fetch is no write; a file
+    beside the root, in its parents, stays one."""
+
+    def plant(roots) -> None:
+        checkout = roots["home"] / root / "git" / "checkouts_v1" / "ab" / "full"
+        checkout.mkdir(parents=True)
+        (checkout / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (roots["home"] / root / "last_version_check").write_text("0", encoding="utf-8")
+
+    def plant_and_stray(roots) -> None:
+        plant(roots)
+        (roots["home"] / root.split("/")[0] / "stray").write_text("x", encoding="utf-8")
+
+    assert _unexempt_after(tmp_path / "a", plant, "[x] ref '+main' refused") == []
+    stray = _unexempt_after(tmp_path / "b", plant_and_stray, "[x] ref '+main' refused")
+    assert f"home:{root.split('/')[0]}/stray" in stray
+
+
+def _market_index(roots) -> None:
+    index = roots["home"] / ".apm" / "cache" / "marketplace"
+    index.mkdir(parents=True)
+    for name in ("lifecycle-market.json", "lifecycle-market.meta.json"):
+        (index / name).write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("output", "red"),
+    [
+        ("[x] lifecycle/p-exec -- denied by pattern: **/p-exec", False),
+        ("[x] marketplace 'lifecycle-market' is blocked by org policy", True),
+    ],
+    ids=["entry-repo-denied", "marketplace-itself-denied"],
+)
+def test_a_marketplace_index_is_judged_by_its_own_source(
+    tmp_path: Path, output: str, red: bool
+) -> None:
+    """QL A2: the index's source is the marketplace. A deny of the entry's repo leaves the
+    allowed marketplace's index exempt; a deny naming the marketplace keeps it a write."""
+    found = _unexempt_after(tmp_path, _market_index, output)
+
+    assert ("home:.apm/cache/marketplace/lifecycle-market.json" in found) is red, found
