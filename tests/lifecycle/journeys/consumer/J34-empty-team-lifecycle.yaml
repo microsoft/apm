@@ -386,17 +386,7 @@ steps:
     note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
   # S9
-  - id: legacy-null-refusal-prints-no-error-line
-    law: O5
-    tracking: "#6976"
-    step: 28
-    match: 'without an \[x\] or error line'
   # S11: prune deletes the tracked empty team lockfile that uninstall kept
-  - id: teammate-prune-deletes-the-team-lockfile
-    law: O9
-    tracking: "#6976"
-    step: 33
-    match: 'apm\.lock\.yaml'
   # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
   - id: audit-ci-passes-a-stale-managed-agents-md-block
     law: O5
@@ -409,33 +399,3 @@ known_cells:
     step: 38
     match: 'agents-md-current|out of date'
   # #6981 part 2 (#7001): plain compile under targets [] writes only the team AGENTS.md
-  - id: plain-compile-refused-under-empty-team
-    law: O5
-    tracking: "#7001"
-    step: 11
-    match: "'apm compile' exited 2"
-  - id: plain-clean-refused-under-empty-team
-    law: O5
-    tracking: "#7001"
-    step: 15
-    match: "'apm compile --clean' exited 2"
-  - id: plain-compile-writes-no-team-block-under-empty-team
-    law: O5
-    tracking: "#7001"
-    step: 43
-    match: "'apm compile' exited 2"
-  - id: plain-compile-leaves-the-team-block-stale-under-empty-team
-    law: O9
-    tracking: "#7001"
-    step: 43
-    match: AGENTS\.md
-  - id: plain-compile-block-lacks-the-edit-under-empty-team
-    law: KEY
-    tracking: "#7001"
-    step: 43
-    match: AGENTS\.md
-  - id: plain-clean-refused-in-the-managed-empty-team
-    law: O5
-    tracking: "#7001"
-    step: 44
-    match: "'apm compile --clean' exited 2"
