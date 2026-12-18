@@ -59,15 +59,32 @@ def _archive(version: str) -> bytes:
     )
 
 
+def _default_archive(version: str) -> bytes:
+    """acme/default: no content of its own, depends on acme/skills at the same version."""
+    return flat_registry_archive(
+        [
+            (
+                "apm.yml",
+                f"name: default\nversion: {version}\ndescription: fixture\n"
+                f"registries:\n  {_REGISTRY}:\n    url: https://{REGISTRY_HOST}{BASE}\n"
+                f"  default: {_REGISTRY}\n"
+                f"dependencies:\n  apm:\n    - {_PACKAGE}#{version}\n",
+            ),
+        ]
+    )
+
+
 class _Ci:
     """A consumer committed at 1.0.0, then a fresh CI clone with no receipts."""
 
-    def __init__(self, tmp_path: Path, binary: Path) -> None:
+    def __init__(self, tmp_path: Path, binary: Path, shape: str = "direct") -> None:
+        self.shape = shape
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "ci", base_env=dict(os.environ))
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
         self.gateway = RegistryGateway()
         for version in ("1.0.0", "2.0.0"):
             self.gateway.registry.seed(_PACKAGE, version, _archive(version))
+            self.gateway.registry.seed("acme/default", version, _default_archive(version))
         self.project = self.isolated.work_root / "consumer"
         self.project.mkdir()
 
@@ -77,14 +94,20 @@ class _Ci:
         )
 
     def manifest(self, version: str) -> None:
+        # transitive: the consumer declares acme/default, which depends on acme/skills
+        # through the default registry (the issue's shape).
+        declared = _PACKAGE if self.shape == "direct" else "acme/default"
         dump_yaml(
             {
                 "name": "consumer",
                 "version": "0.0.0",
                 "targets": ["claude"],
-                "registries": {_REGISTRY: {"url": f"https://{REGISTRY_HOST}{BASE}"}},
+                "registries": {
+                    _REGISTRY: {"url": f"https://{REGISTRY_HOST}{BASE}"},
+                    "default": _REGISTRY,
+                },
                 "dependencies": {
-                    "apm": [{"id": _PACKAGE, "registry": _REGISTRY, "version": version}]
+                    "apm": [{"id": declared, "registry": _REGISTRY, "version": version}]
                 },
             },
             self.project / "apm.yml",
@@ -129,11 +152,13 @@ def _bump(ci: _Ci, before_bump=None) -> CommandResult:
 _REFUSED = "no trustworthy local deployment baseline"
 
 
+@pytest.mark.parametrize("shape", ["direct", "transitive"])
 def test_a_receiptless_registry_bump_updates_the_committed_skill(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
-    """The committed skill holds exactly the locked 1.0.0 render: it is adopted and updated."""
-    ci = _Ci(tmp_path, apm_binary_path)
+    """The committed skill holds exactly the locked 1.0.0 render: it is adopted and updated,
+    whether the registry dependency is declared or a dependency's dependency."""
+    ci = _Ci(tmp_path, apm_binary_path, shape)
 
     bumped = _bump(ci)
 
@@ -143,11 +168,12 @@ def test_a_receiptless_registry_bump_updates_the_committed_skill(
     assert (ci.project / _STABLE).read_text(encoding="utf-8") == _skill("stable-skill", "Stable.")
 
 
+@pytest.mark.parametrize("shape", ["direct", "transitive"])
 def test_control_an_edited_committed_skill_still_refuses(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
     """Negative control: a committed file the user edited matches no render; it is kept."""
-    ci = _Ci(tmp_path, apm_binary_path)
+    ci = _Ci(tmp_path, apm_binary_path, shape)
     edited = _skill("demo-skill", "Demo 1.0.0, edited by the team.")
 
     bumped = _bump(ci, lambda: (ci.project / _SKILL).write_text(edited, encoding="utf-8"))
