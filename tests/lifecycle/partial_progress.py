@@ -29,8 +29,12 @@ from dataclasses import dataclass
 
 Snapshot = Mapping[str, str]  # {relative path: digest}, e.g. team_world.Dev.snapshot()
 Argv = tuple[str, ...]
-# "Run 'apm prune' to ...", "run `apm install` to ...": the first quoted apm command.
+# "Run 'apm prune' to ...", "run `apm install` to ...": a quoted apm command.
 _REMEDY = re.compile(r"\b[Rr]un\s+(?P<q>[`'\"])(?P<cmd>apm(?:\s[^`'\"\n]*)?)(?P=q)")
+# A status line opens a block; a failure block is opened by [!], [x] or "Error:" and
+# runs over the unprefixed continuation lines that follow it.
+_STATUS = re.compile(r"^\s*(?:\[[^\]\s]\]|[|]--|Error:)")
+_FAILURE = re.compile(r"^\s*(?:\[[!x]\]|Error:)")
 
 
 @dataclass(frozen=True)
@@ -47,9 +51,26 @@ def changed(before: Snapshot, after: Snapshot) -> list[str]:
     return sorted(path for path in {*before, *after} if before.get(path) != after.get(path))
 
 
+def _failure_text(output: str) -> str:
+    """The lines that report a failure: each [!], [x] or Error: line and its unprefixed
+    continuation lines. An [i] hint or any other status line is never one of them."""
+    kept, failing = [], False
+    for line in output.splitlines():
+        if _STATUS.match(line):
+            failing = bool(_FAILURE.match(line))
+        if failing:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def named_remedy(output: str) -> Argv | None:
-    """The first ``Run '<apm command>'`` the output names, as argv without ``apm``."""
-    match = _REMEDY.search(output)
+    """The first ``Run '<apm command>'`` a failure line names, as argv without ``apm``.
+
+    Only a remedy the failure report itself names counts: an unrelated hint (an ``[i]``
+    line suggesting ``apm compile``) converges trivially and would credit a rerun that
+    never followed the real remedy.
+    """
+    match = _REMEDY.search(_failure_text(output))
     if match is None:
         return None
     return tuple(shlex.split(match["cmd"])[1:])
