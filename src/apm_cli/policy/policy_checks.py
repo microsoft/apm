@@ -1241,20 +1241,30 @@ def _check_unmanaged_files(
         primitive_type = _classify_primitive_type(rel)
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, primitive_type, deny_hit))
-    for rel in _unclaimed_projected_writes(
+    planned = _unclaimed_projected_writes(
         projected_writes, scan.roots, exclude, deployed, dir_prefix_tuple, flagged
-    ):
+    )
+    for rel in planned:
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     own_count = len(details)
-    floor_only = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged)
+    flagged.update(planned)
+
+    def _planned(roots, floor_exclude, seen):
+        return _unclaimed_projected_writes(
+            projected_writes, roots, floor_exclude, deployed, dir_prefix_tuple, seen
+        )
+
+    floors = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged, _planned)
+    floor_only = floors.files
+    refused = [*scan.refused, *(line for line, _ in floors.refused)]
     for rel in sorted(floor_only):
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     unmanaged_count = len(details)
-    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only else ())
+    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only or floors.refused else ())
 
-    if not details and not scan.refused:
+    if not details and not refused:
         return CheckResult(
             name="unmanaged-files",
             passed=True,
@@ -1266,11 +1276,13 @@ def _check_unmanaged_files(
     # a refused entry (outside the project) leads and names its own fix.
     if details:
         details.append(_UNMANAGED_NEXT_ACTION)
-    details[:0] = scan.refused
-    refusal = scan.refused[0] if scan.refused and not unmanaged_count else None
+    details[:0] = refused
+    refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
     # Each file carries the strictest action of the layers that flag it (#7084).
-    actions = [policy.effective_action] * (len(scan.refused) + own_count)
+    actions = [policy.effective_action] * len(scan.refused)
+    actions += [action for _, action in floors.refused]
+    actions += [policy.effective_action] * own_count
     actions += [floor_only[rel] for rel in sorted(floor_only)]
     hits = tuple(value_hit(i, "unmanaged_files.action", a) for i, a in enumerate(actions))
 

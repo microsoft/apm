@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -320,25 +320,36 @@ def absolute_claims(
 _SEVERITY = {"warn": 1, "deny": 2}
 
 
+@dataclass
+class FloorFindings:
+    """What the ancestor floors surface beyond the effective layer (#7084)."""
+
+    files: dict[str, str] = field(default_factory=dict)  # path -> strictest floor action
+    refused: list[tuple[str, str]] = field(default_factory=list)  # (refusal line, action)
+
+
 def floor_flags(
     project_root: Path,
     policy,
     scan: GovernedScan,
     claimed: Callable[[str, Path], bool],
     flagged: set[str],
-) -> dict[str, str]:
-    """Files an ancestor layer still flags that the effective layer left alone (#7084).
+    projected: Callable[[Sequence[str], Sequence[str], set[str]], Iterable[str]] | None = None,
+) -> FloorFindings:
+    """Files, planned writes and refusals an ancestor layer still flags (#7084).
 
-    Tighten-only: a child policy's ``exclude`` never suppresses a parent's check.
-    Each floor (an ancestor's own effective rule, recorded by the inheritance
-    merge) flags a file under its directories that none of its excludes match.
-    Returns each such file the effective layer did not flag, with the strictest
-    floor action. cost: one extra scan per distinct floor directory set, only for
-    a chained policy; none for a single-layer policy.
+    Tighten-only: a child policy's ``exclude`` or ``directories`` never suppress a
+    parent's check. Each floor (an ancestor's own effective rule, recorded by the
+    inheritance merge) flags a file or a planned write under its roots that none
+    of its excludes match, and keeps the refusals of its own scan. Entries the
+    effective layer already reports are skipped; each kept one carries the
+    strictest floor action. cost: one extra scan per distinct floor directory
+    set, only for a chained policy; none for a single-layer policy.
     """
     from .matcher import first_matching_pattern
 
-    found: dict[str, str] = {}
+    found = FloorFindings()
+    seen_refusals = set(scan.refused)
     scans = {tuple(policy.directories or ()): scan}
     for floor in policy.floors:
         action = floor.effective_action
@@ -347,11 +358,22 @@ def floor_flags(
         key = tuple(floor.directories or ())
         if key not in scans:
             scans[key] = scan_governed_files(project_root, floor.directories)
-        for rel, file_path in scans[key].files:
-            if rel in flagged or claimed(rel, file_path):
-                continue
-            if first_matching_pattern(rel, floor.exclude or ()) is not None:
-                continue
-            if _SEVERITY[action] > _SEVERITY.get(found.get(rel, ""), 0):
-                found[rel] = action
+        layer = scans[key]
+        exclude = floor.exclude or ()
+        candidates = [
+            rel
+            for rel, file_path in layer.files
+            if rel not in flagged
+            and not claimed(rel, file_path)
+            and first_matching_pattern(rel, exclude) is None
+        ]
+        if projected is not None:
+            candidates += projected(layer.roots, exclude, flagged)
+        for rel in candidates:
+            if _SEVERITY[action] > _SEVERITY.get(found.files.get(rel, ""), 0):
+                found.files[rel] = action
+        for line in layer.refused:
+            if line not in seen_refusals:
+                seen_refusals.add(line)
+                found.refused.append((line, action))
     return found

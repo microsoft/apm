@@ -330,6 +330,8 @@ def _merge_unmanaged_files(
     floors = parent.floors
     if parent.effective_action in ("warn", "deny"):
         floors = (*floors, replace(parent))
+    # A child that is itself a resolved chain (an explicit or admin source) keeps its own.
+    floors = (*floors, *child.floors)
     merged = UnmanagedFilesPolicy(action=eff_action, directories=eff_dirs_out, exclude=eff_exclude)
     return with_floors(merged, floors)
 

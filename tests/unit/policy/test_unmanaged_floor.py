@@ -133,3 +133,49 @@ def test_a_cached_merged_policy_keeps_its_floor(tmp_path: Path) -> None:
     result = _check_unmanaged_files(root, None, reread.unmanaged_files)
 
     assert result.passed is False, result
+
+
+def test_a_resolved_child_chain_keeps_its_floor_over_a_ruleless_base(tmp_path: Path) -> None:
+    # T1: an explicit (or admin) source is itself a resolved chain; composing it over
+    # a discovered policy with no unmanaged rule must keep the chain's floor.
+    root = _world(tmp_path, "secrets/key.txt")
+    explicit = resolve_policy_chain([_layer("deny", ("secrets",)), _layer(exclude=("secrets/**",))])
+
+    composed = merge_policies(ApmPolicy(), explicit)
+    result = _check_unmanaged_files(root, None, composed.unmanaged_files)
+
+    assert result.passed is False, result
+    assert any("secrets/key.txt" in line for line in result.details), result.details
+
+
+def test_a_planned_write_a_child_excludes_is_still_refused(tmp_path: Path) -> None:
+    # T2: an install-projected config write the parent governs is judged by the parent
+    # floor even though the child excludes the (still absent) path.
+    root = _world(tmp_path, "README.md")
+    merged = resolve_policy_chain(
+        [_layer("deny", (".github",)), _layer(exclude=(".github/lsp.json",))]
+    )
+
+    result = _check_unmanaged_files(
+        root, None, merged.unmanaged_files, projected_writes=(".github/lsp.json",)
+    )
+
+    assert result.passed is False, result
+    assert any(".github/lsp.json" in line for line in result.details), result.details
+
+
+def test_a_parent_floor_keeps_its_own_refusal(tmp_path: Path) -> None:
+    # T3: a parent governing every default root refuses a harness folder linked
+    # outside the project; a child narrowing directories to docs cannot drop it.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.md").write_text("x\n", encoding="utf-8")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / ".claude").symlink_to(outside, target_is_directory=True)
+    merged = resolve_policy_chain([_layer("deny"), _layer(directories=("docs",))])
+
+    result = _check_unmanaged_files(root, None, merged.unmanaged_files)
+
+    assert result.passed is False, result
+    assert "links outside the project" in result.message, result.message

@@ -93,3 +93,33 @@ def test_a_child_exclude_never_widens_the_org_unmanaged_check(
     assert result.returncode == 1, output
     for rel in _ROGUE:
         assert rel in output, (rel, output)
+
+
+def test_install_prints_the_parent_warning_a_denying_child_excludes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T5: the org warns over secrets; the child escalates to deny and excludes
+    secrets/**. The org floor still surfaces the file as a warning, so install
+    exits 0 and prints it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=True)
+    org = tmp_path / "org.yml"
+    org.write_text(
+        org.read_text(encoding="utf-8").replace("action: deny", "action: warn"), encoding="utf-8"
+    )
+    child = Path(env["APM_POLICY_SOURCE"])
+    child.write_text(
+        child.read_text(encoding="utf-8").replace(
+            "unmanaged_files:\n", "unmanaged_files:\n  action: deny\n"
+        ),
+        encoding="utf-8",
+    )
+    runner = ApmLifecycleRunner(
+        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
+    )
+
+    result = runner.run(("install",), scenario_id="7084-install-warn", cwd=project, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "secrets/key.txt" in output, output
