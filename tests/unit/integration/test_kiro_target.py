@@ -6,6 +6,7 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -268,17 +269,20 @@ def test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit(
     }
     (hooks_dir / "prompt.json").write_text(json.dumps(hook_data), encoding="utf-8")
 
-    result = HookIntegrator().integrate_hooks_for_target(
-        KNOWN_TARGETS["kiro"],
-        _make_package_info(package_dir, "pkg"),
-        tmp_path,
-    )
+    with patch("apm_cli.integration.hook_integrator._rich_warning") as warn:
+        result = HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["kiro"],
+            _make_package_info(package_dir, "pkg"),
+            tmp_path,
+        )
 
     assert result.files_integrated == 1
     written = sorted((tmp_path / ".kiro" / "hooks").glob("*.json"))
     assert len(written) == 1
     data = json.loads(written[0].read_text(encoding="utf-8"))
     assert [hook["trigger"] for hook in data["hooks"]] == ["UserPromptSubmit"]
+    messages = [str(call.args[0]) for call in warn.call_args_list if call.args]
+    assert not [m for m in messages if "may not be recognized" in m]
 
 
 def test_kiro_deploys_hook_directory_siblings_and_package_module_type(
