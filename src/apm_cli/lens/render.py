@@ -777,10 +777,11 @@ def _qualifier(cps: Sequence[Copy]) -> str:
 
 def summary_block(cps: Sequence[Copy]) -> Lines:
     """``[+]``/``[i]`` copy counts, edits not tracked and different files."""
-    n = {**counts(cps), "kept_removed": sum(1 for cp in cps if cp.status == KEPT)}
+    n = counts(cps)
     from_apm = n["locked"] + n["personal"] + n["modified"] + n["missing"] + n["orphaned"]
     out: Lines = [""]
-    if from_apm + n["edits_not_tracked"] + n["kept_removed"] == 0:
+    kept_removed = sum(1 for cp in cps if cp.status == KEPT)  # outside the APM count
+    if from_apm + n["edits_not_tracked"] + kept_removed == 0:
         out.append("[i] No copies from APM packages here.")
     else:
         tail = f", {n['orphaned']} orphaned" if n["orphaned"] else ""
@@ -791,8 +792,8 @@ def summary_block(cps: Sequence[Copy]) -> Lines:
             f"{n['modified']} modified, {n['missing']} missing{tail}."
         )
     out.append(f"    {n['untracked']} untracked (no APM package).")
-    if n["kept_removed"]:
-        kept = n["kept_removed"]
+    if kept_removed:
+        kept = kept_removed
         out.append(
             f"[i] {kept} edited {'file' if kept == 1 else 'files'} kept from a removed package"
             " (still excluded from git): delete it, or keep it as yours."
