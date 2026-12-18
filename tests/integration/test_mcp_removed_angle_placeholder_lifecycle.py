@@ -32,6 +32,13 @@ from tests.integration._harness_output_kit import (
     flat,
     warning_segments,
 )
+from tests.integration.test_install_policy_fields_lifecycle import _assert_refused, _seed
+from tests.lifecycle.world import World
+from tests.lifecycle.world.fixtures import (  # noqa: F401
+    _world_dir,
+    lifecycle_template,
+    lifecycle_world,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -230,6 +237,27 @@ def test_mcp_side_door_angle_placeholder_is_refused_before_apm_yml_is_written(
         "Write '${TOKEN}' instead." in output
     ), describe(result)
     assert _tree(scene) == before
+
+
+def test_a_local_bundle_install_refuses_a_project_angle_server_before_any_write(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """The local-bundle entry runs the root-manifest <VAR> refusal too, before any write:
+    project, lockfile, HOME, APM_HOME and cache stay byte-identical (L1c gate)."""
+    world = lifecycle_world
+    _seed(world)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {}).setdefault("mcp", []).append(_stdio("srv", "<PROBE_TOKEN>"))
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    text = _assert_refused(
+        world,
+        ("MCP server 'srv' in apm.yml uses '<PROBE_TOKEN>'", "Write '${PROBE_TOKEN}' instead."),
+        world.packages["p-exec:bundle"].spec,
+    )
+
+    assert text.count(_REMOVED) == 1, text
 
 
 # -- ${VAR}: unchanged ----------------------------------------------------------
