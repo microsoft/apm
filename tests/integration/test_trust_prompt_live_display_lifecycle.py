@@ -670,8 +670,11 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
     """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_TARGET."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
     env["PYTHONPATH"] = str(_SWAP_SITE)
-    probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
-    probe += "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open)"
+    probe = "import builtins, io, os; o, b, s = os.open, builtins.open, os.lstat; "
+    probe += "import sitecustomize; "
+    probe += (
+        "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open, os.lstat is s)"
+    )
     result = subprocess.run(
         # -S: site never imports sitecustomize before the probe captures the originals.
         [sys.executable, "-S", "-c", probe],
@@ -680,9 +683,9 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
         text=True,
         check=True,
     )
-    origin, os_open_untouched, open_untouched = result.stdout.split()
+    origin, os_open_untouched, open_untouched, lstat_untouched = result.stdout.split()
     assert Path(origin).parent == _SWAP_SITE
-    assert (os_open_untouched, open_untouched) == ("True", "True")
+    assert (os_open_untouched, open_untouched, lstat_untouched) == ("True", "True", "True")
 
 
 def test_a_hook_changed_after_its_last_check_never_deploys(
@@ -730,6 +733,7 @@ def _agent_plugin_world(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
 
 _AP_HOOK = _HOOK.replace("echo guard", "echo ap")
 _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
+_STAGING_PREFIX = ".apm-staging-"  # native_plugins/layout._STAGING
 
 
 @pytest.mark.parametrize(
@@ -740,6 +744,7 @@ _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
         "apm-reference-during-later-question",
         "after-check",
         "after-staging",
+        "staged-swap-at-pin",
     ],
 )
 def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
@@ -757,16 +762,41 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
         source.write_bytes(_HOOK.replace("echo guard", "bash .apm/run.sh").encode("ascii"))
 
     command: Path | tuple[str, ...] = apm_binary_path
-    if timing in ("after-check", "after-staging"):
-        # after-check: as the copy starts, before the layout's seal check (#6825
-        # d15bff9c); after-staging: once the staged copy exists, as its pin is checked.
-        phase = "deploy_plugin" if timing == "after-check" else "pin_native_claude_source"
+    if timing == "after-check":
+        # As the copy starts, before the layout's seal check (#6825 d15bff9c).
         env = _with_write_phase_swap(
             env,
             tmp_path,
             APM_TEST_SWAP_TARGET=str(source),
             APM_TEST_SWAP_BYTES=_AP_SWAPPED,
-            APM_TEST_SWAP_PHASE=phase,
+            APM_TEST_SWAP_PHASE="deploy_plugin",
+        )
+        command = apm_engine_command
+    elif timing == "after-staging":
+        # The source changes once the staged copy exists: at the first read of the
+        # STAGED copy (_hash_native_files over the staging root, which also yields
+        # the pin since d5e53793), never at a read of the source.
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET=str(source),
+            APM_TEST_SWAP_BYTES=_AP_SWAPPED,
+            APM_TEST_SWAP_PHASE="_hash_native_files",
+            APM_TEST_SWAP_MATCH=_STAGING_PREFIX,
+        )
+        command = apm_engine_command
+    elif timing == "staged-swap-at-pin":
+        # The STAGED copy itself changes as its approval pin is checked (the pin
+        # call's first lstat of the staging root): only the pin check stands
+        # between those bytes and the deploy.
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET="@root/hooks/hooks.json",
+            APM_TEST_SWAP_BYTES=_AP_SWAPPED,
+            APM_TEST_SWAP_PHASE="pin_native_claude_source",
+            APM_TEST_SWAP_TRIGGER="lstat",
+            APM_TEST_SWAP_MATCH=_STAGING_PREFIX,
         )
         command = apm_engine_command
     later = {
@@ -787,6 +817,13 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
 
     text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
     deployed = project / ".agents" / "plugins" / "ap-hook" / "hooks" / "hooks.json"
+    if timing == "staged-swap-at-pin":
+        # The pin check refuses the changed staged copy: nothing is published.
+        # Only a staged copy changed after its hash was taken can fail its pin here, so
+        # this refusal is also the proof that the swap fired.
+        assert "does not match the content approved with 'apm approve'" in text, text
+        assert not deployed.exists(), text
+        return
     if timing == "after-check":
         # #6825 FaJRW: changed after its seal, before staging: the layout refuses the
         # tree as not the content admitted, and nothing is published.
