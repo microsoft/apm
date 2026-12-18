@@ -27,7 +27,9 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
     if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
         return ()
     withheld = _refused_beside_team(ctx, personal, policy)
-    if not withheld:
+    if not withheld or (set(withheld) == set(personal) and not _team_names(ctx)):
+        # No team and every candidate refused: nothing would deploy, so the run's one
+        # policy check judges them and refuses before any write (v0.42.0, QL 04:11).
         return ()
     ctx.personal_targets = tuple(name for name in personal if name not in withheld)
     ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
@@ -139,6 +141,11 @@ def _inferred_team(ctx) -> list[str] | None:
     if not split.declared:
         return [] if getattr(ctx, "personal_targets", ()) else None
     return list(split.declared)
+
+
+def _team_names(ctx) -> list[str]:
+    """The team's targets this run judges (none for an empty or absent team)."""
+    return team_selection(ctx) or []
 
 
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
