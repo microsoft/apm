@@ -99,6 +99,38 @@ def test_trust_bin_true_deploys_without_warning(tmp_path: Path) -> None:
     assert not logger.warning_messages
 
 
+@pytest.mark.parametrize("selected", [True, False])
+def test_a_selected_absent_claude_root_gets_its_trusted_bin(tmp_path: Path, selected: bool) -> None:
+    """#7022 review: lazy roots leave a selected ~/.claude absent until the first write,
+    so bin/ deploy must count the selection (not only a physical directory); an
+    unselected absent root stays excluded."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.targets import make_target_root
+
+    project_root = tmp_path / "home"
+    project_root.mkdir()
+    package_info, _source_bin = _write_marketplace_plugin(
+        tmp_path / "packages" / "trusted-tool",
+        manifest_name="MyOwner/TrustedTool",
+    )
+
+    with invocation_scope():
+        if selected:
+            make_target_root(project_root / ".claude")
+        result = SkillIntegrator().integrate_package_skill(
+            package_info,
+            project_root,
+            targets=[KNOWN_TARGETS["claude"].for_scope(user_scope=True)],
+            scope=InstallScope.USER,
+            logger=_RecordingLogger(),
+            trust_bin=True,
+        )
+
+    deployed_bin = project_root / ".claude" / "skills" / "trusted-tool" / "bin" / "tool"
+    assert deployed_bin.is_file() is selected
+    assert (result.bin_deployed > 0) is selected
+
+
 def test_trust_bin_false_skips_with_not_trusted_reason(tmp_path: Path) -> None:
     """Explicit no-trust should skip bin/ deployment with the trust-specific reason."""
     project_root = tmp_path / "home"

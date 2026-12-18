@@ -1922,13 +1922,13 @@ def make_target_root(path: Path, created: list[Path] | None = None) -> None:
     in *created* as soon as it exists, so a failed run removes each one it left
     empty and never a directory another process made.
 
-    cost: one invocation-memo entry per selected root and no filesystem call
+    cost: one invocation-decision entry per selected root and no filesystem call
     inside a command; outside one, one lstat per missing ancestor plus one, and
     one mkdir per missing component.
     """
-    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.invocation_memo import invocation_decisions
 
-    selected = invocation_memo(_SELECTED_ROOTS)
+    selected = invocation_decisions(_SELECTED_ROOTS)
     if selected is not None:
         selected[_root_key(path)] = True
         return
@@ -1953,10 +1953,14 @@ def make_target_root(path: Path, created: list[Path] | None = None) -> None:
 
 
 def target_root_selected(path: Path) -> bool:
-    """Whether this run selected *path* as a target root it may still create."""
-    from apm_cli.core.invocation_memo import invocation_memo
+    """Whether this run selected *path* as a target root it may still create.
 
-    selected = invocation_memo(_SELECTED_ROOTS)
+    The selection is a decision, not a cache: it survives an overlapping scope
+    and a mid-command forget, so a selected root never silently reads absent.
+    """
+    from apm_cli.core.invocation_memo import invocation_decisions
+
+    selected = invocation_decisions(_SELECTED_ROOTS)
     return bool(selected) and _root_key(path) in selected
 
 

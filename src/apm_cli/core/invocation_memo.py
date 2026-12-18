@@ -23,6 +23,9 @@ _T = TypeVar("_T")
 
 _lock = threading.Lock()
 _memos: dict[str, dict[Any, Any]] | None = None
+# Decisions an invocation took (not cached lookups): they survive overlap and
+# forget_invocation_memos, and drop only when the last scope exits.
+_decisions: dict[str, dict[Any, Any]] | None = None
 _depth = 0
 _overlapped = False
 _generation = 0  # bumped whenever memos are invalidated; a stale read never publishes
@@ -42,7 +45,7 @@ def invocation_scope() -> Iterator[None]:
     the last scope exits, so no invocation reads another's memo and no state
     survives the scopes.
     """
-    global _memos, _depth, _overlapped, _generation
+    global _memos, _decisions, _depth, _overlapped, _generation
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
     registry = loaded_sealed_files()
@@ -50,7 +53,7 @@ def invocation_scope() -> Iterator[None]:
         _generation += 1
         _depth += 1
         if _depth == 1:
-            _memos, _overlapped = {}, False
+            _memos, _overlapped, _decisions = {}, False, {}
             if registry is not None:
                 registry.reset()
         else:
@@ -67,7 +70,7 @@ def invocation_scope() -> Iterator[None]:
             _depth -= 1
             ended = _depth == 0
             if ended:
-                _memos, _overlapped = None, False
+                _memos, _overlapped, _decisions = None, False, None
                 registry = loaded_sealed_files()  # install may have loaded it meanwhile
                 if registry is not None:
                     registry.reset()
@@ -102,6 +105,22 @@ def invocation_active() -> bool:
     """Whether exactly one invocation scope is open (per-invocation state is allowed)."""
     with _lock:
         return _memos is not None and not _overlapped
+
+
+def invocation_decisions(name: str) -> dict[Any, Any] | None:
+    """Return the named decision record of the open invocation, or ``None`` outside one.
+
+    Unlike :func:`invocation_memo` this is not a cache: it records what the
+    command decided (a target root it selected), so it stays readable while
+    scopes overlap and after :func:`forget_invocation_memos`; overlapping scopes
+    share it. It drops when the last scope exits.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"invocation decision name must be a non-empty string, got {name!r}")
+    with _lock:
+        if _decisions is None:
+            return None
+        return _decisions.setdefault(name, {})
 
 
 def invocation_memo(name: str) -> dict[Any, Any] | None:

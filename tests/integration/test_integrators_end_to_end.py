@@ -493,6 +493,33 @@ class TestCopySkillToTarget:
             ok, _ = validate_skill_name(name)
             assert ok, f"Deployed dir name '{name}' is not a valid skill name"
 
+    @pytest.mark.parametrize("selected", [True, False])
+    def test_a_selected_absent_claude_root_gets_the_skill(
+        self, tmp_path: Path, selected: bool
+    ) -> None:
+        """#7022 review: lazy roots leave a selected .claude absent until the first
+        write, so the copy counts the selection; an unselected absent root does not."""
+        from apm_cli.core.invocation_memo import invocation_scope
+        from apm_cli.integration.targets import KNOWN_TARGETS, make_target_root
+
+        project_root = tmp_path / "project"
+        project_root.mkdir()
+        pkg_path = tmp_path / "my-skill"
+        pkg_path.mkdir()
+        (pkg_path / "SKILL.md").write_text("# my-skill\n\nTest skill.")
+        pkg_info = _make_package_info(pkg_path, name="my-skill", pkg_type=PackageType.CLAUDE_SKILL)
+
+        with invocation_scope():
+            if selected:
+                make_target_root(project_root / ".claude")
+            deployed = copy_skill_to_target(
+                pkg_info, pkg_path, project_root, targets=[KNOWN_TARGETS["claude"]]
+            )
+
+        skill = project_root / ".claude" / "skills" / "my-skill" / "SKILL.md"
+        assert skill.is_file() is selected, deployed
+        assert bool(deployed) is selected
+
 
 # ===========================================================================
 # SkillIntegrator.integrate_package_skill
