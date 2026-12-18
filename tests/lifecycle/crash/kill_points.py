@@ -113,33 +113,8 @@ _EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra di
 _REVIEW_BY = "2027-03-31"
 
 
-KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
-    (f"{_DEPLOY}:DeployJournal.restore", "before"): (
-        KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.restore", "after"): (
-        KnownFailure("#6403", "empty target directories left after the rollback", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-}
-KNOWN_RED_CEILING = 6
+KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {}
+KNOWN_RED_CEILING = 0
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -151,4 +126,52 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
     ),
     (9, "#6398 closes the four mark_commit windows of #6383"),
     (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
+    (
+        0,
+        "QL R9 crash-promise ruling: the law judges no user byte lost at the kill and "
+        "the rerun converging, not kill-instant atomicity; the six #6403 cells hold it",
+    ),
 )
+
+
+# G8 cells that break the law on a triaged bug (QL triage deputy and rulings,
+# 2026-12-18): A update+overlay leaves only empty directories (#6403, fix #7004);
+# B the rerun of an update killed at its deploy commit never records the personal
+# overlay receipt (G-OVERLAY-CRASH-REPLAY, #7007); C targets remove's after_write
+# kill leaves an empty .claude/rules after the rerun (#6403, fix #7004). #6998 fixes
+# C's apm.yml window and D (uninstall), so neither is bound. Strict, never credited;
+# the ceiling only shrinks.
+_NEITHER = r"neither the pre-state nor the converged state"
+_B_SIGNATURE = (
+    rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
+    r"|the next install's stdout differs from the control's: .*1 personal file -> "
+    r"\.cursor/rules/rules\.mdc"
+)
+_C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
+# A on the next-install oracle (#6988): the kill also leaves a resolution staging
+# folder the rerun never reclaims, so the next install warns (SUSPECT E, in triage).
+_A_SIGNATURE = (
+    _EMPTY_DIRS + r"|the next install's stdout differs from the control's: "
+    r".*Install recovery or staging cleanup is incomplete"
+)
+_UPDATE = f"update-with-overlay/{_DEPLOY}:DeployJournal"
+_REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
+_EMPTY_A = KnownFailure(
+    "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
+)
+_RECEIPT_B = KnownFailure(
+    "#7007", "a rerun never records the personal overlay receipt", _B_SIGNATURE
+)
+_REMOVE_C = KnownFailure("#6403", "an empty .claude/rules is left after the rerun", _C_SIGNATURE)
+COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
+    **{
+        (f"{_UPDATE}.{phase}", side): (_EMPTY_A, _REVIEW_BY)
+        for phase in ("after_write", "record")
+        for side in SIDES
+    },
+    **{(f"{_UPDATE}.mark_commit", side): (_RECEIPT_B, _REVIEW_BY) for side in SIDES},
+    # Under the R9 ruling the record cells hold (apm.yml is the command's own write,
+    # the rerun converges); after_write still leaves an empty .claude/rules.
+    **{(f"{_REMOVE}.after_write", side): (_REMOVE_C, _REVIEW_BY) for side in SIDES},
+}
+COMMAND_KNOWN_RED_CEILING = 8
