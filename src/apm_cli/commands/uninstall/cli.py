@@ -336,6 +336,8 @@ class _LockPersistence:
     """Outcome of the survivor lock save that gates native reconciliation."""
 
     saved: bool
+    # The owners the lock installed before this command: only theirs retire (G4).
+    before: frozenset[str] | None = None
 
 
 def _persist_uninstall_lockfile(
@@ -354,8 +356,16 @@ def _persist_uninstall_lockfile(
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
     from ...deps.lockfile_write_authority import persist_retired_lockfile
+    from ...install.overlay_pull_risk import personal_state_present
+    from ...install.overlay_state import committed_live_owners
+    from ...install.overlay_state_file import OverlayStateUnreadable
     from .lockfile_state import lockfile_has_persisted_state
 
+    root = lockfile_path.parent  # the owners installed before: only theirs retire (G4)
+    try:  # never blocks the lock save: an unreadable record is named by the retirement
+        before = committed_live_owners(root) if personal_state_present(root) else None
+    except (OverlayStateUnreadable, OSError):
+        before = None
     try:
         if keep_empty or lockfile_has_persisted_state(lockfile):
             persist_retired_lockfile(lockfile, lockfile_path)
@@ -381,16 +391,18 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
-    return _LockPersistence(saved=saved)
+    return _LockPersistence(saved=saved, before=None if before is None else frozenset(before))
 
 
-def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> None:
+def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, before=None) -> None:
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
-    from ...install.overlay_state import retire_uninstalled
+    from ...install.overlay_retire import retire_uninstalled
     from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     try:
-        notes = retire_uninstalled(lockfile_path.parent, lockfile)
+        notes = retire_uninstalled(
+            lockfile_path.parent, lockfile, before=before, named=logger.progress
+        )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
@@ -398,11 +410,13 @@ def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> 
         logger.warning(note)
 
 
-def _retire_personal_after_commit(lockfile, lockfile_path, logger: CommandLogger) -> bool:
+def _retire_personal_after_commit(
+    lockfile, lockfile_path, logger: CommandLogger, before=None
+) -> bool:
     """Retire personal copies once the survivor lock is committed, outside every rollback
     (I7, FU-6853b): a failure is named and fails the command; the uninstall stands."""
     try:
-        _retire_personal_outputs(lockfile, lockfile_path, logger)
+        _retire_personal_outputs(lockfile, lockfile_path, logger, before)
     except Exception as exc:
         logger.warning(
             f"The uninstall is saved, but removing your personal harness files failed: {exc}. "
@@ -500,7 +514,9 @@ def _persist_lock_then_resync_native(
         _undo_reanchor(exc, moved, modules_dir, still_needed_repairs, logger)
         raise
     discard_set_aside_copies(moved, modules_dir, logger)
-    retired = saved is None or _retire_personal_after_commit(lockfile, lockfile_path, logger)
+    retired = saved is None or _retire_personal_after_commit(
+        lockfile, lockfile_path, logger, saved.before
+    )
     _resync_native_registration_after_uninstall(
         deploy_root=deploy_root,
         modules_dir=modules_dir,
@@ -1139,7 +1155,7 @@ def _finish_selected_profile_uninstall(
         if not persisted.saved:  # no success line after a failed lock save (#6966)
             logger.error("Uninstall incomplete: apm.lock.yaml was not updated (see above).")
             sys.exit(1)
-        if not _retire_personal_after_commit(lockfile, lockfile_path, logger):
+        if not _retire_personal_after_commit(lockfile, lockfile_path, logger, persisted.before):
             sys.exit(1)
     _report_complete_once_committed(
         logger,
