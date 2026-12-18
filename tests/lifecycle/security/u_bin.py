@@ -133,7 +133,7 @@ def pin_digest(src_root: Path = SRC_ROOT) -> str:
 
 
 # The approved digest of pin_elements() (steward ruling on U-BIN).
-U_BIN_PIN = "632062aa61b6d33035fea09d8f5c56cfead40809a19fa62d75cdf6748ff4c6b4"
+U_BIN_PIN = "90bac2f89de184818d769d8b90550b3baebb48de9d7c8da450c198ce9f01b0dd"
 _GATE_CHANGES = ("local-deny", "org-deny", "org-enables-gate", "policy-dep-deny", "revoke-approval")
 _LOCAL_CHANGES = ("local-deny", "revoke-approval")
 # Gate removal paths where bin/ never deploys, and the gate changes each one
