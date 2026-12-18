@@ -27,6 +27,8 @@ def adopt_personal_receipts(
     targets: Sequence[Any],
     kept: set[str] | None = None,
     refused: set[str] | None = None,
+    *,
+    promoted: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
     """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
     verified_at)); return the lock values claimed, with their skill folders. They
@@ -46,6 +48,7 @@ def adopt_personal_receipts(
         return frozenset()
     adopted: set[str] = set()
     folders: dict[str, bool] = {}
+    recorded: set[str] = set()
     for key, record in session._records.items():
         physical = session._destinations.get(key)
         if physical is None:
@@ -54,6 +57,7 @@ def adopt_personal_receipts(
             value = deployed_path_entry(Path(physical), session.root, targets)
         except (RuntimeError, ValueError):
             continue
+        recorded.add(value)
         claim = claims.get(value)
         locked = session._claims.get(value)
         # A path the lock already claims is adopted only while this installation holds
@@ -93,7 +97,55 @@ def adopt_personal_receipts(
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
+    # A promoted harness's files are the team install's to adopt (#6608 F4), never here.
+    _adopt_unrecorded(session, claims, targets, recorded | promoted, adopted, folders)
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _adopt_unrecorded(session, claims, targets, recorded, adopted, folders) -> None:
+    """A receipted personal file this installation holds no ledger record for (the
+    empty-team migration handed it over from the lock): bytes equal to its receipt
+    prove it APM's own write, so the deploy may update it after a version bump; an
+    edited one stays the developer's and keeps its folder theirs (#6972, J34 step 23).
+    A path the lock claims, or one outside the project, is never adopted here.
+    cost: one read and hash per receipted file with no ledger record (the migration
+    handover shape only); none when every claim has a record."""
+    from apm_cli.install.deployed_paths import skill_dir_entry
+    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+
+    for value, (owner, content_hash, stamp, verified_at) in claims.items():
+        if value in recorded or session._claims.get(value):
+            continue
+        path = Path(session.root) / value
+        try:  # a malformed receipt row never points outside the project
+            ensure_path_within(path, Path(session.root))
+        except PathTraversalError:
+            continue
+        try:
+            held = _token_holds(path, stamp, verified_at) or (
+                path.is_file()
+                and not path.is_symlink()
+                and f"sha256:{canonical_digest(path.read_bytes())}" == content_hash
+            )
+        except OSError:
+            held = False
+        if held:
+            try:  # the receipt is the evidence of that earlier write: bind it
+                session.record({path: content_hash}, targets, owner, evidence_only=True)
+            except ValueError:  # no selected target writes there: nothing to adopt
+                held = False
+            else:
+                from apm_cli.utils.realpath import resolve_path
+
+                key = session._physical_keys[resolve_path(path).as_posix()]
+                session._claims[value] = [session._records[key]]  # as the bound loop above
+                session._bindings[key] = [owner, session._claim_signature(value)]
+                session._migrated[key] = value
+                adopted.add(value)
+        for target in targets:
+            for folder in skill_dir_entry(path, session.root, target.name, targets):
+                folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
 
 
 def _not_absent(path: Path) -> bool:
@@ -230,6 +282,13 @@ def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
     if rule is None:
         return None
     if rule == CANNOT_SAY:
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_TRACKED_PERSONAL)
+        if memo is not None and (memo.get("unknown") is not None or memo.get("refused")):
+            # Git itself cannot answer (absent, unreadable index): the tracking line
+            # names the file once and withholds it (tracked_personal_refusal, F-E).
+            return None
         return (
             f"Not writing {key} for you: git could not say whether an ignore rule "
             "re-includes it, so git might stage a personal copy. Run the install again "
@@ -336,7 +395,8 @@ def tracked_personal_refusal(
     # A tracked file deleted from the tree is still marked: its pending deletion is kept.
     present = target_path is None or target_path.exists()
     writers = memo.get("writers", set()) if memo is not None else set()
-    if memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers:
+    refused = memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers
+    if refused and (memo.get("unknown") is None or not present):
         return ""  # no exclude block: the run named it once (FN7M0, FPpIu)
     if managed and memo is None:
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)

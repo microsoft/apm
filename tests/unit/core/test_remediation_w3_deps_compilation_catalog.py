@@ -29,8 +29,9 @@ _BLOCK = re.compile(
 # Executed installed-CLI proofs: test_area_remediation_clears_the_reported_state.
 EXECUTED = frozenset(
     {
+        "agents-md-hand-authored",
         "claude-agents-md-blocked",
-        "claude-directory-instruction-single-file",
+        "claude-directory-instruction-distributed",
         "orphaned-agents-md",
         "root-context-hand-authored",
     }

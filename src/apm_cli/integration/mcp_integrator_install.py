@@ -964,7 +964,10 @@ def _declared_manifest_target_runtimes(
     except (ConflictingTargetsError, EmptyTargetsListError, UnknownTargetError):
         return None, False
     if not parsed:
-        return None, True
+        from apm_cli.core.apm_yml import declares_empty_team
+
+        # An empty team selects no runtime and never falls back to discovery (req-mf-030).
+        return ([] if declares_empty_team(apm_config) else None), True
     from apm_cli.core.target_detection import EffectiveTargetDecision
 
     projected = EffectiveTargetDecision(parsed, "apm.yml").runtime_targets
@@ -1156,6 +1159,8 @@ def _resolve_target_runtimes(
 
     if selection_source is _TargetSelectionSource.RUNTIME:
         logger.progress(f"Targeting specific runtime: {', '.join(target_runtimes)}")
+    elif selection_source is _TargetSelectionSource.TARGET and not target_runtimes:
+        pass  # an empty team: no runtime to name, and the run says why elsewhere (D4)
     elif selection_source is _TargetSelectionSource.TARGET:
         runtime_label = "runtime" if len(target_runtimes) == 1 else "runtimes"
         logger.progress(f"Targeting specific {runtime_label}: {', '.join(target_runtimes)}")
@@ -1827,12 +1832,7 @@ def run_mcp_install(  # noqa: PLR0913
         )
     ).runtime_list()
     if target_runtimes is None:
-        if fail_on_write_error:
-            raise RequiredIntegrationError(
-                "MCP dependencies are declared, but no effective target can accept "
-                "their configuration. Choose a supported --target and retry."
-            )
-        return 0
+        return _no_mcp_runtime(target_decision, fail_on_write_error)
 
     _validate_target_configs(
         target_runtimes,
@@ -2062,3 +2062,16 @@ def run_mcp_install(  # noqa: PLR0913
         ClaudeClientAdapter.emit_install_run_summary()
 
     return configured_count
+
+
+def _no_mcp_runtime(target_decision, fail_on_write_error: bool) -> int:
+    """No MCP runtime resolved: an empty team configures nothing (the run's [i] line says
+    so, D4); otherwise a strict run refuses, as before."""
+    if target_decision is not None and target_decision.value == []:
+        return 0
+    if fail_on_write_error:
+        raise RequiredIntegrationError(
+            "MCP dependencies are declared, but no effective target can accept "
+            "their configuration. Choose a supported --target and retry."
+        )
+    return 0

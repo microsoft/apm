@@ -26,29 +26,100 @@ def retire_mcp_claims(
     stale: tuple[builtins.set, dict[str | None, builtins.set], str | None],
     remove: Callable[[builtins.set, str | None, str | None], None],
     on_refusal: Callable[[dict[str | None, builtins.set], list[Retirement]], None],
-) -> None:
+) -> builtins.set:
     """Run each planned retirement; on a refusal, report what was and was not removed.
 
     *deselected* maps a runtime to the claims it loses; *stale* is
     ``(stale_servers, cleanup_owners, exclude)`` for servers no longer declared.
+    Returns the ``(runtime, name, file)`` of each proven user edit a stale retirement
+    kept and released (#4864): the install converged, so the caller names each once.
     """
     from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
 
     stale_servers, cleanup_owners, exclude = stale
-    retirements: list[Retirement] = [(target, names, None) for target, names in deselected.items()]
-    retirements += [
-        (owner, stale_servers & owned, exclude)
-        for owner, owned in sorted(cleanup_owners.items(), key=lambda item: item[0] or "")
+    # Each run carries its kind: only a stale one (no longer declared) may release an edit.
+    runs: list[tuple[Retirement, bool]] = [
+        ((target, set(names), None), False) for target, names in deselected.items() if names
     ]
-    planned = [(runtime, set(names), exclude) for runtime, names, exclude in retirements if names]
+    runs += [
+        ((owner, stale_servers & owned, exclude), True)
+        for owner, owned in sorted(cleanup_owners.items(), key=lambda item: item[0] or "")
+        if stale_servers & owned
+    ]
+    planned = [run for run, _stale in runs]
     removed: dict[str | None, builtins.set] = {}
+    released: builtins.set = set()
     try:
-        for runtime, names, exclude in planned:
-            remove(names, runtime, exclude)
+        for (runtime, names, run_exclude), releases_edits in runs:
+            if not releases_edits:  # a still-declared server: never released
+                remove(names, runtime, run_exclude)
+            else:
+                with keeping_edited_mcp_entries() as edited:
+                    remove(names, runtime, run_exclude)
+                released |= edited
             removed.setdefault(runtime, set()).update(names)
     except RequiredIntegrationError:
         on_refusal(removed, planned)
         raise
+    return released
+
+
+def retire_undeclared_claims(
+    remove: Callable[[builtins.set, str | None, str | None], None],
+    cleanup_owners: dict[str, builtins.set],
+    servers: builtins.set,
+    exclude: str | None,
+) -> builtins.set:
+    """No server is declared any more: retire every runtime's claims (#4864).
+
+    Returns the ``(runtime, name, file)`` of each proven user edit kept and released.
+    """
+    from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
+
+    with keeping_edited_mcp_entries() as released:
+        for runtime, managed in sorted(cleanup_owners.items()):
+            if scoped := set(servers) & managed:
+                remove(scoped, runtime, exclude)
+    return released
+
+
+def kept_edits_note(runtime: str, entries: builtins.set) -> str:
+    """The kept line for user-edited MCP entries released from APM's claim (#4864).
+
+    *entries* holds ``(name, file)`` pairs; each file gets one line naming it.
+    """
+    from apm_cli.core.remediation import kept_note
+
+    by_file: dict[str, set[str]] = {}
+    for name, where in entries:
+        by_file.setdefault(where, set()).add(name)
+    notes = []
+    for where, names in sorted(by_file.items()):
+        many = len(names) > 1
+        shown = ", ".join(f"'{name}'" for name in sorted(names))
+        notes.append(
+            kept_note(
+                f"your edited MCP server{'s' if many else ''} {shown} "
+                f"entr{'ies' if many else 'y'} in the {runtime} config ({where})",
+                f"{'they are' if many else 'it is'} yours now and APM no longer manages "
+                f"{'them' if many else 'it'}",
+            )
+        )
+    return " ".join(notes)
+
+
+def warn_released_edits(logger: Any, released: builtins.set) -> None:
+    """Name each proven user edit an install kept and released, once (#4864, QL (1)).
+
+    The install converged (the claim is gone, the entry is the user's), so it is
+    a warning, never a refusal.
+    """
+    by_runtime: dict[str, set[tuple[str, str]]] = {}
+    for runtime, name, where in released:
+        by_runtime.setdefault(runtime, set()).add((name, where))
+    for runtime, entries in sorted(by_runtime.items()):
+        logger.warning(kept_edits_note(runtime, entries))
 
 
 def stale_claim_remover(

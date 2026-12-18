@@ -122,14 +122,29 @@ def governing_package_json(package_path: Path, hook_source_root: Path) -> Path |
     A sealed ``package.json`` deleted or left dangling after its seal is refused,
     never skipped: skipping it would silently make the hooks commonjs.
     """
+    return module_type_lookup(package_path, hook_source_root)[0]
+
+
+def module_type_lookup(
+    package_path: Path, hook_source_root: Path
+) -> tuple[Path | None, list[Path]]:
+    """The governing ``package.json`` and every level the lookup passed as absent.
+
+    One probe per level answers both (#6825 review): a seal binds the file and
+    records the passed levels from the same snapshot, so a ``package.json``
+    created between two walks can never be left neither bound nor absent.
+    """
     from apm_cli.utils.sealed_probe import sealed_absent, sealed_member_present
 
+    passed: list[Path] = []
     for package_json in package_json_chain(package_path, hook_source_root):
         if sealed_absent(package_json):
+            passed.append(package_json)
             continue  # judged absent when the hook was sealed (#6802)
         if package_json.exists() or sealed_member_present(package_json):
-            return package_json
-    return None
+            return package_json, passed
+        passed.append(package_json)
+    return None, passed
 
 
 def package_json_chain(package_path: Path, hook_source_root: Path) -> list[Path]:

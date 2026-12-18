@@ -260,6 +260,11 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
     """
     denied = getattr(ctx, "prefetch_policy_denials", None) or ()
     graph = getattr(ctx, "dependency_graph", None)
+    if denied and graph is not None:
+        # Only denials the surviving traversal still reaches: an edge a re-selection
+        # discarded unseen (#6797 F1', Copilot range_selection:82) refuses nothing.
+        tree = graph.dependency_tree
+        denied = [d for d in denied if tree.get_node(d.get_unique_key()) is not None]
     if denied and getattr(ctx, "only_packages", None) and graph is not None:
         from apm_cli.install.package_selection import selected_subtree_dependencies
 
@@ -352,15 +357,54 @@ def _prefetch_policy_refusal(ctx: InstallContext):
 
     state: dict = {}
 
-    def refuse(dep_ref) -> bool:
+    from apm_cli.marketplace.catalog_policy import locked_catalog_denied
+
+    def denied(dep_ref) -> bool:
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
-        if identity_policy_denial(dep_ref, state["policy"]) is None:
+        if identity_policy_denial(dep_ref, state["policy"]) is not None:
+            return True
+        # A locked marketplace dependency whose catalog marketplace.allow refuses is
+        # never cloned either (the gate names the rule).
+        return locked_catalog_denied(ctx.existing_lockfile, dep_ref, state["policy"])
+
+    def refuse(dep_ref) -> bool:
+        if not denied(dep_ref):
             return False
         ctx.prefetch_policy_denials.append(dep_ref)
         return True
 
+    def refused_keys(deps) -> set[str]:
+        """Keys refused by identity: the recorded denials and any planned dependency
+        the policy refuses, since a current one never reaches the fetch (#6321)."""
+        return {d.get_unique_key() for d in (*ctx.prefetch_policy_denials, *deps) if denied(d)}
+
+    refuse.denied = denied
+    refuse.refused_keys = refused_keys
     return refuse
+
+
+class PolicyGuardedResolver:
+    """The resolver's reference lookups, never for an identity org policy refuses: a
+    version-range pick or a literal-pin check lists no tags and runs no ls-remote on a
+    denied origin; its download refuses it with the policy message (#6803)."""
+
+    def __init__(self, resolver, refuse) -> None:
+        self._resolver = resolver
+        self._denied = refuse.denied
+
+    def list_remote_refs(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            return []
+        return self._resolver.list_remote_refs(dep_ref, *args, **kwargs)
+
+    def resolve_git_reference(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            raise ValueError("org policy refuses this dependency before any contact")
+        return self._resolver.resolve_git_reference(dep_ref, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._resolver, name)
 
 
 def _drop_policy_refused_replacement_errors(ctx: InstallContext, dependency_graph) -> None:

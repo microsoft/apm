@@ -144,7 +144,7 @@ def test_compile_agents_universal_apply_to_fast_path_preserves_match_set(
     ):
         result = CliRunner().invoke(
             cli,
-            ["compile", "--target", "agents"],
+            ["compile", "--target", "copilot"],
             catch_exceptions=False,
         )
 
@@ -206,7 +206,7 @@ def test_compile_agents_bom_frontmatter_preserves_apply_to(
     monkeypatch.chdir(project_root)
     result = CliRunner().invoke(
         cli,
-        ["compile", "--target", "agents"],
+        ["compile", "--target", "copilot"],
         catch_exceptions=False,
     )
 
@@ -241,7 +241,7 @@ def test_compile_literal_roots_preserve_generated_artifacts_against_full_fallbac
     ) as collect:
         literal_result = CliRunner().invoke(
             cli,
-            ["compile", "--target", "agents"],
+            ["compile", "--target", "copilot"],
             catch_exceptions=False,
         )
         assert literal_result.exit_code == 0, literal_result.output
@@ -259,7 +259,7 @@ def test_compile_literal_roots_preserve_generated_artifacts_against_full_fallbac
         ):
             full_fallback_result = CliRunner().invoke(
                 cli,
-                ["compile", "--target", "agents"],
+                ["compile", "--target", "copilot"],
                 catch_exceptions=False,
             )
         assert full_fallback_result.exit_code == 0, full_fallback_result.output
@@ -316,7 +316,7 @@ def test_compile_does_not_re_resolve_context_optimizer_base_dir(
     ):
         result = CliRunner().invoke(
             cli,
-            ["compile", "--target", "agents"],
+            ["compile", "--target", "copilot"],
             catch_exceptions=False,
         )
 

@@ -14,6 +14,7 @@ bodies:
 - ``acme/bot-kit``: tags ``v1.0.0`` and ``v1.1.0`` whose bump only changes
   content, so a receipt-less bot run removes nothing (J26, J27);
 - ``io.github.github/github-mcp-server`` in the world MCP registry (J06).
+- ``io.github.apm-fixture/argsrv`` (a secret argument variable) in it too (J31).
 
 ``publish_consumer_a_twins`` mirrors ``twins.publish_twins``.
 """
@@ -168,7 +169,28 @@ BOT_KIT_VERSIONS = (
     ("v1.1.0", _kit("bot-kit", "1.1.0", ("triage",))),
 )
 BOT_KIT = Twin("acme/bot-kit", "v1.1.0", dict(BOT_KIT_VERSIONS[-1][1]))
-_VERSIONED = {RELEASE_KIT.slug: RELEASE_KIT_VERSIONS, BOT_KIT.slug: BOT_KIT_VERSIONS}
+
+
+def _team_kit(version: str) -> dict[str, str]:
+    """J34: one skill and one ``applyTo: "**"`` instruction, so compile writes AGENTS.md."""
+    return {
+        **_kit("team-kit", version.lstrip("v"), ("review",)),
+        ".apm/instructions/style.instructions.md": _md(
+            'description: Team style rules\napplyTo: "**"\n',
+            f"# Team style\n\nKeep functions short ({version}).",
+        ),
+    }
+
+
+# v2.0.0 changes the skill and the instruction body: a dependency bump that leaves a
+# committed AGENTS.md stale until someone recompiles (J34, #6609 T12).
+TEAM_KIT_VERSIONS = (("v1.0.0", _team_kit("v1.0.0")), ("v2.0.0", _team_kit("v2.0.0")))
+TEAM_KIT = Twin("acme/team-kit", "v2.0.0", dict(TEAM_KIT_VERSIONS[-1][1]))
+_VERSIONED = {
+    RELEASE_KIT.slug: RELEASE_KIT_VERSIONS,
+    BOT_KIT.slug: BOT_KIT_VERSIONS,
+    TEAM_KIT.slug: TEAM_KIT_VERSIONS,
+}
 # live-kit also ships an instruction, so ``apm compile`` has input (J09).
 LIVE_KIT = Twin(
     "acme/live-kit",
@@ -198,6 +220,7 @@ TWINS_CONSUMER_A: Mapping[str, Twin] = {
         CLAUDE_PLUGINS_OFFICIAL,
         RELEASE_KIT,
         BOT_KIT,
+        TEAM_KIT,
         LIVE_KIT,
         RELEASE_MIRROR,
     )
@@ -223,7 +246,32 @@ GITHUB_MCP_DOCUMENT = {
 }
 
 
-def _registry_with(server: Mapping[str, object], fallback):
+# J31: a stdio server whose package argument reads a secret variable (#6617).
+ARGSRV_SERVER = "io.github.apm-fixture/argsrv"
+ARGSRV_DOCUMENT = {
+    "name": ARGSRV_SERVER,
+    "description": "Lifecycle twin of a server with a secret argument variable",
+    "version": "1.0.0",
+    "packages": [
+        {
+            "registryType": "npm",
+            "identifier": "@acme/argsrv",
+            "version": "1.0.0",
+            "transport": {"type": "stdio"},
+            "packageArguments": [
+                {
+                    "type": "named",
+                    "name": "--key",
+                    "value": "{FOO}",
+                    "variables": {"FOO": {"isSecret": True, "isRequired": True}},
+                }
+            ],
+        }
+    ],
+}
+
+
+def _registry_with(server: Mapping[str, object], fallback, *, listed: bool = True):
     name = str(server["name"])
     detail = {
         f"/v0.1/servers/{quote(name, safe='')}/versions/latest",
@@ -236,7 +284,8 @@ def _registry_with(server: Mapping[str, object], fallback):
             body = json.dumps({"server": server}, sort_keys=True).encode("utf-8")
             return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
         response = fallback(request)
-        if path == "/v0.1/servers" and response.status == 200:
+        searched = "search=" in urlsplit(request.target).query
+        if (listed or searched) and path == "/v0.1/servers" and response.status == 200:
             listing = json.loads(response.body)
             summary = {"name": name, "description": server["description"]}
             if all(s["server"]["name"] != name for s in listing["servers"]):
@@ -254,7 +303,12 @@ def _publish_registry(services) -> None:
     handlers = services.proxy._server.handlers
     current = handlers[REGISTRY_HOST]
     if not getattr(current, "consumer_a", False):
-        handlers[REGISTRY_HOST] = _registry_with(GITHUB_MCP_DOCUMENT, current)
+        handlers[REGISTRY_HOST] = _registry_with(
+            # Search and detail only: J06 pins the plain catalog listing.
+            ARGSRV_DOCUMENT,
+            _registry_with(GITHUB_MCP_DOCUMENT, current),
+            listed=False,
+        )
 
 
 def publish_consumer_a_twins(services, root: Path, env: Mapping[str, str]) -> dict[str, Path]:

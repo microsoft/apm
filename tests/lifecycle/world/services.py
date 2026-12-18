@@ -104,8 +104,11 @@ POLICY_VARIANTS = (
     "garbage_response",
     "cached_stale",
     "deny-all-deps",
+    "deny-range-tags",
+    "deny-p-skill-tree",
     "mcp-deny-all",
     "allow-list",
+    "explicit-targets",
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
@@ -117,6 +120,7 @@ POLICY_VARIANTS = (
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
+    "deny-marketplaces",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -155,12 +159,22 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
     base = {"version": "1.0", "enforcement": "block"}
     return {
         "allow": {"name": "allow", **base},
+        # J34 (iFood shape): the org requires a declared target set, which an empty
+        # team (targets: []) satisfies, and allows four harnesses.
+        "explicit-targets": {
+            "name": "explicit-targets",
+            **base,
+            "manifest": {"require_explicit_targets": True},
+            "compilation": {"target": {"allow": ["copilot", "claude", "cursor", "codex"]}},
+        },
         "deny-pkg": {
             "name": "deny-pkg",
             **base,
             "dependencies": {"deny": [f"**/{DENIED_PACKAGE}", f"{ORG}/{DENIED_PACKAGE}"]},
         },
         "exec-deny-all": {"name": "exec-deny-all", **base, "executables": {"deny_all": True}},
+        # No marketplace origin is allowed (marketplace.allow: []), Law C's control.
+        "deny-marketplaces": {"name": "deny-marketplaces", **base, "marketplace": {"allow": []}},
         "mcp-deny": {"name": "mcp-deny", **base, "mcp": {"deny": ["*"]}},
         # ``*`` stays within one segment (policy/matcher.py); ``**`` also denies
         # namespaced registry servers such as io.github.lifecycle/p-registry.
@@ -200,6 +214,18 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
                 ]
             },
             "mcp": {"deny": ["**"]},
+        },
+        # #6803: a version-range diamond on a denied repository lists none of its tags.
+        "deny-range-tags": {
+            "name": "deny-range-tags",
+            **base,
+            "dependencies": {"deny": ["**/g-tags"]},
+        },
+        # Denies p-skill and every subdirectory a catalog entry selects in it (#6332).
+        "deny-p-skill-tree": {
+            "name": "deny-p-skill-tree",
+            **base,
+            "dependencies": {"deny": ["**/p-skill", "**/p-skill/**"]},
         },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {

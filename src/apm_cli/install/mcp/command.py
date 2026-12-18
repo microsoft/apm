@@ -299,14 +299,14 @@ def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
 
     if not in_git_checkout(manifest_path.parent):
         return  # outside git a project is legacy: every harness is the team's (#6608)
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import APMPackage, package_target_selection
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
 
     try:
         package = APMPackage.from_apm_yml(manifest_path, create_config=False)
     except Exception:
         return  # an unreadable apm.yml fails later with its own error
-    split = split_declared_targets(package_target_selection(package), requested)
+    split = manifest_split(manifest_path.parent, package, requested)
     if split.mode != "declared" or not split.outside:
         return
     from apm_cli.install.overlay_withhold import share_remedy
@@ -384,6 +384,10 @@ def run_mcp_install(  # noqa: PLR0913
         dep = MCPDependency.from_string(entry)
     else:
         dep = MCPDependency.from_dict(entry)
+    # Before apm.yml is written: the entry may not carry a removed <VAR> (#6297).
+    from ..removed_placeholders import refuse_removed_placeholder_servers
+
+    refuse_removed_placeholder_servers([dep], where="apm.yml", logger=logger)
 
     prevalidated_registry_servers = None
     if not is_self_defined:

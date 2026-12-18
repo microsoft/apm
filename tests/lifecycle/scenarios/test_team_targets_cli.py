@@ -128,6 +128,26 @@ def test_removing_a_harness_cleans_its_team_outputs_and_lock_rows(tmp_path: Path
     assert not (ana.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
 
 
+@pytest.mark.parametrize("undeclared", ["", "target: null\n"], ids=["omitted", "null"])
+def test_removing_from_an_undeclared_team_never_declares_an_empty_one(
+    tmp_path: Path, undeclared: str
+) -> None:
+    """#6923 Copilot (team_targets.py:83): a project with no team declared, including a
+    legacy null `target:`, keeps autodetecting. Removing a harness that is not a team
+    target is refused and apm.yml keeps its bytes; it never becomes `targets: []`."""
+    ana = TeamWorld(tmp_path).dev("ana", harness="claude")
+    ana.write("apm.yml", f"name: team\nversion: 1.0.0\n{undeclared}")
+    manifest = (ana.project / "apm.yml").read_bytes()
+
+    refused = ana.apm("targets", "remove", "cursor")
+
+    args = _args(ana, refused)
+    assert refused.returncode == 2, args
+    # The refusal is an error line the user can see as one (I8 exit contract, J34 S9).
+    assert "[x] apm.yml declares no team targets" in refused.stderr, args
+    assert (ana.project / "apm.yml").read_bytes() == manifest, args
+
+
 def test_adding_a_present_harness_is_a_named_no_op(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team(world, "[claude]")
@@ -161,3 +181,26 @@ def test_removing_a_harness_keeps_and_names_a_team_output_the_user_edited(
     assert installed.returncode == 0, args
     assert edited.read_bytes() == edited_bytes, args
     assert ".agents/skills/review" in installed.stdout + installed.stderr, args
+
+
+def test_a_teammates_prune_keeps_the_tracked_empty_lockfile(tmp_path: Path) -> None:
+    """#6976 G1 S11: `apm uninstall` of the last package keeps an empty apm.lock.yaml
+    (#3188) and the team commits it. A teammate who pulls that commit and runs
+    `apm prune` keeps it too: the checkout stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+
+    removed = ana.apm("uninstall", "./packages/review")
+    assert removed.returncode == 0, _args(ana, removed)
+    lock = (ana.project / "apm.lock.yaml").read_bytes()
+    ana.commit_push("drop review")
+
+    bob.pull()
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert bob.status() == [], (bob.status(), args)

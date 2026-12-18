@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import remediation
+from apm_cli.core import invocation_memo, remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.ci_frozen import ci_freezes_lockfile, ci_selects_frozen
@@ -284,6 +284,7 @@ class InstallService:
         return frozenset(deferred)
 
     @lockfile_writer(LockfileWriter.INSTALL)
+    @invocation_memo.invocation_scoped
     def run(self, request: InstallRequest) -> InstallResult:
         """Execute the install pipeline and return the structured result.
 
@@ -312,8 +313,7 @@ class InstallService:
         from apm_cli.core.scope import InstallScope
         from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
-        # The root project's ``marketplaces:`` map resolves this install,
-        # previews included (#2903). Each path enters the scope once.
+        # The root ``marketplaces:`` map resolves this install, previews too (#2903); once per path.
         marketplace_scope = bind_project_marketplaces(
             getattr(request.apm_package, "marketplaces", None),
             user_scope=request.scope is InstallScope.USER,
@@ -327,7 +327,9 @@ class InstallService:
         event = self._build_event("pre-install", request)
 
         with marketplace_scope, runner.hold_pre_install(request):
-            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
+            reject_manifest_before_write(  # before scripts
+                request.apm_package, request.logger, scope=request.scope
+            )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)

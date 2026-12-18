@@ -178,12 +178,12 @@ class TestMcpEnvVarHeadersCopilot:
                     "args": [
                         "--token=${env:MY_STDIO_TOKEN}",
                         "--bearer=${MY_STDIO_TOKEN}",
-                        "--legacy=<MY_LEGACY_VAR>",
+                        "--legacy=${MY_LEGACY_VAR}",
                     ],
                     "env": {
                         "PRIMARY_TOKEN": "${MY_STDIO_TOKEN}",
                         "PREFIXED_TOKEN": "${env:MY_STDIO_TOKEN}",
-                        "LEGACY_TOKEN": "<MY_LEGACY_VAR>",
+                        "LEGACY_TOKEN": "${MY_LEGACY_VAR}",
                     },
                 }
             ],
@@ -230,7 +230,7 @@ class TestMcpEnvVarHeadersCopilot:
             f"${{env:VAR}} in stdio env must translate to ${{VAR}}.\nGot: {env_block!r}"
         )
         assert env_block.get("LEGACY_TOKEN") == "${MY_LEGACY_VAR}", (
-            f"Legacy <VAR> in stdio env must translate to ${{VAR}}.\nGot: {env_block!r}"
+            f"A second ${{VAR}} in stdio env must remain ${{VAR}}.\nGot: {env_block!r}"
         )
 
         # args list: all three syntaxes translate to ${VAR}.
@@ -242,7 +242,7 @@ class TestMcpEnvVarHeadersCopilot:
             f"Bare ${{VAR}} in stdio args must remain ${{VAR}}.\nGot: {args!r}"
         )
         assert "--legacy=${MY_LEGACY_VAR}" in args, (
-            f"Legacy <VAR> in stdio args must translate to ${{VAR}}.\nGot: {args!r}"
+            f"A second ${{VAR}} in stdio args must remain ${{VAR}}.\nGot: {args!r}"
         )
 
         # CRITICAL: neither secret may appear as a literal anywhere.
@@ -304,7 +304,7 @@ class TestMcpEnvVarHeadersCursor:
                     "url": "https://example.com/mcp",
                     "headers": {
                         "Authorization": "Bearer ${MY_BEARER_TOKEN}",
-                        "x-mixed": "a=${env:MY_BEARER_TOKEN};b=<MY_BEARER_TOKEN>",
+                        "x-mixed": "a=${env:MY_BEARER_TOKEN};b=${MY_BEARER_TOKEN}",
                         "x-static": "authored-header",
                     },
                 }
@@ -377,7 +377,7 @@ class TestMcpEnvVarHeadersCursor:
                         "OPTIONAL": None,
                         "REFERENCE": "${CURSOR_TOKEN}",
                         "ENVPREFIX": "${env:CURSOR_TOKEN}",
-                        "ANGLE": "<CURSOR_TOKEN>",
+                        "ANGLE": "${CURSOR_TOKEN}",
                     },
                 }
             ],

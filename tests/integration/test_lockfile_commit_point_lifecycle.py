@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -122,10 +123,11 @@ def test_interrupt_restores_a_symlinked_manifest_through_its_link(
     process = _held_at_commit(
         world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
     )
-    # Held before the lockfile commits, after the install wrote through the link.
+    # Held before the lockfile commits: apm.yml is staged until then (#6467), so the
+    # referent still holds its bytes and the link its text.
     assert world.lockfile_bytes() == lock
     assert manifest.is_symlink() and os.readlink(manifest) == link_text
-    assert shared.read_bytes() != pre_bytes and b"delta" in shared.read_bytes()
+    assert shared.read_bytes() == pre_bytes
     os.killpg(process.pid, getattr(signal, interrupt))
     output, _ = process.communicate(timeout=120)
 
@@ -316,6 +318,38 @@ def _assert_update_left_nothing(
     assert (world.project / _NEW_ROOT).is_dir()
 
 
+@pytest.mark.parametrize("fails", [True, False], ids=["lock-write-fails", "lock-commits"])
+def test_an_update_reclaims_a_dead_runs_backups_only_once_its_lockfile_commits(
+    tmp_path: Path, apm_binary_path: Path, fails: bool
+) -> None:
+    """#6403 (#7004 review): `apm update` completes its install transaction before its
+    lockfile commits (#4664). A dead run's backup of a since-redeployed package is
+    recovery data until then: a failed lockfile write keeps it, root and lock; a
+    committed update reclaims both."""
+    from apm_cli.install.resolution_staging import ResolutionStagingSession
+
+    world, _lock, _before = _declare_delta_and_a_new_target(tmp_path, apm_binary_path)
+    modules = world.project / "apm_modules"
+    live = next(path for path in sorted(modules.rglob("apm.yml")) if ".apm-" not in str(path))
+    package = live.parent
+    dead = ResolutionStagingSession(modules)
+    dead.prepare_path(package)
+    backup = dead._backups[package.resolve()]
+    shutil.copytree(backup, package)  # the rerun before this one redeployed it
+    assert dead._staging_lock is not None
+    dead._staging_lock.release()
+    dead._staging_lock = None
+    dead._staging_lock_path.touch()  # a killed owner leaves its lock file behind
+    root = dead._staging_root
+
+    env = dict(world.env, APM_TEST_FAIL_LOCK_REPLACE="1") if fails else world.env
+    result = world.runner.run(("update", "--yes"), cwd=world.project, env=env)
+
+    assert (result.returncode != 0) is fails, evidence(result)
+    assert root.is_dir() is fails, evidence(result)
+    assert dead._staging_lock_path.is_file() is fails, evidence(result)
+
+
 @pytest.mark.parametrize("interrupt", ["SIGINT", "SIGTERM"])
 def test_an_update_interrupted_at_the_commit_point_restores_deploys_and_the_lock(
     tmp_path: Path, apm_binary_path: Path, interrupt: str
@@ -366,7 +400,10 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
     assert audit.returncode != 0, evidence(audit)
     reported = audit.stdout + audit.stderr
     if change == "new-package":
-        assert "./packages/delta: not found in lockfile" in reported, evidence(audit)
+        # #6467: apm.yml is staged until the lockfile commits, so the kill leaves it as it
+        # was; audit reports the unfinished deploy (one advice line), not the package.
+        assert "delta" not in (world.project / "apm.yml").read_text(encoding="utf-8")
+        assert reported.count("An interrupted install") == 1, evidence(audit)
         # #5454: the next command restores the pre-install apm.yml and names the
         # command that adds the package again, instead of locking the new package.
         restored = world.install()

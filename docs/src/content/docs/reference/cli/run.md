@@ -98,7 +98,7 @@ $ apm run --list
  [>] = default script (runs when no script name specified)
 ```
 
-The Command column shows a command as written only when every word is a plain literal: ASCII letters, digits, `.`, `_`, `-` and `/`, with no option, absolute path, quoting, expansion, redirection or operator, and no word that looks like a credential or token. Any other command shows as its program word followed by `[REDACTED]`. A script such as `review: cat review.prompt.md` lists as written. The project-root variable `${CLAUDE_PROJECT_DIR}` is shown by name, never expanded, when the rest of its word is a plain relative path.
+The Command column shows a command as written only when every word is a plain literal: ASCII letters, digits, `.`, `_`, `-` and `/`, with no option, absolute path, quoting, expansion, redirection or operator, and no word that looks like a credential or token. Any other command shows as its program word followed by `[REDACTED]`. A script such as `review: cat review.prompt.md` lists as written. A Windows path is judged like its `/` spelling: a relative one (`.apm\compiled\review.txt`) shows as written, while a drive (`C:\...`) or UNC (`\\server\...`) path is absolute and shows as `[REDACTED]`. Credential masking still applies. The project-root variable `${CLAUDE_PROJECT_DIR}` is shown by name, never expanded, when the rest of its word is a plain relative path.
 
 With no `scripts:` in `apm.yml`, it prints `[!] No scripts found.` and an example block to paste.
 

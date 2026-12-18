@@ -6,7 +6,6 @@ https://code.visualstudio.com/docs/copilot/chat/mcp-servers
 """
 
 import hashlib
-import re
 from pathlib import Path
 from typing import ClassVar
 
@@ -21,14 +20,10 @@ from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsuppor
 from .base import (
     _ENV_VAR_RE,
     _INPUT_VAR_RE,
+    _REGISTRY_ANGLE_PLACEHOLDER_RE,
     _RUNTIME_TEMPLATE_VARIABLE_RE,
     MCPClientAdapter,
 )
-
-# Legacy ``<VAR>`` placeholder (Copilot CLI / Codex only). VS Code does not
-# resolve angle-bracket placeholders, so emitting them produces literal
-# ``<VAR>`` text in headers / env values -- silently breaking auth at runtime.
-_LEGACY_ANGLE_VAR_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
 
 
 class VSCodeClientAdapter(MCPClientAdapter):
@@ -740,7 +735,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
         offenders = []
         for value in mapping.values():
             if isinstance(value, str):
-                offenders.extend(_LEGACY_ANGLE_VAR_RE.findall(value))
+                offenders.extend(_REGISTRY_ANGLE_PLACEHOLDER_RE.findall(value))
         if offenders:
             unique = sorted(set(offenders))
             library_logger().warning(

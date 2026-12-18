@@ -483,6 +483,14 @@ def _report_miss_neutrally(logger, *, outcome: str, source: str = "", error=None
         message = (
             f"Org policy not applied (outcome={outcome}, source={source or 'unknown'}){detail}"
         )
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # One miss is reported once per command, however many trust readers resolve it (I9).
+    reported = invocation_memo("policy-miss-reported")
+    if reported is not None:
+        if message in reported:
+            return
+        reported[message] = True
     _rich_warning(message, symbol="warning")
 
 
@@ -731,4 +739,9 @@ def layer_state(result: PolicyFetchResult) -> str:
     """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
     if result.policy is not None and result.outcome in ("found", "empty"):
         return "found"
+    if result.explicit and result.policy is None:
+        # A named source that failed: its routed failure, never a bare "absent".
+        failed = [part for part in result.unavailable_sources or () if part.explicit]
+        if failed:
+            return failed[0].outcome
     return result.outcome

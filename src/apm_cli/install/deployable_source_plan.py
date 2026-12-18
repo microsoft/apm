@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -112,9 +112,34 @@ class DeployableSourcePlan:
     def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
         """This plan built again from the same inputs, each hook file judged by *admission*.
 
-        A file another primitive authorizes stays planned when a hook is dropped.
+        A file another primitive authorizes stays planned when a hook is dropped. The
+        rebuild only ever narrows this plan: a file the preflight checks never saw is
+        never added (#6825 review).
         """
-        return self if self.rebuild is None else self.rebuild(admission)
+        if self.rebuild is None:
+            return self
+        rebuilt = self.rebuild(admission)
+        selection = rebuilt.hook_source_selection
+        if selection is not None:
+            seen = (
+                self.hook_source_selection.files
+                if self.hook_source_selection is not None
+                else frozenset()
+            )
+            selection = replace(
+                selection,
+                descriptor_files={t: f & seen for t, f in selection.descriptor_files.items()},
+                bundle_files={t: f & seen for t, f in selection.bundle_files.items()},
+            )
+        return replace(
+            rebuilt,
+            paths=rebuilt.paths & self.paths,
+            authorized_parent_prefixes=frozenset(),
+            hook_source_selection=selection,
+            plugin_bin_deployable=rebuilt.plugin_bin_deployable and self.plugin_bin_deployable,
+            skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
+            skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
+        )
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -344,6 +369,8 @@ class DeployableSourcePlan:
                 candidates = _bundle_skill_candidates(
                     package_info, source_root, selected, has_root_skill, source_directory
                 )
+                if is_marketplace_plugin:
+                    candidates = _with_receipt_children(candidates, source_root, selected)
 
             for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
@@ -383,6 +410,28 @@ class DeployableSourcePlan:
             skill_source_roots=frozenset(skill_source_roots),
             skill_source_files=frozenset(skill_source_files),
         )
+
+    def primitive_of(self, relative_path: str) -> str | None:
+        """The primitive a planned source file deploys as, by the selection :meth:`create`
+        makes: ``prompts``, ``agents`` or ``instructions``; ``None`` for anything else
+        (skills, hooks, canvas, plugin files), which their own rules judge. A file nested
+        below a primitive folder (``.apm/agents/nested/x.agent.md``) is that primitive."""
+        from fnmatch import fnmatch
+
+        path = Path(relative_path)
+        parent, name = path.parent.as_posix(), path.name
+        for kind, pattern in (
+            ("prompts", "*.prompt.md"),
+            ("agents", "*.md"),
+            ("instructions", "*.instructions.md"),
+        ):
+            folder = f".apm/{kind}"
+            if (parent == folder or parent.startswith(f"{folder}/")) and fnmatch(name, pattern):
+                return kind
+        for kind, pattern in DIRECT_SOURCE_PATTERNS.items():
+            if parent == "." and fnmatch(name, pattern):
+                return kind
+        return None
 
     def includes(self, relative_path: str) -> bool:
         """Return whether a portable source-relative path is authorized."""
@@ -586,6 +635,22 @@ def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 
     return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]
+
+
+def _with_receipt_children(candidates: list[Path], source_root: Path, selected: Any) -> list[Path]:
+    """A root-skill plugin's children: its receipt's sources replace same-name
+    candidates, and a declared child outside skills/ (``.apm/authored/x``) joins
+    them (#5838: a raw-hashed local install writes no .apm/skills mirror)."""
+    from apm_cli.deps.plugin_parser import receipt_skill_children
+
+    receipt = receipt_skill_children(source_root)  # the native root is never a child
+    if not receipt:
+        return candidates
+    by_name = {path.name: path for path in candidates}
+    for name, path in receipt.items():
+        if selected is None or name in selected:
+            by_name[name] = path
+    return list(by_name.values())
 
 
 def _bundle_skill_candidates(

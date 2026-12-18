@@ -123,7 +123,7 @@ def test_a_kept_claim_never_replays_in_a_non_harness_root_nested_inside_its_own(
 def test_the_kept_journal_step_is_a_powershell_command_on_windows() -> None:
     """#5648: on Windows the one next step removes the kept journal with PowerShell, the
     path taken literally (a quote in it doubled); never a POSIX rm."""
-    from apm_cli.install.transaction import kept_journal_remedy
+    from apm_cli.install.transaction_journal import kept_journal_remedy
 
     store = Path("C:/Users/o'neil/.apm/install-snapshots/retained-1")
     remedy = kept_journal_remedy(store, windows=True)

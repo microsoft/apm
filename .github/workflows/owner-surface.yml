@@ -15,7 +15,7 @@
 # merge-train refs), never per pull request. scripts/owner_surface.py splits
 # the slice into the matrix's shards itself (the count is strategy.job-total):
 # scripts.ci_sharding refuses empty shards, so a slice too small to split runs
-# whole on shard 1. Four shards, because the durations file is measured on the
+# whole on shard 1. Eight shards, because the durations file is measured on the
 # whole suite, while each slice shard pays the 40-80s module baselines of the
 # mutation tests per worker: an install-path slice took 14m on 3 shards (#4746).
 #
@@ -86,11 +86,14 @@ jobs:
     runs-on: ubuntu-24.04
     # About 1.5x the slowest slice seen under runner saturation (19.5 minutes for
     # 510 tests, #6569 run 49569721461); unsaturated slices take 13-15 minutes.
-    timeout-minutes: 30
+    # The 1.0 train stacks doubled slice 1 past 30 minutes on 4 shards (#6971
+    # ce80adcf); the 1.0 final train slice (1008 keys) then overran 6 shards at 45
+    # minutes (#7044 slice 3/6). Eight shards and a 60-minute cap keep it landable.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: needs.select.outputs.run == 'true'
@@ -127,7 +130,7 @@ jobs:
         uv run --frozen --extra dev python -m scripts.owner_surface run \
           --base "$BASE_SHA" --changed owner-surface-changed.txt \
           --shard "$SHARD/$SHARD_COUNT" --durations .github/ci-durations/linux-x86_64.json -- \
-          -p no:cacheprovider -m "$HERMETIC_MARK_EXPR" -n 4 --dist loadgroup --durations=15
+          -p no:cacheprovider -m "$HERMETIC_MARK_EXPR" -n 4 --dist loadgroup --durations=15 -o faulthandler_timeout=600
 
   owner-surface:
     name: Owner Surface Check

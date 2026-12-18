@@ -24,6 +24,7 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from ..security.trust_fingerprint import read_only_plugin_pass
 from .kept_mcp_audit import audit_claims
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .lock_mirror_check import check_lock_mirror
@@ -1519,6 +1520,7 @@ def _check_drift(
             scratch,
             deployment_root,
             lockfile,
+            resolved_targets,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
@@ -1746,6 +1748,7 @@ def _check_hook_approval_pins(
     )
 
 
+@read_only_plugin_pass()
 def run_baseline_checks(
     project_root: Path,
     *,

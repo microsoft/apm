@@ -1,0 +1,6 @@
+{
+  "id": "team.upgrade_is_seamless",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Upgrading APM on a team project asks nothing, changes no committed byte, leaves git status clean and prints at most one information line once per clone; a harness a developer adds later never enters the lockfile."
+}

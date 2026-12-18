@@ -187,6 +187,9 @@ def probe_registration(
         origin=origin,
         credential_bound=credential_bound,
     )
+    from .catalog_policy import refuse_denied_catalog
+
+    refuse_denied_catalog(probe_source)  # before the path probe contacts the catalog
     if is_direct_url or local_source_points_to_file(probe_source):
         if explicit_path is not None:
             raise MarketplaceCatalogPathError(

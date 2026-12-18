@@ -896,7 +896,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
             f"{base.name}/{p.relative_to(base).as_posix()}": p.read_bytes()
             for base in (project, store)
             for p in sorted(base.rglob("*"))
-            if p.is_file()
+            if p.is_file() and p.name != "journal.owner"  # the live owner lock (Windows locks it)
         }
 
     untouched = contents()
@@ -1152,3 +1152,429 @@ def test_a_replay_never_skips_a_newly_saved_personal_harness(
     else:
         _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == ["claude"]
+
+
+_TEAM_FILE = ".claude/rules/t.md"
+
+
+def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
+    """A converged overlay clone (team claude, saved personal cursor with its receipt) and
+    the record the full run keyed under team plus personal (``ctx.targets``)."""
+    targets = _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    raw = hashlib.sha256(b"team\n").hexdigest()
+    record = {"v": 1, "files": {_TEAM_FILE: [raw, raw]}, "ascii_only": True, "body": []}
+
+    def package_record(_url, _commit, _hash, keyed, *_rest):
+        names = sorted(str(getattr(t, "name", t)) for t in keyed)
+        return record if names == ["claude", "cursor"] else None
+
+    lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
+    from apm_cli.install.overlay_revisions import note_rendered
+
+    # the full run's commit rendered them here, for this clone's personal cursor
+    note_rendered(tmp_path, lock.dependencies, ["cursor"])
+    return lock, targets, SimpleNamespace(package_record=package_record)
+
+
+def test_a_native_plugin_with_a_personal_harness_selected_never_replays(tmp_path: Path) -> None:
+    """Copilot on #6616 (diff_apply:169): a native plugin row skips the package record, so
+    nothing proves its skills were projected to this clone's personal harness (switched
+    since, or never deployed there): the replay declines and the full run deploys them.
+    Without a personal harness the same row still replays (control)."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    lock.dependencies["o/p"].native_plugin = {"name": "kit"}
+
+    with pytest.raises(Decline, match="native plugin"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+    team_only = _lock(**{"o/p": {_TEAM_FILE: _digest(b"team\n")}})
+    team_only.dependencies["o/p"].native_plugin = {"name": "kit"}
+    assert diff_apply._package_records(team_only, ["claude"], deploy, None) == {}
+
+
+def test_a_converged_personal_overlay_replays_from_the_full_run_s_record(tmp_path: Path) -> None:
+    """#6616 (B, QL): the full run keys its package record under the team's targets plus
+    this clone's personal harnesses; the replay asks under the same key and proves the
+    receipted personal files live, so a personal overlay converges to a verified no-op."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+
+    records = diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+    assert list(records) == ["o/p"]
+    assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+
+
+def _note_from_apm(root: Path, version: str) -> None:
+    """Rewrite every rendered note as if APM *version* had written it: the running
+    version's name in the note becomes *version* (a note naming none is unchanged)."""
+    import json
+
+    from apm_cli.version import get_version
+
+    state = root / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["rendered"] = [
+        [project, name, note.replace(get_version(), version)]
+        for project, name, note in data["rendered"]
+    ]
+    state.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _forget_rendered(root: Path) -> None:
+    import json
+
+    state = root / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data.pop("rendered", None)
+    state.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["new-commit", "new-content-hash", "no-rendered-note", "widened-selection", "older-renderer"],
+)
+def test_personal_files_rendered_for_another_revision_never_replay(
+    tmp_path: Path, change: str
+) -> None:
+    """#6616 (Copilot diff_apply_personal:45, QL B1): a package record binds only the
+    team's files, so after a pull to a new revision a cached record (another project's)
+    still matches the lock while the personal files hold the old revision's bytes. The
+    replay declines unless this clone's committed run rendered them at the locked
+    revision; a clone with no such note declines too (a safe full run)."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    dep = lock.dependencies["o/p"]
+    if change == "new-commit":
+        dep.resolved_commit = "c" * 40
+    elif change == "new-content-hash":
+        dep.content_hash = "sha256:" + "d" * 64
+    elif change == "widened-selection":
+        # Copilot on #6616 (overlay_revisions:24): a pulled lock widens the package from
+        # Claude to Claude and Cursor at the same commit and hash.
+        dep.target_subset = ["claude", "cursor"]
+    elif change == "older-renderer":
+        # Copilot on #6616 (overlay_revisions:25): the note was written by another APM
+        # version, whose renderer may have produced other personal bytes.
+        _note_from_apm(tmp_path, "0.0.1")
+    else:
+        _forget_rendered(tmp_path)
+
+    with pytest.raises(Decline, match="revision"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+    assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+
+
+def test_personal_files_rendered_for_another_selection_never_replay(tmp_path: Path) -> None:
+    """#6616 (Copilot diff_apply_personal:73): the clone switched its personal harness
+    from cursor to codex, and a named install left this package's cursor-rendered note
+    untouched. A shared cache holding the package's team+codex record must not let the
+    note and cursor's receipted files prove a no-op that never deployed it to codex."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, _ = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+    record = _team_only_record()
+
+    def package_record(_url, _commit, _hash, keyed, *_rest):
+        names = sorted(str(getattr(t, "name", t)) for t in keyed)
+        return record if names == ["claude", "codex"] else None
+
+    with pytest.raises(Decline, match="selection"):
+        diff_apply._package_records(
+            lock, targets, SimpleNamespace(package_record=package_record), tmp_path
+        )
+    assert not (tmp_path / ".codex").exists()
+
+
+def _team_only_record():
+    raw = hashlib.sha256(b"team\n").hexdigest()
+    return {"v": 1, "files": {_TEAM_FILE: [raw, raw]}, "ascii_only": True, "body": []}
+
+
+@pytest.mark.parametrize("personal", [True, False], ids=["personal-clone", "team-only-clone"])
+def test_a_team_only_record_never_stands_in_for_this_clones_personal_files(
+    tmp_path: Path, personal: bool
+) -> None:
+    """#6616 (Copilot diff_apply:170, QL alpha): another clone (no personal harness)
+    cached a team-only record for the new revision. A clone with personal harnesses
+    always takes the personal path, so the record never skips the revision and receipt
+    proofs; a clone without one replays from the team-only record as before."""
+    if personal:
+        lock, targets, _ = _overlay_replay(tmp_path)
+    else:
+        targets = _personal_clone(tmp_path, "claude", [], [])
+        lock = _lock(**{"o/p": {_TEAM_FILE: _digest(b"team\n")}})
+    lock.dependencies["o/p"].resolved_commit = "c" * 40
+    record = _team_only_record()
+    deploy = SimpleNamespace(package_record=lambda *_args: record)
+
+    if personal:
+        with pytest.raises(Decline, match="revision"):
+            diff_apply._package_records(lock, targets, deploy, tmp_path)
+        assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+    else:
+        assert list(diff_apply._package_records(lock, targets, deploy, tmp_path)) == ["o/p"]
+        assert not (tmp_path / ".cursor").exists()
+
+
+def _write_real_lock(root: Path, commits: dict[str, str]):
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    lock = LockFile()
+    for url, commit in commits.items():
+        lock.add_dependency(
+            LockedDependency(
+                repo_url=url, host="github.com", resolved_commit=commit, content_hash=_CH
+            )
+        )
+    lock.write(root / "apm.lock.yaml")
+    return LockFile.read(root / "apm.lock.yaml")
+
+
+_CH = "sha256:" + "e" * 64
+
+
+@pytest.mark.parametrize("run", ["named-install", "full-install"])
+def test_a_committed_run_advances_only_the_packages_it_deployed(tmp_path: Path, run: str) -> None:
+    """#6616 (Copilot overlay_revisions:53, QL beta): after pulling new revisions of a
+    and b, ``apm install a`` deploys only a, so b keeps the revision its personal files
+    still hold; a full run advances both; a package gone from the lock loses its note."""
+    from apm_cli.install.overlay_revisions import (
+        note_committed_revisions,
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40, "o/gone": "3" * 40})
+    note_rendered(tmp_path, old.dependencies)
+    new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
+    key_a, key_b = sorted(new.dependencies)
+    deployed = {key_a} if run == "named-install" else {key_a, key_b}
+
+    note_committed_revisions(tmp_path, deployed=frozenset(deployed))
+
+    expected_b = new.dependencies[key_b] if run == "full-install" else old.dependencies[key_b]
+    assert rendered_revision(tmp_path, key_a) == package_revision(new.dependencies[key_a])
+    assert rendered_revision(tmp_path, key_b) == package_revision(expected_b)
+    assert rendered_revision(tmp_path, next(k for k in old.dependencies if "gone" in k)) is None
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
+    tmp_path: Path,
+) -> None:
+    """#6616 (QL beta, behavioural red at the caller): the committing run's
+    publish_established notes revisions; after pulling new revisions of a and b,
+    ``apm install a`` deployed only a, so b keeps the revision its personal files hold."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+    from apm_cli.install.overlay_withhold import publish_established
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40})
+    note_rendered(tmp_path, old.dependencies, ["cursor"])
+    new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
+    key_a, key_b = sorted(new.dependencies)
+    ctx = SimpleNamespace(
+        project_root=tmp_path,
+        personal_targets=("cursor",),
+        personal_exclude_refused=None,
+        personal_publish=[],
+        package_deployed_files={key_a: [".cursor/rules/r.md"]},
+    )
+
+    publish_established(ctx)
+
+    assert rendered_revision(tmp_path, key_a) == package_revision(
+        new.dependencies[key_a], ["cursor"]
+    )
+    assert rendered_revision(tmp_path, key_b) == package_revision(
+        old.dependencies[key_b], ["cursor"]
+    )
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def _monorepo(tmp_path: Path) -> tuple[Path, Path]:
+    """Two projects sharing one hand-built checkout (one per-clone overlay state)."""
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    return first, second
+
+
+@pytest.mark.parametrize("prior", ["sibling-project", "unscoped-legacy-note", "single-project"])
+def test_a_rendered_revision_is_this_projects_own(tmp_path: Path, prior: str) -> None:
+    """#6616 (Copilot overlay_revisions:84): monorepo projects share the clone's overlay
+    state. Project b noting v2 of the same package never stands as project a's proof
+    (a's personal files are still v1); a note written before notes were scoped by
+    project proves nothing, so the replay declines and the full run decides."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+    from apm_cli.install.overlay_state_file import _write_state
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    if prior == "sibling-project":
+        note_rendered(first, v1.dependencies)
+        note_rendered(second, v2.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+    elif prior == "unscoped-legacy-note":
+        _write_state(first, "rendered", [["o/p", package_revision(v2.dependencies["o/p"])]])
+        expected = None
+    else:  # control: a project at the top of its checkout keeps its own note
+        first = tmp_path
+        note_rendered(first, v1.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+
+    assert rendered_revision(first, "o/p") == expected
+    if prior == "sibling-project":
+        assert rendered_revision(second, "o/p") == package_revision(v2.dependencies["o/p"])
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_projects_that_swap_folders_never_read_each_others_rendered_revision(
+    tmp_path: Path,
+) -> None:
+    """#6616 (Copilot overlay_revisions:82): receipts follow a project's folder identity,
+    not its path. After two monorepo projects swap folders, the project now at a's path
+    is b; a's note never stands as its proof (the replay declines and the full run
+    decides), while each project still reads its own note before the swap."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    note_rendered(first, v1.dependencies)
+    note_rendered(second, v2.dependencies)
+    assert rendered_revision(first, "o/p") == package_revision(v1.dependencies["o/p"])
+
+    parked = tmp_path / "parked"
+    first.rename(parked)
+    second.rename(first)
+    parked.rename(second)
+
+    assert rendered_revision(first, "o/p") is None
+    assert rendered_revision(second, "o/p") is None
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_the_rendered_revisions_are_read_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6616 (Copilot overlay_revisions:40, QL gamma): the replay asks once per package;
+    the note is read once per command and looked up in O(1). A write in the same
+    command is seen by the next lookup (the memo is invalidated where it is written)."""
+    import importlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_revisions import note_rendered, rendered_revision
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    lock = _lock(**{"o/a": {}, "o/b": {}})
+    note_rendered(tmp_path, lock.dependencies)
+    reads = []  # counted at the I/O boundary: reads of the clone's overlay state file
+    boundary = importlib.import_module("apm_cli.utils.path_security")
+    real = boundary.read_regular_file
+
+    def counted_read(path, **kwargs):
+        if Path(path).name == "harness-overlay.json":
+            reads.append(path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(boundary, "read_regular_file", counted_read)
+
+    with invocation_scope():
+        first = [rendered_revision(tmp_path, key) for key in ("o/a", "o/b")]
+        counted = len(reads)
+        lock.dependencies["o/b"].resolved_commit = "f" * 40
+        note_rendered(tmp_path, lock.dependencies)
+        after = rendered_revision(tmp_path, "o/b")
+
+    assert first[0] is not None and first[1] is not None
+    assert counted == 1, reads
+    assert after is not None and after.startswith("f" * 40)
+    state = (tmp_path / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "f" * 40 in state
+
+
+def _edit_personal(root: Path) -> None:
+    (root / ".cursor" / "rules" / "r.md").write_text("edited\n", encoding="utf-8")
+
+
+def _delete_personal(root: Path) -> None:
+    (root / ".cursor" / "rules" / "r.md").unlink()
+
+
+def _receipt_outside_its_root(root: Path) -> None:
+    from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
+
+    stray = root / ".claude" / "rules" / "stray.md"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("rule\n", encoding="utf-8")
+    save_receipt(root, {".claude/rules/stray.md": ReceiptEntry("cursor", file_digest(stray))})
+
+
+def _linked_state(root: Path) -> None:
+    moved = root / "moved-apm"
+    (root / ".git" / "apm").rename(moved)
+    (root / ".git" / "apm").symlink_to(moved, target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_edit_personal, "personal"),
+        (_delete_personal, "personal"),
+        (_receipt_outside_its_root, "personal"),
+        (_linked_state, "personal"),
+    ],
+    ids=["edited-personal", "deleted-personal", "receipt-outside-root", "linked-state"],
+)
+def test_an_unproven_personal_file_declines_the_overlay_replay(
+    tmp_path: Path, change, reason: str
+) -> None:
+    """Negative controls: an edited or deleted personal file, a receipt row outside its
+    harness root and a linked .git/apm each decline, so the full run re-judges."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    change(tmp_path)
+
+    with pytest.raises(Decline, match=reason):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+
+def test_a_switched_personal_choice_never_replays_the_old_record(tmp_path: Path) -> None:
+    """Negative control (QL): the record was keyed under personal cursor; once this clone
+    saves another choice the re-ask key differs, so the old receipt is never proven."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+
+    with pytest.raises(Decline, match="no matching package record"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+
+def test_a_changed_team_file_still_declines_the_overlay_replay(tmp_path: Path) -> None:
+    """Negative control: the overlay key never relaxes the lock: a lock row the full
+    run's record does not bind still declines."""
+    lock, targets, deploy = _overlay_replay(tmp_path, team_bytes=b"edited-team\n")
+
+    with pytest.raises(Decline, match="no matching package record"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)

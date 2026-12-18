@@ -15,7 +15,7 @@ import hashlib
 import re
 import shutil
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -301,3 +301,261 @@ def test_user_scope_bundle_dry_run_plans_hook_configs_of_a_created_root_outside_
     assert installed.returncode == 0, _evidence(installed)
     assert (other_codex / "hooks.json").is_file()
     assert (other_codex / "apm-hooks.json").is_file()
+
+
+def _script_bundle(world: World, name: str) -> str:
+    """Pack *name*: one session hook that runs a script the bundle ships."""
+    factory = LocalPackageFactory(world.root / f"authored-{name}")
+    package = factory.create(name, version="1.0.0")
+    factory.add_hook(package, "session", _hook("sh ./session/run.sh"))
+    script = "#!/bin/sh\necho session\n"
+    factory.add_hook_asset(package, "session", PurePosixPath("run.sh"), script, executable=True)
+    manifest = package.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["license"] = "MIT"
+    data.setdefault("dependencies", {}).setdefault("apm", [])
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return _pack_bundle(package.root, world.root / f"bundle-{name}", world.env).as_posix()
+
+
+def _count(pattern: str, text: str) -> int | None:
+    found = re.search(pattern, text)
+    return None if found is None else int(found.group(1))
+
+
+def test_user_scope_bundle_dry_run_lists_an_approved_hook_script(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#6826 FfeD9: an approved -g dry run names the hook script the real install deploys.
+
+    The preview leaves HOME byte-identical; a real install in a copy of HOME then
+    deploys exactly the files the preview counted, the script included.
+    """
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, "claude", scope="user")
+    shutil.rmtree(world.home / ".claude", ignore_errors=True)
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    before = _tree(world.home)
+
+    preview = _ok(world, "install", "--dry-run", "--target", "claude", bundle, scope="user")
+
+    assert _tree(world.home) == before
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _ok(
+        replace(world, home=other_home, env=env),
+        "install",
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    scripts = sorted(p for p in (other_home / ".claude" / "hooks").rglob("*") if p.is_file())
+    assert [p.name for p in scripts] == ["run.sh"], _evidence(real)
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", _text(real))
+    planned = _count(r"Would deploy (\d+) file\(s\) from local bundle", _text(preview))
+    assert planned == deployed == len(scripts), (_evidence(preview), _evidence(real))
+    assert ".claude/hooks/" in _text(preview), _evidence(preview)
+
+
+def test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """Negative control: without an approval the -g preview counts the hook files skipped."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    before = _tree(world.home)
+
+    preview = _ok(world, "install", "--dry-run", "--target", "claude", bundle, scope="user")
+
+    text = " ".join(f"{preview.stdout} {preview.stderr}".split())
+    assert _tree(world.home) == before
+    assert "Skipped 2 bundle hook file(s) from p-scripthook" in text, _evidence(preview)
+    assert _count(r"Would deploy (\d+) file\(s\) from local bundle", text) == 0, text
+    assert ".claude/hooks/" not in text, text
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["kept", "forced"])
+def test_user_scope_bundle_dry_run_skips_a_script_a_user_file_occupies(
+    lifecycle_world: World,  # noqa: F811
+    force: bool,
+) -> None:
+    """#6927 Fkvwl: the preview counts a hook script exactly as the real install treats a
+    user-authored file at its destination: skipped without --force, replaced with it."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, "claude", scope="user")
+    shutil.rmtree(world.home / ".claude", ignore_errors=True)
+    probe_home = world.root / "probe-home"
+    shutil.copytree(world.home, probe_home, symlinks=True)
+    env = {key: value.replace(str(world.home), str(probe_home)) for key, value in world.env.items()}
+    _ok(
+        replace(world, home=probe_home, env=env),
+        "install",
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    [script] = [p for p in (probe_home / ".claude" / "hooks").rglob("run.sh")]
+    mine = world.home / script.relative_to(probe_home)
+    mine.parent.mkdir(parents=True)
+    mine.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    flags = ("--force",) if force else ()
+
+    preview = _ok(world, "install", "--dry-run", *flags, "--target", "claude", bundle, scope="user")
+
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _ok(
+        replace(world, home=other_home, env=env),
+        "install",
+        *flags,
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    planned = _count(
+        r"Would deploy (\d+) file\(s\) from local bundle", " ".join(preview.stdout.split())
+    )
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
+    assert planned == deployed == (1 if force else 0), (_evidence(preview), _evidence(real))
+
+
+@pytest.mark.parametrize(
+    ("target", "shape"),
+    [("claude", "identical-script"), ("copilot", "user-descriptor")],
+)
+def test_user_scope_bundle_dry_run_plans_what_the_install_writes_per_shape(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+    shape: str,
+) -> None:
+    """#6927 Fnd2W, Fnd3V: per shape, the -g preview plans exactly the files the install
+    writes. A byte-identical unclaimed script is adopted (counted); a user file on a
+    hook descriptor skips that descriptor and every script it references."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, target, scope="user")
+    probe_home = world.root / "probe-home"
+    shutil.copytree(world.home, probe_home, symlinks=True)
+    env = {key: value.replace(str(world.home), str(probe_home)) for key, value in world.env.items()}
+    before = _tree(probe_home)
+    _ok(
+        replace(world, home=probe_home, env=env),
+        "install",
+        "--target",
+        target,
+        bundle,
+        scope="user",
+    )
+    written = sorted(rel for rel, digest in _tree(probe_home).items() if before.get(rel) != digest)
+    if shape == "identical-script":
+        [rel] = [rel for rel in written if rel.endswith("run.sh")]
+        (world.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(probe_home / rel, world.home / rel)
+    else:
+        [rel] = [rel for rel in written if "/hooks/" in rel and rel.endswith(".json")]
+        (world.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (world.home / rel).write_text('{"mine": true}\n', encoding="utf-8")
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+
+    preview = _ok(world, "install", "--dry-run", "--target", target, bundle, scope="user")
+
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _ok(
+        replace(world, home=other_home, env=env),
+        "install",
+        "--target",
+        target,
+        bundle,
+        scope="user",
+    )
+    planned = _count(
+        r"Would deploy (\d+) file\(s\) from local bundle", " ".join(preview.stdout.split())
+    )
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
+    assert planned == deployed, (written, _evidence(preview), _evidence(real))
+
+
+def _preview_and_install_counts(world: World, target: str, bundle: str) -> tuple:
+    """The -g dry run's planned count in *world*, and a real install's in a HOME copy."""
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    preview = _apm(world, "install", "--dry-run", "--target", target, bundle, scope="user")
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _apm(
+        replace(world, home=other_home, env=env),
+        "install",
+        "--target",
+        target,
+        bundle,
+        scope="user",
+    )
+    planned = _count(
+        r"Would deploy (\d+) file\(s\) from local bundle", " ".join(preview.stdout.split())
+    )
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
+    return preview, real, planned, deployed
+
+
+def test_user_scope_bundle_dry_run_previews_a_nested_claude_config_dir(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#6927 FpmTV: CLAUDE_CONFIG_DIR=$HOME/.config/claude, an existing nested user
+    root, previews (exit 0) exactly what the install writes."""
+    nested = lifecycle_world.home / ".config" / "claude"
+    nested.mkdir(parents=True)
+    world = replace(lifecycle_world, env={**lifecycle_world.env, "CLAUDE_CONFIG_DIR": str(nested)})
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, "claude", scope="user")
+
+    preview, real, planned, deployed = _preview_and_install_counts(world, "claude", bundle)
+
+    assert preview.returncode == 0, _evidence(preview)
+    assert real.returncode == 0, _evidence(real)
+    assert planned == deployed == 1, (_evidence(preview), _evidence(real))
+
+
+@pytest.mark.parametrize("held", ["differing", "identical"])
+def test_user_scope_bundle_dry_run_sees_through_a_linked_hooks_dir(
+    lifecycle_world: World,  # noqa: F811
+    held: str,
+) -> None:
+    """#6927 FpmUw: ~/.claude/hooks -> dotfiles/hooks. An unclaimed script behind the link
+    is judged as the install judges it: a differing one is skipped, an identical one is
+    adopted (negative control); the preview names exactly what the install writes."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, "claude", scope="user")
+    shutil.rmtree(world.home / ".claude" / "hooks", ignore_errors=True)
+    probe_home = world.root / "probe-home"
+    shutil.copytree(world.home, probe_home, symlinks=True)
+    env = {key: value.replace(str(world.home), str(probe_home)) for key, value in world.env.items()}
+    _ok(
+        replace(world, home=probe_home, env=env),
+        "install",
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    [script] = list((probe_home / ".claude" / "hooks").rglob("run.sh"))
+    inside = script.relative_to(probe_home / ".claude" / "hooks")
+    dotfiles = world.home / "dotfiles" / "hooks"
+    (dotfiles / inside).parent.mkdir(parents=True)
+    if held == "identical":
+        shutil.copy2(script, dotfiles / inside)
+    else:
+        (dotfiles / inside).write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    (world.home / ".claude" / "hooks").symlink_to(dotfiles, target_is_directory=True)
+
+    preview, real, planned, deployed = _preview_and_install_counts(world, "claude", bundle)
+
+    assert preview.returncode == 0, _evidence(preview)
+    assert planned == deployed, (_evidence(preview), _evidence(real))

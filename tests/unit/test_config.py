@@ -153,6 +153,38 @@ class TestInstallTargetConfig:
         config_mod.update_config({"install_target": "not-a-target"})
         assert config_mod.get_install_target() is None
 
+    def test_set_refuses_removed_agents_alias(self, isolated_config):
+        from apm_cli.core.errors import UnknownTargetError
+
+        with pytest.raises(UnknownTargetError) as caught:
+            config_mod.set_install_target("agents")
+        assert caught.value.message == (
+            "'apm config set target agents' was removed in v1.0.0: it meant 'copilot' "
+            "(.github/), not '.agents/'. Use 'apm config set target copilot' for .github/ "
+            "or 'apm config set target agent-skills' for .agents/skills/."
+        )
+        assert config_mod.get_install_target() is None
+
+    @pytest.mark.parametrize("stored", ["agents", ["claude", "agents"]])
+    def test_stored_agents_alias_is_refused_not_dropped(self, isolated_config, stored):
+        """A default saved before v1.0.0 names its fix instead of silently going away."""
+        from apm_cli.core.errors import UnknownTargetError
+
+        config_mod.update_config({"install_target": stored})
+        with pytest.raises(UnknownTargetError, match=r"apm config set target copilot"):
+            config_mod.get_install_target()
+
+    def test_an_invalid_target_lists_only_values_config_accepts(self, isolated_config):
+        """'Choose from:' never recommends the removed 'agents', and every listed
+        choice is one `apm config set target <choice>` accepts."""
+        with pytest.raises(ValueError) as caught:
+            config_mod.set_install_target("oops")
+        message = str(caught.value)
+        choices = [c.strip() for c in message.split("Choose from:", 1)[1].split(",")]
+        assert "agents" not in choices, message
+        for choice in choices:
+            config_mod.set_install_target(choice)
+
 
 class TestSelfUpdateInstallerConfig:
     """get/set/unset for non-secret self-update installer preferences."""
