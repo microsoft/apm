@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import base64
 import secrets
+import subprocess
 from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
+
+from tests.utils.credential_popen import credential_popen
 
 pytestmark = [
     pytest.mark.unit,
@@ -48,7 +51,8 @@ def _git_credential_fill(monkeypatch, secret: str) -> None:
     def fake_run(*args, **kwargs):
         return SimpleNamespace(returncode=0, stdout=f"username=alice\npassword={secret}\n")
 
-    monkeypatch.setattr(token_manager.subprocess, "run", fake_run)
+    # The credential child runs through Popen (run_credential_command, #5490).
+    monkeypatch.setattr(subprocess, "Popen", credential_popen(fake_run))
     token_manager.GitHubTokenManager.resolve_git_helper_credential("git.example.com")
 
 
@@ -60,7 +64,8 @@ def _git_credential_fill_token_username(monkeypatch, secret: str) -> None:
     def fake_run(*args, **kwargs):
         return SimpleNamespace(returncode=0, stdout=f"username={secret}\npassword=x-oauth-basic\n")
 
-    monkeypatch.setattr(token_manager.subprocess, "run", fake_run)
+    # The credential child runs through Popen (run_credential_command, #5490).
+    monkeypatch.setattr(subprocess, "Popen", credential_popen(fake_run))
     token_manager.GitHubTokenManager.resolve_git_helper_credential("git.example.com")
 
 
