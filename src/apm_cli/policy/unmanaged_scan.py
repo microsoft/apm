@@ -349,7 +349,8 @@ def floor_flags(
     from .matcher import first_matching_pattern
 
     found = FloorFindings()
-    seen_refusals = set(scan.refused)
+    floor_refusals: dict[str, str] = {}  # refusal line -> strictest floor action
+    reported = set(scan.refused)  # the effective layer already reports these
     scans = {tuple(policy.directories or ()): scan}
     for floor in policy.floors:
         action = floor.effective_action
@@ -373,7 +374,9 @@ def floor_flags(
             if _SEVERITY[action] > _SEVERITY.get(found.files.get(rel, ""), 0):
                 found.files[rel] = action
         for line in layer.refused:
-            if line not in seen_refusals:
-                seen_refusals.add(line)
-                found.refused.append((line, action))
+            if line in reported:
+                continue
+            if _SEVERITY[action] > _SEVERITY.get(floor_refusals.get(line, ""), 0):
+                floor_refusals[line] = action  # strictest across floors, as for files
+    found.refused = list(floor_refusals.items())
     return found

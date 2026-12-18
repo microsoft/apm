@@ -365,6 +365,14 @@ class RequiredIntegrationError(RuntimeError):
     """Raised when a declared MCP or LSP write cannot be completed."""
 
 
+class McpOwnershipRefusal(RequiredIntegrationError):
+    """A removal refused because the native entry does not prove APM's unchanged content.
+
+    The one refusal a caller may turn into a kept-entry warning; a malformed config,
+    a link refusal or a failed write keeps its own diagnosis (#4864).
+    """
+
+
 class AuthenticationError(RuntimeError):
     """Raised when a remote host rejects credentials or none are available.
 
