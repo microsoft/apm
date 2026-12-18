@@ -6247,24 +6247,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/ci_checks.py::_check_local_bundle_hooks | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "bundle-hooks-unadmitted"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/ci_checks.py::_check_local_bundle_hooks | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ],
-      "catalog": [
-        "bundle-hooks-approved"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/ci_checks.py::_check_lockfile_exists | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6330,6 +6312,24 @@
       "placeholders": [],
       "catalog": [
         "lockfile-unreadable"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/ci_checks.py::_unadmitted_bundle_result | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "bundle-hooks-unadmitted"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/ci_checks.py::_unadmitted_bundle_result | apm install <bundle>",
+      "command": "apm install <bundle>",
+      "placeholders": [
+        "<bundle>"
+      ],
+      "catalog": [
+        "bundle-hooks-approved"
       ]
     },
     {

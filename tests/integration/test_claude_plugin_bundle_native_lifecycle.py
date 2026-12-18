@@ -323,6 +323,32 @@ def test_installing_another_bundle_after_a_revoke_retires_the_first_registration
     assert not plugin.exists(), _evidence(result)
 
 
+def test_audit_ci_fails_while_a_denied_native_registration_is_still_enabled(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A deny alone retires nothing until the next install (#3924), so `apm audit --ci`
+    must judge the native receipt: it fails while the denied registration is enabled,
+    and passes again once `apm install` retires it (#6823 trio)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    assert _registered(scope.settings) is not None
+    denied = scope.apm("deny", key)
+    assert denied.returncode == 0, _evidence(denied)
+
+    audit = scope.apm("audit", "--ci")
+
+    assert _registered(scope.settings) is not None, _evidence(audit)  # still enabled
+    assert audit.returncode != 0, _evidence(audit)
+    assert "local-bundle-hooks" in _text(audit) and _PLUGIN in _text(audit), _evidence(audit)
+    retired = scope.apm("install")
+    assert retired.returncode == 0, _evidence(retired)
+    assert _registered(scope.settings) is None, _evidence(retired)
+    again = scope.apm("audit", "--ci")
+    assert again.returncode == 0, _evidence(again)
+
+
 @_SCOPES
 def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
