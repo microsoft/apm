@@ -84,6 +84,15 @@ def retire_uninstalled(
 
     if is_user_scope_root(project_root):
         return []  # user scope selects no personal harness, so it holds no receipt
+    from apm_cli.install.overlay_state import state_path
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:  # one stat: no overlay state, nothing to retire (and no ledger read)
+        path = state_path(project_root)
+        if path is None or not path.is_file():
+            return []
+    except (OverlayStateUnreadable, OSError):  # cannot tell: the receipt read names it
+        pass
     from apm_cli.core.receipt_orphans import release_team_replaced
     from apm_cli.install.overlay_revisions import drop_dead_notes
 

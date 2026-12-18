@@ -337,10 +337,14 @@ def _persist_uninstall_lockfile(
     from ...deps.lockfile_write_authority import persist_retired_lockfile
     from ...install.overlay_pull_risk import personal_state_present
     from ...install.overlay_state import committed_live_owners
+    from ...install.overlay_state_file import OverlayStateUnreadable
     from .lockfile_state import lockfile_has_persisted_state
 
     root = lockfile_path.parent  # the owners installed before: only theirs retire (G4)
-    before = committed_live_owners(root) if personal_state_present(root) else None
+    try:  # never blocks the lock save: an unreadable record is named by the retirement
+        before = committed_live_owners(root) if personal_state_present(root) else None
+    except (OverlayStateUnreadable, OSError):
+        before = None
     try:
         if keep_empty or lockfile_has_persisted_state(lockfile):
             persist_retired_lockfile(lockfile, lockfile_path)
