@@ -43,7 +43,7 @@ SKILL_DIRS = (".agents/skills/openfold3-nim", ".claude/skills/openfold3-nim")
 class FakeRegistry:
     """Loopback OCI distribution subset serving the NGC fixture by digest."""
 
-    def __init__(self, *, tamper_layer: bool = False, basic: str | None = None):
+    def __init__(self, *, tamper_layer: bool = False, basic: str | None = None, name: str = NAME):
         manifest = (FIXTURE / "manifest.json").read_bytes()
         layer = bytearray((FIXTURE / "payload.tar.gz").read_bytes())
         if tamper_layer:
@@ -57,6 +57,7 @@ class FakeRegistry:
         self.manifests = {DIGEST: manifest, "0.1.0": manifest}
         self.requests: list[str] = []
         self.basic = basic  # when set, every /v2/<name>/ read needs this Authorization
+        self.name = name
         self.authorized = 0
         registry = self
 
@@ -78,7 +79,7 @@ class FakeRegistry:
                 path = self.path.split("?")[0]
                 if path == "/v2/":
                     return self._send(200, b"{}")
-                m = re.match(rf"^/v2/{NAME}/(manifests|blobs|referrers)/(.+)$", path)
+                m = re.match(rf"^/v2/{registry.name}/(manifests|blobs|referrers)/(.+)$", path)
                 if not m:
                     return self._send(404)
                 kind, ref = m.groups()
@@ -112,7 +113,7 @@ class FakeRegistry:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def ref(self, tag: str = "0.1.0") -> str:
-        return f"oci://127.0.0.1:{self.port}/{NAME}:{tag}@{DIGEST}"
+        return f"oci://127.0.0.1:{self.port}/{self.name}:{tag}@{DIGEST}"
 
     def close(self):
         self.server.shutdown()
@@ -306,6 +307,7 @@ def test_install_verifies_and_deploys_the_ngc_skill_into_both_harnesses(
     assert f"resolved_hash: {DIGEST}" in lock
     assert f"resolved_url: oci://127.0.0.1:{registry.port}/{NAME}@{DIGEST}" in lock
     assert '"pilot_code": null' in result.output or '"outcome": "ok"' in result.output
+    assert "cache-pin" not in result.output  # B8: the digest is the pin, not a commit
     assert not any("/manifests/0.1.0" in r for r in registry.requests)  # never by tag
     (entry,) = _outcomes(project)
     assert (entry["outcome"], entry["pilot_code"], entry["decision"]) == ("ok", "unknown", "allow")
@@ -363,6 +365,11 @@ def test_withdrawn_digest_blocks_and_only_a_recorded_override_installs(
     assert _trust(tmp_path).exit_code == 0
     _withdraw()
     project = _project(tmp_path, registry.ref(), monkeypatch)
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("[user]\n\tname = Pilot Reviewer\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    for name in ("USER", "USERNAME", "LOGNAME"):
+        monkeypatch.delenv(name, raising=False)
 
     blocked = _apm("install", "--target", "copilot,claude")
 
@@ -394,6 +401,12 @@ def test_withdrawn_digest_blocks_and_only_a_recorded_override_installs(
         DIGEST,
     )
     assert receipt["why"] == "pilot: reproduce run 42"
+    # B9: git user, then OS user; always labelled self-reported.
+    assert (receipt["who"], receipt["who_source"], receipt["identity"]) == (
+        "Pilot Reviewer",
+        "git-user",
+        "self-reported",
+    )
     audit = _apm("audit")
     assert f"override withdrawn {DIGEST}" in audit.output
     assert "pilot: reproduce run 42" in audit.output
@@ -697,3 +710,24 @@ def test_an_artifact_that_fails_verification_never_enters_the_cache(tmp_path, mo
     assert result.exit_code == 1
     assert not _cache_entry(DIGEST).exists()
     assert not _cache_entry(LAYER).exists()
+
+
+def test_skill_folders_are_named_after_payload_id_not_the_repository(tmp_path, monkeypatch):
+    """B6: APS 8.2, payload.id names the install folder; the repository name does not."""
+    renamed = FakeRegistry(name="nvidia/skills/pilot-hello")
+    try:
+        assert _trust(tmp_path).exit_code == 0
+        project = _project(tmp_path, renamed.ref(), monkeypatch)
+        installed = _apm("install", "--target", "copilot,claude")
+        lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+        removed = _apm("uninstall", renamed.ref())
+    finally:
+        renamed.close()
+
+    assert installed.exit_code == 0, installed.output
+    assert ".agents/skills/openfold3-nim/SKILL.md" in lock
+    assert ".claude/skills/openfold3-nim/SKILL.md" in lock
+    assert ".agents/skills/pilot-hello" not in lock and ".claude/skills/pilot-hello" not in lock
+    assert removed.exit_code == 0, removed.output
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    assert not (project / ".agents" / "skills" / "pilot-hello").exists()

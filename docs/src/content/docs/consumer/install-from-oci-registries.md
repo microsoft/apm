@@ -60,6 +60,10 @@ apm install
 If the signature is missing, a byte is wrong, or the signer is not trusted,
 the install stops and nothing is written.
 
+A skill lands in a folder named after its package id (the `name` in its
+`SKILL.md`), for example `.agents/skills/openfold3-nim/` and
+`.claude/skills/openfold3-nim/`, whatever the repository is called.
+
 ## Private registries
 
 APM pulls anonymously first. When the registry asks for credentials, APM uses

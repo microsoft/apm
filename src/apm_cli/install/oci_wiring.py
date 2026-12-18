@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import threading
 import time
 from pathlib import Path
@@ -218,11 +217,16 @@ def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     override = None
     if fetched.override is not None:
+        from ..core.deployment_audit_receipts import self_reported_actor
+
+        who, who_source = self_reported_actor(
+            Path(getattr(ctx, "project_root", None) or Path.cwd())
+        )
         override = {
             "code": fetched.override.code.value,
             "digest": ref.digest,
             "reason": fetched.override.reason,
-            "who": os.environ.get("USER") or os.environ.get("USERNAME") or "unknown",
+            "who": who,
             "when": now,
         }
         write_receipt(
@@ -233,6 +237,8 @@ def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
                 "digest": ref.digest,
                 "ref": ref.origin,
                 "who": override["who"],
+                "who_source": who_source,
+                "identity": "self-reported",
                 "when": now,
                 "why": override["reason"],
             },
