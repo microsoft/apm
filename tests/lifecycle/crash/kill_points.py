@@ -107,9 +107,6 @@ COMMAND_SMOKE = frozenset(
 # empty target directories APM created.
 # Every #6383 cell breaks the same clause of the law.
 _SIGNATURE = r"neither the pre-state nor the converged state"
-# #6403: the only difference from the pre-state is empty directories APM created.
-# law_problems() classifies the FULL difference before truncating its diagnostics.
-_EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
 _REVIEW_BY = "2027-03-31"
 
 
@@ -135,47 +132,33 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 
 
 # G8 cells that break the law on a triaged bug (QL triage deputy and rulings,
-# 2026-12-18): A update+overlay leaves only empty directories (#6403, fix #7004);
-# B (fixed by #7007, its cells now pass and are unbound); C targets remove's after_write
-# kill leaves an empty .claude/rules after the rerun (#6403, fix #7004). #6998 fixes
+# 2026-12-18): A update+overlay left empty directories and a staging folder (#6403;
+# fixed by #7004, its cells now pass and are unbound); B (fixed by #7007, its cells
+# now pass and are unbound); C targets remove's after_write kill leaves an empty
+# .claude/rules after the rerun (#6403, still strict). #6998 fixes
 # C's apm.yml window and D's rerun (uninstall); D after its commit still leaves
 # APM's .gitattributes marking for the removed package, which the exit-1 rerun never
 # re-syncs (QL ruling (a): strict on #6403, the kill-point family). Strict, never credited; the ceiling only
 # shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
 _C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
-# A on the next-install oracle (#6988): the kill also leaves a resolution staging
-# folder the rerun never reclaims, so the next install warns (SUSPECT E, in triage).
-_A_SIGNATURE = (
-    _EMPTY_DIRS + r"|the next install's stdout differs from the control's: "
-    r".*Install recovery or staging cleanup is incomplete"
-)
 _GITATTRIBUTES_D = (
     r"one rerun does not converge: \['extra: project/\.gitattributes'"
     r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
 )
-_UPDATE = f"update-with-overlay/{_DEPLOY}:DeployJournal"
 _UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
 _REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
-_EMPTY_A = KnownFailure(
-    "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
-)
 _MARKING_D = KnownFailure(
     "#6403",
     "APM-only .gitattributes outlives a uninstall killed after the lock commit; "
     "next install removes it",
     _GITATTRIBUTES_D,
 )
-_REMOVE_C = KnownFailure("#6403", "an empty .claude/rules is left after the rerun", _C_SIGNATURE)
+_REMOVE_C = KnownFailure("#6403", "empty .claude/rules after a killed targets-remove", _C_SIGNATURE)
 COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
-    **{
-        (f"{_UPDATE}.{phase}", side): (_EMPTY_A, _REVIEW_BY)
-        for phase in ("after_write", "record")
-        for side in SIDES
-    },
     # Under the R9 ruling the record cells hold (apm.yml is the command's own write,
     # the rerun converges); after_write still leaves an empty .claude/rules.
     **{(f"{_REMOVE}.after_write", side): (_REMOVE_C, _REVIEW_BY) for side in SIDES},
     (_UNINSTALL, "after"): (_MARKING_D, _REVIEW_BY),
 }
-COMMAND_KNOWN_RED_CEILING = 7
+COMMAND_KNOWN_RED_CEILING = 3
