@@ -46,6 +46,7 @@ from .constants import (
     has_generated_marker_header,
 )
 from .footer import VALID_AGENTS_MD_MODES, build_generation_footer
+from .instruction_conflicts import dropped_instruction_lines, with_dropped_instructions
 from .inventory import CompileInventory
 from .link_resolver import (
     instruction_link_inliner,
@@ -282,42 +283,6 @@ def _hand_authored_claude_skip_message(
     return message
 
 
-def _dropped_instruction_lines(primitives: PrimitiveCollection) -> list[str]:
-    """One line per instruction a same-name winner dropped, once per run (#6403 sibling).
-
-    Compile keeps the first declared dependency's instruction and skips a later
-    one of the same name (PrimitiveCollection.conflicts); install names the same
-    choice for the files it deploys, in the same words (the fix is the package
-    author's rename, so the line names no command). The project's own instruction
-    overrides a dependency's on purpose and is not named, as in install.
-
-    cost: none beyond the recorded conflicts (no file read).
-    """
-    from ..core.invocation_memo import invocation_memo
-    from ..utils.diagnostics import printable_ascii_text
-
-    named = invocation_memo("compile-dropped-instructions")
-    lines: list[str] = []
-    for conflict in getattr(primitives, "conflicts", None) or ():
-        if conflict.primitive_type != "instruction" or conflict.winning_source == "local":
-            continue
-        kept = printable_ascii_text(conflict.winning_source.removeprefix("dependency:"))
-        for loser in conflict.losing_sources:
-            key = (conflict.primitive_name, conflict.winning_source, loser)
-            if named is not None and key in named:
-                continue
-            if named is not None:
-                named[key] = True
-            skipped = printable_ascii_text(loser.removeprefix("dependency:"))
-            name = printable_ascii_text(conflict.primitive_name)
-            lines.append(
-                f"{kept} and {skipped} both ship an instruction named '{name}'; kept "
-                f"{kept}'s (declared first), skipped {skipped}'s. Rename one of the "
-                "instruction files."
-            )
-    return lines
-
-
 class AgentsCompiler:
     """Main compiler for generating AGENTS.md files."""
 
@@ -430,7 +395,6 @@ class AgentsCompiler:
                         inventory=self._source_inventory,
                     )
 
-            dropped = _dropped_instruction_lines(primitives)
             if isinstance(config.target, frozenset):
                 invalid_families = config.target - _KNOWN_COMPILE_FAMILIES
                 if invalid_families:
@@ -528,15 +492,13 @@ class AgentsCompiler:
                     success=True,
                     output_path="",
                     content="",
-                    warnings=[*dropped, *self.warnings],
+                    warnings=[*dropped_instruction_lines(primitives), *self.warnings],
                     errors=self.errors.copy(),
                     stats={},
                 )
 
             # Merge results from all targets
-            merged = self._merge_results(results)
-            merged.warnings[:0] = dropped
-            return merged
+            return with_dropped_instructions(self._merge_results(results), primitives)
 
         except Exception as e:
             self.errors.append(f"Compilation failed: {e!s}")

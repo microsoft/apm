@@ -107,7 +107,8 @@
         "src/apm_cli/compilation/config_file.py",
         "src/apm_cli/compilation/root_context_protection.py",
         "src/apm_cli/compilation/user_root_context.py",
-        "src/apm_cli/compilation/build_id.py"
+        "src/apm_cli/compilation/build_id.py",
+        "src/apm_cli/compilation/instruction_conflicts.py"
       ],
       "guards": [
         "contracts-tooling-distributed-agents-output",

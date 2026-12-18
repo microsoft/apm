@@ -248,6 +248,7 @@ def _render(
     project constitution leads them unless ``--no-constitution``."""
     from apm_cli.compilation.constitution import read_constitution
     from apm_cli.compilation.constitution_block import render_block
+    from apm_cli.compilation.instruction_conflicts import dropped_instruction_lines
     from apm_cli.compilation.link_resolver import instruction_link_inliner
     from apm_cli.compilation.template_builder import build_conditional_sections
     from apm_cli.primitives.discovery import (
@@ -257,6 +258,8 @@ def _render(
 
     discover = discover_primitives if local_only else discover_primitives_with_dependencies
     primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
+    for line in dropped_instruction_lines(primitives):
+        warn(line)  # once per run: a team compile in the same run named it already
     constitution = read_constitution(project_root) if with_constitution else None
     lead = render_block(constitution).rstrip() + "\n\n" if constitution else ""
     if not primitives.instructions:
