@@ -469,6 +469,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 |---|---|
 | `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
 | `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+| `2` | Usage error, such as `--policy` with `--no-policy`, `--ci` with `--strip`, or `--no-policy` while `APM_POLICY_SOURCE` selects the source. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 

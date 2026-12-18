@@ -9,10 +9,11 @@ Each entry shows the error string APM prints, its cause, and the shortest fix, g
 
 ## Install
 
-### `apm.yml not found. Run 'apm init' first.`
+### `No apm.yml found`
 
 ```
-apm.yml not found. Run 'apm init' first.
+[x] No apm.yml found
+[i] Run 'apm init --yes' to create apm.yml, or 'apm install <org/repo>' to create apm.yml with that package.
 ```
 
 Cause: APM was invoked in a directory with no manifest, or the manifest has a different name.
@@ -124,14 +125,14 @@ See also: [Install failures](../install-failures/)
 
 ```
 [!] Drift detected: N file(s)
-[i] Delete the modified files, then run 'apm install' to restore the locked content, then commit the result.
+[i] Move the edited files aside, then run 'apm install' to restore the locked content.
 ```
 
 When some files are missing or unrecorded instead, APM prints `Run 'apm install' to re-sync deployed files with the lockfile.`
 
 Cause: deployed primitive files in the project differ from the content recorded in `apm.lock.yaml`. Either the files were edited locally, or the lockfile was updated without re-running install.
 
-Fix: for missing or unrecorded files, run `apm install`. Plain `apm install` can keep a local edit to a managed file, so for `modified` files delete them, rerun `apm install`, and commit the result. Files a local bundle deployed (shown as `[local-bundle]`) come back only from the bundle: delete them and rerun `apm install <bundle-path>`. If the local edits were intentional, vendor them into the source package or a local override before re-installing.
+Fix: for missing or unrecorded files, run `apm install`. Plain `apm install` can keep a local edit to a managed file, so for `modified` files move them aside, rerun `apm install`, and commit the result. Files a local bundle deployed (shown as `[local-bundle]`) come back only from the bundle: delete them and rerun `apm install <bundle-path>`. If the local edits were intentional, vendor them into the source package or a local override before re-installing.
 
 For `unmanaged-conflict`, the file is yours, not a managed edit: install skipped
 it (or refused the skill plan). Rename the conflicting local file or skill, or

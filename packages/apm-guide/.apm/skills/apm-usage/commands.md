@@ -484,7 +484,7 @@ a target that writes literal values names the unset required ones in a warning.
 
 1. `--target` flag (highest; CSV form: `--target claude,cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
-3. `apm config set target <value>` default.
+3. `apm config set target <value>` default (deprecated: use `apm targets add <harness> [--local]`).
 4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).
 
 MCP runtime discovery separately recognizes the user-scope JetBrains Copilot
@@ -533,7 +533,7 @@ Files already under `~/.copilot` stay as another profile's files. The
 
 Add `--verbose` to also print a `[>] Scanned: ...` line listing every signal probed.
 
-If no `--target`, no `targets:` in `apm.yml`, and no harness signal is present, `apm install` uses the targets `apm.lock.yaml` recorded (source `apm.lock.yaml recorded targets`, announced with one `[i]` line); with no recorded targets it exits 2 with a teaching message instead of silently defaulting to copilot. An unknown recorded target or several detected harnesses still exit 2. Run `apm targets` to inspect what APM detects in the current directory; use it for discovery, scripting (`--json`), and debugging unexpected detection.
+If no `--target`, no `targets:` in `apm.yml`, and no harness signal is present, `apm install` uses the targets `apm.lock.yaml` recorded (source `apm.lock.yaml recorded targets`, announced with one `[i]` line); with no recorded targets it exits 2 with a teaching message instead of silently defaulting to copilot. An unknown recorded target still exits 2. Several harnesses detected at the project root are all deployed, and the provenance line names each one's markers. Run `apm targets` to inspect what APM detects in the current directory; use it for discovery, scripting (`--json`), and debugging unexpected detection.
 
 Package deployment and MCP/LSP reconciliation consume that one decision.
 If required MCP/LSP work cannot resolve a target, APM exits non-zero before
@@ -1062,7 +1062,7 @@ No follow-up install is needed to restore those target records.
 
 `apm config set github-auth-first true` (or `--auth-first` / `APM_GITHUB_AUTH_FIRST=1`) skips the initial anonymous HTTPS attempt for exact-host `github.com` when a credential resolves -- resolution order and the `false`-default noise suppression mirror `allow-protocol-fallback` above. `apm config unset github-auth-first` removes the persisted value. It is a credential-order setting, not a transport selector, so it composes with `--ssh` / `--https` / `--allow-protocol-fallback`.
 
-`apm config set target <value>` persists a default install target (single token or comma-separated list) for `apm install` when both `--target` and `apm.yml target(s)` are absent. `apm config unset target` removes this fallback.
+`apm config set target <value>` (deprecated; use `apm targets add <harness> [--local]`) persists a default install target (single token or comma-separated list) for `apm install` when both `--target` and `apm.yml target(s)` are absent. `apm config unset target` removes this fallback.
 
 Self-update preferences: `self-update.channel` accepts `stable` or `prerelease`; `self-update.install-dir` is optional. On Unix, a set directory must match the existing installation, while leaving it unset preserves the detected installation. Windows keeps its installer destination/default behavior. `VERSION` pins a release; `APM_SELF_UPDATE_CHANNEL` and `APM_INSTALL_DIR` override config. Both channels pass a normalized `v<version>` to the installer and GitHub/GHES script URL. `APM_INSTALLER_BASE_URL` stays authoritative, receiving only the script name. Config excludes credentials, mirror URLs, commands, and installer arguments.
 

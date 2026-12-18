@@ -23,7 +23,8 @@ List the harnesses in `apm.yml`. Each value is a **target**:
 +  - codex
 ```
 
-`apm init --target copilot,claude,cursor,codex` writes the same list. Commit
+`apm init --target copilot,claude,cursor,codex` writes the same list, and
+`apm targets add <harness>` edits it in an existing project. Commit
 it: every teammate and CI run then writes the same files, and the lockfile
 records the same MCP ownership on every machine.
 
@@ -34,7 +35,8 @@ apm install --target claude
 ```
 
 APM picks targets in this order: `--target`, then `targets:` in `apm.yml`,
-then a saved default (`apm config set target claude`), then detection. When
+then a saved default (`apm config set target`, deprecated: use
+`apm targets add <harness> --local`), then detection. When
 nothing is detected, `apm install` uses the targets `apm.lock.yaml` recorded and
 says so.
 
@@ -57,7 +59,8 @@ Error: No harness detected
 
 Detection can also guess wrong: a `CLAUDE.md` you wrote as documentation turns
 on Claude Code. Declare `targets:` to remove the guess. `apm targets` shows
-what detection finds on disk (it does not read `targets:`):
+the resolved harnesses: declared ones with source `apm.yml`, otherwise what
+detection finds on disk:
 
 ```bash frame="terminal"
 apm targets

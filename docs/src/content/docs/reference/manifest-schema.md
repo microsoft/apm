@@ -181,7 +181,7 @@ Controls which output targets are generated during compilation, installation, an
 A vendor target id of the form `x-<vendor>-<name>` (for example `x-acme-foo`) parses ([req-tg-004](../../specs/openapm-v01/#req-tg-004)). APM registers no vendor handlers: your project `apm.yml` prints one warning naming each such id, and APM deploys only the other targets. `--target x-...` is refused with exit 2.
 
 :::caution[Deprecated: the singular `target:` key]
-`target:` is deprecated in favor of `targets:` (a YAML list) and will be removed in a future release.
+`target:` is deprecated in favor of `targets:` (a YAML list) and will be removed in v2.0.0 or later (not before 2027-02-17).
 When your project `apm.yml` (or `~/.apm/apm.yml`) uses it, APM prints one warning per run
 on stderr naming the exact replacement; exit codes do not change. Dependency manifests never
 trigger the warning. The suggested replacement deploys the same files and MCP configuration:
@@ -395,7 +395,7 @@ policy:
 | `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the raw bytes of the fetched leaf org policy. Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
 | `hash_algorithm` | `string` | `sha256` | `sha256`, `sha384`, `sha512` | Digest algorithm for `policy.hash`. Inferred from the `<algo>:` prefix when present. MD5 and SHA-1 are rejected at parse time. |
 
-Under `apm install -g`, these keys are read from the user manifest (`$APM_HOME/apm.yml`, default `~/.apm/apm.yml`), never from `~/apm.yml`. User scope has no git remote, so it discovers no org policy (outcome `no_git_remote`).
+Under `apm install -g`, these keys are read from the user manifest (`$APM_HOME/apm.yml`, default `~/.apm/apm.yml`), never from `~/apm.yml`. User scope has no git remote: it enforces the policy named by `apm config set policy-source <file|https-url>`, and without one discovers no org policy (outcome `no_git_remote`). An administrator's machine policy file applies at both scopes.
 
 Full semantics (network failure matrix, hash pin verification, policy precedence) live in the [Policy reference](../policy-schema/).
 
@@ -1293,7 +1293,7 @@ Resolver behaviour:
 
 1. **First install** -- Resolve all dependencies, write `apm.lock.yaml`.
 2. **Subsequent installs** -- Read `apm.lock.yaml`, use locked commit SHAs. A resolver SHOULD skip download when the local checkout already matches.
-3. **`--update` flag** -- Re-resolve from `apm.yml`, overwrite the lockfile.
+3. **`apm update`** (or the deprecated `apm install --update`) -- Re-resolve from `apm.yml`, overwrite the lockfile.
 
 ---
 

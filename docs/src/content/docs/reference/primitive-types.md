@@ -44,6 +44,7 @@ chatmode = Chatmode(
     name="assistant", 
     file_path=Path("local.agent.md"),
     description="Local assistant",
+    apply_to=None,
     content="...",
     source="local"  # New field
 )
@@ -53,6 +54,7 @@ dep_chatmode = Chatmode(
     name="reviewer",
     file_path=Path("dep.agent.md"), 
     description="Dependency assistant",
+    apply_to=None,
     content="...",
     source="dependency:company-standards"  # New field
 )

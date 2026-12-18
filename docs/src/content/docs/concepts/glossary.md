@@ -102,7 +102,7 @@ Source: `src/apm_cli/core/auth.py`.
 
 The agent runtime that executes primitives: GitHub Copilot (CLI + IDE),
 Claude Code, Grok Build, Cursor, Codex, Gemini, Antigravity, OpenCode,
-Windsurf, Kiro, Hermes, and Grok Bot. Each harness has
+Windsurf, Kiro, Pi, Hermes, and Grok Bot. Each harness has
 its own primitive directory layout and file format.
 
 NOT the same as a target. The target is the manifest or CLI selector for
@@ -114,7 +114,7 @@ Source: `src/apm_cli/integration/targets.py` (see `KNOWN_TARGETS`).
 
 A primitive type whose contents run at a defined lifecycle event in the
 host harness (for example `PreToolUse`). Supported on every harness
-except Grok Build, OpenCode, Hermes, and Grok Bot -- see the matrix in
+except Grok Build, OpenCode, Windsurf, Pi, Hermes, and Grok Bot -- see the matrix in
 [primitives and targets](/apm/concepts/how-apm-works/).
 
 NOT an APM CLI lifecycle event. Hooks fire inside the agent runtime,
@@ -255,7 +255,7 @@ Source: `src/apm_cli/models/apm_package.py`,
 
 The `targets:` field in `apm.yml` (singular `target:` is deprecated). Names which harnesses the package
 compiles for (`copilot`, `claude`, `grok-build`, `cursor`, `codex`, `gemini`,
-`antigravity`, `opencode`, `windsurf`, `kiro`, `hermes`, `grok-bot`, or
+`antigravity`, `opencode`, `windsurf`, `kiro`, `pi`, `hermes`, `grok-bot`, or
 `agent-skills`; `vscode` is a deprecated alias of `copilot`). `all` is a CLI `--target` value only. Drives which integrator runs and
 which directories receive output during `apm install` and `apm compile`.
 
@@ -286,8 +286,8 @@ to disk. Required because an MCP server pulled in transitively by a deep
 dependency can introduce a new outbound integration the user did not
 explicitly request. Today this is enforced via `apm approve` pins in
 `apm.yml` (or a one-run `--trust-transitive-mcp`) plus `apm-policy.yml`
-allow-listing; an interactive prompt is on
-the Promise 2 roadmap.
+allow-listing; with the approval gate on, an interactive `apm install`
+also asks `Trust <package>? [y/N]`.
 
 Source: `src/apm_cli/install/mcp/`,
 `src/apm_cli/install/insecure_policy.py`.

@@ -27,8 +27,9 @@ apm update --dry-run
 apm update
 ```
 
-`apm update` prints a plan (added, updated, removed, unchanged) and asks
-before changing anything; the default answer is No. Name packages to limit
+`apm update` prints a plan (added, updated, removed, unchanged), with the
+skills, agents, instructions, prompts, hooks and MCP servers each updated
+dependency adds, removes or changes, and asks before changing anything; the default answer is No. Name packages to limit
 the update to them (`apm update contoso/review-skills`). In scripts and CI, pass
 `--yes`. `apm update` also revalidates any marketplace behind a dependency and fails
 rather than use stale data.

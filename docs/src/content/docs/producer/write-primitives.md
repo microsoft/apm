@@ -147,7 +147,7 @@ relative to the hook file.
 APM merges it into `.claude/settings.json` for Claude Code, writes
 `.github/hooks/<package>-format.json` for Copilot, and copies
 `scripts/format.sh` where each harness can run it. Event names are renamed per
-harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
+harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode and Windsurf get no hooks.
 Each entry under an event must be an object: a bare string such as
 `"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
 each target with one warning and deploys the rest. The exception is a hook-only package

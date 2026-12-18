@@ -161,9 +161,9 @@ lsp_target_servers:
 lsp_config_provenance:
   pyright: "project:."
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
+  .agents/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
 deployments:
   - kind: project-relative
     target: copilot
@@ -603,11 +603,11 @@ dependencies:
       - code-review
       - test-writing
     deployed_files:
-      - .github/skills/code-review/SKILL.md
-      - .github/skills/test-writing/SKILL.md
+      - .agents/skills/code-review/SKILL.md
+      - .agents/skills/test-writing/SKILL.md
     deployed_file_hashes:
-      .github/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-      .github/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+      .agents/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      .agents/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 mcp_servers:
   - github
 mcp_configs:
@@ -616,9 +616,9 @@ mcp_configs:
     command: docker
     args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server"]
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
+  .agents/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
 ```
 
 ## See also

@@ -14,7 +14,7 @@ allowed, and which harnesses (agent tools such as Claude Code or GitHub Copilot)
 targeted. It governs what gets installed, not what
 an agent does at runtime. Every field is in the [policy schema](../../reference/policy-schema/).
 
-:::caution[Project installs only]
+:::caution[Discovery covers project installs only]
 User scope has no git remote, so `apm install -g` (including `--mcp` and local
 bundles), `update -g` and `uninstall -g` discover no org policy, from your home directory or
 the project you run them in; local approvals and denies still apply. A
