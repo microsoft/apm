@@ -1,8 +1,11 @@
 {
   "issue": 6902,
-  "pr": 6902,
+  "pr": [
+    6902,
+    7003
+  ],
   "fixed_in": "Unreleased",
-  "summary": "A personal file the OS refused to delete (a folder APM may not write, a read-only file on Windows) raised out of personal-file retirement: files deleted before it were gone but their receipt rows stayed, and every later file was neither retired nor named, after a team lock may already have been committed. A refused delete is now kept as denied: its receipt row and exclude line stay, it is named once with a manual next step, and the run goes on. (#6902 review) The kept line names the OS refusal neutrally ('the OS refused to delete it') and its advice covers a program holding the file open (a Windows sharing violation) as well as permission or read-only restrictions, since every non-ENOENT OSError maps to denied.",
+  "summary": "A personal file the OS refused to delete (a folder APM may not write, a read-only file on Windows) raised out of personal-file retirement: files deleted before it were gone but their receipt rows stayed, and every later file was neither retired nor named, after a team lock may already have been committed. A refused delete is now kept as denied: its receipt row and exclude line stay, it is named once with a manual next step, and the run goes on. (#6902 review) The kept line names the OS refusal neutrally ('the OS refused to delete it') and its advice covers a program holding the file open (a Windows sharing violation) as well as permission or read-only restrictions, since every non-ENOENT OSError maps to denied. (#7003, Refs #6976) apm targets remove --local still dropped it: personal_target_edit merged the file retirement with the personal-instruction retirement field by field and had no kept_denied field, so the denied file was neither deleted nor named and the command printed only its harness line. The merge now carries every RetireResult field, so the kept file is named once with its next step, only its receipt row stays, and the next install retires it once it is writable.",
   "failure_modes": [
     "outcome"
   ],
@@ -15,6 +18,6 @@
     "tests/unit/utils/test_pinned_delete_denied.py::test_a_delete_in_a_folder_apm_may_not_write_is_kept_as_denied",
     "tests/unit/utils/test_pinned_delete_windows.py::test_a_file_the_os_refuses_to_delete_is_kept_as_denied"
   ],
-  "why_missed": "The pinned-delete cells (#6608 C3e/C3f, FSN04) varied what retirement READS (a link on the way, a swapped name, a denied read, a FIFO) and never what the OS refuses to DELETE: every cell ran in a writable tmp folder, so the unlink after a successful hash always succeeded, and no cell asserted that the receipt was saved after a mid-loop failure. The remedy was written for the permission case the red cell modelled, not for every OSError the denied outcome covers.",
-  "negative_control": "tests/unit/utils/test_pinned_delete_denied.py::test_a_delete_in_a_writable_folder_is_deleted; mutation: dropping the OSError arm around os.unlink in pinned_delete.retire_file -> the denied-folder cells fail with PermissionError, and the overlay cell loses the earlier file's receipt save"
+  "why_missed": "The pinned-delete cells (#6608 C3e/C3f, FSN04) varied what retirement READS (a link on the way, a swapped name, a denied read, a FIFO) and never what the OS refuses to DELETE: every cell ran in a writable tmp folder, so the unlink after a successful hash always succeeded, and no cell asserted that the receipt was saved after a mid-loop failure. The remedy was written for the permission case the red cell modelled, not for every OSError the denied outcome covers. (#7003) No cell made the personal file unwritable on the --local removal path in a run that executes: the overlay cell skips under root, where the local and agent runs execute, so only CI saw it, and personal_target_edit's hand-listed RetireResult merge (written for #6761, before kept_denied existed) silently dropped the new field.",
+  "negative_control": "tests/unit/utils/test_pinned_delete_denied.py::test_a_delete_in_a_writable_folder_is_deleted; mutation: dropping the OSError arm around os.unlink in pinned_delete.retire_file -> the denied-folder cells fail with PermissionError, and the overlay cell loses the earlier file's receipt save; tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove[writable] (a writable personal file is removed and its receipt row dropped, before and after the fold)"
 }
