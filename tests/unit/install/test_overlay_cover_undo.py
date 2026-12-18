@@ -4,6 +4,10 @@ The pre-write cover adds a personal file's line to this worktree's exclude block
 the file's bytes land (Law C). When the command fails, the deploy journal removes the
 files first, then the undo drops only the lines this command added, and only for files
 that are gone: a file whose restore failed or was skipped keeps its line.
+
+A unit cell on purpose: end to end, the journal's removal cannot be made to fail
+(robust_rmtree repairs a read-only folder, and an edited personal file is removed too),
+so the failed-restore path is driven here, at the undo the journal runs.
 """
 
 from __future__ import annotations
