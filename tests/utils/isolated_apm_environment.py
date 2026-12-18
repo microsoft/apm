@@ -444,8 +444,11 @@ class IsolatedApmEnvironment:
             directory.mkdir(parents=True)
 
         git_config = root / "gitconfig"
+        # No git call starts a detached auto-maintenance: it writes
+        # .git/objects/maintenance.lock while a snapshot walks the tree (#6961, #7035).
         git_config.write_text(
-            '[protocol "file"]\n\tallow = always\n',
+            '[protocol "file"]\n\tallow = always\n'
+            "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
             encoding="utf-8",
         )
         (home / ".gitconfig").write_text(

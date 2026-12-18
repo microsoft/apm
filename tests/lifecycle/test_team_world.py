@@ -6,7 +6,7 @@ each oracle is shown both passing on a sound state and failing on a broken one.
 
 from __future__ import annotations
 
-import ast
+import os
 import re
 import subprocess
 import tarfile
@@ -18,6 +18,7 @@ import pytest
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import TeamWorld, harness_home_dir
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
@@ -390,32 +391,19 @@ def test_a_team_world_commit_never_starts_git_auto_maintenance(tmp_path: Path) -
     assert not (bob.project / ".git" / "objects" / "maintenance.lock").exists()
 
 
-# Every world that builds an IsolatedApmEnvironment and snapshots its trees (#7035).
-_WORLD_BUILDERS = (
-    "tests/lifecycle/world/builder.py",
-    "tests/lifecycle/team_world.py",
-    "tests/utils/skill_selection_world.py",
-    "tests/lifecycle/machines/_gate_kit.py",
-    "tests/utils/lifecycle_scenario.py",
-    "tests/utils/hermetic_packaged_sample.py",
-    "tests/lifecycle/upgrade/test_gitattributes_upgrade.py",
-)
-
-
-def _called(tree: ast.AST, name: str) -> bool:
-    return any(
-        isinstance(node, ast.Call)
-        and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) == name
-        for node in ast.walk(tree)
-    )
-
-
-@pytest.mark.parametrize("module", _WORLD_BUILDERS)
-def test_every_world_builder_quiets_git_maintenance(module: str) -> None:
-    """#6962's helper is the one owner of the world's git maintenance keys: every
-    world builder that creates an isolated environment applies it (#6961, #7035)."""
-    root = Path(__file__).resolve().parents[2]
-    tree = ast.parse((root / module).read_text(encoding="utf-8"))
-
-    assert _called(tree, "create"), f"{module} no longer builds an IsolatedApmEnvironment"
-    assert _called(tree, "_quiet_git_maintenance"), f"{module} leaves git auto-maintenance on"
+def test_every_isolated_environment_quiets_git_maintenance(tmp_path: Path) -> None:
+    """#7035: IsolatedApmEnvironment.create is the one owner of the world's git
+    maintenance keys, so every world built on it (builder, TeamWorld, GateWorld,
+    scenarios) runs git with auto-maintenance off.
+    Control: the same git without the environment's config reports both unset."""
+    env = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ)).subprocess_env()
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        read = subprocess.run(
+            ("git", "config", "--get", key), env=env, capture_output=True, text=True, check=False
+        )
+        assert (read.returncode, read.stdout.strip()) == (0, wanted), key
+        bare = {**env, "GIT_CONFIG_GLOBAL": os.devnull}
+        unset = subprocess.run(
+            ("git", "config", "--get", key), env=bare, capture_output=True, text=True, check=False
+        )
+        assert (unset.returncode, unset.stdout) == (1, ""), key

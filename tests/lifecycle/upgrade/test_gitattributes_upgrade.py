@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.upgrade.lane import candidate_engine, producer_engine
-from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -46,7 +45,6 @@ def _git(project: Path, *args: str) -> str:
 
 def _project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     isolated = IsolatedApmEnvironment.create(tmp_path / "env", base_env=dict(os.environ))
-    _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
     project = isolated.work_root / "project"
     (project / "packages" / "review").mkdir(parents=True)
     (project / ".claude").mkdir()

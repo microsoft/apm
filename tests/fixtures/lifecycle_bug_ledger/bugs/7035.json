@@ -1,18 +1,19 @@
 {
   "issue": 7035,
   "fixed_in": "Unreleased",
-  "summary": "Lifecycle cells in worlds not built by tests/lifecycle/world/builder.py (the personal overlay safety matrix under -n 4 among them) failed intermittently with FileNotFoundError on .git/objects/maintenance.lock: their git config kept git's auto-maintenance, so a commit started a detached maintenance that created and removed the lock while the snapshot walked the project; every world builder now applies #6962's _quiet_git_maintenance",
+  "summary": "Lifecycle cells in worlds not built by tests/lifecycle/world/builder.py (the personal overlay safety matrix under -n 4 among them) failed intermittently with FileNotFoundError on .git/objects/maintenance.lock: their git config kept git's auto-maintenance, so a commit started a detached maintenance that created and removed the lock while the snapshot walked the project; IsolatedApmEnvironment.create now writes maintenance.auto=false and gc.auto=0 into every isolated git config, and a base-less TeamWorld inherits it",
   "failure_modes": [
     "observation"
   ],
   "properties": [
     "filesystem.open_world_observation"
   ],
-  "why_missed": "the #6961 fix and its guard cell covered only worlds built by build_template; TeamWorld without a base, SkillSelectionWorld, GateWorld, the lifecycle scenario, the hermetic packaged sample and the gitattributes upgrade project each create their own IsolatedApmEnvironment and never went through the builder, and no cell enumerated the world builders; the race only shows when a detached maintenance overlaps a snapshot walk, so serial runs stayed green",
+  "why_missed": "the #6961 fix put the maintenance keys in one world builder (build_template) instead of their owner, the isolated environment every world creates its git config from; TeamWorld without a base, SkillSelectionWorld, GateWorld, the lifecycle scenario, the hermetic packaged sample and the gitattributes upgrade project each create an IsolatedApmEnvironment without the builder, and #6962's cells built their world through the builder, so no cell judged the environment itself; the race only shows when a detached maintenance overlaps a snapshot walk, so serial runs stayed green",
   "regression_tests": [
     "tests/lifecycle/test_team_world.py::test_a_team_world_commit_never_starts_git_auto_maintenance",
-    "tests/lifecycle/test_team_world.py::test_every_world_builder_quiets_git_maintenance",
+    "tests/lifecycle/test_team_world.py::test_every_isolated_environment_quiets_git_maintenance",
+    "tests/lifecycle/world/test_world.py::test_host_injected_git_config_never_turns_world_maintenance_back_on",
     "tests/lifecycle/scenarios/test_personal_overlay_safety_matrix.py::test_a_personal_overlay_mutation_keeps_every_safety_invariant"
   ],
-  "negative_control": "tests/lifecycle/team_world.py::_git_config without the _quiet_git_maintenance(path) call -> test_a_team_world_commit_never_starts_git_auto_maintenance fails: git's trace2 log of the commit records child_start argv [git, maintenance, run, --auto, --quiet, --detach]; removing the helper call from any listed world builder -> test_every_world_builder_quiets_git_maintenance[<module>] fails '<module> leaves git auto-maintenance on'"
+  "negative_control": "tests/utils/isolated_apm_environment.py IsolatedApmEnvironment.create without the [maintenance] auto = false and [gc] auto = 0 lines -> four cells fail: test_a_team_world_commit_never_starts_git_auto_maintenance (trace2 child_start argv [git, maintenance, run, --auto, --quiet, --detach]), test_every_isolated_environment_quiets_git_maintenance and test_host_injected_git_config_never_turns_world_maintenance_back_on (maintenance.auto: (1, '') == (0, 'false')), test_world_git_never_starts_auto_maintenance_under_the_snapshot; the env cell's control reads both keys unset with GIT_CONFIG_GLOBAL=/dev/null"
 }

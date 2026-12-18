@@ -23,7 +23,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import (
@@ -82,7 +81,6 @@ class SkillSelectionWorld:
         timeout_seconds: float = 180.0,
     ) -> SkillSelectionWorld:
         isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
-        _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
         return cls(
             isolated=isolated,
             repositories=LocalGitRepositoryFactory(

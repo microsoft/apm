@@ -41,7 +41,7 @@ from tests.lifecycle.oracles import (
     partition_expected,
     strict_misses,
 )
-from tests.lifecycle.world.builder import WORLD_COLUMNS, _quiet_git_maintenance
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.unit.copilot_plugins._builders import write_agent_plugin
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -219,7 +219,6 @@ class GateWorld:
     @classmethod
     def create(cls, root: Path, entry_point: tuple[str, ...], scope: str) -> GateWorld:
         isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
-        _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
         env = isolated.subprocess_env()
         env["APM_NON_INTERACTIVE"] = "1"
         # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.

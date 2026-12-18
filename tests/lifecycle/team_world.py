@@ -28,7 +28,6 @@ from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.lens import ci_scope
 from apm_cli.utils.env_prompt import CI_ENV_MARKERS
 from tests.lifecycle import driver
-from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -65,8 +64,8 @@ def _harnesses(harness: str | Iterable[str] | None) -> tuple[str, ...]:
 
 
 def _git_config(path: Path, name: str, base_config: str | None) -> None:
-    """A developer's global git config: the base world's rewrites plus an identity,
-    and no detached git auto-maintenance under the snapshot (#6961, #7035)."""
+    """A developer's global git config: the base world's (or the isolated
+    environment's) config plus an identity."""
     inherited = Path(base_config).read_text(encoding="utf-8") if base_config else ""
     path.write_text(
         f"{inherited}\n[user]\n\tname = {name}\n\temail = {name}@team.invalid\n"
@@ -74,7 +73,6 @@ def _git_config(path: Path, name: str, base_config: str | None) -> None:
         f"[init]\n\tdefaultBranch = {BRANCH}\n[pull]\n\tff = only\n",
         encoding="utf-8",
     )
-    _quiet_git_maintenance(path)
 
 
 def without_ci(env: Mapping[str, str], *, ci: bool = False) -> dict[str, str]:
@@ -234,7 +232,7 @@ class TeamWorld:
             isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
             env = dict(isolated.subprocess_env())
             base_home = str(isolated.home)
-            base_git_config = None
+            base_git_config = env.get("GIT_CONFIG_GLOBAL")  # create's quiet git (#7035)
         else:
             env = dict(self.base.env)
             base_home = str(self.base.home)

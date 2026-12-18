@@ -11,7 +11,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -33,7 +32,6 @@ class LifecycleScenario:
 def new_lifecycle_scenario(root: Path, apm_binary_path: Path) -> LifecycleScenario:
     """Create one isolated installed-CLI scenario under *root*."""
     isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
-    _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
     environment = isolated.subprocess_env()
     return LifecycleScenario(
         isolated=isolated,
