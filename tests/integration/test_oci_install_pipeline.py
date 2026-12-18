@@ -60,6 +60,7 @@ class FakeRegistry:
         self.basic = basic  # when set, every /v2/<name>/ read needs this Authorization
         self.name = name
         self.tag_digests: dict[str, str] = {}  # a moved tag answers HEAD with another digest
+        self.move_tag_after_resolve: str | None = None
         self.authorized = 0
         registry = self
 
@@ -104,6 +105,8 @@ class FakeRegistry:
                 if ref not in store:
                     return self._send(404)
                 served = registry.tag_digests.get(ref, DIGEST)
+                if self.command == "HEAD" and ref == registry.move_tag_after_resolve:
+                    registry.tag_digests[ref] = "sha256:" + "c" * 64  # republished right after
                 headers = {"Docker-Content-Digest": served if kind == "manifests" else ref}
                 if kind == "manifests":
                     headers["Content-Type"] = "application/vnd.oci.image.manifest.v1+json"
@@ -765,3 +768,68 @@ def test_outdated_compares_an_oci_row_only_through_its_tag_label(tmp_path, monke
     assert row["status"] == "not-comparable"
     assert all(r.startswith("HEAD ") and "/manifests/0.1.0" in r for r in registry.requests)
     assert len(registry.requests) == 2  # one HEAD per tagged check; nothing downloaded
+
+
+def _empty_project(tmp_path: Path, monkeypatch) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_cli_tag_only_argument_is_pinned_to_its_digest_and_installed(
+    tmp_path, monkeypatch, registry
+):
+    """D3: like uv add, the tag is resolved once and the pinned line is written."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _empty_project(tmp_path, monkeypatch)
+    tag_only = f"oci://127.0.0.1:{registry.port}/{NAME}:0.1.0"
+    registry.move_tag_after_resolve = "0.1.0"  # the tag moves between resolve and fetch
+
+    result = _apm("install", tag_only, "--target", "copilot,claude")
+
+    assert result.exit_code == 0, result.output
+    assert f"{tag_only}@{DIGEST}" in (project / "apm.yml").read_text(encoding="utf-8")
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert f"resolved_hash: {DIGEST}" in lock  # the digest pin wins over the moved tag
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    assert [r for r in registry.requests if "/manifests/0.1.0" in r] == [
+        f"HEAD /v2/{NAME}/manifests/0.1.0"
+    ]
+    assert f"GET /v2/{NAME}/manifests/{DIGEST}" in registry.requests
+
+
+def test_a_tag_only_line_in_apm_yml_is_still_refused(tmp_path, monkeypatch, registry):
+    assert _trust(tmp_path).exit_code == 0
+    project = _empty_project(tmp_path, monkeypatch)
+    (project / "apm.yml").write_text(
+        "name: demo\nversion: 0.1.0\ndependencies:\n  apm:\n"
+        f"    - oci://127.0.0.1:{registry.port}/{NAME}:0.1.0\n",
+        encoding="utf-8",
+    )
+
+    result = _apm("install", "--target", "copilot,claude")
+
+    assert result.exit_code != 0
+    assert "digest" in result.output
+    assert registry.requests == []
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+
+
+def test_installing_another_tag_repins_the_same_line(tmp_path, monkeypatch, registry):
+    """D3: `apm install oci://reg/repo:<newtag>` replaces the line; it never adds a second."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _empty_project(tmp_path, monkeypatch)
+    base = f"oci://127.0.0.1:{registry.port}/{NAME}"
+    registry.manifests["0.2.0"] = registry.manifests["0.1.0"]  # a second tag, same artifact
+    assert _apm("install", f"{base}:0.1.0", "--target", "copilot,claude").exit_code == 0
+    clear_apm_yml_cache()
+
+    result = _apm("install", f"{base}:0.2.0", "--target", "copilot,claude")
+
+    assert result.exit_code == 0, result.output
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    assert f"{base}:0.2.0@{DIGEST}" in manifest
+    assert ":0.1.0@" not in manifest
+    assert manifest.count(base) == 1

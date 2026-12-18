@@ -50,8 +50,16 @@ dependencies:
     - oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
 ```
 
-A reference without `@sha256:` is refused. Get the digest with
-`oras resolve <ref>` or from your registry's UI.
+A reference without `@sha256:` is refused in `apm.yml`. Get the digest with
+`oras resolve <ref>` or from your registry's UI, or let APM pin it:
+
+```bash frame="terminal"
+apm install oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0
+```
+
+APM resolves the tag once, writes the pinned line (tag and digest) to
+`apm.yml`, then installs that digest; if the tag moves meanwhile, the digest
+still wins. Run it again with a newer tag to re-pin the same line.
 
 ```bash frame="terminal"
 apm install
