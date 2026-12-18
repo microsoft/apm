@@ -50,6 +50,7 @@ from .identity import (
     deny_identity_prefix_segments,
     effective_policy_host,
     is_case_insensitive_package_identity,
+    legacy_visualstudio_path,
     normalise_local_path_separators,
     normalize_package_repo_url,
 )
@@ -1464,7 +1465,10 @@ class DependencyReference(ProviderCoordinateMixin):
             # *.visualstudio.com encodes org in the subdomain; URL path is proj/repo (2 parts).
             # dev.azure.com encodes org as the first path segment; URL path is org/proj/repo (3 parts).
             is_vs_legacy = is_visualstudio_legacy_hostname(hostname)
-            inject_visualstudio_org = is_vs_legacy and (had_git_marker or len(path_parts) == 2)
+            path_parts, org_in_path = legacy_visualstudio_path(
+                hostname, path_parts, had_git_marker=had_git_marker
+            )
+            inject_visualstudio_org = is_vs_legacy and not org_in_path
             min_ado_parts = 2 if inject_visualstudio_org else 3
             if len(path_parts) < min_ado_parts:
                 raise ValueError(

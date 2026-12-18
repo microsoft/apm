@@ -19,7 +19,7 @@ from ...utils.github_host import (
     parse_artifactory_path,
 )
 from ...utils.path_security import parse_url_path_segments, validate_path_segments
-from .identity import _split_shorthand_host_port
+from .identity import _split_shorthand_host_port, legacy_visualstudio_path
 
 _HOST_QUALIFIED_VIRTUAL_ROOTS: frozenset[str] = frozenset(
     {
@@ -73,19 +73,6 @@ class HostQualifiedReference:
     def repo(self) -> str | None:
         segments = _repo_segments(self.repo_url)
         return segments[-1] if segments else None
-
-
-class LegacyAzureDevOpsOrganizationMismatchError(ValueError):
-    """A ``*.visualstudio.com`` shorthand names an organization its host does not serve."""
-
-    def __init__(self, host: str, named: str, organization: str) -> None:
-        self.host = host
-        super().__init__(
-            f"'{host}' serves the Azure DevOps organization '{organization}', but the "
-            f"package path names '{named}'. Write it as "
-            f"'{host}/{organization}/<project>/<repo>[/<path>]' or "
-            f"'{host}/<project>/_git/<repo>[/<path>]'."
-        )
 
 
 class UnsupportedHostQualifiedVirtualPackageError(ValueError):
@@ -178,19 +165,10 @@ def parse_host_qualified_reference(
         ado_segments = _decode_ado_shorthand_segments(
             [segment for segment in path_segments if segment != "_git"]
         )
-        repo_count = (
-            2
-            if is_visualstudio_legacy_hostname(host) and (had_git_marker or len(ado_segments) == 2)
-            else 3
+        ado_segments, org_in_path = legacy_visualstudio_path(
+            host, ado_segments, had_git_marker=had_git_marker
         )
-        if repo_count == 3 and is_visualstudio_legacy_hostname(host):
-            # The host names the organization; a path that names another one would
-            # identify a repository the clone never reads.
-            organization = bare_host(host).split(".", 1)[0]
-            if ado_segments and ado_segments[0].lower() != organization.lower():
-                raise LegacyAzureDevOpsOrganizationMismatchError(
-                    host, ado_segments[0], organization
-                )
+        repo_count = 2 if is_visualstudio_legacy_hostname(host) and not org_in_path else 3
         if len(ado_segments) < repo_count:
             return None
         repo_url = "/".join(ado_segments[:repo_count])

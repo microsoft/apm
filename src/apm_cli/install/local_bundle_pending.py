@@ -147,19 +147,13 @@ def _is_prefix(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _derived_virtual_path(canonical_ref: str, host: str | None) -> str | None:
-    """The virtual path of a record written before it was stored, rebuilt by the owner."""
-    from ..models.dependency.reference import DependencyReference
-
-    if host is None or canonical_ref.startswith("_local/"):
+def _derived_virtual_path(canonical_ref: str, deny_prefix: int) -> str | None:
+    """The virtual path of a record written before it was stored: the segments after
+    its repository prefix, read from the record alone on every host."""
+    segments = canonical_ref.split("/")
+    if canonical_ref.startswith("_local/") or not 0 < deny_prefix < len(segments):
         return None
-    try:
-        reference = DependencyReference.parse(f"{host}/{canonical_ref}")
-    except (ValueError, TypeError):
-        return None
-    if reference.get_canonical_dependency_string() != canonical_ref or not reference.is_virtual:
-        return None
-    return reference.virtual_path
+    return "/".join(segments[deny_prefix:])
 
 
 def _derived_deny_prefix(canonical_ref: str, host: str | None, prefix_segments: int) -> int | None:
@@ -224,7 +218,7 @@ def _deserialize_policy_subjects(value: Any) -> StoredBundlePolicySubjects | Non
             virtual = (
                 item["virtual_path"]
                 if "virtual_path" in item
-                else _derived_virtual_path(canonical_ref, host)
+                else _derived_virtual_path(canonical_ref, deny_prefix)
             )
             if virtual is not None and (not isinstance(virtual, str) or not virtual):
                 return None

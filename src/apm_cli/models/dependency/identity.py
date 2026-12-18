@@ -69,6 +69,45 @@ def _split_shorthand_host_port(host_segment: str) -> tuple[str, int | None]:
     return host, None if port == _DEFAULT_SCHEME_PORTS["https"] else port
 
 
+class LegacyAzureDevOpsOrganizationMismatchError(ValueError):
+    """A ``*.visualstudio.com`` shorthand names an organization its host does not serve."""
+
+    def __init__(self, host: str, named: str, organization: str) -> None:
+        self.host = host
+        super().__init__(
+            f"'{host}' serves the Azure DevOps organization '{organization}', but the "
+            f"package path names '{named}'. Write it as "
+            f"'{host}/{organization}/<project>/<repo>[/<path>]' or "
+            f"'{host}/<project>/_git/<repo>[/<path>]'."
+        )
+
+
+def legacy_visualstudio_path(
+    host: str, segments: list[str], *, had_git_marker: bool
+) -> tuple[list[str], bool]:
+    """The Azure DevOps path segments of a legacy ``*.visualstudio.com`` package path.
+
+    Returns ``(segments, org_in_path)``. The host names the organization: a
+    leading ``DefaultCollection`` (any case) is the legacy collection segment and
+    is skipped, leaving ``project/repo[/path]``. A path without ``_git`` and with
+    three or more segments carries the organization first, and it must be the
+    host's: another one would identify a repository the clone never reads.
+    Other hosts pass through with ``org_in_path`` True.
+    """
+    from ...utils.github_host import is_visualstudio_legacy_hostname
+
+    if not is_visualstudio_legacy_hostname(host):
+        return segments, True
+    if segments and segments[0].lower() == "defaultcollection":
+        return segments[1:], False
+    if had_git_marker or len(segments) <= 2:
+        return segments, False
+    organization = host.split(":", 1)[0].split(".", 1)[0]
+    if segments[0].lower() != organization.lower():
+        raise LegacyAzureDevOpsOrganizationMismatchError(host, segments[0], organization)
+    return segments, True
+
+
 def normalize_package_repo_url(
     repo_url: str,
     *,
