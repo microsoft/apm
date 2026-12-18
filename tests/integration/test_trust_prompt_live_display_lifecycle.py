@@ -1454,3 +1454,67 @@ def test_an_invalid_targets_entry_refuses_with_installs_error_and_changes_nothin
     assert "copilot" in output, output  # install's valid-target list, not apm.yml's
     assert "Traceback" not in output, output
     assert {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()} == before
+
+
+def _install_unattended(binary: Path, project: Path, env: dict[str, str]) -> tuple[bool, bytes]:
+    """``apm install`` on a pseudo-terminal that never answers: (asked, output).
+
+    A question is never answered: the run is killed as soon as one shows, so a
+    run that would wait for a user fails fast instead of hanging.
+    """
+    controller, worker = pty.openpty()
+    try:
+        proc = subprocess.Popen(
+            (str(binary), "install"),
+            cwd=project,
+            env=env,
+            stdin=worker,
+            stdout=worker,
+            stderr=worker,
+            close_fds=True,
+        )
+    finally:
+        os.close(worker)
+    output, deadline = bytearray(), time.monotonic() + 180
+    try:
+        while time.monotonic() < deadline and _QUESTION not in output:
+            ready, _, _ = select.select([controller], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            elif proc.poll() is not None:
+                break
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(controller)
+        proc.wait(timeout=30)
+    return _QUESTION in output, bytes(output)
+
+
+@pytest.mark.parametrize(
+    "marker", ("GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"), ids=str.lower
+)
+def test_a_ci_runner_without_ci_set_never_waits_for_a_trust_answer(
+    tmp_path: Path, apm_binary_path: Path, marker: str
+) -> None:
+    """A CI runner that sets only its own marker (Jenkins, Buildkite, ...) attaches a
+    terminal but has nobody to answer: the trust question is never asked, the hook
+    parks and the run names ``apm approve`` (every marker of CI_ENV_MARKERS, not CI only)."""
+    from apm_cli.utils.env_prompt import CI_ENV_MARKERS
+
+    assert marker in CI_ENV_MARKERS
+    project, env, _ = _world(tmp_path)
+    env = {**env, marker: "https://ci.example/job/1" if marker == "JENKINS_URL" else "true"}
+
+    asked, output = _install_unattended(apm_binary_path, project, env)
+
+    text = output.decode("utf-8", "replace")
+    assert not asked, text
+    assert _deployed_hook_commands(project) == [], text
+    assert "apm approve" in text, text
