@@ -101,6 +101,22 @@ def test_a_new_project_is_still_marked(tmp_path: Path, ci: bool) -> None:
     assert "generated-marking off" in result.stdout + result.stderr
 
 
+def test_a_personal_only_first_install_writes_no_mark(tmp_path: Path) -> None:
+    """[dev-personal-only] (QL): the mark is written iff the run deploys the team's
+    (committable) generated files. An untracked .claude/ only, outside CI: the skill
+    deploys as Bob's personal file, git excludes it, and no .gitattributes is written."""
+    project, env = _project(tmp_path)
+    env = {k: v for k, v in env.items() if k not in ("CI", "GITHUB_ACTIONS")}
+
+    result = _install(candidate_engine().command, project, env)
+
+    output = result.stdout + result.stderr
+    assert (project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), output
+    assert not (project / ".gitattributes").exists(), output
+    exclude = (project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "/.claude/skills/review/SKILL.md" in exclude.splitlines(), exclude
+
+
 def test_ci_with_no_team_deploys_nothing_and_writes_no_mark(tmp_path: Path) -> None:
     """Contract row (QL D3/D4 under D2, targets.md:71-74): CI, a new project, and only
     an untracked .claude/ (no team): nothing deploys, so no .gitattributes is written.
