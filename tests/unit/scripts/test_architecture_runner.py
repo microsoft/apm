@@ -704,6 +704,7 @@ install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
+install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -726,6 +727,7 @@ install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
 install-deployment-approved-bytes
+install-deployment-team-inference
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -765,6 +767,8 @@ install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-harness-overlay-owner
+install-deployment-diff-apply-personal-proof
+install-deployment-overlay-cross-read-judge
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements

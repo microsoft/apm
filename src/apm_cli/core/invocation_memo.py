@@ -9,6 +9,7 @@ the same invocation share it.
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import sys
 import threading
@@ -27,6 +28,9 @@ _overlapped = False
 _generation = 0  # bumped whenever memos are invalidated; a stale read never publishes
 _forgotten = 0  # bumped only when user code ran mid-command (forget_invocation_memos)
 _KEY_LOCK = object()  # memo key prefix for the per-key lock of a memoized call
+# True inside a scope this context opened: only it (and calls nested in it) may
+# reuse that scope; another thread's install overlaps instead (#6940 review).
+_in_scope: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_in_scope", default=False)
 
 
 @contextmanager
@@ -53,9 +57,11 @@ def invocation_scope() -> Iterator[None]:
             _memos, _overlapped = None, True
     if _overlapped:
         release_held()  # holds are per invocation: none while scopes overlap
+    token = _in_scope.set(True)
     try:
         yield
     finally:
+        _in_scope.reset(token)
         with _lock:
             _generation += 1
             _depth -= 1
@@ -69,6 +75,27 @@ def invocation_scope() -> Iterator[None]:
         if ended and journal is not None:  # what one command kept for apm.yml (#6467)
             journal.forget_invocation_state()
         release_held()
+
+
+def invocation_scoped(function: Callable[..., _T]) -> Callable[..., _T]:
+    """Run *function* inside an invocation scope unless one is already open (#6825 review).
+
+    A programmatic caller (``InstallService.run`` without the CLI) gets the same
+    per-command seal and memos the root CLI group opens, so a write-time seal never
+    silently binds nothing; under the CLI the open scope is reused, never nested.
+    Only the context that opened the scope reuses it: an install on another thread
+    opens an overlapping scope, so it never reads this one's memos (staged consent
+    included) and its exit never clears them (#6940 review).
+    """
+
+    @functools.wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> _T:
+        if _in_scope.get():
+            return function(*args, **kwargs)
+        with invocation_scope():
+            return function(*args, **kwargs)
+
+    return scoped
 
 
 def invocation_active() -> bool:

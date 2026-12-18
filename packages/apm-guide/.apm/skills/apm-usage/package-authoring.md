@@ -647,6 +647,10 @@ Review ${input:pr_url} focusing on ${input:focus_areas}.
 When installed as a Claude Code slash command, APM maps `input:` to
 Claude's `arguments:` frontmatter and converts `${input:name}` to `$name`
 placeholders. An `argument-hint` is auto-generated unless one is already set.
+For OpenCode commands, `${input:name}` becomes positional `$1..$n` in
+`input:` order, with no `arguments:` key. If the body also uses native `$1` or
+`$ARGUMENTS`, or the target has no argument placeholders (for example Cursor),
+the text is kept and APM warns.
 Claude commands also keep `when_to_use`, `disable-model-invocation`,
 `user-invocable`, `disallowed-tools`, `effort`, `context`, `agent`,
 `background`, `shell`, and an authored `arguments` when there is no `input:`.

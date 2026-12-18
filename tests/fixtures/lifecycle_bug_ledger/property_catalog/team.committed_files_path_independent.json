@@ -1,0 +1,6 @@
+{
+  "id": "team.committed_files_path_independent",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Every clone of a team project, at any path and from the team repository or a fork, commits byte-identical files with no absolute path or path-derived name, and its first install registers the committed plugin marketplace so the first session loads it."
+}

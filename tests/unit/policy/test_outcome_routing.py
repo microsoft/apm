@@ -806,3 +806,70 @@ def test_a_duck_typed_result_without_a_policy_field_routes_without_a_notice() ->
     assert route_discovery_outcome(result, logger=logger, fetch_failure_default="warn") is None
     logger.policy_schema_notice.assert_not_called()
     assert logger.policy_discovery_miss.call_args.kwargs["outcome"] == "absent"
+
+
+# -- #6724 H1: a refused APM_POLICY_DISABLE=1 under a required admin file -----------
+
+
+def _required_admin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """A real admin file holding ``required: true`` through the test seam; returns
+    the label its refusal names. Nothing is patched."""
+    from apm_cli.policy import admin_source
+
+    folder = tmp_path / "admin"
+    folder.mkdir()
+    seam = folder / "policy.yml"
+    seam.write_text("required: true\n", encoding="utf-8")
+    seam.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+    return f"test seam: {seam}"
+
+
+@pytest.mark.parametrize("raise_blocking_errors", [True, False], ids=["enforcing", "preview"])
+def test_a_trust_reader_refuses_a_disabled_policy_under_a_required_admin_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raise_blocking_errors: bool
+) -> None:
+    """Mutation pilot (t4b) resolve_trust_policy 5 and 9: the refusal raises in a dry-run
+    preview too, and names the switch and the admin file."""
+    label = _required_admin(monkeypatch, tmp_path)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    with pytest.raises(PolicyViolationError) as refused:
+        resolve_trust_policy(_project(tmp_path, None), raise_blocking_errors=raise_blocking_errors)
+
+    assert "APM_POLICY_DISABLE=1 is refused" in str(refused.value)
+    assert label in str(refused.value)
+
+
+def test_the_discovery_chain_alone_still_blocks_a_refused_disable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Defense in depth for the same refusal: without the trust reader's own check, the
+    chain's admin layer still returns an always-blocking result for the switch."""
+    _required_admin(monkeypatch, tmp_path)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    fetched = outcome_routing.discover_trust_policy(_project(tmp_path, None))
+
+    with pytest.raises(PolicyViolationError):
+        route_discovery_outcome(
+            fetched,
+            logger=None,
+            fetch_failure_default="warn",
+            blocked_label="Blocked by org policy",
+        )
+
+
+def test_a_required_admin_file_alone_never_refuses_a_trust_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mutation pilot (t4b) resolve_trust_policy 7: with the switch unset, a required
+    admin file refuses nothing; the reader returns the discovered policy."""
+    _required_admin(monkeypatch, tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    policy = ApmPolicy()
+
+    resolved = resolve_trust_policy(
+        _project(tmp_path, None), fetch_result=_result("found", policy=policy)
+    )
+
+    assert resolved is policy

@@ -1,0 +1,21 @@
+{
+  "issue": 6938,
+  "pr": 6938,
+  "fixed_in": "Unreleased",
+  "summary": "With an edited, excluded personal file and a .git/apm APM cannot write, the pull-risk warned-edit record raised PermissionError from its atomic write and failed the team install (rc 1). Both deferred pull-risk state writes now name .git/apm once with the repair and never fail the team install; the record is not saved and the edited file is kept. Cost: none (a try/except around two deferred writes). A record that became unreadable between the scan and the deferred write (after the lockfile commits) is named once with its remedy and kept, never raised into the team install (#6938 Copilot :172). A personal-record release failure is reported once and never fails the team install, with the personal claim, the file and APM's deployment record kept.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "why_missed": "pull-risk was celled only with a writable state dir; and no cell made the state unreadable between the pull-risk scan and its deferred write. No cell queued both deferred steps (record and forget) before the record turned unreadable: once named, the record read as no state, and save_receipt rewrote the exclude block before its state write refused.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_pull_risk_record_that_cannot_be_saved_never_fails_the_team_install",
+    "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_never_fails_the_publish",
+    "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps",
+    "tests/integration/test_harness_overlay.py::test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps"
+  ],
+  "negative_control": "the writable cases test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrite_it[edited|unedited-control] pass before and after; the new cell exited 1 at 621ee7a8 as a non-root user with .git/apm at 0500"
+}

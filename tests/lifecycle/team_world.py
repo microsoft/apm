@@ -129,6 +129,17 @@ class Dev:
         self.git("commit", "--quiet", "-m", message)
         self.git("push", "--quiet", "origin", f"HEAD:{BRANCH}")
 
+    def converge(self) -> CommandResult:
+        """Install once more and push what that install converges on (D2): a harness
+        marker committed after the first install makes that harness the team's, so the
+        team's committed lock is the one this run records. Returns the run."""
+        result = self.apm("install")
+        assert result.returncode == 0, (self.name, result.stdout, result.stderr)
+        if self.status():
+            self.commit_push("team lock converged")
+        assert self.status() == [], (self.name, self.status(), result.stdout)
+        return result
+
     def pull(self) -> None:
         """Fast-forward this checkout to the shared remote."""
         self.git("pull", "--quiet", "--ff-only", "origin", BRANCH)
@@ -159,7 +170,7 @@ class Dev:
         """Write a project file (an author editing the shared project)."""
         path = self.project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF on every OS, as committed
         return path
 
     def __repr__(self) -> str:

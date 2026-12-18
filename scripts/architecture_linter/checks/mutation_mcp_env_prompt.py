@@ -15,6 +15,11 @@ before JSON output redirects stdout): every ``resolve_bin_skip`` call in
 ``install/deployment_plan.py`` passes ``non_interactive=not
 stdout_is_interactive()``, and that module reads no TTY itself, so the
 output format never changes what is executable.
+
+It also gives every trust prompt its one verdict (``trust_prompt_allowed``):
+``install/trust_question.asks_trust`` and ``security/executables._is_interactive``
+each end by returning it, and neither module reads a TTY, a CI marker or
+``APM_NON_INTERACTIVE`` itself, so the two trust questions cannot split again.
 """
 
 from __future__ import annotations
@@ -46,7 +51,19 @@ _PROMPT_SITES = {
 }
 _BIN_ADMISSION = "src/apm_cli/install/deployment_plan.py"
 _STDOUT_PIN = ("src/apm_cli/core/json_envelope.py", "with pinned_stdout_terminal():")
-_PROMPT_CALL = re.compile(r"\b(Prompt\.ask|click\.prompt|input)\(")
+# A new prompt site: the direct calls, the utils/interactive.py askers (#6802), or a
+# bare import of those askers (#6928 review).
+_PROMPT_CALL = re.compile(
+    r"\b(Prompt\.ask|click\.prompt|input|interactive\.prompt|interactive\.rich_prompt"
+    r"|rich_prompt)\("
+    r"|from [.\w]*interactive import .*\b(prompt|rich_prompt)\b"
+)
+# Each trust prompt module and the function that must return the owner's verdict.
+_TRUST_CONSUMERS = {
+    "src/apm_cli/install/trust_question.py": "asks_trust",
+    "src/apm_cli/security/executables.py": "_is_interactive",
+}
+_TRUST_VERDICT = "trust_prompt_allowed"
 _GATE_CALLS = frozenset({"env_prompts_allowed", "_should_skip_env_prompts"})
 # Asked through utils/interactive.py since #6802: interactive.prompt and rich_prompt.
 _PROMPT_NAMES = frozenset({"ask", "prompt", "input", "rich_prompt"})
@@ -60,7 +77,7 @@ def _check_mcp_env_prompt_owner(provider: FactsProvider) -> tuple[Violation, ...
     """The owner decides; listed prompt sites call it; nothing else gates locally."""
     paths = tuple(sorted(path for tree in _TREES for path in _python_paths(provider, under=tree)))
     facts_by_path, failures = _read_required(
-        provider, RULE_ID, (_OWNER, _BIN_ADMISSION, _STDOUT_PIN[0], *paths)
+        provider, RULE_ID, (_OWNER, _BIN_ADMISSION, _STDOUT_PIN[0], *_TRUST_CONSUMERS, *paths)
     )
     findings: list[Violation] = list(failures)
     if failures:
@@ -75,12 +92,15 @@ def _check_mcp_env_prompt_owner(provider: FactsProvider) -> tuple[Violation, ...
         )
     )
     findings.extend(_bin_admission_findings(source_text(facts_by_path[_BIN_ADMISSION])))
+    for path, function in _TRUST_CONSUMERS.items():
+        findings.extend(_trust_consumer_findings(path, function, source_text(facts_by_path[path])))
     for needle in (
         "CI_ENV_MARKERS = (",
         "def env_prompts_allowed(",
         ".isatty()",
         "def stdout_is_interactive(",
         "def pinned_stdout_terminal(",
+        f"def {_TRUST_VERDICT}(",
     ):
         findings.extend(
             _require(_has_fixed(owner, needle), RULE_ID, _OWNER, f"owner must hold {needle!r}")
@@ -168,6 +188,45 @@ def _bin_admission_findings(text: str) -> list[Violation]:
     return findings
 
 
+def _returns_trust_verdict(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """The function's last statement is ``return trust_prompt_allowed()``."""
+    last = function.body[-1]
+    return (
+        isinstance(last, ast.Return)
+        and isinstance(last.value, ast.Call)
+        and getattr(last.value.func, "id", None) == _TRUST_VERDICT
+        and not last.value.args
+        and not last.value.keywords
+    )
+
+
+def _trust_consumer_findings(path: str, function_name: str, text: str) -> list[Violation]:
+    """A trust prompt module returns the owner's verdict and reads no TTY or CI marker."""
+    findings = []
+    function = next((f for f in _outer_functions(ast.parse(text)) if f.name == function_name), None)
+    if function is None or not _returns_trust_verdict(function):
+        findings.append(
+            violation(
+                RULE_ID,
+                path,
+                f"{function_name} must return {_TRUST_VERDICT}() (utils/env_prompt.py)",
+                line=function.lineno if function is not None else 1,
+            )
+        )
+    for index, line in enumerate(text.splitlines(), start=1):
+        if _LOCAL_GATE.search(line) or "APM_NON_INTERACTIVE" in line:
+            findings.append(
+                violation(
+                    RULE_ID,
+                    path,
+                    "trust prompts read TTYs and CI markers only through "
+                    f"{_TRUST_VERDICT} (utils/env_prompt.py)",
+                    line=index,
+                )
+            )
+    return findings
+
+
 def _call_names(node: ast.AST) -> list[tuple[str, int]]:
     names = []
     for call in ast.walk(node):
@@ -212,7 +271,8 @@ RULES = (
         guard_ids=(GUARD_ID,),
         description=(
             "MCP environment prompts ask utils/env_prompt.py whether a user can answer; "
-            "executable admission takes its stdout verdict from the same owner."
+            "executable admission takes its stdout verdict and both trust prompts their "
+            "trust_prompt_allowed verdict from the same owner."
         ),
         check=_check_mcp_env_prompt_owner,
     ),

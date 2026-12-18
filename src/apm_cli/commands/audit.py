@@ -18,7 +18,7 @@ from pathlib import Path
 
 import click
 
-from apm_cli.core.scope import manifest_file
+from apm_cli.core.scope import is_user_workspace, manifest_file
 
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import (
@@ -1202,7 +1202,9 @@ def _audit_ci_gate(
                         policy_fetch=replay_fetch,
                     )
                     _echo_replay_summary(cfg.verbose)
-                drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)
+                drift_findings = stale_renders.add_checks(
+                    ci_result, drift_check, drift_findings, is_user_workspace(cfg.project_root)
+                )
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1610,7 +1612,9 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
-                drift_findings = stale_renders.warn_stale_files(drift_findings)
+                drift_findings = stale_renders.warn_stale_files(
+                    drift_findings, is_user_workspace(project_root)
+                )
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a

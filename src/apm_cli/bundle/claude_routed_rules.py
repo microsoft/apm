@@ -36,9 +36,9 @@ def _recorded_claude(lockfile) -> bool:
     )
 
 
-def _producer_deploys_claude(project_root: Path) -> bool | None:
-    """Return whether the producer's install resolves Claude; ``None`` if ambiguous."""
-    from ..core.errors import AmbiguousHarnessError, NoHarnessError
+def _producer_deploys_claude(project_root: Path) -> bool:
+    """Return whether the producer's install resolves Claude."""
+    from ..core.errors import NoHarnessError
     from ..core.scope import manifest_file
     from ..core.target_detection import resolve_targets
     from ..models.apm_package import APMPackage, package_target_declaration
@@ -51,8 +51,6 @@ def _producer_deploys_claude(project_root: Path) -> bool | None:
     )
     try:
         return "claude" in resolve_targets(project_root, yaml_targets=declared).targets
-    except AmbiguousHarnessError:
-        return None
     except NoHarnessError:
         return False
 
@@ -75,7 +73,7 @@ def routed_claude_rules(
         return {}
     recorded = _recorded_claude(lockfile)
     active = True if recorded else _producer_deploys_claude(project_root)
-    if active is False:
+    if not active:
         return {}
     from ..integration.instruction_integrator import routed_claude_rule_renders
 

@@ -696,16 +696,27 @@ class ImmutableRequirements:
         """
         if node is None:
             return None, None
+        if getattr(node.dependency_ref, "resolved_reference", None) is None:
+            # An unfetched winner (a re-sorted literal) is checked against the release
+            # this install materialized, never its own tag (#6891).
+            fetched = self._materialized(node, key)
+            if fetched is not None:
+                return fetched
         selected = self._selected_release(node.dependency_ref)
         if selected is not None:
             return node, selected
+        return self._materialized(node, key) or (node, None)
+
+    def _materialized(self, node, key: str) -> tuple[Any, tuple[SemVer, str]] | None:
+        """The downloaded node of *key* with its release: the one whose live id is no
+        longer its admission id (its download rewrote it)."""
         for admitted_id, other in self._admitted.items():
             dep = other.dependency_ref
-            if dep.get_unique_key() == key and other.get_id() != admitted_id:
+            if other is not node and dep.get_unique_key() == key and other.get_id() != admitted_id:
                 recovered = self._selected_release(dep)
                 if recovered is not None:
                     return other, recovered
-        return node, None
+        return None
 
     def _selected_release(self, dep: DependencyReference) -> tuple[SemVer, str] | None:
         reference = dep.reference
@@ -922,6 +933,15 @@ def _tag_release(tag: str, dep: DependencyReference) -> tuple[SemVer, str] | Non
         patterns=(*DEFAULT_TAG_PATTERNS, FALLBACK_BARE_PATTERN),
     )
     return (matches[0][0], tag) if matches else None
+
+
+def locked_release_version(locked) -> str | None:
+    """The rendered version of the release a lock row recorded (its tag's), never the
+    package manifest's ``version`` a literal row carries (Copilot ref_reuse:582)."""
+    from apm_cli.deps.git_semver_resolver import GitSemverResolver
+
+    release = _locked_release(locked) if locked is not None else None
+    return GitSemverResolver._render_version(release[0]) if release else None
 
 
 def _locked_release(locked) -> tuple[SemVer, str] | None:

@@ -78,3 +78,55 @@ def test_human_output_is_not_machine_readable() -> None:
     from apm_cli.core.output_mode import detect_output_mode
 
     assert not detect_output_mode(("policy", "status", "--output", "table")).machine_readable
+
+
+@pytest.mark.parametrize(
+    ("argv", "machine"),
+    [
+        (("update", "-gf", "json"), True),
+        (("update", "-gfjson"), True),
+        (("policy", "status", "-vo", "json"), True),
+        (("update", "-gf", "text"), False),
+        (("update", "-g", "json"), False),
+        (("install", "--frozen", "json"), False),
+    ],
+)
+def test_grouped_short_flags_carry_the_format_value_as_click_parses_them(
+    argv: tuple[str, ...], machine: bool
+) -> None:
+    """#6912: Click reads ``-gf json`` as ``-g -f json``; the root detector must too."""
+    from apm_cli.core.output_mode import detect_output_mode
+
+    assert detect_output_mode(argv).machine_readable is machine
+
+
+@pytest.mark.parametrize(
+    ("argv", "machine"),
+    [
+        (("pack", "-ofjson"), False),
+        (("pack", "-o", "fjson"), False),
+        (("update", "-gfjson"), True),
+        (("update", "-gf", "json"), True),
+        (("policy", "status", "-ojson"), True),
+        (("pack", "-o", "-gfjson", "--dry-run"), False),
+        (("pack", "--output", "-gfjson"), False),
+        (("pack", "--output=-gfjson"), False),
+        (("update", "-g", "-f", "json"), True),
+    ],
+)
+def test_an_attached_option_value_never_reads_as_grouped_flags(
+    argv: tuple[str, ...], machine: bool
+) -> None:
+    """#6919 review (output_mode.py:48, :38): ``pack -ofjson`` is ``-o fjson`` and
+    ``pack -o -gfjson`` gives -o the value ``-gfjson`` (an output folder), so both stay
+    human; the value-taking short options come from the real
+    Click commands, so ``update -gfjson`` still reserves stdout for JSON."""
+    import click
+
+    from apm_cli.cli import cli
+    from apm_cli.core.output_mode import detect_output_mode, value_options
+
+    with click.Context(cli) as ctx:
+        takes_value = value_options(ctx, argv)
+
+    assert detect_output_mode(argv, takes_value=takes_value).machine_readable is machine

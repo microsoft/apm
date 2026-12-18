@@ -1,0 +1,18 @@
+{
+  "issue": 6891,
+  "pr": 6908,
+  "fixed_in": "Unreleased",
+  "summary": "With same-depth edges org/x#>=1.0.0 and org/x#v1.0.0, the range fetched v2.0.0; when v2.0.0 had a child, a later level re-sorted and the unfetched literal won, and the check validated v1.0.0 instead of the materialized v2.0.0, so v2.0.0's bytes stayed under a v1.0.0 literal (a false lock record). An unfetched winner is now checked against the release this install materialized, so the literal excludes v2.0.0 and org/x re-selects to v1.0.0.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "resolution.deployed_bytes_are_the_locked_commit"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_same_depth_literal_beside_a_fetched_range_installs_the_literals_release",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_resorted_literal_tag_winner_is_checked_against_the_fetched_release"
+  ],
+  "why_missed": "the re-sort fallback validated the unfetched literal's own tag; no cell paired a same-depth literal with a fetched range whose release has a child (pre-existing on main, found in #6803's review at immutable_requirements:676)",
+  "negative_control": "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_moved_tag_never_admits_a_pin_through_a_resorted_winner: a fetched winner stays authoritative and is checked against the commit it fetched"
+}
