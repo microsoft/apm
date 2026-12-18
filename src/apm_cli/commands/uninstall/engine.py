@@ -1101,13 +1101,26 @@ def project_shrunk_selections(
         locked = lockfile.get_dependency(key)
         if locked is None:
             continue
-        try:
-            unchanged = locked.selection() == selection.lock_selection()
-        except ValueError:
-            unchanged = False  # invalid recorded pairing: rewrite it from the survivors
-        if not unchanged:
+        if not _unchanged_survivor(locked, selection):
             changed[key] = selection
     return changed
+
+
+def _unchanged_survivor(locked, selection) -> bool:
+    """Whether a survivor's locked selection already equals what its surviving edges declare.
+
+    An exclusion survivor compares its declared intent: its resolved positive set lives
+    only in the lock, resolved against the pinned package, never from the manifests here.
+    """
+    if selection.mode == "exclude":
+        recorded = locked.skill_exclude
+        return recorded is not None and tuple(sorted(recorded)) == tuple(selection.skill_exclude)
+    if locked.skill_exclude is not None:
+        return False  # the surviving declarations dropped the exclusion
+    try:
+        return locked.selection() == selection.lock_selection()
+    except ValueError:
+        return False  # invalid recorded pairing: rewrite it from the survivors
 
 
 def _project_transitive_orphans(

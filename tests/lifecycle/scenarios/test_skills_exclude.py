@@ -426,3 +426,29 @@ def test_cli_skill_without_a_package_is_refused_on_an_exclusion_manifest(
     assert result.returncode != 0, text
     assert "exclude" in text and "apm.yml" in text, text
     assert _snapshot(world) == before
+
+
+def test_uninstalling_another_dependency_keeps_an_exclusion_selection(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _installed(world)
+    other = world.project.parent / "other"
+    other.mkdir()
+    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", encoding="ascii")
+    _skill(other, "extra")
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append({"path": "../other"})
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    assert driver.run(world, ("install",)).returncode == 0
+    assert _deployed(world) == ["build", "extra", "review"]
+    kept = _locked_lib(world)
+
+    result = driver.run(world, ("uninstall", "../other"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["build", "review"]
+    row = _locked_lib(world)
+    assert row["skill_exclude"] == ["lint"]
+    assert row["skill_subset"] == kept["skill_subset"] == ["build", "review"]
+    again = driver.run(world, ("install", "--frozen"))
+    assert again.returncode == 0, (again.stdout, again.stderr)
