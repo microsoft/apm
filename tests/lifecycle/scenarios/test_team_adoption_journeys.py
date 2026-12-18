@@ -87,19 +87,22 @@ def _with_personal_target(world: TeamWorld, name: str, harness: str) -> tuple[De
     return dev, evidence
 
 
-@_breaks("T1", r"ben changed apm\.lock\.yaml")
 def test_t1_a_one_off_target_install_never_rewrites_the_team_lockfile(tmp_path: Path) -> None:
-    """T1: your install never rewrites the team lockfile; only a change to team intent does."""
+    """T1: your install never rewrites the team lockfile; only a change to team intent
+    (apm.yml, a committed harness marker such as Ana's CLAUDE.md, or a team command) does."""
     world = TeamWorld(tmp_path)
-    _team_project(world)
+    ana = _team_project(world)
+    converged = ana.converge()  # Ana commits the lock her install converges on
+    committed = world.lock_bytes(ana)
+    assert committed is not None, converged
     ben = world.dev("ben", harness="cursor")
-    team_lock = world.lock_bytes(ben)
+    assert world.lock_bytes(ben) == committed, converged
 
     evidence = _installed(ben, "install", "--target", "cursor")
 
     assert (ben.project / "apm.lock.yaml").exists(), evidence
     oracles.harness_receives(ben, "cursor", ["review"], args=evidence)
-    oracles.team_lock_stable(team_lock, world.lock_bytes(ben), who="ben", args=evidence)
+    oracles.team_lock_stable(committed, world.lock_bytes(ben), who="ben", args=evidence)
 
 
 def test_t2_a_fresh_clone_deploys_into_your_own_harness(tmp_path: Path) -> None:
@@ -133,20 +136,12 @@ def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> 
         oracles.harness_receives(chen, harness, ["review"], args=(output[-1500:],))
 
 
-_UNTRACKED_IS_PERSONAL = KnownFailure(
-    "#5955",
-    "team inference (seat M): with a committed lock only git-tracked root folders are team",
-    r"T3: an untracked root harness entered the team lock",
-    kind="deferred-design",
-)
-
-
-@_UNTRACKED_IS_PERSONAL.mark()
 def test_t3_an_untracked_root_harness_stays_out_of_the_team_lock(tmp_path: Path) -> None:
     """T3 under the team record: the union deploys to an untracked .cursor/, but with a
     committed lock that folder is personal and never recorded in apm.lock.yaml."""
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
+    ana.converge()  # D2: the committed CLAUDE.md makes claude the team's
     team = _recorded_targets(world.lock_bytes(ana))
     ben = world.dev("ben", harness="cursor")
     (ben.project / ".cursor").mkdir()
@@ -175,11 +170,10 @@ def test_t4_a_personal_harness_never_enters_the_team_harness_set(tmp_path: Path)
     assert (ben.project / "apm.yml").read_bytes() == (ana.project / "apm.yml").read_bytes()
 
 
-@_breaks("T5", r"ben: \?\? \.claude/")
 def test_t5_personal_harness_files_are_kept_out_of_git_staging(tmp_path: Path) -> None:
     """T5: a personal harness's files are not stageable by an ordinary `git add -A`."""
     world = TeamWorld(tmp_path)
-    _team_project(world, harness="cursor")
+    _team_project(world, harness="cursor").converge()  # D2: the committed marker is the team's
     ben = world.dev("ben", harness="claude")
 
     evidence = _installed(ben, "install", "--target", "claude")

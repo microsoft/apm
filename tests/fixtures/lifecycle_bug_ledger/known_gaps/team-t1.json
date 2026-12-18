@@ -1,9 +1,0 @@
-{
-  "id": "team-t1",
-  "summary": "A developer's ordinary install (here a one-off --target cursor) rewrites the team lockfile: install reconciles deployment claims to that machine's outputs.",
-  "properties": [
-    "team.lock_follows_team_intent_only"
-  ],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t1_a_one_off_target_install_never_rewrites_the_team_lockfile",
-  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T1 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
-}

@@ -27,7 +27,9 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
     if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
         return ()
     withheld = _refused_beside_team(ctx, personal, policy)
-    if not withheld:
+    if not withheld or (set(withheld) == set(personal) and not _team_names(ctx)):
+        # No team and every candidate refused: nothing would deploy, so the run's one
+        # policy check judges them and refuses before any write (v0.42.0, QL 04:11).
         return ()
     ctx.personal_targets = tuple(name for name in personal if name not in withheld)
     ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
@@ -100,13 +102,17 @@ def _blocking_policy(ctx):
     return policy if policy.enforcement == "block" else None
 
 
+def _team_names(ctx) -> list[str]:
+    """The team's targets this run decided (none for an empty inferred team)."""
+    decision = getattr(ctx, "target_decision", None)
+    value = decision.value if decision is not None else None
+    return [] if value is None else ([value] if isinstance(value, str) else list(value))
+
+
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     """Of *names*, those *policy* refuses next to the team's targets; none when the team
     set itself is refused (the team check blocks that run)."""
-    decision = getattr(ctx, "target_decision", None)
-    value = decision.value if decision is not None else None
-    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    team = [name for name in named if name not in names]
+    team = [name for name in _team_names(ctx) if name not in names]
     if not names or _refused(team, policy) or not _refused([*team, *names], policy):
         return ()  # a selection that passes as a whole refuses no member alone (#6915)
     return tuple(name for name in names if _refused([*team, name], policy))
