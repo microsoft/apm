@@ -661,6 +661,8 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     )
     if on_cleanup is not None:
         on_cleanup(cleanup)
+    released = _released_team_edits(cleanup, active_targets, declared_targets, desired_owners)
+    released = frozenset() if user_scope else released
     # Orphan candidates (unlike the classic dropped set) can still be present in
     # `files`; a proven deletion must therefore also retract the value from the
     # returned manifest and hashes so the lockfile row and disk state agree.
@@ -670,6 +672,8 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
         for path in deleted:
             hashes.pop(path, None)
     for path in cleanup.retained:
+        if path in released:
+            continue
         if path not in files:
             files.append(path)
         if path in prior_hashes:
@@ -677,7 +681,7 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     if cleanup.retained and prior_ledger is not None:
         from apm_cli.core.deployment_state import DeploymentLedger
 
-        retained_values = set(cleanup.retained)
+        retained_values = set(cleanup.retained) - released
         records = dict(ledger.records)
         records.update(
             {
@@ -692,6 +696,35 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     if include_ledger:
         return files, hashes, ledger
     return files, hashes
+
+
+def _released_team_edits(
+    cleanup: CleanupResult,
+    active_targets: list[TargetProfile],
+    declared_targets: list[TargetProfile] | None,
+    desired_owners: frozenset[str] | None,
+) -> frozenset[str]:
+    """The edited files (and their skill folders) a project keeps for a harness the team
+    dropped from ``targets:``.
+
+    The edit is kept and named once, but the lock no longer records it: the team deploys
+    nothing there, so a fresh clone's ``--frozen`` and ``audit --ci`` never verify the
+    edited bytes against a stale row (#6979). A selected-owner removal, a failed or
+    refused delete and an undeclared universe keep today's retained row.
+    """
+    if declared_targets is None or desired_owners is not None:
+        return frozenset()
+    dropped = _dropped_target_of(
+        active_targets=active_targets, declared_targets=declared_targets, user_scope=False
+    )
+    edits = {path for path in cleanup.skipped_user_edit if dropped(path) is not None}
+    # The skill folder holding a released edit is released with it.
+    folders = {
+        path
+        for path in cleanup.retained
+        if dropped(path) is not None and any(e.startswith(path.rstrip("/") + "/") for e in edits)
+    }
+    return frozenset(edits | folders)
 
 
 def _dropped_target_of(
