@@ -929,8 +929,9 @@ def publish_personal(ctx) -> None:
     Called once the run's lockfile is staged."""
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+    from apm_cli.install.post_commit_state import guarded
 
-    for action in getattr(ctx, "personal_publish", None) or ():
+    for action in map(lambda a: guarded(ctx, a), getattr(ctx, "personal_publish", None) or ()):
         if not after_frozen_verdict(action):  # --frozen stages nothing: its verdict (I7)
             after_lockfile_commit(action)
     ctx.personal_publish = []
