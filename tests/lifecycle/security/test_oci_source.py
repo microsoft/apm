@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.deps.oci.install import Override
@@ -198,6 +199,26 @@ def test_a_verified_install_fills_the_blob_cache_the_refusal_cells_inspect(
     assert run.result.returncode == 0, run.evidence()
     owned = {cell.artifact.digest, *cell.artifact.content_digests}
     assert owned <= kit.cached_digests(cell), sorted(kit.cached_digests(cell))
+
+
+def test_a_git_and_an_oci_declaration_of_one_identity_write_nothing(cell: kit.OciCell) -> None:
+    """req-oci-004 (round 2 F37): exit 2 before any fetch; the driver judges Law C."""
+    cell.trust()
+    cell.declare()
+    manifest = cell.world.project / "apm.yml"
+    git = f"{cell.origin.authority}/nvidia/skills/openfold3-nim"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"].append(git)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    before = cell.snapshot()
+
+    run = cell.install()
+
+    output = " ".join((run.result.stdout + run.result.stderr).split())
+    assert run.result.returncode == 2, run.evidence()
+    assert f"as {git} and as oci://{git}@{cell.artifact.digest}" in output
+    assert kit.project_changes(before, cell.snapshot()) == []
+    assert cell.origin.requests == []
 
 
 # -- P3: integrity, at the origin and at a mirror -------------------------------------

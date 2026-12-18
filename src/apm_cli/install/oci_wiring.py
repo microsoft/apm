@@ -115,14 +115,23 @@ def require_valid_oci_settings(ctx: Any = None, declared: tuple = ()) -> None:
     from ..deps.oci.outcomes import OciError
 
     digests: dict[str, set[str]] = {}
+    others: dict[str, str] = {}
     for dep in declared:
         if getattr(dep, "source", None) == "oci":
             digests.setdefault(dep.get_unique_key(), set()).add(dep.reference)
+        else:
+            others.setdefault(dep.get_unique_key(), dep.to_display_reference())
     for identity, pins in sorted(digests.items()):
         if len(pins) > 1:
             raise click.UsageError(
                 f"apm.yml declares {identity} with {len(pins)} digests "
                 f"({', '.join(sorted(pins))}); keep one"
+            )
+        if identity in others:  # req-oci-004: one identity never spans two sources
+            raise click.UsageError(
+                f"apm.yml declares {identity} as {others[identity]} and as "
+                f"oci://{identity}@{min(pins)}; one identity cannot come from two "
+                "sources, remove one of them"
             )
     org = org_oci_policy(ctx)
     try:
@@ -372,8 +381,9 @@ EVIDENCE_CLASSES = ("content-only", "manifest-signature")
 def evidence_record(fetched: Any) -> dict[str, Any]:
     """The lockfile ``evidence`` object of a verified fetch (F11).
 
-    ``content-only`` names the signed payload layer digests; a key fingerprint
-    signer is recorded for audit only and is never a trust input.
+    ``content-only`` names the signed content digest (the signature's subject over
+    the payload files) and the payload layer digests; a key fingerprint signer is
+    recorded for audit only and is never a trust input.
     """
     from ..deps.oci.trust_oms import SCHEME as CONTENT_ONLY_SCHEME
 
@@ -381,6 +391,7 @@ def evidence_record(fetched: Any) -> dict[str, Any]:
         layers = fetched.artifact.manifest.get("layers") or []
         record: dict[str, Any] = {
             "class": "content-only",
+            "signed_content_digest": fetched.evidence.subject_digest,
             "payload_digests": [layer["digest"] for layer in layers],
         }
     else:
@@ -402,9 +413,11 @@ def _recorded_evidence(ctx: Any, dep_ref: Any) -> dict[str, Any] | None:
 
 
 def _recorded_payload_withdrawal(ctx: Any, ref: Any, recorded: dict | None):
-    """Frozen replay: the recorded signed payload digests are checked before any fetch (F13)."""
-    digests = (recorded or {}).get("payload_digests")
-    if not isinstance(digests, list) or not digests:
+    """Frozen replay: the recorded content digests are checked before any fetch (req-oci-016)."""
+    recorded = recorded or {}
+    digests = [recorded.get("signed_content_digest"), *(recorded.get("payload_digests") or [])]
+    digests = [d for d in digests if isinstance(d, str) and d]
+    if not digests:
         return None
     from datetime import UTC, datetime
 

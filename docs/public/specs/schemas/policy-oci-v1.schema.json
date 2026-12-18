@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://microsoft.github.io/apm/specs/schemas/policy-oci-v1.schema.json",
   "title": "Proposed OpenAPM OCI source policy block (amendment 1.1-02)",
-  "description": "Experimental capability (Appendix F). The policy-1.0.0-rc.2 contract plus a typed top-level oci block (req-oci-011 to req-oci-013). A policy carrying oci.trust names this schema in $schema with schema_required: true, so a reader without the capability fails closed (req-pl-009). Only user configuration or organization policy may add a trust anchor or enable content-only evidence (req-oci-012); that layering requires consumer validation. Earlier schemas are unchanged.",
+  "description": "Experimental capability (Appendix F). The policy-1.0.0-rc.2 contract plus a typed top-level oci block (req-oci-012 to req-oci-020). A policy carrying oci.trust names this schema in $schema with schema_required: true, so a reader without the capability fails closed (req-pl-009). Only user configuration or organization policy may add a trust anchor or enable content-only evidence (req-oci-012); that layering requires consumer validation. Earlier schemas are unchanged.",
   "allOf": [
     {
       "$ref": "policy-1.0.0-rc.2.schema.json"
@@ -63,7 +63,7 @@
         "path": {
           "type": "string",
           "minLength": 1,
-          "description": "A glob over the canonical origin host[:port]/repository."
+          "description": "Section 6.5 pattern over host[:port]/repository."
         },
         "evidence": {
           "enum": [
@@ -144,14 +144,15 @@
             "properties": {
               "match": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "description": "Section 6.5 pattern over host[:port]/repository; the first entry whose match matches the origin is used."
               },
               "url": {
                 "type": "string",
-                "pattern": "\\{digest\\}"
+                "pattern": "\\{digest\\}",
+                "description": "An https URL template; {digest} is replaced by the digest queried."
               }
-            },
-            "additionalProperties": false
+            }
           }
         }
       }

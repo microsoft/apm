@@ -525,7 +525,7 @@ def test_status_endpoint_refused_by_policy_is_a_hard_block_no_override_lifts(
     assert _trust(tmp_path).exit_code == 0
     _status_config(
         "status:\n  on_unknown: warn\n  sources:\n"
-        "    - match: '*'\n      url: 'http://status.example.invalid/{digest}'\n"
+        "    - match: '**'\n      url: 'http://status.example.invalid/{digest}'\n"
     )
     project = _project(tmp_path, registry.ref(), monkeypatch)
 
@@ -872,6 +872,69 @@ def _rewrap(registry) -> str:
     return digest
 
 
+# The OMS subject over the fixture's signed files: the signed content digest (req-oci-016).
+SIGNED = "sha256:01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782"
+
+
+def _repack(registry) -> tuple[str, str]:
+    """The same signed files re-gzipped into a new layer under a new manifest."""
+    layer = gzip.compress(gzip.decompress((FIXTURE / "payload.tar.gz").read_bytes()), 1, mtime=0)
+    layer_digest = "sha256:" + hashlib.sha256(layer).hexdigest()
+    registry.blobs[layer_digest] = layer
+    manifest = json.loads((FIXTURE / "manifest.json").read_bytes())
+    manifest["layers"][0].update(digest=layer_digest, size=len(layer))
+    raw = json.dumps(manifest).encode()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    registry.manifests[digest] = raw
+    return digest, layer_digest
+
+
+@pytest.mark.promise("P-SPEC-oci-withdrawal-remembered")
+@pytest.mark.parametrize("frozen", [False, True], ids=["install", "frozen-replay"])
+def test_a_re_packed_withdrawn_payload_is_refused_by_its_signed_content_digest(
+    tmp_path, monkeypatch, registry, frozen
+):
+    """Spec round 2 F36: re-gzipping the signed files changes the layer, never the subject."""
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    bodies: dict[str, bytes] = {}
+    status = StatusServer(bodies)
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    repacked, layer = _repack(registry)
+    project = _project(
+        tmp_path, f"oci://127.0.0.1:{registry.port}/{NAME}:9.9.9@{repacked}", monkeypatch
+    )
+    try:
+        first = _apm("install", "--target", "copilot,claude")
+        locked = _lock(project)["dependencies"][0]["evidence"]
+        bodies[SIGNED] = _envelope(key, "withdrawn", SIGNED)
+        registry.requests.clear()
+        if frozen:
+            monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cold-cache"))
+        before = (project / "apm.lock.yaml").read_bytes()
+        argv = ("install", "--frozen") if frozen else ("install",)
+        refused = _apm(*argv, "--target", "copilot,claude", "-o", REPORT)
+    finally:
+        status.close()
+    memory = [json.loads(p.read_text()) for p in (get_apm_home() / "oci-status").glob("*.json")]
+
+    assert layer != LAYER and first.exit_code == 0, first.output
+    assert refused.exit_code == 1, refused.output
+    assert f"outcome=withdrawn digest={repacked}" in refused.output
+    assert locked == {
+        "class": "content-only",
+        "signed_content_digest": SIGNED,
+        "payload_digests": [layer],
+    }
+    assert (project / "apm.lock.yaml").read_bytes() == before
+    assert any(m["digest"] == SIGNED and m["status"] == "withdrawn" for m in memory), memory
+    if frozen:  # decided from the lock's signed content digest before any registry request
+        assert registry.requests == []
+
+
 @pytest.mark.promise("P-SPEC-oci-withdrawal-remembered")
 def test_a_withdrawn_payload_is_refused_under_any_new_manifest_and_remembered(
     tmp_path, monkeypatch, registry
@@ -1063,3 +1126,74 @@ def test_one_identity_declared_with_two_digests_fails_closed(tmp_path, monkeypat
     assert f"with 2 digests ({DIGEST}, {'sha256:' + 'b' * 64})" in " ".join(result.output.split())
     assert not (project / "apm.lock.yaml").exists()
     assert not (project / ".claude").exists()
+
+
+@pytest.mark.promise("P-SPEC-oci-source-digest-identity")
+def test_a_git_and_an_oci_declaration_of_one_identity_fail_closed(tmp_path, monkeypatch):
+    """Spec round 2 F37 (req-oci-004): one identity never spans two sources."""
+    assert _trust(tmp_path, "codeberg.org/acme/*").exit_code == 0
+    oci = f"oci://codeberg.org/acme/skill@{DIGEST}"
+    project = _project(tmp_path, oci, monkeypatch)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "    - codeberg.org/acme/skill\n")
+    lock = project / "apm.lock.yaml"
+    lock.write_bytes(b'lockfile_version: "4"\ndependencies: []\n')
+    before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*"))
+
+    result = _apm("install", "--target", "copilot,claude")
+
+    out = " ".join(result.output.split())
+    assert result.exit_code == 2, result.output
+    assert f"as codeberg.org/acme/skill and as {oci}" in out
+    assert lock.read_bytes() == b'lockfile_version: "4"\ndependencies: []\n'
+    assert sorted(p.relative_to(project).as_posix() for p in project.rglob("*")) == before
+
+
+def _drifted(tmp_path, monkeypatch, registry) -> tuple[Path, str, bytes]:
+    """Install DIGEST, then declare a re-wrapped digest in apm.yml (lock still says DIGEST)."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    rewrapped = _rewrap(registry)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(DIGEST, rewrapped))
+    clear_apm_yml_cache()
+    registry.requests.clear()
+    return project, rewrapped, (project / "apm.lock.yaml").read_bytes()
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+def test_a_new_declared_digest_is_drift_a_plain_install_fetches_and_relocks(
+    tmp_path, monkeypatch, registry
+):
+    """Spec round 2 F38: a non-frozen install fetches the declared digest and rewrites."""
+    project, rewrapped, _before = _drifted(tmp_path, monkeypatch, registry)
+
+    result = _apm("install", "--verbose", "--target", "copilot,claude")
+
+    (row,) = _lock(project)["dependencies"]
+    assert result.exit_code == 0, result.output
+    assert (row["resolved_hash"], row["resolved_url"].rsplit("@", 1)[1]) == (rewrapped, rewrapped)
+    assert any(f"/manifests/{rewrapped}" in r for r in registry.requests)
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+def test_a_new_declared_digest_under_frozen_fails_before_any_write(tmp_path, monkeypatch, registry):
+    project, _rewrapped, before = _drifted(tmp_path, monkeypatch, registry)
+
+    result = _apm("install", "--frozen", "--target", "copilot,claude")
+
+    assert result.exit_code == 1, result.output
+    assert (project / "apm.lock.yaml").read_bytes() == before
+    assert registry.requests == []
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+def test_audit_reports_a_declared_digest_that_differs_from_the_lock(
+    tmp_path, monkeypatch, registry
+):
+    _project_dir, _rewrapped, _before = _drifted(tmp_path, monkeypatch, registry)
+
+    result = _apm("audit", "--ci")
+
+    assert result.exit_code != 0, result.output

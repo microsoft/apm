@@ -198,7 +198,7 @@ def oci_settings_document(cell: OciCell, current: Mapping) -> dict:
         "publisher_keys": [cell.publisher.fingerprint],
     }
     if cell.status_registry is not None:
-        status["sources"] = [{"match": "*", "url": cell.status_url}]
+        status["sources"] = [{"match": "**", "url": cell.status_url}]
         if STATUS_VIA == "records_dir":
             status["records_dir"] = STATUS_RECORDS_DIR
     document["status"] = status

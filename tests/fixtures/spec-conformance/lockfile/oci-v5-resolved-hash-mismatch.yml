@@ -1,0 +1,13 @@
+# Exercises: req-oci-005 (amendment 1.1-02, Experimental)
+# Invalid: resolved_hash differs from the digest in resolved_url. JSON Schema
+# cannot compare the two fields; a consumer MUST refuse the entry before any
+# network request.
+lockfile_version: "5"
+dependencies:
+  - repo_url: nvidia/skills/openfold3-nim
+    host: nvcr.io
+    source: oci
+    resolved_url: oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+    resolved_hash: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    evidence:
+      class: manifest-signature

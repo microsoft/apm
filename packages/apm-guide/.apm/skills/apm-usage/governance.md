@@ -261,7 +261,7 @@ oci:
   status:
     on_unknown: block             # stricter of org and user wins
     operator_keys: [sha256:...]
-    sources: [{match: "nvcr.io/*", url: "https://status.example.com/{digest}"}]
+    sources: [{match: "nvcr.io/**", url: "https://status.example.com/{digest}"}]
 ```
 
 | Field | Merge through `extends` |

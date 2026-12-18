@@ -7,7 +7,7 @@
     },
     "lockfile-oci-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-oci-v1.schema.json",
-      "sha256": "97e4be5fa6b00120d07608f12a4cae759c8bb99dcef2f380423c4fc8b97032ec"
+      "sha256": "6ab25f0150c4a5c9c84e3ef141aa78c889eb0c88053e29e50ab90437bdb497f6"
     },
     "lockfile-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-source-replacements-v1.schema.json",
@@ -63,7 +63,7 @@
     },
     "policy-oci-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/policy-oci-v1.schema.json",
-      "sha256": "a8280a0419ab4c08ddc771add529d2ef6542a3afe2c6414c7ec92e8fd380b06e"
+      "sha256": "323079e3d5671270f6d2014c238f8488daadb8e2f25e6eef81ac232477fa15d6"
     },
     "policy-v0.1.92.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.92.schema.json",

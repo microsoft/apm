@@ -121,10 +121,40 @@ def test_a_status_source_outside_https_or_loopback_is_rejected_not_unavailable(t
     from apm_cli.deps.oci.status import StatusEndpointRejected
 
     (tmp_path / "oci.yml").write_text(
-        "status:\n  sources:\n    - match: 'reg.test/*'\n      url: http://s.example.com/{digest}\n"
+        "status:\n  sources:\n    - match: 'reg.test/**'\n      url: http://s.example.com/{digest}\n"
     )
     source = load_oci_settings(home=tmp_path).status_source
 
     with pytest.raises(StatusEndpointRejected):
         source.fetch("reg.test/skills/x", "sha256:" + "a" * 64)
     assert source.fetch("other.test/skills/x", "sha256:" + "a" * 64) == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "covers"),
+    [
+        ("nvcr.io/nvidia/*", False),  # '*' never crosses '/' (Section 6.5)
+        ("nvcr.io/nvidia/**", True),
+        ("nvcr.io/nvidia/skills/*", True),
+        ("nvcr.io/nvidia/skills/openfold3-n?m", False),  # '?' is literal
+    ],
+)
+def test_trust_and_status_patterns_use_the_section_6_5_grammar(tmp_path, pattern, covers):
+    """Spec round 2 F35: no fnmatch; one grammar for trust paths, refusals and status sources."""
+    from apm_cli.deps.oci.org_policy import RefusedRule
+    from apm_cli.deps.oci.status import StatusEndpointRejected
+    from apm_cli.deps.oci.trust import TrustRule
+
+    origin = "nvcr.io/nvidia/skills/openfold3-nim"
+    (tmp_path / "oci.yml").write_text(
+        f"status:\n  sources:\n    - match: '{pattern}'\n      url: http://s.example.com/{{digest}}\n"
+    )
+    source = load_oci_settings(home=tmp_path).status_source
+
+    assert TrustRule(pattern, "manifest", keys=("sha256:" + "a" * 64,)).matches(origin) is covers
+    assert RefusedRule(pattern, "refused").matches(origin) is covers
+    if covers:  # a matched non-https, non-loopback source is refused, never contacted
+        with pytest.raises(StatusEndpointRejected, match="only for loopback"):
+            source.fetch(origin, "sha256:" + "a" * 64)
+    else:
+        assert source.fetch(origin, "sha256:" + "a" * 64) == []

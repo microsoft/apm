@@ -51,7 +51,7 @@ ORG = _policy(
     + _rule(NV, KEY_A, KEY_B)
     + _rule(ACME, KEY_A)
     + f"  status:\n    operator_keys: [{KEY_A}]\n    sources:\n"
-    "      - match: '*'\n        url: https://status.example.com/{digest}\n"
+    "      - match: '**'\n        url: https://status.example.com/{digest}\n"
 )
 
 
@@ -146,7 +146,7 @@ def test_project_layer_can_narrow_but_never_adds_an_anchor_key_or_source():
     project = _policy(
         "  allow_overrides: false\n  status:\n    on_unknown: block\n"
         f"    operator_keys: [{KEY_A}, {KEY_B}]\n"
-        "    sources: [{match: '*', url: 'https://evil.example.com/{digest}'}]\n"
+        "    sources: [{match: '**', url: 'https://evil.example.com/{digest}'}]\n"
         "  trust:\n" + _rule(NV, KEY_A, KEY_B) + _rule("evil.io/*", KEY_B),
         "project",
     )

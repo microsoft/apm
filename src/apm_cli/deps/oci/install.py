@@ -203,15 +203,16 @@ def check_withdrawal(
     return decision, override
 
 
-# Remembered status of a signed payload layer digest is keyed on the digest alone (F13):
-# the same payload re-wrapped under another repository, tag or kind is still withdrawn.
+# Remembered status of a payload layer digest or a signed content digest is keyed on the
+# digest alone (req-oci-016/018): the same signed files re-wrapped, or re-packed into a
+# new layer, under another repository, tag or kind are still withdrawn.
 PAYLOAD_STATUS_ORIGIN = "payload/any-repository"
 
 
 def check_payload_withdrawal(
     ref: OciReference, payload_digests: Sequence[str], settings: OciSettings, now: datetime
 ) -> Override | None:
-    """Content-only evidence: refuse a signed payload layer digest the status reports withdrawn.
+    """Content-only evidence: refuse a payload layer or signed content digest reported withdrawn.
 
     Only a withdrawal (fresh, or remembered) or a hard status problem acts here; a
     payload digest with no record is no news (the manifest digest's status decides
@@ -242,7 +243,7 @@ def check_payload_withdrawal(
                 code, digest, settings
             )
         if override is None:
-            refused = OciError(code, f"payload layer {digest[:19]}...: {decision.detail}")
+            refused = OciError(code, f"payload content {digest[:19]}...: {decision.detail}")
             refused.status = decision
             raise refused
         return override
@@ -393,6 +394,9 @@ def _fetch_after_status(
         )
         evidence.raise_for_outcome()
         check_payload_bound(artifact, manifest)
+        if evidence.subject_digest:  # re-packed signed files keep this digest (req-oci-016)
+            signed = check_payload_withdrawal(ref, [evidence.subject_digest], settings, now)
+            override = override or signed
     source.commit()  # only a fully verified artifact reaches the blob cache
     return OciFetch(
         ref, artifact, evidence, status, served_by, override, source.client.requests_made

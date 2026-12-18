@@ -295,7 +295,13 @@ class MaterializationSlots:
         claimant = self._claims.setdefault(path.as_posix().casefold(), (dependency, parent))
         other, other_parent = claimant
         if other.get_unique_key() == dependency.get_unique_key():
-            return None
+            if (other.source == "oci") == (dependency.source == "oci"):
+                return None
+            return (  # sharing one identity across sources is reserved (req-oci-004)
+                f"{_declaration_label(other, other_parent)} and "
+                f"{_declaration_label(dependency, parent)} name one identity from two "
+                "sources (oci:// and another); remove one of them."
+            )
         if parent is None and other_parent is None and self._same_root_source(other, dependency):
             return None
         relative = PurePosixPath(

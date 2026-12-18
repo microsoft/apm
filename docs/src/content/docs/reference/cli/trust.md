@@ -15,13 +15,15 @@ apm trust list
 ## Description
 
 Pilot (#6989, APM client testing for cncf/toc#2377). An `oci://` dependency
-installs only when a trust rule covers its `registry/repository` and its
-signature verifies against what the rule pins. Rules live in user scope
+installs only when a trust rule covers its `host[:port]/repository` and its
+signature verifies against what the rule pins. A rule's path is a pattern:
+`*` stays within one `/` segment, `**` crosses segments, and every other
+character is literal. Rules live in user scope
 (`$APM_HOME/oci.yml`); a project's `apm.yml` never adds one.
 
 `apm trust add` prints exactly what it trusts. A `--root` is refused unless its
 DER SHA-256 equals the `--fingerprint` you give, so a swapped file is never
-trusted. Adding a rule for an existing glob replaces it.
+trusted. Adding a rule for an existing pattern replaces it.
 
 | Evidence | What is verified | When |
 |---|---|---|

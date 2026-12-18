@@ -133,22 +133,24 @@ def _check_trust_entry(i: int, entry: Any, oms_allowed: bool, out: tuple[list, l
     _check_pems(where, "root_pem", entry.get("root_pem"), set(lists["roots"] or ()), errors)
 
 
-def _check_sources(sources: Any, errors: list[str]) -> None:
+def _check_sources(sources: Any, errors: list[str], warnings: list[str]) -> None:
     if sources is None:
         return
     if not isinstance(sources, list):
         errors.append("oci.status.sources must be a YAML list of {match, url} mappings")
         return
     for i, entry in enumerate(sources):
+        if isinstance(entry, dict):  # unknown keys warn, as in every other oci object
+            for key in sorted(str(k) for k in entry if k not in _SOURCE_KEYS):
+                warnings.append(f"Unknown policy key: 'oci.status.sources[{i}].{key}' (ignored)")
         if (
             not isinstance(entry, dict)
-            or set(entry) - _SOURCE_KEYS
             or not isinstance(entry.get("match"), str)
             or not isinstance(entry.get("url"), str)
             or "{digest}" not in entry["url"]
         ):
             errors.append(
-                f"oci.status.sources[{i}] needs a 'match' glob and a 'url' containing {{digest}}"
+                f"oci.status.sources[{i}] needs a 'match' pattern and a 'url' containing {{digest}}"
             )
 
 
@@ -167,7 +169,7 @@ def validate_oci(data: dict, errors: list[str], warnings: list[str]) -> None:
     status = block.get("status")
     if not isinstance(status, dict):
         return
-    _check_sources(status.get("sources"), errors)
+    _check_sources(status.get("sources"), errors, warnings)
     keys: set[str] = set()
     for name in ("operator_keys", "publisher_keys"):
         if _str_list(status.get(name)):

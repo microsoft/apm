@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import fnmatch
 import hashlib
 import json
 import os
@@ -82,8 +81,13 @@ class TrustRule:
             raise ValueError("a trust rule needs at least one pinned key or root")
 
     def matches(self, origin: str) -> bool:
-        """True when *origin* (``registry/repository``) falls under this rule."""
-        return fnmatch.fnmatchcase(origin, self.path_glob)
+        """True when *origin* (``host[:port]/repository``) matches this Section 6.5 pattern.
+
+        ``*`` stays within one ``/`` segment, ``**`` crosses segments, all else is literal.
+        """
+        from ...policy.matcher import matches_pattern
+
+        return matches_pattern(origin, self.path_glob)
 
     @property
     def policy_hash(self) -> str:
@@ -119,6 +123,9 @@ class Evidence:
     signer: str | None = None
     problems: tuple[str, ...] = ()
     cached: bool = False
+    # Content-only evidence: the digest the signature names as subject over the
+    # covered payload files (the signed content digest; re-packing keeps it).
+    subject_digest: str | None = None
 
     @property
     def ok(self) -> bool:

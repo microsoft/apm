@@ -84,8 +84,12 @@ def _parse_bundle(raw: bytes) -> tuple[dict, bytes, bytes, list[bytes]]:
 
 def _covered_files(
     statement: dict, files: dict[str, bytes], sig_path: str, subject_name: str | None
-) -> None:
-    """Raise _Bad unless the statement covers exactly *files* (minus the bundle)."""
+) -> str:
+    """The signed content digest; raise _Bad unless the statement covers exactly *files*.
+
+    The digest is ``sha256:`` over the covered files' raw sha256 digests in name
+    order: it names the signed files, not the layer, so a re-pack keeps it.
+    """
     if statement.get("predicateType") != OMS_PREDICATE:
         raise _Bad(UNSUPPORTED_FORMAT, f"predicateType {statement.get('predicateType')!r}")
     resources = (statement.get("predicate") or {}).get("resources") or []
@@ -117,6 +121,7 @@ def _covered_files(
         raise _Bad(
             SIGNATURE_INVALID, f"statement subject {subjects[0].get('name')!r} != {subject_name!r}"
         )
+    return "sha256:" + subject_digest
 
 
 def _pae(payload: bytes) -> bytes:
@@ -185,7 +190,7 @@ def verify_oms_payload(
         return exc.evidence()
     try:
         statement, payload, sig, chain = _parse_bundle(sig_bundle_bytes)
-        _covered_files(statement, files, sig_path, subject_name)
+        subject_digest = _covered_files(statement, files, sig_path, subject_name)
     except _Bad as exc:
         return missing([f"{exc.problem}: {exc.why}"], "payload signature")
     step = _crypto_step(c, rule, sig_bundle_bytes, chain, payload, sig, anchor_certs, cache, now)
@@ -198,4 +203,5 @@ def verify_oms_payload(
         scheme=SCHEME,
         signer=signer,
         cached=cached,
+        subject_digest=subject_digest,
     )

@@ -3,7 +3,7 @@
 File: ``$APM_HOME/oci.yml`` (``core.scope.get_apm_home``)::
 
     trust:
-      - path: nvcr.io/nvidia/skills/*      # glob over registry/repository
+      - path: nvcr.io/nvidia/skills/*      # Section 6.5 pattern over host[:port]/repository
         evidence: oms-payload              # or: manifest
         roots: [sha256:<DER fingerprint>]
         keys: [sha256:<SPKI fingerprint>]
@@ -17,7 +17,7 @@ File: ``$APM_HOME/oci.yml`` (``core.scope.get_apm_home``)::
       publisher_keys: [sha256:...]
       records_dir: status-records          # optional local status mirror (see below)
       sources:                             # live status endpoints, first match wins
-        - match: nvcr.io/nvidia/*          # glob over registry/repository
+        - match: nvcr.io/nvidia/**         # * stays in one segment, ** crosses /
           url: https://status.example.com/v1/{digest}   # https, or http on loopback
 
 Key and root material lives beside it, one file per fingerprint, under
@@ -184,7 +184,7 @@ def _status_endpoints(status: dict[str, Any], path: Path) -> list[tuple[str, str
     out = []
     for entry in raw:
         if not isinstance(entry, dict) or not isinstance(entry.get("match"), str):
-            raise _config_error(path, "each status source needs a 'match' glob and a 'url'")
+            raise _config_error(path, "each status source needs a 'match' pattern and a 'url'")
         url = entry.get("url")
         if not isinstance(url, str) or "{digest}" not in url:
             raise _config_error(
@@ -219,7 +219,7 @@ def _status_source(
     org_endpoints: Sequence[tuple[str, str]] = (),
 ):
     """A ``JsonStatusSource`` over org then user ``status.sources`` (first match), then ``records_dir``."""
-    import fnmatch
+    from ...policy.matcher import matches_pattern  # Section 6.5 grammar
 
     endpoints = [*org_endpoints, *_status_endpoints(status, path)]
     raw = status.get("records_dir")
@@ -233,7 +233,7 @@ def _status_source(
 
     def fetch(origin: str, digest: str) -> bytes | None:
         for glob, template in endpoints:
-            if fnmatch.fnmatchcase(origin, glob):
+            if matches_pattern(origin, glob):
                 return _fetch_status_url(template.replace("{digest}", digest), offline)
         if root is None:
             return None

@@ -958,3 +958,30 @@ def test_carve_out_g_keeps_every_other_oci_state_write_a_law_c_finding(
     tmp_path, before, after, written
 ):
     assert written in _refusal_writes(tmp_path, before, after)
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81",  # manifest
+        "sha256:01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782",  # signed content
+    ],
+)
+def test_a_withdrawal_remembered_under_any_status_key_is_a_g1_strictening(digest: str) -> None:
+    """Carve-out G1 accepts the req-oci-018 keys: manifest, layer and signed content digest."""
+    from apm_cli.deps.oci.install import PAYLOAD_STATUS_ORIGIN
+    from apm_cli.deps.oci.status import _STORE_VERSION
+
+    record = {
+        "version": _STORE_VERSION,
+        "origin": PAYLOAD_STATUS_ORIGIN,
+        "digest": digest,
+        "highest_sequence": 1,
+        "status": "withdrawn",
+        "withdrawn_seen": True,
+    }
+    key = "apm_home:oci-status/" + "a" * 64 + ".json"
+    good = {key: json.dumps({**record, "status": "active", "withdrawn_seen": False}).encode()}
+
+    assert law_c.strictenings({}, {key: json.dumps(record).encode()}) == {key}
+    assert law_c.strictenings({}, good) == frozenset()

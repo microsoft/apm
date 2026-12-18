@@ -16,7 +16,6 @@ Every refusal names the policy source. Nothing here fetches key material.
 
 from __future__ import annotations
 
-import fnmatch
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -40,7 +39,9 @@ class RefusedRule:
     detail: str
 
     def matches(self, origin: str) -> bool:
-        return fnmatch.fnmatchcase(origin, self.path_glob)
+        from ...policy.matcher import matches_pattern  # Section 6.5 grammar
+
+        return matches_pattern(origin, self.path_glob)
 
 
 @dataclass(frozen=True)

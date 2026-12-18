@@ -17,7 +17,8 @@ registry's own tools.
 
 APM installs nothing from OCI unless a trust rule covers the repository. Rules
 live in your user policy, never in the project, so a cloned repository cannot
-trust a new key by itself:
+trust a new key by itself. In a rule's path, `*` stays within one `/` segment
+and `**` crosses segments:
 
 ```bash frame="terminal"
 apm trust add "registry.example.com/team/*" --evidence manifest --key publisher-cosign.pub --scope user
@@ -113,7 +114,7 @@ status:
   operator_keys: [sha256:...]       # SPKI fingerprints of keys in oci-trust/keys/
   publisher_keys: [sha256:...]      # a publisher may withdraw, never clear
   sources:
-    - match: "nvcr.io/nvidia/*"     # glob over registry/repository
+    - match: "nvcr.io/nvidia/**"    # * stays in one segment, ** crosses /
       url: "https://status.example.com/v1/{digest}"
   records_dir: status-records       # optional local mirror, used when no source matches
 ```

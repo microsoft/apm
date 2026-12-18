@@ -102,15 +102,58 @@ def _mutated(path: str, value: object) -> dict:
         ("host", None),
         ("resolved_url", "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0"),
         ("resolved_hash", "sha512:" + "0" * 128),
+        ("evidence", None),
         ("evidence", {"class": "content-only"}),
+        ("evidence", {"class": "content-only", "payload_digests": [DIGEST]}),
         ("evidence", {"class": "manifest-signature", "payload_digests": [DIGEST]}),
+        ("evidence", {"class": "manifest-signature", "signed_content_digest": DIGEST}),
         ("evidence", {"class": "self-asserted"}),
+        ("port", 443),
+        ("resolved_url", f"oci://nvcr.io:443/nvidia/skills/openfold3-nim@{DIGEST}"),
+        ("resolved_url", f"oci://nvcr.io:0443/nvidia/skills/openfold3-nim@{DIGEST}"),
+        ("host", "[::1]"),
+        ("resolved_url", f"oci://[::1]:5000/nvidia/skills/openfold3-nim@{DIGEST}"),
     ],
 )
 def test_an_oci_entry_outside_the_amendment_is_rejected(field: str, value: object) -> None:
     errors = _errors("lockfile-oci-v1.schema.json", _mutated(field, value))
 
     assert errors, (field, value)
+
+
+def test_an_oci_entry_without_evidence_is_rejected() -> None:
+    """Spec round 2 F44: evidence is required on every source: oci entry."""
+    doc = load_yaml_fixture("lockfile", "oci-v5-missing-evidence.yml")
+
+    errors = _errors("lockfile-oci-v1.schema.json", doc)
+
+    assert "'evidence' is a required property" in errors, errors
+
+
+def test_the_minimal_entry_names_its_signed_content_digest() -> None:
+    """Spec round 2 F36: content-only evidence records the signed content digest."""
+    evidence = _minimal()["dependencies"][0]["evidence"]
+
+    assert (
+        evidence["signed_content_digest"]
+        == "sha256:01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782"
+    )
+    assert _errors("lockfile-oci-v1.schema.json", _mutated("evidence", {**evidence})) == []
+    evidence.pop("signed_content_digest")
+    assert _errors("lockfile-oci-v1.schema.json", _mutated("evidence", evidence))
+
+
+def test_one_repository_on_two_hosts_is_accepted() -> None:
+    doc = load_yaml_fixture("lockfile", "oci-v5-one-repository-two-hosts.yml")
+
+    assert _errors("lockfile-oci-v1.schema.json", doc) == []
+
+
+def test_a_resolved_hash_mismatch_is_left_to_the_consumer() -> None:
+    """req-oci-005: JSON Schema cannot compare two fields; APM refuses it (pipeline cell)."""
+    doc = load_yaml_fixture("lockfile", "oci-v5-resolved-hash-mismatch.yml")
+
+    assert _errors("lockfile-oci-v1.schema.json", doc) == []
 
 
 def test_a_non_default_port_is_kept_in_the_identity() -> None:
@@ -129,7 +172,7 @@ def test_the_oci_policy_fixture_validates_and_apm_reads_its_pin() -> None:
 
     assert _errors("policy-oci-v1.schema.json", yaml.safe_load(text)) == []
     assert warnings == []
-    assert [rule.path for rule in policy.oci.trust] == ["nvcr.io/nvidia/*"]
+    assert [rule.path for rule in policy.oci.trust] == ["nvcr.io/nvidia/**"]
     assert policy.oci.status.on_unknown == "block"
 
 
@@ -150,6 +193,18 @@ def test_a_trust_rule_the_schema_rejects_apm_also_refuses(change: dict, apm_erro
     assert schema_errors, change
     with pytest.raises(PolicyValidationError, match=apm_error):
         load_policy_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_an_unknown_status_source_key_validates_and_apm_warns() -> None:
+    """Spec round 2 F42: like every other oci object, an unknown nested key warns."""
+    doc = yaml.safe_load(fixture_path("policy", "oci-trust.yml").read_text(encoding="utf-8"))
+    doc.pop("schema_required")
+    doc["oci"]["status"]["sources"][0]["note"] = "mirror of the NGC feed"
+
+    _policy, warnings = load_policy_text(yaml.safe_dump(doc, sort_keys=False))
+
+    assert _errors("policy-oci-v1.schema.json", doc) == []
+    assert "Unknown policy key: 'oci.status.sources[0].note' (ignored)" in warnings
 
 
 def test_a_status_source_without_a_digest_placeholder_is_rejected_by_both() -> None:

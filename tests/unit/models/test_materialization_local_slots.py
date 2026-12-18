@@ -80,3 +80,17 @@ def test_a_different_transitive_local_source_cannot_share_a_root_slot(tmp_path: 
         "both install to apm_modules/_local/pkg. Remove one of them, or set 'alias:' "
         "on one so it installs to its own directory."
     )
+
+
+def test_a_git_and_an_oci_dependency_never_share_one_identity(tmp_path):
+    """req-oci-004 (#6989): reached transitively, the collision is a declaration error."""
+    git = DependencyReference.parse("codeberg.org/acme/skill")
+    oci = DependencyReference.parse("oci://codeberg.org/acme/skill@sha256:" + "0" * 64)
+    slots = MaterializationSlots(tmp_path / "apm_modules")
+
+    assert slots.claim(git) is None
+    collision = slots.claim(oci, parent=DependencyReference.parse("acme/parent"))
+
+    assert collision is not None and "two sources" in collision
+    assert "codeberg.org/acme/skill" in collision and "acme/parent" in collision
+    assert MaterializationSlots(tmp_path / "m").claim(oci) is None

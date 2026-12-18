@@ -597,7 +597,7 @@ root, path, status key or status source. The block applies under
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `trust` | list or null | `null` | Trust rules, as in `oci.yml`: `path` (glob over `registry/repository`), `evidence` (`manifest` or `oms-payload`), `keys` / `roots` (`sha256:` fingerprints), optional `signer_subjects`. Optional `key_pem` / `root_pem` carry the PEM inline; each must hash to a fingerprint the same rule lists. A fingerprint without inline PEM is read from `$APM_HOME/oci-trust/`. Key material is never fetched. |
+| `trust` | list or null | `null` | Trust rules, as in `oci.yml`: `path` (pattern over `host[:port]/repository`: `*` stays within one `/` segment, `**` crosses segments), `evidence` (`manifest` or `oms-payload`), `keys` / `roots` (`sha256:` fingerprints), optional `signer_subjects`. Optional `key_pem` / `root_pem` carry the PEM inline; each must hash to a fingerprint the same rule lists. A fingerprint without inline PEM is read from `$APM_HOME/oci-trust/`. Key material is never fetched. |
 | `status.on_unknown` | `warn` / `block` or null | `null` | The stricter of this and the user's `on_unknown` applies. |
 | `status.operator_keys` / `publisher_keys` | list or null | `null` | Status signing keys, added to the user's. `status.key_pem` carries their PEM inline. |
 | `status.sources` | list or null | `null` | `{match, url}` status endpoints (`url` contains `{digest}`), asked before the user's. |
