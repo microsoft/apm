@@ -78,13 +78,9 @@ def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
     return dict(declaration.fields).get(declaration.spelling) is None
 
 
-def _write(
-    project_root: Path, update, before_write: Callable[[], object] | None = None
-) -> tuple[list[str], list[str]]:
-    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
-
-    *before_write* runs once the edit is known to be valid and before apm.yml is
-    replaced: apm.yml is always the last write (#6608 FSN2O)."""
+def _stage(project_root: Path, update) -> tuple[list[str], list[str], Callable[[], None] | None]:
+    """Apply *update* to the declared list in memory; return ``(team set, names left
+    unchanged, publish)``. *publish* writes apm.yml (``None`` when it would not change)."""
     from apm_cli.models.manifest_io import check_manifest_text
     from apm_cli.utils.yaml_io import (
         load_yaml_roundtrip_str,
@@ -110,19 +106,37 @@ def _write(
     targets, unchanged = update(current)
     if not targets and _declares_no_team(declaration):
         raise LastTeamTargetError(current)
+    if targets == current and declaration.spelling == "targets":
+        return targets, unchanged, None
+    data.pop("target", None)  # architecture-authority-exempt: team-set-writer
+    declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
+    if isinstance(declared, list):
+        _edit_in_place(data, targets)
+    else:
+        data["targets"] = targets  # architecture-authority-exempt: team-set-writer
+    # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
+    newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
+    text = yaml_roundtrip_for(path, data)
+
+    def publish() -> None:
+        write_yaml_text_atomic(path, text, newline=newline)
+        _remember_write(path, read)
+
+    return targets, unchanged, publish
+
+
+def _write(
+    project_root: Path, update, before_write: Callable[[], object] | None = None
+) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
+
+    *before_write* runs once the edit is known to be valid and before apm.yml is
+    replaced: apm.yml is always the last write (#6608 FSN2O)."""
+    targets, unchanged, publish = _stage(project_root, update)
     if before_write is not None:
         before_write()
-    if targets != current or declaration.spelling != "targets":
-        data.pop("target", None)  # architecture-authority-exempt: team-set-writer
-        declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
-        if isinstance(declared, list):
-            _edit_in_place(data, targets)
-        else:
-            data["targets"] = targets  # architecture-authority-exempt: team-set-writer
-        # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
-        newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
-        write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
-        _remember_write(path, read)
+    if publish is not None:
+        publish()
     return targets, unchanged
 
 
@@ -173,12 +187,27 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
     """Remove *names* from apm.yml ``targets:``; return the team set and names not in it."""
+    targets, unchanged, publish = stage_team_target_removal(project_root, names)
+    if publish is not None:
+        publish()
+    return targets, unchanged
+
+
+def stage_team_target_removal(
+    project_root: Path, names: Iterable[str]
+) -> tuple[list[str], list[str], Callable[[], None] | None]:
+    """:func:`remove_team_target` with apm.yml not yet written: return the team set, the
+    names not in it and the write (``None`` when apm.yml would not change).
+
+    A removal that migrates the lockfile publishes apm.yml with the lockfile commit
+    (G8 C, #6966), so a command killed before that commit leaves apm.yml as it was.
+    """
     removed = _validated(names)
 
     def update(current: list[str]) -> tuple[list[str], list[str]]:
         return [n for n in current if n not in removed], [n for n in removed if n not in current]
 
-    return _write(project_root, update)
+    return _stage(project_root, update)
 
 
 def team_manifest_bytes(project_root: Path) -> bytes | None:

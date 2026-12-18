@@ -1153,6 +1153,18 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
     return packages_to_remove
 
 
+def _replay_interrupted(scope, *, dry_run: bool, logger) -> None:
+    """Replay what a killed install, update or uninstall left before apm.yml is read,
+    as install and update do (G8 D, #6966): a rerun after a kill converges."""
+    from ...install.errors import InstallFailureAlreadyRendered
+    from ...install.transaction import replay_before_install_entry
+
+    try:
+        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+    except InstallFailureAlreadyRendered:
+        sys.exit(1)
+
+
 @click.command(
     help="Remove packages using manifest entries or direct locked keys from 'apm deps list'",
     short_help="Remove packages by manifest entry or locked key",
@@ -1224,6 +1236,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     logger = CommandLogger("uninstall", verbose=verbose, dry_run=dry_run)
+    _replay_interrupted(scope, dry_run=dry_run, logger=logger)
     staged_local_refreshes = {}
     apm_package = None
     registration_token = _publish_native_registration(deploy_root, scope, manifest_path)
