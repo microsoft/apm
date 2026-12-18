@@ -378,16 +378,28 @@ def test_receipt_scope_includes_and_excludes_by_prefix() -> None:
 
 
 def test_the_full_lifecycle_run_requires_its_receipts() -> None:
-    """lifecycle-full writes receipts to one directory and then requires a receipt per witness."""
+    """lifecycle-full shards write receipts to one directory; lifecycle-full-receipts merges
+    every shard's receipts into that directory and then requires a receipt per witness."""
     workflow = yaml.safe_load(
         (_ROOT / ".github/workflows/lifecycle-journeys.yml").read_text(encoding="utf-8")
     )
     steps = workflow["jobs"]["lifecycle-full"]["steps"]
     run = next(step for step in steps if "--ignore=tests/lifecycle/journeys" in step.get("run", ""))
+    upload = next(step for step in steps if "upload-artifact" in step.get("uses", ""))
+    assert steps.index(upload) > steps.index(run)
+    assert upload["if"] == "always()"
+    merge_job = workflow["jobs"]["lifecycle-full-receipts"]
+    assert "lifecycle-full" in merge_job["needs"]
+    merge_steps = merge_job["steps"]
+    download = next(step for step in merge_steps if "download-artifact" in step.get("uses", ""))
     check = next(
-        step for step in steps if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
+        step
+        for step in merge_steps
+        if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
     )
-    assert steps.index(check) > steps.index(run)
+    assert merge_steps.index(check) > merge_steps.index(download)
+    assert download["with"]["merge-multiple"] is True
+    assert download["with"]["path"] == run["env"][receipts.DIRECTORY_ENV]
     assert check["env"]["APM_LIFECYCLE_RECEIPTS_REQUIRED"] == "1"
     assert check["env"][RECEIPTS_SCOPE_ENV] == "tests/lifecycle/,!tests/lifecycle/journeys/"
     directory = run["env"][receipts.DIRECTORY_ENV]
