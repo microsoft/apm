@@ -417,3 +417,35 @@ def test_a_local_image_is_judged_against_the_lock(tmp_path: Path, hashed: bool) 
 
     assert (oracle == []) is not hashed, oracle
     assert (driver_found == []) is not hashed, driver_found
+
+
+def _fetched_with_a_process_file(roots) -> None:
+    _fetched(roots)
+    (roots["home"] / ".cache" / "apm" / "last_version_check").write_text("0", encoding="utf-8")
+
+
+def test_a_per_process_file_keeps_the_cache_parents_exempt(tmp_path: Path) -> None:
+    """A fetch of an allowed source plus the version check under ~/.cache/apm: no write."""
+    found = _unexempt_after(tmp_path, _fetched_with_a_process_file, "[x] ref '+main' refused")
+
+    assert found == []
+
+
+@pytest.mark.parametrize("root", [".cache/apm", "Library/Caches/apm", "AppData/Local/apm/Cache"])
+def test_every_os_cache_root_is_judged_alike(tmp_path: Path, root: str) -> None:
+    """APM's cache root per OS (cache/paths.py): an allowed fetch is no write; a file
+    beside the root, in its parents, stays one."""
+
+    def plant(roots) -> None:
+        checkout = roots["home"] / root / "git" / "checkouts_v1" / "ab" / "full"
+        checkout.mkdir(parents=True)
+        (checkout / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (roots["home"] / root / "last_version_check").write_text("0", encoding="utf-8")
+
+    def plant_and_stray(roots) -> None:
+        plant(roots)
+        (roots["home"] / root.split("/")[0] / "stray").write_text("x", encoding="utf-8")
+
+    assert _unexempt_after(tmp_path / "a", plant, "[x] ref '+main' refused") == []
+    stray = _unexempt_after(tmp_path / "b", plant_and_stray, "[x] ref '+main' refused")
+    assert f"home:{root.split('/')[0]}/stray" in stray

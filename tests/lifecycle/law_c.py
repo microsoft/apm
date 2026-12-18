@@ -38,8 +38,10 @@ _GIT_APM_STATE = (".git/apm", ".git/info/exclude")
 # APM's home and cache roots in HOME (QL A1): a run may create them, and their skeleton
 # of folders, with ZERO files; one file under any of them is a write. ``.cache`` counts
 # only as the parent of ``.cache/apm``. The world's APM cache root (``cache``) likewise.
-_APM_HOME_DIRS = (".apm", ".apm-local", ".cache/apm")
-_CACHE_PARENT = ".cache"
+_APM_HOME_DIRS = (".apm", ".apm-local")
+# APM's cache root per OS (src/apm_cli/cache/paths.py), relative to HOME; the folders
+# above one count only as its parents.
+_CACHE_ROOTS = (".cache/apm", "Library/Caches/apm", "AppData/Local/apm/Cache")
 # Content-addressed caches (QL A2): an allowed source fetched before an unrelated refusal
 # may leave entries; never when the refusal is a policy or egress denial.
 _CONTENT_CACHES = ("git", "http_v1")
@@ -108,6 +110,10 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
     return report is not None and root_id == "project" and path == report
 
 
+def _per_process(path: str) -> bool:
+    return path.rsplit("/", 1)[-1] in PER_PROCESS_NAMES
+
+
 def _skeleton(entries: Mapping[str, str], folder: str) -> set[str]:
     """*folder* and every folder under it, when the tree holds zero files; else nothing."""
     if entries.get(folder) != "directory":
@@ -115,12 +121,24 @@ def _skeleton(entries: Mapping[str, str], folder: str) -> set[str]:
     below = {path: kind for path, kind in entries.items() if path.startswith(folder + "/")}
     # A per-process file (device id, version check, operation lock) is exempt on its own;
     # it does not make the folder that holds it a write.
-    if any(
-        kind != "directory" and path.rsplit("/", 1)[-1] not in PER_PROCESS_NAMES
-        for path, kind in below.items()
-    ):
+    if any(kind != "directory" and not _per_process(path) for path, kind in below.items()):
         return set()
     return {folder, *below}
+
+
+def _chain(root: str) -> list[str]:
+    """*root* and each folder above it, outermost first."""
+    parts = root.split("/")
+    return ["/".join(parts[: n + 1]) for n in range(len(parts))]
+
+
+def _parents_hold_only(entries: Mapping[str, str], root: str, allowed: set[str]) -> bool:
+    """Every entry under *root*'s outermost folder (bar per-process files) is the root's
+    chain or in *allowed*."""
+    chain = _chain(root)
+    top = chain[0]
+    under = {path for path in entries if path.startswith(top + "/") and not _per_process(path)}
+    return entries.get(top) == "directory" and under <= allowed | set(chain)
 
 
 def empty_apm_dirs(after: Capture) -> frozenset[str]:
@@ -130,10 +148,10 @@ def empty_apm_dirs(after: Capture) -> frozenset[str]:
     if home is not None:
         entries = {entry.relative_path: entry.kind for entry in home.entries}
         skeleton = set().union(*(_skeleton(entries, folder) for folder in _APM_HOME_DIRS))
-        under_cache = {path for path in entries if path.startswith(_CACHE_PARENT + "/")}
-        # .cache/apm's empty skeleton and nothing else under .cache: never .cache alone.
-        if entries.get(_CACHE_PARENT) == "directory" and under_cache and under_cache <= skeleton:
-            skeleton.add(_CACHE_PARENT)
+        for root in _CACHE_ROOTS:
+            tree = _skeleton(entries, root)
+            if tree and _parents_hold_only(entries, root, tree):
+                skeleton |= tree | set(_chain(root))
         found |= {f"home:{path}" for path in skeleton}
     cache = after.get("cache")
     if cache is not None:
@@ -149,29 +167,41 @@ def denial(result: CommandResult) -> bool:
 
 
 def content_cache(after: Capture) -> frozenset[str]:
-    """``root:path`` of every content-addressed cache entry (QL A2), plus ``.cache`` and
-    ``.cache/apm`` when everything under them is such an entry or empty skeleton."""
+    """``root:path`` of every content-addressed cache entry (QL A2), plus the cache root
+    and its parents when everything under them is such an entry or empty skeleton."""
     found: set[str] = set()
     home = after.get("home")
     if home is not None:
-        paths = {entry.relative_path for entry in home.entries}
-        cached = {
-            path
-            for path in paths
-            if any(_within(path, f".cache/apm/{cache}") for cache in _CONTENT_CACHES)
-        }
-        under = {path for path in paths if path.startswith(_CACHE_PARENT + "/")}
-        if cached and under - {".cache/apm"} <= cached:
-            cached |= {_CACHE_PARENT, ".cache/apm"}
-        found |= {f"home:{path}" for path in cached}
+        entries = {entry.relative_path: entry.kind for entry in home.entries}
+        for root in _CACHE_ROOTS:
+            cached = {
+                path
+                for path in entries
+                if any(within(path, f"{root}/{cache}") for cache in _CONTENT_CACHES)
+            }
+            if not cached:
+                continue
+            allowed = cached | _skeleton_below(entries, root)
+            if _parents_hold_only(entries, root, allowed):
+                cached |= set(_chain(root))
+            found |= {f"home:{path}" for path in cached}
     cache = after.get("cache")
     if cache is not None:
         found |= {
             f"cache:{entry.relative_path}"
             for entry in cache.entries
-            if any(_within(entry.relative_path, name) for name in _CONTENT_CACHES)
+            if any(within(entry.relative_path, name) for name in _CONTENT_CACHES)
         }
     return frozenset(found)
+
+
+def _skeleton_below(entries: Mapping[str, str], root: str) -> set[str]:
+    """Folders under *root* that hold no file (bar per-process files)."""
+    return {
+        path
+        for path, kind in entries.items()
+        if kind == "directory" and path.startswith(root + "/") and _skeleton(entries, path)
+    }
 
 
 def unlocked_local_images(after: Capture) -> frozenset[str]:
