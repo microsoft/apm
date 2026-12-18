@@ -2621,6 +2621,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-edit-seam-writers",
+        rule_id="contracts-tests-edit-seam-writers",
+        path="tests/lifecycle/crash/edit_points.py",
+        old='    "apm_cli.core.team_targets:_render": TEAM_SET_WRITE,\n',
+        new="",
+        intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journal-kill-points",
         rule_id="contracts-tests-journal-kill-points",
         path="tests/lifecycle/crash/kill_points.py",
@@ -6904,9 +6912,9 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
-        path="src/apm_cli/install/phases/targets.py",
-        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
-        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        path="src/apm_cli/integration/targets.py",
+        old="            write_seam.mkdir(directory)\n",
+        new="            directory.mkdir()\n",
         intent="install -g creates a target root behind a foreign link (AUD G1).",
     ),
     MutationCase(

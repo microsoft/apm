@@ -57,6 +57,9 @@ steps:
       - "[+] Removed package 'example-package'"
       - "[+] Added package 'my-plugin' from ./"
     forbidden_lines: ["[x]", "[!]"]
+    file_lines:
+      # The scaffold's guidance after the removed placeholder is the user's now (#6993).
+      apm.yml: ["# Local-path entry: ship a package shipped alongside this repo."]
   - n: 5
     run: [apm marketplace check, apm marketplace outdated]
     exit: 0

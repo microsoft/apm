@@ -18,8 +18,9 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from types import MappingProxyType
 
 # What a double-quoted shell string still interprets: a command holding any of these is
@@ -595,6 +596,16 @@ UNINSTALL_EVIDENCE_REINSTALL = _entry(
     "re-establish deployment evidence (once, with access to the package source)",
     before="move aside any listed file that holds your edits",
     then="rerun '{uninstall}'",
+)
+# An uninstall already removed files and edited apm.yml when its lockfile write failed:
+# the next install reconciles the lock with apm.yml in one run (#6966).
+UNINSTALL_LOCK_UNSAVED = _entry(
+    "uninstall-lock-unsaved", "apm install", "bring apm.lock.yaml in line with apm.yml"
+)
+UNINSTALL_LOCK_UNSAVED_GLOBAL = _entry(
+    "uninstall-lock-unsaved-global",
+    "apm install -g",
+    "bring the user-scope apm.lock.yaml in line with its apm.yml",
 )
 UNINSTALL_EVIDENCE_REMOVE = _entry(
     "uninstall-evidence-remove",
@@ -1648,6 +1659,31 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 
 # -- end W3 core-models --
 # -- end W3 -------------------------------------------------------------------
+
+
+def runnable_compile(
+    entry: Remediation, project_root: Path, harnesses: Iterable[str] = ()
+) -> Remediation:
+    """*entry* as a project compile command that runs in *project_root* (G1/J34 S4).
+
+    Under an empty team (apm.yml ``targets: []``) a plain ``apm compile`` exits 2:
+    the team compiles no harness file. Its remedy then names the developer's own
+    harness, ``apm compile --target <harness>``: the first of *harnesses* (the
+    personal targets the caller resolved), else the ``<harness>`` placeholder. Any
+    other remedy (``-g``, an explicit ``--target``, a non-compile command) is kept.
+    """
+    words = entry.command.split(" ")
+    if words[1:2] != ["compile"] or "--target" in words or "-g" in words:
+        return entry
+    from ..models.manifest_targets import read_manifest_target_declaration
+    from .scope import manifest_file
+
+    declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    if declaration is None or not declaration.empty_team:
+        return entry
+    harness = next(iter(harnesses), "<harness>")
+    return entry.with_command(" ".join([*words[:2], "--target", harness, *words[2:]]))
+
 
 # -- install/policy (W4): catalog entries in remediation_install_policy.py --
 # Imported last so registration order is unchanged; re-exported as remediation.NAME.

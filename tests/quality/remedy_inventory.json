@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 874,
+  "unmapped_ceiling": 873,
   "ceiling_history": [
     {
       "from": 848,
@@ -1895,7 +1895,7 @@
       "outcome": "the preview names the .claude/skills/my-notes folder and writes nothing: the folder stays absent"
     },
     {
-      "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
+      "id": "src/apm_cli/commands/prune.py::_exit_partial | apm audit",
       "command": "apm audit",
       "placeholders": [],
       "catalog": [
@@ -1903,7 +1903,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm prune",
+      "id": "src/apm_cli/commands/prune.py::_exit_partial | apm prune",
       "command": "apm prune",
       "placeholders": [],
       "catalog": [
@@ -1943,14 +1943,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/prune.py::prune | apm audit",
-      "command": "apm audit",
-      "placeholders": [],
-      "catalog": [
-        "prune-partial"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/prune.py::prune | apm init --yes",
       "command": "apm init --yes",
       "placeholders": [],
@@ -1973,8 +1965,7 @@
       "placeholders": [],
       "catalog": [
         "prune-incomplete",
-        "prune-native-gate-unchecked",
-        "prune-partial"
+        "prune-native-gate-unchecked"
       ]
     },
     {
@@ -2067,6 +2058,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_edit_team_targets | apm targets remove {...}",
+      "command": "apm targets remove {...}",
+      "placeholders": [
+        "{...}"
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run again once apm.yml holds the user's save, retires the team files: .claude/skills/live/SKILL.md is gone and apm.yml declares no team targets"
+    },
+    {
       "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
       "command": "apm targets remove {again}",
       "placeholders": [
@@ -2082,6 +2082,26 @@
       "catalog": [
         "claude-plugin-registration-stale"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved"
+      ],
+      "step": "J32:10",
+      "outcome": "the printed install after an uninstall whose lockfile commit failed reconciles the lock with apm.yml: apm.lock.yaml no longer records _local/pkg"
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install, run as printed after a failed 'apm uninstall -g' lock save, records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
     },
     {
       "id": "src/apm_cli/commands/uninstall/cli.py::_refuse_unvalidated_paths | apm install",
@@ -3799,6 +3819,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "bundle-instructions-staged"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_bundle_handler.py::bundle_denied_hint | apm approve {key}",
       "command": "apm approve {key}",
       "placeholders": [
@@ -3820,14 +3848,6 @@
       "command": "apm install <bundle-path>",
       "placeholders": [
         "<bundle-path>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/local_bundle_handler.py::install_local_bundle | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "bundle-instructions-staged"
       ]
     },
     {

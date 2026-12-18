@@ -285,6 +285,25 @@ def protected_user_root_status(path: Path, content: str) -> str | None:
     return None
 
 
+def compiled_root_context_status(path: Path) -> str | None:
+    """Whether a project root context file is APM-compiled and unedited (Law A).
+
+    None when *path* carries its catalog header (``CLAUDE.md`` carries
+    ``CLAUDE_HEADER``) and a Build ID that still matches its bytes, so APM may
+    retire it; otherwise why it stays, in :func:`protected_user_root_status`'s
+    terms. A name the catalog does not compile is hand-authored.
+    """
+    markers = catalog_root_context_markers().get(path.name)
+    if path.is_symlink():
+        return "skipped-symlink"
+    if markers is None:
+        return "skipped-hand-authored"
+    content = read_compiled_root(path)
+    if not has_generated_marker_header(content, markers):
+        return "skipped-hand-authored"
+    return None if has_valid_build_id(content) else "skipped-modified"
+
+
 def read_compiled_root(path: Path) -> str:
     """Read an existing user-scope root context file as text, never blocking.
 

@@ -94,6 +94,10 @@ _APP_DATA_VARIABLES = ("LOCALAPPDATA", "APPDATA")
 _SESSION_APP_DATA = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
+# A lifecycle law switched off in CI credits nothing; read before CI is dropped below.
+from tests.lifecycle.law_c import disabled_in_ci as _laws_off_in_ci  # noqa: E402
+
+_LAWS_OFF_IN_CI = _laws_off_in_ci(os.environ)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
 # The session's home roots; a broader fixture that moves them owns them (#5425).
@@ -752,6 +756,12 @@ _REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 def pytest_configure(config: pytest.Config) -> None:
     """Enforce KnownFailure signatures on every strict known cell (tests/lifecycle/known.py)."""
     from tests.lifecycle import known
+
+    if _LAWS_OFF_IN_CI:
+        raise pytest.UsageError(
+            f"lifecycle laws switched off in CI: {', '.join(_LAWS_OFF_IN_CI)}. Unset them: "
+            "a law that does not run credits nothing."
+        )
 
     if not config.pluginmanager.has_plugin(_KNOWN_CELLS_PLUGIN):
         config.pluginmanager.register(known, _KNOWN_CELLS_PLUGIN)

@@ -1,0 +1,22 @@
+{
+  "issue": 6979,
+  "pr": 6973,
+  "fixed_in": "Unreleased",
+  "summary": "Dropping a harness from targets: while its skill copy was edited made apm install warn that the target 'is not part of this install' and print 'apm install -g --target <kept>,<dropped>', which re-adds the dropped harness, never converges and repeats every install; after the user moved the file aside, the next install printed Cleaned and Kept together. A target the manifest no longer names is now not treated as a --target-narrowed run: the cleanup names the edited copy once with the move-aside remedy, and the next install cleans it with no Kept line. At project scope (J2 S8), a team dropping a non-last harness (claude out of [claude, copilot]) while a teammate's committed edit sat in its skill kept the edited copy's row and folder in apm.lock.yaml with the old hash, so a fresh clone's 'apm install --frozen' and 'apm audit --ci' failed and the printed 'apm install --no-frozen' re-recorded the same rows (CI red forever); the same install rewrote .claude/settings.json and .claude/apm-hooks.json unnamed. The lock now releases a dropped harness's kept edit and its skill folder, and each hook config the dropped-target retirement rewrites is named.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges",
+    "outcome.status_matches_state",
+    "team.lock_follows_team_intent_only"
+  ],
+  "why_missed": "the O8a remedy-convergence oracle never ran with a target removed from the manifest; no cell crossed a declared team dropping a NON-last harness with a committed teammate edit, then a fresh-clone --frozen and its printed remedy; the release judged URI targets as undeclared: dropped_target_of names every undeclared known target, so an edited cowork:// skill of a never-declared copilot-cowork was released and its auditable URI row dropped",
+  "regression_tests": [
+    "tests/integration/test_user_scope_added_harness_lifecycle.py::test_a_target_dropped_from_the_user_targets_is_not_a_narrowed_run",
+    "tests/lifecycle/scenarios/test_team_drops_a_harness.py::test_a_stale_lock_recording_a_dropped_harness_converges_with_the_printed_remedy",
+    "tests/lifecycle/scenarios/test_team_drops_a_harness.py::test_dropping_a_harness_releases_the_edited_copy_from_the_lock",
+    "tests/unit/install/phases/test_lockfile_union.py::TestCurrentInstallGovernance::test_uri_cleanup_retains_its_existing_provenance"
+  ],
+  "negative_control": "mutation: src/apm_cli/integration/skill_adoption.py report_stale_kept_copies: drop the 'profile.name not in declared' skip -> tests/integration/test_user_scope_added_harness_lifecycle.py::test_a_target_dropped_from_the_user_targets_is_not_a_narrowed_run fails on \"assert 'not part of this install' not in out\" (the red at 220da620); mutation: src/apm_cli/install/helpers/dropped_targets.py released_team_edits returns frozenset() -> both test_team_drops_a_harness cells fail on the .claude/ skill rows still in the lock; dropping the dropped_target_hooks call in phases/lockfile.py -> test_dropping_a_harness_releases_the_edited_copy_from_the_lock fails on \"Disabled APM's hooks in .claude/settings.json\"; mutation: released_team_edits releases only '://' values -> both test_team_drops_a_harness release cells fail, and test_uri_cleanup_retains_its_existing_provenance[cleanup_result1] is red at 199ab0ef (before the URI guard)"
+}

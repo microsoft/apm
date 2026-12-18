@@ -342,3 +342,37 @@ def test_a_refused_personal_harness_with_no_team_refuses_on_every_run(
     assert "Not deploying personal harness" not in flat, output
     assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
     assert (lock.read_bytes() if lock.exists() else None) == before, output
+
+
+@pytest.mark.promise("P-OWN-effective-install-target-selection")
+@pytest.mark.parametrize("ci", [False, True], ids=["dev", "ci"])
+def test_outside_git_auto_detect_deploys_as_released(
+    tmp_path: Path, harness, apm_binary_path: Path, ci: bool
+) -> None:
+    """Outside a git checkout there is no team model (targets.md:69-71): the released
+    auto-detect stands, CI or not. A fresh folder with .claude/ and no lock deploys the
+    local content to claude and writes the lock (v0.42.0 behaviour, Daniel A)."""
+    _isolated, env = harness
+    project = tmp_path / "loose"
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "rule.instructions.md").write_text(_INSTRUCTION)
+    dump_yaml({"name": "loose", "version": "1.0.0"}, project / "apm.yml")
+    (project / ".claude").mkdir()
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    run_env = {k: v for k, v in env.items() if k not in CI_ENV_VARS}
+    if ci:
+        run_env["CI"] = "true"
+
+    result = _runner(apm_binary_path).run(
+        ("install", "--parallel-downloads", "0"),
+        scenario_id="outside-git-auto-detect",
+        cwd=project,
+        env=run_env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert not (project / ".git").exists(), output
+    assert [p.name for p in (project / ".claude" / "rules").iterdir()] == ["rule.md"], output
+    assert (project / "apm.lock.yaml").is_file(), output

@@ -5413,35 +5413,80 @@ def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -
     assert len(warned) == 1 and rel in warned[0], (warned, args)
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
-@KnownFailure(
-    "#7003",
-    "targets remove --local keeps an unwritable file silently (#7003)",
-    r"the OS refused to delete it",
-).mark()
+# A fault at the I/O boundary: the OS refuses the pinned unlink of the named file (EACCES),
+# so the denied path runs as root and on every OS, not only where POSIX modes bind.
+_DENY_UNLINK = """
+import errno, os
+_NAME = {name!r}
+_real = os.unlink
+
+def _denied(path, *args, **kwargs):
+    if kwargs.get("dir_fd") is not None and os.fspath(path) == _NAME:
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(path))
+    return _real(path, *args, **kwargs)
+
+os.unlink = _denied
+"""
+
+_NOT_ROOT = os.name != "nt" and os.geteuid() != 0
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        pytest.param(
+            "read-only-folder",
+            marks=pytest.mark.skipif(not _NOT_ROOT, reason="needs POSIX modes, not root"),
+        ),
+        "refused-unlink",
+        "writable",
+    ],
+)
 def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
-    tmp_path: Path,
+    tmp_path: Path, how: str
 ) -> None:
-    """FU-6865a (#6902): with the personal skill's folder not writable, `targets remove
-    --local` raised PermissionError out of retirement and left a stale receipt. The
-    file is kept with its receipt row, named once with a manual next step, exit 0."""
+    """FU-6865a (#6902, #6976): when the OS refuses to delete a personal file (its folder
+    not writable, or an EACCES injected at the unlink), `targets remove --local` keeps
+    that file and only its receipt row, names it once with a manual next step (a
+    warning, exit 0), and the next install retires it once it can. The writable run is
+    the negative control: the file and its receipt row go."""
     world = TeamWorld(tmp_path)
     _ana, bob, rel = _bob_with_a_personal_skill(world)
+    state_path = bob.project / ".git" / "apm" / "harness-overlay.json"
     personal = bob.project / rel
-    personal.parent.chmod(0o500)
-    try:
-        removed = bob.apm("targets", "remove", "cursor", "--local")
-    finally:
-        personal.parent.chmod(0o755)
+    command = ("targets", "remove", "cursor", "--local")
+    if how == "refused-unlink":
+        removed = driver.run(bob, command, preload=_DENY_UNLINK.format(name=personal.name))
+    elif how == "read-only-folder":
+        personal.parent.chmod(0o500)
+        try:
+            removed = bob.apm(*command)
+        finally:
+            personal.parent.chmod(0o755)
+    else:
+        removed = bob.apm(*command)
 
     args = _args(bob, removed)
     text = " ".join((removed.stdout + removed.stderr).split())
     assert removed.returncode == 0, args
+    receipt = json.loads(state_path.read_text("utf-8"))["receipt"]["files"]
+    if how == "writable":
+        assert not personal.exists(), args
+        assert receipt == {}, f"a retired file kept its receipt row: {args}"
+        assert "Kept " not in text, args
+        return
     assert personal.is_file(), args
     assert text.count(f"Kept {rel}: the OS refused to delete it.") == 1, args
+    assert "[!]" in removed.stdout + removed.stderr, f"the kept file is not a warning: {args}"
     assert "Close any program that holds it open" in text, args
-    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
-    assert rel in state["receipt"]["files"], args
+    assert sorted(receipt) == [rel], f"receipt rows beyond the kept file: {args}"
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert not personal.exists(), f"the next install never retired the kept file: {args}"
+    assert json.loads(state_path.read_text("utf-8"))["receipt"]["files"] == {}, args
 
 
 def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
@@ -6147,6 +6192,48 @@ def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
     assert rel not in bob.git("status", "--porcelain").stdout, args
     assert [ln for ln in _said(result, _CLEANED) if rel in ln] == [], args
     assert rel not in _receipt_digests(bob), args
+
+
+_RELEASE_NONFATAL = KnownFailure(
+    "#7029",
+    "a personal-record write failure while releasing a tracked personal claim aborts "
+    "the team's uninstall cleanup",
+    r"Integration cleanup did not finish",
+)
+
+
+@_RELEASE_NONFATAL.mark()
+def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
+    """C3i: personal failures never abort. Bob's personal claim on a path the team now
+    tracks is released on uninstall; when his personal record cannot be written (its
+    exclude block read-only), the team's cleanup still completes and the
+    tracked file stays.
+    A developer only: a CI runner holds no personal record."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("a read-only folder does not stop this user from writing")
+    bob, rel, render = _personal_record_now_tracked(TeamWorld(tmp_path), edited=False)
+    team_copy = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert team_copy.is_file()
+    # The receipt publishes its exclude block first (FERjR); APM remakes its own state
+    # folder 0700, so the exclude file is the personal write a read-only mode stops.
+    info = bob.project / ".git" / "info"
+    assert rel in _receipt_digests(bob), rel
+    (info / "exclude").chmod(0o444)
+    info.chmod(0o555)
+    try:
+        result = bob.apm("uninstall", "./packages/review")
+    finally:
+        info.chmod(0o755)
+        (info / "exclude").chmod(0o644)
+
+    args = _args(bob, result)
+    # The personal failure may be named ([!]); it never aborts the team's cleanup.
+    assert not _said(result, "cleanup did not finish"), _said(result, "[!]")
+    assert result.returncode == 0, args
+    assert _said(result, "Uninstall complete"), args
+    assert not team_copy.exists(), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == render, args
+    assert _tracked(bob, rel), args
 
 
 @pytest.mark.parametrize("deleter", _DELETERS)

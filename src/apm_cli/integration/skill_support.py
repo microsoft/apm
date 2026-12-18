@@ -221,7 +221,9 @@ def skill_line_label(result: SkillIntegrationResult, skill_count: int) -> str:
     if adopted == skill_count:
         return f"{adopted} skill(s) adopted"
     integrated = skill_count - adopted
-    if integrated == 1 and not promoted:
+    # "Skill integrated" names a root skill; promoted counts the first root only, so a
+    # sub-skill changed in another harness's root still reads as a count (J37).
+    if integrated == 1 and not promoted and result.skill_path is not None:
         return "Skill integrated"
     phrase = f"{integrated} skill(s) integrated"
     return f"{phrase} ({adopted} adopted)" if adopted else phrase

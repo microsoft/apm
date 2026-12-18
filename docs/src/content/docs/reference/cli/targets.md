@@ -58,12 +58,15 @@ apm targets remove copilot       # remove from apm.yml targets:
 - Removing the last team harness writes `targets: []`: the team commits no
   harness files. It also migrates the lockfile: each team file APM can prove
   it deployed unchanged is deleted, each edited file is kept and named once,
-  and `apm.lock.yaml` keeps the dependencies with no harness output. Editing
-  `apm.yml` to `targets: []` by hand changes no file until you run this.
-  `AGENTS.md` is not a harness file: under `targets: []`, a plain
-  `apm compile` still writes the team's `AGENTS.md` (and no `CLAUDE.md`,
-  `GEMINI.md` or Copilot file); `apm compile --target <harness>` writes only
-  your personal file.
+  and `apm.lock.yaml` keeps the dependencies with no harness output. The
+  harness's root file `apm compile` wrote (such as `CLAUDE.md`) is deleted
+  while APM's header and Build ID still match; an edited or hand-written one
+  is kept and named. The `.gitattributes` block follows the lockfile, so APM's
+  marking goes too. Editing `apm.yml` to `targets: []` by hand changes no file
+  until you run this. `AGENTS.md` is not a harness file: under `targets: []`,
+  a plain `apm compile` still writes the team's `AGENTS.md` (and no
+  `CLAUDE.md`, `GEMINI.md` or Copilot file); `apm compile --target <harness>`
+  writes only your personal file.
 - With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`
@@ -233,7 +236,11 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
-`apm.yml` as its source.
+`apm.yml` as its source. A harness that is yours in this clone (saved with
+`--local`, or with files a personal install deployed) shows status `personal`
+and source `yours, in this clone (not in apm.yml)`, also under `targets: []`.
+Removing a team harness you had before the team adopted it makes it yours
+again: the next install deploys it for you.
 
 Machine-readable form:
 
