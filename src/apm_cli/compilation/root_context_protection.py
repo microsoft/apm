@@ -164,11 +164,14 @@ def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
     from apm_cli.core.scope import manifest_file
     from apm_cli.models.manifest_targets import read_manifest_target_declaration
 
-    try:
+    try:  # validation is lazy: a manifest that cannot name a team (both target: and
+        # targets:) names none here, so compile keeps its own target, as released;
+        # install and the targets commands report the conflict.
         declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+        explicit = declaration is not None and declaration.explicit
     except Exception:
         return None
-    if declaration is not None and declaration.explicit:
+    if explicit:
         return () if declaration.empty_team else tuple(declaration.restriction() or ())
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
