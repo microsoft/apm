@@ -282,6 +282,7 @@ def load_oci_settings(
     the Docker client config and its helpers, one lookup per registry); they go only
     to the registry origin.
     """
+    from ...cache.oci_blob_store import OciBlobStore
     from ...core.auth import AuthResolver
     from .install import OciSettings
     from .status import StatusPolicy, StatusStore
@@ -319,6 +320,7 @@ def load_oci_settings(
         credentials=credentials
         if credentials is not None
         else AuthResolver.oci_registry_credentials(),
+        blob_store=OciBlobStore.open_default(),
     )
 
 

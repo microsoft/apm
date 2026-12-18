@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from .cached_source import CachedSource
 from .client import Descriptor, FetchLimits, OciClient, RegistryEndpoint
 from .outcomes import OciError, OciOutcome
 from .profile import ApsArtifact, extract_payload, parse_manifest, validate_config
@@ -36,6 +37,7 @@ from .status import (
 from .trust import CryptoResultCache, Evidence, TrustRule
 
 OMS_SIGNATURE_PATH = "skill.oms.sig"
+SERVED_FROM_CACHE = "cache"
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,7 @@ class OciSettings:
     allow_host: Callable[[str], bool] | None = None
     limits: FetchLimits = field(default_factory=FetchLimits)
     cache: CryptoResultCache | None = None
+    blob_store: object | None = None  # cache/oci_blob_store.OciBlobStore; None when caching is off
 
 
 @dataclass
@@ -84,7 +87,7 @@ class OciFetch:
 class _EvidenceAdapter:
     """Presents an :class:`OciClient` as the trust module's evidence source."""
 
-    def __init__(self, client: OciClient) -> None:
+    def __init__(self, client: OciClient | CachedSource) -> None:
         self._client = client
 
     def list_referrers(self, digest: str) -> list[dict]:
@@ -186,20 +189,32 @@ def check_withdrawal(
     return decision, override
 
 
-def _open_first(ref: OciReference, settings: OciSettings) -> tuple[OciClient, bytes, str]:
+def _source_for(authority: str, ref: OciReference, settings: OciSettings) -> CachedSource:
+    client = OciClient(
+        _endpoint(authority),
+        ref.repository,
+        credentials=settings.credentials,
+        limits=settings.limits,
+        offline=settings.offline,
+        allow_host=settings.allow_host,
+    )
+    return CachedSource(client, settings.blob_store, ref.digest, offline=settings.offline)
+
+
+def _open_first(ref: OciReference, settings: OciSettings) -> tuple[CachedSource, bytes, str]:
+    endpoints = endpoints_for(ref, settings)
+    if endpoints and settings.blob_store is not None:
+        # A cached manifest that still hashes to the digest needs no endpoint; evidence
+        # discovery (online) still asks the first endpoint.
+        source = _source_for(endpoints[0], ref, settings)
+        if source.has_manifest(ref.digest):
+            return source, source.get_manifest(ref.digest), SERVED_FROM_CACHE
     failures: list[str] = []
     outcomes: set[OciOutcome] = set()
-    for authority in endpoints_for(ref, settings):
-        client = OciClient(
-            _endpoint(authority),
-            ref.repository,
-            credentials=settings.credentials,
-            limits=settings.limits,
-            offline=settings.offline,
-            allow_host=settings.allow_host,
-        )
+    for authority in endpoints:
+        source = _source_for(authority, ref, settings)
         try:
-            return client, client.get_manifest(ref.digest), authority
+            return source, source.get_manifest(ref.digest), authority
         except OciError as exc:
             if exc.outcome in (OciOutcome.DIGEST_MISMATCH, OciOutcome.INSECURE_TRANSPORT):
                 raise
@@ -236,12 +251,12 @@ def _fetch_after_status(
     from .trust_manifest import verify_manifest_evidence
     from .trust_oms import verify_oms_payload
 
-    client, manifest_bytes, served_by = _open_first(ref, settings)
+    source, manifest_bytes, served_by = _open_first(ref, settings)
     manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
     evidence = None
     if rule.evidence == "manifest":
         evidence = verify_manifest_evidence(
-            _EvidenceAdapter(client),
+            _EvidenceAdapter(source),
             ref.digest,
             rule,
             public_keys=dict(settings.public_keys),
@@ -250,8 +265,8 @@ def _fetch_after_status(
             now=now.timestamp(),
         )
         evidence.raise_for_outcome()
-    config = validate_config(client.get_blob(_descriptor(config_desc)), manifest)
-    artifact = extract_payload(client.get_blob(_descriptor(layer_desc)), config, manifest=manifest)
+    config = validate_config(source.get_blob(_descriptor(config_desc)), manifest)
+    artifact = extract_payload(source.get_blob(_descriptor(layer_desc)), config, manifest=manifest)
     if evidence is None:
         evidence = verify_oms_payload(
             artifact.files,
@@ -263,7 +278,10 @@ def _fetch_after_status(
             now=now.timestamp(),
         )
         evidence.raise_for_outcome()
-    return OciFetch(ref, artifact, evidence, status, served_by, override, client.requests_made)
+    source.commit()  # only a fully verified artifact reaches the blob cache
+    return OciFetch(
+        ref, artifact, evidence, status, served_by, override, source.client.requests_made
+    )
 
 
 def materialize(artifact: ApsArtifact, target: Path) -> list[str]:

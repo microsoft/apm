@@ -328,9 +328,14 @@ def test_frozen_reinstall_replays_the_locked_digest_even_when_the_tag_label_move
     )
     registry.requests.clear()
 
-    result = _apm("install", "--frozen", "--target", "copilot,claude")
+    warm = _apm("install", "--frozen", "--target", "copilot,claude")
 
-    assert result.exit_code == 0, result.output
+    assert warm.exit_code == 0, warm.output
+    assert registry.requests == []  # the verified bytes come from the blob cache
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cold-cache"))
+    cold = _apm("install", "--frozen", "--target", "copilot,claude")
+
+    assert cold.exit_code == 0, cold.output
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
     assert any(f"/manifests/{DIGEST}" in r for r in registry.requests)
     assert not any("/manifests/9.9.9" in r or "/manifests/0.1.0" in r for r in registry.requests)
@@ -614,3 +619,81 @@ def test_invalid_oci_settings_do_not_affect_a_project_without_oci_dependencies(
     result = _apm("install", "--target", "copilot")
 
     assert result.exit_code == 0, result.output
+
+
+LAYER = "sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402"
+
+
+def _cache_entry(digest: str) -> Path:
+    from apm_cli.cache.paths import get_cache_root
+
+    hexd = digest.split(":", 1)[1]
+    return get_cache_root() / "oci_v1" / hexd[:2] / hexd
+
+
+@pytest.mark.promise("P-SPEC-oci-blob-cache")
+def test_offline_frozen_replay_of_a_verified_digest_installs_from_the_cache(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+    for d in SKILL_DIRS:
+        (project / d / "SKILL.md").unlink()
+    registry.requests.clear()
+
+    result = _apm("install", "--frozen", "--offline", "--target", "copilot,claude")
+
+    assert result.exit_code == 0, result.output
+    assert registry.requests == []
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
+    (entry,) = _outcomes(project)
+    assert (entry["outcome"], entry["pilot_code"]) == ("ok", "unknown")
+    assert entry["status"] == {"result": "unknown", "problem": "offline"}
+
+
+@pytest.mark.promise("P-SPEC-oci-blob-cache")
+def test_a_tampered_cache_entry_is_refetched_online_and_refused_offline(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    entry = _cache_entry(LAYER)
+    data = bytearray(entry.read_bytes())
+    data[5000] ^= 0x01
+    entry.write_bytes(bytes(data))
+    for d in SKILL_DIRS:
+        (project / d / "SKILL.md").unlink()
+    registry.requests.clear()
+
+    offline = _apm("install", "--frozen", "--offline", "--target", "copilot,claude")
+
+    assert offline.exit_code == 1
+    assert registry.requests == []
+    assert not any((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    assert not entry.exists()  # the damaged entry was evicted on read
+
+    online = _apm("install", "--frozen", "--target", "copilot,claude")
+
+    assert online.exit_code == 0, online.output
+    assert registry.requests == [f"GET /v2/{NAME}/blobs/{LAYER}"]
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    assert entry.exists()
+
+
+@pytest.mark.promise("P-SPEC-oci-blob-cache")
+def test_an_artifact_that_fails_verification_never_enters_the_cache(tmp_path, monkeypatch):
+    tampered = FakeRegistry(tamper_layer=True)
+    try:
+        assert _trust(tmp_path).exit_code == 0
+        _project(tmp_path, tampered.ref(), monkeypatch)
+        result = _apm("install", "--target", "copilot,claude")
+    finally:
+        tampered.close()
+
+    assert result.exit_code == 1
+    assert not _cache_entry(DIGEST).exists()
+    assert not _cache_entry(LAYER).exists()
