@@ -38,8 +38,6 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
-from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.scenarios._kit import approved_window, changed_paths
 from tests.lifecycle.world import use_policy
@@ -1019,24 +1017,13 @@ def test_pi_mcp_existing_entry_in_written_form_is_not_a_conflict(lifecycle_world
     assert config.read_bytes() == written, config.read_text(encoding="utf-8")
 
 
-# Triage (G-SURVIVOR-OWNERSHIP): the uninstall keeps the user's edited server but its
-# lock ownership too, so every later install refuses until the user deletes the edit.
-_KEPT_SURVIVOR_STAYS_OWNED = KnownFailure(
-    "#4864",
-    "an uninstall that keeps an edited MCP server exits 1 and keeps it owned",
-    r"Law C: refused uninstall \(exit 1\) wrote",
-    raises=LawCViolation,
-)
-
-
-@_KEPT_SURVIVOR_STAYS_OWNED.mark()
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     lifecycle_world: World, scope: str
 ) -> None:
     """Uninstall removes only entries that still match what APM wrote: an installed
-    server whose command the user edited is preserved, byte for byte, named, and
-    released, so the next install converges (#4864)."""
+    server whose command the user edited is preserved, byte for byte, named once and
+    released. The removal converged, so it exits 0 (#4864, QL ruling (1))."""
     scene, roots = _mcp_scene(lifecycle_world, scope)
     config = _mcp_path(roots, scope)
     _seed(config)
@@ -1050,9 +1037,14 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
-    assert result.returncode == 1, output
-    assert f"Kept your edited MCP server '{MCP_SERVER}'" in output and "yours now" in output
-    assert "Lock ownership was retained" not in output, output
+    assert result.returncode == 0, output
+    kept = (
+        f"[!] Kept your edited MCP server '{MCP_SERVER}' entry in the pi config ({config}): "
+        "it is yours now and APM no longer manages it."
+    )
+    assert output.count(kept) == 1, output
+    assert output.count("Kept your edited MCP server") == 1, output
+    assert "Uninstall incomplete" not in output, output
 
     # The kept edit is the user's now (#4864): APM releases its claim, so the next
     # install converges instead of failing until the user deletes their own edit.
@@ -1061,6 +1053,7 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     output = " ".join(f"{after.stdout}\n{after.stderr}".split())
     assert after.returncode == 0, output
     assert "Preserved MCP connection" not in output, output
+    assert "Kept your edited MCP server" not in output, output
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
     assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
 
@@ -1108,6 +1101,31 @@ def test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall(
     assert "Kept your edited MCP server" not in output, output
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
     assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", ["project"])
+def test_pi_mcp_prune_releases_a_proven_edit_of_an_orphaned_package(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 (QL ruling (1)): prune removes the orphaned package and keeps its server's
+    proven user edit, named once and released: it converged (exit 0). A second prune
+    has nothing to do: exit 0, no line."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+
+    pruned = driver.run(lifecycle_world, ("prune",), scope=scope)
+    output = " ".join(f"{pruned.stdout}\n{pruned.stderr}".split())
+    assert pruned.returncode == 0, output
+    assert output.count(f"Kept your edited MCP server '{MCP_SERVER}'") == 1, output
+    assert "Prune incomplete" not in output, output
+    assert config.read_bytes() == edited
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+    again = driver.run(lifecycle_world, ("prune",), scope=scope)
+    output = " ".join(f"{again.stdout}\n{again.stderr}".split())
+    assert again.returncode == 0, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))

@@ -413,8 +413,8 @@ def test_package_uninstall_preserves_user_modified_connection(
     target: str,
 ) -> None:
     """Package removal cannot delete a user's edited connection under an old claim: it
-    refuses naming the kept edit, and releases the claim so the edit is the user's
-    and the next command converges (#4864 R-U, (B))."""
+    keeps the proven edit, names it once and releases the claim, so the removal has
+    converged and exits 0 (#4864 R-U, QL ruling (1))."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     package = LocalPackageFactory(scenario.isolated.work_root / "packages").create(
         "notes-package", mcp_dependencies=(_http(),)
@@ -424,12 +424,43 @@ def test_package_uninstall_preserves_user_modified_connection(
     before = scenario.path(target).read_bytes()
     result = scenario.run("uninstall", str(package.root))
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode != 0, output
-    assert "retry the same command" not in output, output
-    assert f"Kept your edited MCP server 'notes' entry in the {target} config" in output, output
-    assert "Lock ownership was retained" not in output, output
+    assert result.returncode == 0, output
+    assert "Uninstall incomplete" not in output, output
+    assert output.count(f"Kept your edited MCP server 'notes' entry in the {target} config") == 1
     assert scenario.path(target).read_bytes() == before
     assert scenario.lock().mcp_target_servers == {}
+    again = scenario.install()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "Kept your edited MCP server" not in again.stdout + again.stderr
+    assert scenario.path(target).read_bytes() == before
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_package_uninstall_keeps_refusing_an_unverifiable_edited_connection(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    target: str,
+) -> None:
+    """QL ruling (1) control: without a recorded native hash nothing proves the edit,
+    so the removal refuses (exit 1), keeps the entry and keeps APM's claim."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    package = LocalPackageFactory(scenario.isolated.work_root / "packages").create(
+        "notes-package", mcp_dependencies=(_http(),)
+    )
+    _success(scenario.install(str(package.root), "--trust-transitive-mcp", targets=target))
+    lock = scenario.lock()
+    DeploymentLedgerCodec.replace_mcp_target_servers(
+        lock, lock.mcp_target_servers, native_hashes={}
+    )
+    lock.write(scenario.root / "apm.lock.yaml")
+    scenario.write(target, "http://127.0.0.1:9/personal")
+    before = scenario.path(target).read_bytes()
+    result = scenario.run("uninstall", str(package.root))
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "Kept your edited MCP server" not in output, output
+    assert scenario.path(target).read_bytes() == before
+    assert scenario.lock().mcp_target_servers == {target: ["notes"]}
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])

@@ -97,7 +97,7 @@ def test_uninstall_keeping_an_edited_entry_releases_it_and_converges(
     result = world.run("uninstall", str(package.root))
 
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, output
+    assert result.returncode == 0, output  # converged: QL ruling (1)
     assert world.config.read_bytes() == before  # the edited entry is kept
     assert world.claims() == {}  # and released: it is the user's now (#4864 (B))
     assert "retry the same command" not in output, output
