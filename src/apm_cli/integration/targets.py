@@ -19,7 +19,7 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -1896,11 +1896,133 @@ def materialize_project_target_profiles(
         # Roots that do not signal their target are created on first write, so an
         # install that deploys nothing leaves no empty directory behind.
         if not deploy_path.is_dir() and profile.materializes_root:
-            write_seam.mkdir(deploy_path, parents=True, exist_ok=True)
-            if created is not None:
-                created.append(deploy_path)
+            make_target_root(deploy_path, created)
         profiles.append(profile)
     return profiles
+
+
+_SELECTED_ROOTS = "target-roots-selected"
+
+
+def _root_key(path: Path) -> str:
+    import os
+
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _real_root_key(path: Path) -> str:
+    """The key with links and Windows 8.3 short names resolved, so two spellings
+    of one root (RUNNER~1 and runneradmin) select the same root."""
+    import os
+
+    return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+def root_selected_by_install(target: TargetProfile, *, user_scope: bool, explicit: bool) -> bool:
+    """Whether a command that deploys to *target* selects its root (#6403).
+
+    The one rule install and uninstall's survivor rebuild share. Project scope:
+    a detected root that is not skills-only. User scope: an auto-created or
+    explicitly targeted root that is not skills-only.
+    """
+    if user_scope:
+        return (target.auto_create or explicit) and not target.skills_only
+    return target.materializes_root
+
+
+def select_target_root(path: Path) -> bool:
+    """Record that this command may create target root *path* by its first write.
+
+    Returns False outside a command, where nothing is recorded.
+
+    cost: one realpath per selected root.
+    """
+    from apm_cli.core.invocation_memo import invocation_decisions
+
+    selected = invocation_decisions(_SELECTED_ROOTS)
+    if selected is None:
+        return False
+    selected[_root_key(path)] = True
+    selected[_real_root_key(path)] = True
+    return True
+
+
+def select_rebuild_roots(
+    project_root: Path, targets: Iterable[TargetProfile], *, user_scope: bool, explicit: bool
+) -> None:
+    """Select the roots a flagless rebuild (uninstall's survivors) deploys to, under
+    install's rule, so a still-absent root is made by its first write as install would."""
+    for target in targets:
+        if target.resolved_deploy_root is None and root_selected_by_install(
+            target, user_scope=user_scope, explicit=explicit
+        ):
+            select_target_root(Path(project_root) / target.root_dir)
+
+
+def make_target_root(path: Path, created: list[Path] | None = None) -> None:
+    """Select target root *path* for this run; the first write into it creates it (#6403).
+
+    The one owner of target roots. Inside a command nothing is created here: a
+    refused, no-op or dry run creates no root and no ancestor, and a kill before
+    the first write leaves none, so an APM-made empty root never reads as a
+    harness the user has. Writers ask :func:`target_root_reachable`, which counts
+    a selected root as present. Outside a command (a direct API caller) the root
+    is created at once: each missing component on its own, exclusively, recorded
+    in *created* as soon as it exists, so a failed run removes each one it left
+    empty and never a directory another process made.
+
+    cost: one invocation-decision entry and one realpath per selected root
+    inside a command; outside one, one lstat per missing ancestor plus one, and
+    one mkdir per missing component.
+    """
+    if select_target_root(path):
+        return
+    import os
+
+    missing: list[Path] = []
+    probe = path
+    while not os.path.lexists(probe) and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    for directory in reversed(missing):
+        try:
+            write_seam.mkdir(directory)
+        except FileExistsError:
+            if not directory.is_dir():
+                raise
+            continue  # another actor made it: theirs, never removed by this run
+        if created is not None:
+            created.append(directory)
+    if not missing:
+        write_seam.mkdir(path, exist_ok=True)
+
+
+def target_root_selected(path: Path) -> bool:
+    """Whether this run selected *path* as a target root it may still create.
+
+    The selection is a decision, not a cache: it survives an overlapping scope
+    and a mid-command forget, so a selected root never silently reads absent.
+    """
+    from apm_cli.core.invocation_memo import invocation_decisions
+
+    selected = invocation_decisions(_SELECTED_ROOTS)
+    if not selected:
+        return False
+    return _root_key(path) in selected or _real_root_key(path) in selected
+
+
+def target_root_present(path: Path) -> bool:
+    """Whether target root *path* exists, or this run selected it to create on first write.
+
+    The opt-in check of every project-scope writer that needs its root (#6403).
+    """
+    return path.is_dir() or target_root_selected(path)
+
+
+def target_root_reachable(project_root: Path, target: TargetProfile) -> bool:
+    """Whether writers deploy into *target*'s root: created on demand, existing, or
+    selected for this run (the one gate every writer asks, #6403)."""
+    return target.auto_create or target_root_present(project_root / target.root_dir)
 
 
 class AuditTargetDisabledError(ClickException):

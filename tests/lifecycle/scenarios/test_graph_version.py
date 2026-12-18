@@ -63,8 +63,7 @@ INSTALL_WRITES = (
     "project:.gitignore",
     "project:.apm-local*",
     "project:apm_modules*",
-    # The copilot target root, created even when nothing deploys into it.
-    "project:.github",
+    # No .github: a target root is created only by a write into it (#6403).
 )
 
 

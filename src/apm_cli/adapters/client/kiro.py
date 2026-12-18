@@ -14,6 +14,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from apm_cli.integration.targets import target_root_present
+
 from ...core.command_logger import library_logger
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
@@ -62,7 +64,7 @@ class KiroClientAdapter(CopilotClientAdapter):
         User scope creates ``~/.kiro/settings/`` on demand.
         """
         kiro_root = self._get_kiro_root()
-        if not self.user_scope and not kiro_root.is_dir():
+        if not self.user_scope and not target_root_present(kiro_root):
             logger.debug("Skipping Kiro project-scope write -- %s does not exist", kiro_root)
             return None
 
@@ -257,7 +259,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             library_logger().error("server_url cannot be empty", symbol="error")
             return False
 
-        if not self.user_scope and not self._get_kiro_root().is_dir():
+        if not self.user_scope and not target_root_present(self._get_kiro_root()):
             logger.debug(
                 "Kiro opt-in gate: %s absent, skipping configure_mcp_server",
                 self._get_kiro_root(),

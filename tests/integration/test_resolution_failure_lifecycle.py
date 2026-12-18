@@ -215,7 +215,6 @@ def test_a_package_staged_past_260_characters_installs_and_verifies(
             "project:.gitignore",
             "project:.apm-local*",
             "project:apm_modules*",
-            "project:.github",
             "project:.agents*",
         ),
         label="install deep-kit",

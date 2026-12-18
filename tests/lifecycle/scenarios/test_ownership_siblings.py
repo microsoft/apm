@@ -1435,23 +1435,24 @@ def _targets_in(world, deployed: str, before: tuple[str, ...]) -> Scenario:
 _LOCK = "project:apm.lock.yaml"
 _CLAUDE = ("project:.claude/skills/p-child*", "project:.claude/skills/p-skill*")
 _COPILOT_CHILD = "project:.agents/skills/p-child*"
-# What each target change writes. p-skill's claude copy appears only when the
+# What each target change writes (a widened target with nothing to deploy creates
+# no root, #6403). p-skill's claude copy appears only when the
 # lock declares p-skill; a dropped copilot copy goes only when the lock proves it.
 _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-widened"): (*_CLAUDE, _LOCK),
     ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("edited", "multi-unchanged"): (),
-    ("edited", "multi-widened"): ("project:.cursor",),
+    ("edited", "multi-widened"): (),
     ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
     ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("unowned", "multi-unchanged"): (),
-    ("unowned", "multi-widened"): ("project:.cursor",),
+    ("unowned", "multi-widened"): (),
     ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
     ("present-provenance-unknown", "single-widened"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "single-narrowed"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "multi-unchanged"): (_LOCK,),
-    ("present-provenance-unknown", "multi-widened"): ("project:.cursor", _LOCK),
+    ("present-provenance-unknown", "multi-widened"): (_LOCK,),
     ("present-provenance-unknown", "multi-narrowed"): (_LOCK,),
 }
 

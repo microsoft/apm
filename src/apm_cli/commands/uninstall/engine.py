@@ -1304,6 +1304,7 @@ def _sync_integrations_after_uninstall(
         resolve_skill_layout,
         with_every_skill_layout,
     )
+    from ...integration.targets import select_rebuild_roots
     from ...primitives.discovery import clear_discovery_cache
     from .recorded_targets import reconciled_targets
 
@@ -1316,6 +1317,10 @@ def _sync_integrations_after_uninstall(
         project_root, user_scope=user_scope, explicit_target=_explicit
     )
     _base_targets = reconciled_targets(_base_targets, lockfile, logger)  # #4636
+    # Survivors rebuild under install's root selection (#6403).
+    select_rebuild_roots(
+        project_root, _base_targets, user_scope=user_scope, explicit=bool(_explicit)
+    )
     _resolved_targets = resolve_skill_layout(
         _base_targets, recorded_paths=recorded_deployed_paths(lockfile)
     )

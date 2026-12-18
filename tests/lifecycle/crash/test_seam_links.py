@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.lifecycle.crash import seam
-from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED
+from tests.lifecycle.crash.kill_points import _EMPTY_DIRS, KILL_POINTS
 from tests.lifecycle.crash.seam import KILLED, Cell, law_problems, snapshot
 
 pytestmark = [
@@ -122,7 +122,7 @@ def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
     problems = law_problems(cell)
     assert any("missing: project/.claude/agents@dir" in p for p in problems), problems
     # A deletion is never the #6464 empty-directory residue.
-    signature = KNOWN_RED[(_RESTORE, "after")][0].match
+    signature = _EMPTY_DIRS
     assert not re.search(signature, "\n".join(problems)), problems
 
 
@@ -136,10 +136,10 @@ def test_a_file_behind_six_empty_directories_is_not_the_empty_directory_cell(
     cell.after = snapshot({"project": tmp_path / "after"})
     message = "\n".join(law_problems(cell))
     assert "zz-unexpected.md" not in message  # truncated out of the diagnostic
-    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert not re.search(_EMPTY_DIRS, message), message
     only_dirs = _cell(tmp_path / "dirs", pre={}, after={}, after_dirs=dirs)
     message = "\n".join(law_problems(only_dirs))
-    assert re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert re.search(_EMPTY_DIRS, message), message
 
 
 def test_a_permission_widening_that_survives_the_rerun_breaks_the_law(tmp_path: Path) -> None:
@@ -181,7 +181,7 @@ def test_a_mode_entry_without_its_added_directory_is_not_the_empty_directory_cel
     assert (tmp_path / "after" / ".claude" / "orphan").is_dir()
     message = "\n".join(law_problems(cell))
     assert "(vs pre: files or removals," in message, message
-    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert not re.search(_EMPTY_DIRS, message), message
 
 
 _VERDICT_CACHE = (".apm/verdict.key", ".apm/verdicts/0a1b2c.json")

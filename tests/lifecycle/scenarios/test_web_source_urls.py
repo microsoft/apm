@@ -53,7 +53,6 @@ INSTALL_WRITES = (
     "project:.gitignore",
     "project:.apm-local*",
     "project:apm_modules*",
-    "project:.github*",
     "project:.agents*",
 )
 

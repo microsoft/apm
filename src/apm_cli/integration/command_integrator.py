@@ -17,6 +17,7 @@ import yaml
 
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.targets import target_root_reachable
 from apm_cli.security.gate import BLOCK_POLICY, SecurityGate
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -690,7 +691,7 @@ class CommandIntegrator(BaseIntegrator):
 
         effective_root = mapping.deploy_root or target.root_dir
         target_root = project_root / effective_root
-        if not target.auto_create and not (project_root / target.root_dir).is_dir():
+        if not target_root_reachable(project_root, target):
             # Surface a discoverability note so users (and CI logs) see
             # why the target was skipped.
             if diagnostics is not None:

@@ -879,7 +879,7 @@ def classify(family: str, cell: Mapping[str, str]) -> Verdict:
 # live digest equals it, the project-scope bin cells are plain obligations the
 # plugin bin spine witnesses; when it differs they are must-cover and --check
 # fails until a reviewed change updates it.
-U_BIN_PIN = "9ac0d749836e552b423fe94cf20970c0ed1277c8a7871af859745c477d2a78bd"
+U_BIN_PIN = "4dab0fe4eb79f62d71bc2f606387f7ebc13e5979bad474b106737d5973d80fc0"
 
 
 def u_bin_applies(cell: Mapping[str, str]) -> bool:

@@ -26,6 +26,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import ClassVar
 
+from apm_cli.integration.targets import target_root_present
+
 from ...core.command_logger import library_logger
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import PathTraversalError, validate_path_segments
@@ -599,7 +601,7 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         return self.resolve_user_claude_json_path()
 
     def _should_write_project(self) -> bool:
-        return (self.project_root / ".claude").is_dir()
+        return target_root_present(self.project_root / ".claude")
 
     def get_config_path(self):
         if self._is_user_scope():

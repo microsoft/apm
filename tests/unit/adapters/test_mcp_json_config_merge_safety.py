@@ -149,3 +149,25 @@ def test_json_configs_preserve_native_byte_layout(tmp_path: Path) -> None:
 
     assert (tmp_path / ".mcp.json").read_bytes().endswith(b"}\n")
     assert (tmp_path / ".github/mcp.json").read_bytes().endswith(b"}")
+
+
+def test_a_selected_claude_root_gets_its_project_mcp_before_the_root_exists(
+    tmp_path: Path,
+) -> None:
+    """#6403 lazy roots: a run that selected claude writes .mcp.json though .claude/
+    is created only by its first write; an absent, unselected root is still skipped."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.targets import make_target_root
+
+    unselected = tmp_path / "unselected"
+    unselected.mkdir()
+    with invocation_scope():
+        make_target_root(tmp_path / ".claude")
+        assert not (tmp_path / ".claude").exists()  # selected, not created
+        assert ClaudeClientAdapter(project_root=tmp_path).update_config({"apm-srv": dict(_ENTRY)})
+        skipped = ClaudeClientAdapter(project_root=unselected).update_config(
+            {"apm-srv": dict(_ENTRY)}
+        )
+
+    assert (tmp_path / ".mcp.json").is_file()
+    assert skipped is False and not (unselected / ".mcp.json").exists()

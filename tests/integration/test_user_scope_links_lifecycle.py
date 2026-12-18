@@ -1624,3 +1624,50 @@ def test_user_scope_drop_only_reinstall_under_a_foreign_link_is_incomplete_then_
     again = world.apm("install", "-g", cwd=home, expect=None)
     assert again.returncode == 0
     assert lock_path.read_bytes() == settled
+
+
+def _empty_package(world: ReplayWorld) -> Path:
+    """A package that deploys nothing to any harness (no primitives)."""
+    package = world.isolated.package_root / "empty"
+    (package / ".apm").mkdir(parents=True)
+    dump_yaml({"name": "empty", "version": "1.0.0"}, package / "apm.yml")
+    return package
+
+
+@pytest.mark.parametrize("writes", ["writes-there", "writes-nothing-there"])
+def test_a_g_install_refuses_a_foreign_root_link_before_any_root_is_written(
+    tmp_path: Path, apm_binary_path: Path, writes: str
+) -> None:
+    """AUD G1 under lazy roots (#7022, QL ruling): ~/.pi is a link another user owns and
+    the pi root ~/.pi/agent is missing. The selection preflight refuses (rc 1) before any
+    root is written, as the eager mkdir did, so nothing lands behind the link and no
+    other root appears; it refuses even when nothing would be written there."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "pi")
+    manifest = world.isolated.config_root / "apm.yml"
+    data = load_yaml(manifest)
+    data["targets"] = ["cursor", "pi"] if writes == "writes-there" else ["pi"]
+    if writes == "writes-nothing-there":
+        data["dependencies"] = {"apm": [str(_empty_package(world))]}
+        data.pop("executables", None)
+    else:  # a skill, so the run would write roots
+        skill = world.isolated.package_root / "p" / ".apm" / "skills" / "tool"
+        write(skill / "SKILL.md", "---\nname: tool\ndescription: a tool\n---\nUse it.\n")
+    dump_yaml(data, manifest)
+    home = world.isolated.home
+    foreign = home / "foreign"
+    (foreign / "pi").mkdir(parents=True)
+    link = home / ".pi"
+    os.symlink(foreign / "pi", link, target_is_directory=True)
+    assert not (link / "agent").exists()
+    pointer = os.readlink(link)
+    _foreign(world, foreign)
+    before, owned = _home_state(home), _tree(foreign)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _tree(foreign) == owned and not (foreign / "pi" / "agent").exists(), text
+    assert not os.path.lexists(home / _root("cursor")), "another root was written"
+    assert _home_state(home) == before, text

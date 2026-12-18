@@ -53,7 +53,7 @@ from apm_cli.integration.skill_support import (
     skill_dir_has_content,
     skill_root_target_names,
 )
-from apm_cli.integration.targets import TargetProfile
+from apm_cli.integration.targets import TargetProfile, target_root_reachable
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.models.dependency.subsets import (
     has_skill_selection,
@@ -291,9 +291,8 @@ def copy_skill_to_target(
             continue
         skills_rel_root = target.skills_rel_root
 
-        # Skip if target dir does not exist and auto_create is disabled
-        target_root_dir = target_base / target.root_dir
-        if not target.auto_create and not target_root_dir.is_dir():
+        # Skip a root that is neither created on demand, present, nor selected.
+        if not target_root_reachable(target_base, target):
             continue
 
         skill_dir = target_base / skills_rel_root / skill_name
@@ -1903,8 +1902,7 @@ class SkillIntegrator(BaseIntegrator):
         deployed: list[Path] = []
 
         for target in claude_targets:
-            target_root_dir = project_root / target.root_dir
-            if not target.auto_create and not target_root_dir.is_dir():
+            if not target_root_reachable(project_root, target):
                 continue
             skill_base = project_root / target.skills_rel_root / skill_name
             rel_prefix = f"{target.skills_rel_root}/{skill_name}"
