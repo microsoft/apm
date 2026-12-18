@@ -65,3 +65,26 @@ def test_a_hand_written_agents_md_is_never_judged(tmp_path: Path, apm_binary_pat
 
     assert "out of date" not in checked, checked
     assert (project / "AGENTS.md").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("flags", "named"),
+    [
+        pytest.param(("--root", "out"), "--root", id="root"),
+        pytest.param(("--global",), "--global", id="global"),
+        pytest.param(("--target", "claude"), "--target", id="target"),
+        pytest.param(("--dry-run",), "--dry-run", id="dry-run"),
+    ],
+)
+def test_check_refuses_a_flag_that_selects_other_outputs(
+    tmp_path: Path, apm_binary_path: Path, flags: tuple[str, ...], named: str
+) -> None:
+    """--check judges what a plain 'apm compile' writes here: a flag that selects
+    another root, scope, target or a preview is refused (exit 2), never ignored."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = _team(scenario)
+
+    refused = output(scenario.run("compile", "--check", *flags, cwd=project, expect=2))
+
+    assert f"Cannot use --check together with {named}" in refused, refused
+    assert not (project / "AGENTS.md").exists() and not (project / "out").exists()

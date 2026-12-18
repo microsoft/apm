@@ -1702,8 +1702,21 @@ def compile(  # noqa: PLR0913 -- Click handler
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
 
     if check:
-        from .check import run_check
+        from .check import refused_with_check, run_check
 
+        flags = {
+            "--global": global_,
+            "--root": root,
+            "--target": target,
+            "--all": compile_all,
+            "--dry-run": dry_run,
+            "--watch": watch,
+            "--clean": clean,
+            "--output": output != AGENTS_MD_FILENAME,
+        }
+        if refused := refused_with_check(flags):
+            logger.error(refused)
+            sys.exit(2)
         sys.exit(run_check(logger, Path.cwd()))
 
     # --all flag: equivalent to --target all, with deprecation path
