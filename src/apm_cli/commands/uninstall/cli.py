@@ -90,6 +90,7 @@ from .engine import (
     project_shrunk_selections,
     retire_dropped_approvals,
 )
+from .engine_support import warn_released_only
 from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
@@ -340,6 +341,25 @@ class _LockPersistence:
     before: frozenset[str] | None = None
 
 
+def _report_mcp_cleanup_failure(
+    cleanup_error: Exception, logger: CommandLogger, path_remedy: str, config_remedy: str
+) -> None:
+    """Name an MCP cleanup failure after the package was removed, with its recovery."""
+    recovery = ""
+    if isinstance(cleanup_error, PathTraversalError):
+        recovery = f" {path_remedy} The package was already removed from apm.yml."
+    elif isinstance(cleanup_error, MCPUninstallCleanupError):
+        # A kept entry's refusal already names its one remedy (#4864 R-U).
+        recovery = ("" if cleanup_error.remedied else f" {config_remedy}") + (
+            " Lock ownership was retained."
+        )
+    logger.error(
+        "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
+        f"{cleanup_error}{recovery}"
+    )
+    logger.verbose_detail(traceback.format_exc().rstrip())
+
+
 def _persist_uninstall_lockfile(
     lockfile,
     lockfile_path,
@@ -359,7 +379,7 @@ def _persist_uninstall_lockfile(
     from ...install.overlay_pull_risk import personal_state_present
     from ...install.overlay_state import committed_live_owners
     from ...install.overlay_state_file import OverlayStateUnreadable
-    from .lockfile_state import lockfile_has_persisted_state
+    from .lockfile_state import lockfile_kept
 
     root = lockfile_path.parent  # the owners installed before: only theirs retire (G4)
     try:  # never blocks the lock save: an unreadable record is named by the retirement
@@ -367,7 +387,7 @@ def _persist_uninstall_lockfile(
     except (OverlayStateUnreadable, OSError):
         before = None
     try:
-        if keep_empty or lockfile_has_persisted_state(lockfile):
+        if lockfile_kept(lockfile, keep_empty=keep_empty):
             persist_retired_lockfile(lockfile, lockfile_path)
         else:
             ensure_lockfile_writable(lockfile_path)
@@ -1799,26 +1819,17 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             MCPUninstallCleanupError,
             PathTraversalError,
         ) as cleanup_error:
-            mcp_cleanup_error = cleanup_error
-            mcp_cleanup_fatal = True
-            recovery = ""
-            if isinstance(cleanup_error, PathTraversalError):
-                recovery = (
-                    f" {MCP_ENTRY_STALE.bind(fix='fix the MCP config path').sentence()}"
-                    " The package was already removed from apm.yml."
+            # Only kept and released proven edits: the removal converged (QL ruling (1)).
+            if not warn_released_only(cleanup_error, logger):
+                mcp_cleanup_error = cleanup_error
+                mcp_cleanup_fatal = True
+                # The remedies render here, uninstall's own (remedy inventory).
+                _report_mcp_cleanup_failure(
+                    cleanup_error,
+                    logger,
+                    MCP_ENTRY_STALE.bind(fix="fix the MCP config path").sentence(),
+                    MCP_ENTRY_STALE.bind(fix="fix the reported target configs").sentence(),
                 )
-            elif isinstance(cleanup_error, MCPUninstallCleanupError):
-                # A kept entry's refusal already names its one remedy (#4864 R-U).
-                recovery = (
-                    ""
-                    if cleanup_error.remedied
-                    else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-                ) + " Lock ownership was retained."
-            logger.error(
-                "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
-                f"{cleanup_error}{recovery}"
-            )
-            logger.verbose_detail(traceback.format_exc().rstrip())
         except Exception as cleanup_error:
             mcp_cleanup_error = cleanup_error
             logger.error(

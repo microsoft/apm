@@ -873,3 +873,20 @@ def test_a_required_admin_file_alone_never_refuses_a_trust_reader(
     )
 
     assert resolved is policy
+
+
+def test_a_policy_miss_is_reported_once_per_command(monkeypatch) -> None:
+    """I9 (e3d50ba6's uninstall cell): uninstall resolves trust policy twice (at entry
+    and for the survivor rebuild), and each reported the same miss. One miss is
+    reported once per command; a new command reports it again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    said: list[str] = []
+    monkeypatch.setattr(WARNING, lambda message, **_kw: said.append(message))
+    with invocation_scope():
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+    with invocation_scope():
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+
+    assert said == ["Org policy not applied (outcome=malformed, source=org/.github)"] * 2

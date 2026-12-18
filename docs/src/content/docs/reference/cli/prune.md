@@ -149,7 +149,7 @@ For each orphaned package, `apm prune`:
 2. Reads `deployed_files` from the lockfile entry and deletes each deployed file or directory inside the project root.
 3. Removes the entry from `apm.lock.yaml`.
 4. Cleans up empty parent directories under both `apm_modules/` and the harness deploy roots.
-5. Deletes `apm.lock.yaml` if pruning leaves it with zero dependencies.
+5. Keeps `apm.lock.yaml` empty if pruning leaves it with zero dependencies, as `apm uninstall` does.
 
 ### Canonical deployment ownership
 

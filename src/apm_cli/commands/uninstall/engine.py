@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from ...integration.cleanup import DeploymentEvidence
 from apm_cli.commands.uninstall.engine_support import (
     InstalledLockSelection,
+    KeptEditedMcpEntries,
     LocalSurvivorRefreshError,
     MCPUninstallCleanupError,
     _count_noun,
@@ -1654,23 +1655,24 @@ def _sync_integrations_after_uninstall(
 
             failures_before = reintegration_diagnostics.failed_package_count
             try:
-                integration_result = integrate_package_primitives(
-                    pkg_info,
-                    project_root,
-                    targets=authorized_targets,
-                    integrators=_integrator_bundle,
-                    force=False,
-                    managed_files=None,
-                    diagnostics=reintegration_diagnostics,
-                    package_name=dep_ref.get_identity(),
-                    logger=_SurvivorRebuildLogger(logger),
-                    scope=_rebuild_scope,
-                    skill_subset=selection.skill_subset,
-                    skill_pairing=selection.skill_pairing,
-                    allow_executables=_allow_executables,
-                    trust_bin=False,
-                    bin_skip_reason_override="not_retrusted_on_uninstall",
-                )
+                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):
+                    integration_result = integrate_package_primitives(
+                        pkg_info,
+                        project_root,
+                        targets=authorized_targets,
+                        integrators=_integrator_bundle,
+                        force=False,
+                        managed_files=None,
+                        diagnostics=reintegration_diagnostics,
+                        package_name=dep_ref.get_identity(),
+                        logger=_SurvivorRebuildLogger(logger),
+                        scope=_rebuild_scope,
+                        skill_subset=selection.skill_subset,
+                        skill_pairing=selection.skill_pairing,
+                        allow_executables=_allow_executables,
+                        trust_bin=False,
+                        bin_skip_reason_override="not_retrusted_on_uninstall",
+                    )
                 deployed_files.extend(integration_result["deployed_files"])
             except Exception as exc:
                 pkg_id = _dependency_public_label(dep_ref)
@@ -1832,8 +1834,13 @@ def _remove_stale_mcp_from_recorded_targets(
     user_scope: bool,
     scope: object | None,
     target_servers: dict[str, set[str]] | None = None,
+    kept: dict[str, set[tuple[str, str]]] | None = None,
 ) -> dict[str, set[str]]:
-    """Clean only runtimes recorded in the deployment ledger, without fail-fast."""
+    """Clean only runtimes recorded in the deployment ledger, without fail-fast.
+
+    An entry the user edited is kept in their file and released (#4864); its
+    (name, file) is added to *kept* under its runtime, and the caller refuses naming it.
+    """
     if target_servers is None:
         from ...install.mcp.ownership import resolve_mcp_target_servers
 
@@ -1852,6 +1859,7 @@ def _remove_stale_mcp_from_recorded_targets(
     failures: list[tuple[str, Exception]] = []
     from ...core.deployment_ledger import DeploymentLedgerCodec
     from ...install.mcp.retirement import _kept_refusal
+    from ...integration.mcp_integrator import keeping_edited_mcp_entries
 
     native_hashes = DeploymentLedgerCodec.mcp_native_hashes(lockfile)
     for runtime, managed_servers in sorted(target_servers.items()):
@@ -1859,16 +1867,20 @@ def _remove_stale_mcp_from_recorded_targets(
         if not scoped_stale:
             continue
         try:
-            MCPIntegrator.remove_stale(
-                scoped_stale,
-                runtime=runtime,
-                project_root=project_root,
-                user_scope=user_scope,
-                scope=scope,
-                fail_on_write_error=True,
-                stored_configs=lockfile.mcp_configs,
-                native_hashes=native_hashes,
-            )
+            with keeping_edited_mcp_entries() as edited:
+                MCPIntegrator.remove_stale(
+                    scoped_stale,
+                    runtime=runtime,
+                    project_root=project_root,
+                    user_scope=user_scope,
+                    scope=scope,
+                    fail_on_write_error=True,
+                    stored_configs=lockfile.mcp_configs,
+                    native_hashes=native_hashes,
+                )
+            if kept is not None:
+                for _runtime, name, where in edited:
+                    kept.setdefault(runtime, set()).add((name, where))
         except Exception as exc:
             # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
             failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
@@ -1942,6 +1954,7 @@ def _cleanup_stale_mcp(
     )
     stale_retired = {runtime: names & stale_servers for runtime, names in retired.names.items()}
     retained_unowned: set[str] = set()
+    kept: dict[str, set[tuple[str, str]]] = {}
     if stale_servers:
         _remove_stale_mcp_from_recorded_targets(
             stale_servers,
@@ -1950,6 +1963,7 @@ def _cleanup_stale_mcp(
             user_scope=user_scope,
             scope=scope,
             target_servers=target_servers,
+            kept=kept,
         )
         # Report the heal like install does (C5d, #3967): removed servers,
         # kept user-edited ones, and deleted files.
@@ -2001,13 +2015,19 @@ def _cleanup_stale_mcp(
             mcp_target_servers=contracted_target_servers,
             native_hashes=contracted_hashes,
         )
-        return
-
-    lockfile.mcp_servers = sorted(surviving_mcp_servers)
-    lockfile.mcp_configs = surviving_configs
-    lockfile.mcp_config_provenance = surviving_provenance
-    DeploymentLedgerCodec.replace_mcp_target_servers(
-        lockfile,
-        contracted_target_servers,
-        native_hashes=contracted_hashes,
-    )
+    else:
+        lockfile.mcp_servers = sorted(surviving_mcp_servers)
+        lockfile.mcp_configs = surviving_configs
+        lockfile.mcp_config_provenance = surviving_provenance
+        DeploymentLedgerCodec.replace_mcp_target_servers(
+            lockfile,
+            contracted_target_servers,
+            native_hashes=contracted_hashes,
+        )
+    if kept:  # released above; the command still refuses, naming each kept edit (#4864)
+        raise MCPUninstallCleanupError(
+            [
+                (runtime, KeptEditedMcpEntries(runtime, names))
+                for runtime, names in sorted(kept.items())
+            ]
+        )
