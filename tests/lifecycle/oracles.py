@@ -32,7 +32,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import law_c, list_oracle, receipts
+from tests.lifecycle import consent_law, law_c, list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
@@ -118,6 +118,12 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "the deploy root)",
         ("links.scope_policy",),
     ),
+    "I11": OracleLaw(
+        "consent covers deploy: after an install-family step every executable on disk "
+        "(skill bin/, hook, MCP server; enumerated from the filesystem, never from a "
+        "receipt) is disclosed for the package that ships it and approved for it (R4)",
+        ("routing.authorized_targets_only", "outcome.status_matches_state"),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -194,6 +200,8 @@ class Observation:
     # Law C: APM_HOME captured whole (user manifest and lock, approvals, receipts,
     # records), wherever it lives; HOME's capture misses it once it is moved out (#6635).
     apm_home: ArtifactSnapshot | None = None
+    # I11: where the world keeps its stores; None leaves I11 unjudged for the step.
+    consent: consent_law.ConsentRoots | None = None
 
 
 @dataclass(frozen=True)
@@ -1822,6 +1830,37 @@ def _c_refusal_writes_nothing(
     return [Violation("C", _c_message(op.name, result, writes))] if writes else []
 
 
+# Steps that deploy (a deny or revoke defers to the next of them, I4).
+_I11_OPS = frozenset({"install", "update", "bundle-install", "mcp-install"})
+
+
+def _i11_consent_covers_deploy(
+    before: Observation | None,
+    after: Observation | None,
+    result: CommandResult | None,
+    model,
+    op: Operation,
+) -> list[Violation] | None:
+    """CONSENT-COVERS-DEPLOY: every deployed executable is disclosed and approved.
+
+    Judged on a successful install-family step at project scope; a refused one
+    keeps its state (I7), so it deploys nothing I11 has not judged.
+    """
+    del before, model
+    if (
+        after is None
+        or after.consent is None
+        or not op.mutating
+        or op.family not in _I11_OPS
+        or op.scope != "project"
+        or (result is not None and result.returncode != 0)
+    ):
+        return None
+    return [
+        Violation("I11", f"{op.name}: {problem}") for problem in consent_law.problems(after.consent)
+    ]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
@@ -1834,6 +1873,7 @@ _CHECKS: dict[str, _Check] = {
     "I9": _i9_no_noise,
     "I10": _i10_no_removal_through_a_link,
     "C": _c_refusal_writes_nothing,
+    "I11": _i11_consent_covers_deploy,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 
