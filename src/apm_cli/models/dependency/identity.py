@@ -108,6 +108,33 @@ def legacy_visualstudio_path(
     return segments, True
 
 
+class UnderivableLegacyIdentity(ValueError):
+    """A legacy-host identity whose cloned repository cannot be named."""
+
+
+def legacy_clone_identities(host: str | None, subjects: tuple[str, ...]) -> tuple[str, ...]:
+    """The identities a legacy ``*.visualstudio.com`` row clones, where its path disagrees.
+
+    A lock row written before parsing checked the organization may name another
+    one than its host serves (or a ``DefaultCollection`` segment); the clone reads
+    the host's organization, so a deny is judged against that repository too.
+    Raises :class:`UnderivableLegacyIdentity` for a row too short to name one.
+    """
+    from ...utils.github_host import is_visualstudio_legacy_hostname
+
+    if not host or not is_visualstudio_legacy_hostname(host):
+        return ()
+    organization = host.split(":", 1)[0].split(".", 1)[0]
+    derived = []
+    for subject in subjects:
+        segments = subject.split("/")
+        if len(segments) < 3:
+            raise UnderivableLegacyIdentity(subject)
+        if segments[0].lower() != organization.lower():
+            derived.append("/".join([organization, *segments[1:]]))
+    return tuple(derived)
+
+
 def normalize_package_repo_url(
     repo_url: str,
     *,

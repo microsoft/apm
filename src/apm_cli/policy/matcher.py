@@ -9,7 +9,9 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Protocol
 
 from ..models.dependency.identity import (
+    UnderivableLegacyIdentity,
     effective_policy_host,
+    legacy_clone_identities,
     normalize_package_policy_identity,
     required_package_policy_hosts,
     split_policy_pattern_host,
@@ -271,35 +273,8 @@ def _policy_identities(dependency: _DependencyPolicySubject, *, deny: bool) -> t
     if deny and dependency.is_virtual and subpath and full.endswith(f"/{subpath}"):
         subjects = (full, full[: -len(subpath) - 1])
     if deny:
-        subjects += _legacy_clone_identities(dependency.policy_host, subjects)
+        subjects += legacy_clone_identities(dependency.policy_host, subjects)
     return subjects
-
-
-class _Underivable(Exception):
-    """A legacy-host identity whose cloned repository cannot be named."""
-
-
-def _legacy_clone_identities(host: str | None, subjects: tuple[str, ...]) -> tuple[str, ...]:
-    """The identities a legacy ``*.visualstudio.com`` row clones, when its path disagrees.
-
-    A lock row written before parsing checked the organization may name another
-    one than its host serves (or a ``DefaultCollection`` segment); the clone reads
-    the host's organization, so a deny is judged against that repository too.
-    Raises :class:`_Underivable` for a row too short to name one.
-    """
-    from ..utils.github_host import is_visualstudio_legacy_hostname
-
-    if not host or not is_visualstudio_legacy_hostname(host):
-        return ()
-    organization = host.split(":", 1)[0].split(".", 1)[0]
-    derived = []
-    for subject in subjects:
-        segments = subject.split("/")
-        if len(segments) < 3:
-            raise _Underivable(subject)
-        if segments[0].lower() != organization.lower():
-            derived.append("/".join([organization, *segments[1:]]))
-    return tuple(derived)
 
 
 def _first_matching_dependency_pattern(
@@ -326,7 +301,7 @@ def _first_matching_dependency_pattern(
         prefixes.append(dependency.deny_case_insensitive_identity_prefix_segments)
     try:
         subjects = _policy_identities(dependency, deny=deny)
-    except _Underivable:
+    except UnderivableLegacyIdentity:
         return next(iter(patterns or ()), None)  # a deny fails closed on an unnameable row
     canonical_refs = [
         (
