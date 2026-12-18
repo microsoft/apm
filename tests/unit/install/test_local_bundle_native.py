@@ -718,3 +718,34 @@ def test_same_name_native_servers_differing_only_in_settings_are_refused(
         )
 
     assert len(logger.errors) == 1 and "'s' twice" in logger.errors[0], logger.errors
+
+
+def test_a_refused_publish_never_deletes_a_pre_existing_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Copilot (native:611, round 2): a catalog already at
+    .agents/bundle-plugins/.claude-plugin/marketplace.json that this route does not own
+    is refused by write_catalog, but rollback then unlinked it because the plugin folder
+    was fresh. The catalog keeps its bytes."""
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text('{"enabledPlugins": {}}\n', "utf-8")
+    catalog = project / BUNDLE_PLUGINS_RELATIVE / ".claude-plugin" / "marketplace.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_bytes(b'{"name": "mine", "plugins": []}\n')
+    source = tmp_path / "bundle"
+    digests = _bundle(source)
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_or_refuse(
+            _plan(digests, approved={"mcp"}),
+            SimpleNamespace(source_dir=source),
+            deploy_root=project,
+            user_scope=False,
+            logger=_Logger(),
+        )
+
+    assert catalog.read_bytes() == b'{"name": "mine", "plugins": []}\n'
+    assert not (project / BUNDLE_PLUGINS_RELATIVE / "rh-pack").exists()

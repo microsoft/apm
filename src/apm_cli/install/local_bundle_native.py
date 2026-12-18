@@ -591,6 +591,9 @@ class _Undo:
 
         self.root, self.name = root, name
         self.marketplace = receipt.marketplace
+        # A catalog already there is never this publish's to delete (#6826 round 2).
+        self.catalog = root / ".claude-plugin" / "marketplace.json"
+        self.catalog_existed = self.catalog.is_file() or self.catalog.is_symlink()
         self.names = receipt.names()
         self.settings = (
             Path(receipt.settings)
@@ -615,10 +618,8 @@ class _Undo:
             restore_settings(self.copilot, self.copilot_snapshot)
         if self.marketplace:
             write_catalog(self.root, self.marketplace, self.names, owned=True)
-        elif fresh:
-            catalog = self.root / ".claude-plugin" / "marketplace.json"
-            if catalog.is_file() and not catalog.is_symlink():
-                catalog.unlink()
+        elif not self.catalog_existed and self.catalog.is_file() and not self.catalog.is_symlink():
+            self.catalog.unlink()
         if deployment.replaced is not None:
             restore_replaced(self.root, self.name, deployment.replaced)
         elif fresh and deployment.changed and (self.root / self.name).is_dir():

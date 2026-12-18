@@ -1025,3 +1025,23 @@ def test_a_malformed_lsp_json_still_registers_the_native_plugin(
 
     assert result.returncode == 0, _evidence(result)
     assert _registered(scope.settings) is not None, _evidence(result)
+
+
+def test_a_refused_install_keeps_a_pre_existing_bundle_plugins_catalog(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Copilot (native:611, round 2): a user's catalog already at
+    .agents/bundle-plugins/.claude-plugin/marketplace.json is refused, never deleted by
+    the failed install's rollback."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    catalog = scope.root / ".agents" / "bundle-plugins" / ".claude-plugin" / "marketplace.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_bytes(b'{"name": "mine", "plugins": []}\n')
+
+    result = scope.install(bundle)
+
+    assert result.returncode != 0, _evidence(result)
+    assert catalog.read_bytes() == b'{"name": "mine", "plugins": []}\n', _evidence(result)
+    assert not scope.receipt().exists(), _evidence(result)
