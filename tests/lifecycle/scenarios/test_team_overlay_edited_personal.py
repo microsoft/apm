@@ -209,3 +209,34 @@ def test_the_last_dependency_dropped_retires_its_personal_files(tmp_path) -> Non
         assert len([ln for ln in lines if path in ln]) == 1, (path, args)
     assert "No changes" not in result.stdout, args
     assert not set(_LIVE_PERSONAL) & set(_receipt(ana)), args
+
+
+@pytest.mark.parametrize("record", ["invalid-json", "linked"])
+def test_an_unreadable_overlay_record_never_blocks_an_uninstall(tmp_path, record: str) -> None:
+    # #6985 x RC1: uninstall snapshots the owners installed before it ahead of the lock
+    # save. An unreadable or linked overlay record must not abort that save: the
+    # uninstall stands, the lock drops the package, and the record is named once.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    if record == "linked":
+        outside = tmp_path / "elsewhere.json"
+        outside.write_bytes(state.read_bytes())
+        state.unlink()
+        state.symlink_to(outside)
+    else:
+        state.write_bytes(b"{not json")
+    held = state.read_bytes()
+
+    result = bob.apm("uninstall", "./packages/live")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    lock = (bob.project / "apm.lock.yaml").read_text("utf-8")
+    assert "packages/live" not in lock and "packages/review" in lock, args
+    named = [ln for ln in (result.stdout + result.stderr).splitlines() if "harness-overlay" in ln]
+    assert len(named) == 1, args
+    assert state.read_bytes() == held, args  # an unreadable record keeps its bytes
