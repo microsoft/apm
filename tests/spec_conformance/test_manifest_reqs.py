@@ -1182,11 +1182,17 @@ def test_archive_container_size_and_entry_count_capped():
         "100 MB",
         "10,000",
         "counted as\nentries are read",
-        "any absolute path and any duplicate entry\npath",
-        "MUST NOT create a\nsymbolic or hard link",
-        "is materialized as a\ncopy of that content at the link's path",
+        "any symbolic or hard\nlink, and any duplicate entry path",
+        "The same limit set, (b) through (d),\napplies identically to `tar.gz` and `zip`.",
+    )
+    # Amendment 0.1.104 (#3110), adopted for OpenAPM 1.0.0 in the editor's draft (R-6299:
+    # OpenAPM v0.1 keeps its bytes): in-archive links are materialized as copies.
+    _draft_contains(
+        "any absolute path and any duplicate entry path",
+        "MUST NOT create a symbolic or hard link",
+        "is materialized as a copy of that content at the link's path",
         "caps in (b) and (c) count materialized content",
-        "The same limit set, (b) through (d), applies identically to\n`tar.gz` and `zip`.",
+        "The same limit set, (b) through (d), applies identically to `tar.gz` and `zip`.",
     )
 
 

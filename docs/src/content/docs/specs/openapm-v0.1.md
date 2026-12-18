@@ -4851,29 +4851,10 @@ NOT exceed a configurable cap whose default value is **100 MB**;
 configurable cap whose default value is **10,000**, counted as
 entries are read rather than taken from any declared count; and
 (d) extraction MUST refuse any entry whose path would traverse
-outside the destination, any absolute path and any duplicate entry
-path (see also [req-sc-002](#req-sc-002)), and MUST NOT create a
-symbolic or hard link: a link entry whose target resolves, within
-the archive's root, to a regular file or directory entry of the same
-archive (a directory implied by another entry's path, as in a `zip`
-without directory entries, counts as an entry) is materialized as a
-copy of that content at the link's path (a directory link expanded
-recursively), and a link whose target is absolute (it starts with
-`/`, or has a drive or UNC prefix such as `C:` or `\\server\share`),
-resolves outside the archive's root, names no entry of the archive,
-or forms a cycle MUST be refused. A consumer MAY also refuse, as
-unresolvable, a link chain longer than 40 hops, a link whose
-materialization would write more than 100,000 entries, link text
-longer than 4,096 bytes, or a target containing `:` or `\`, which
-is not portable to every host. When only a subdirectory of the archive is
-extracted, a link entry outside that subdirectory is not extracted
-and creates nothing, while its path is still checked as above. The
-caps in (b) and (c) count materialized content: each copy adds its
-bytes to the uncompressed size and its entries to the entry count.
-Materialized copies are regular files of the package tree, for
-its `content_hash` ([req-lk-016](#req-lk-016)) and for
-[req-sc-015](#req-sc-015), as on the git route. The same limit set, (b) through (d), applies identically to
-`tar.gz` and `zip`. Violations MUST fail
+outside the destination, any absolute path, any symbolic or hard
+link, and any duplicate entry path (see also
+[req-sc-002](#req-sc-002)). The same limit set, (b) through (d),
+applies identically to `tar.gz` and `zip`. Violations MUST fail
 closed, and no entry of a violating archive may remain extracted.
 
 ### 10.6 Malicious package execution at install time
@@ -4964,11 +4945,8 @@ paths, or symlinks writes files outside the extraction root.
 <a id="req-sc-002"></a>
 **[req-sc-002]** A conforming **consumer** implementation MUST
 reject any archive entry whose extracted path would contain `..`
-segments or would be absolute, and any symbolic or hard link entry
-that [req-sc-004](#req-sc-004) clause (d) does not materialize as a
-copy. Extraction MUST fail closed on such an entry before writing
-it; link entries are resolved together, so the diagnostic names the
-first failing link in path order rather than archive order. Partial
+segments, would be absolute, or would be a symbolic or hard link.
+Extraction MUST fail closed on the first such entry; partial
 extractions MUST be cleaned up. The archive container, size, and
 entry-count limits of [req-sc-004](#req-sc-004) MUST be enforced
 in addition.
@@ -6044,7 +6022,6 @@ uninstall the user explicitly consents to on that invocation.
 | 0.1.84 (proposed) | 2026-12-12 | Amendment for accepted issue #3188 (scope record https://github.com/microsoft/apm/issues/3188#issuecomment-7660387113) (files of a removed package orphaned after a git pull). Revised [req-lk-024](#req-lk-024) (Section 5.2, consumer MUST) in place: beside lockfile-driven deletion, a consumer MAY delete a deployed file that no current lockfile entry claims, but only when a local deployment record this installation wrote for the same project root lists the path, the file still holds exactly the recorded bytes, the record attributes the file to a dependency (not the project or a local bundle), the file is not a hook or extension of a dependency still in the lockfile, neither a current lockfile entry nor a file the operation itself deploys claims the path, and the operation is a complete, successful install or prune of the whole manifest that started from a lockfile, never one narrowed to selected dependencies (a manifest declaring no dependency included; without a lockfile such files are reported, never deleted). Candidates are only paths where a target the operation deploys reads native input, legacy locations included, with no recursive directory sweep; a target the operation does not deploy keeps its files; a configuration file several dependencies merge into is never deleted whole, and a file such a kept configuration references counts as claimed. A lockfile, a copied or moved checkout, or a record written for another project root never authorizes the deletion. A file that differs from its record is kept with its record and named, with the manual resolution, in a diagnostic; an audit reports such a file as orphaned without modifying it or the record. Under Section 9.2, a consumer that leaves an unclaimed, unedited file it recorded deploying conforms as before, because the deletion is permitted, not required; a consumer that deletes an unclaimed file on other evidence, keeps it silently when it differs, or lets an audit modify it no longer conforms. Section 10.7, the requirements manifest and conformance coverage are updated; schema bytes and `lockfile_version` are unchanged. Pending editor decision; the number is provisional. |
 | 0.1.85 (proposed) | 2026-12-14 | Amendment for accepted issue #5547 (scope record https://github.com/microsoft/apm/issues/5547#issuecomment-7713060807) (operator-selected policy source). Revised [req-pl-001](#req-pl-001), [req-pl-021](#req-pl-021) and [req-pl-022](#req-pl-022) (Section 6.1, governance MUST) in place: an implementation MAY offer an operator-selected policy source; for project operations it takes the place of the discovery providers, after an explicit `--policy` and before any provider, with no provider invoked and no policy request derived from the project's git remote, and it is named as the active source. It fails closed like an explicit source, a pin mismatch included, and a cache entry past its freshness window does not count as resolved for it. Install and update compose an explicit `--policy` on top of it; the manifest `policy.hash` pin covers it. Section 6.1 introduction, the requirements manifest and conformance coverage are updated; the statement count is unchanged. Pending editor decision; the number is provisional. |
 | 0.1.86  | 2026-12-15 | Amendment for accepted issue #5865 (scope record https://github.com/microsoft/apm/issues/5865#issuecomment-7729257593) (install keeps lockfile entries for files it cannot show it deployed). Proposed 2026-12-14 in pull request #6375; adopted by the editor, 2026-12-15, before 1.0. Revised [req-lk-020](#req-lk-020) (Section 5.2, consumer MUST) in place: a prior `deployed_files` or `local_deployed_files` path that a target attribution would preserve, and that the install neither deploys nor keeps in place of a deployment it declined, MAY leave the entry with its hash only when the [req-lk-024](#req-lk-024) evidence disproves that the consumer deployed it: the local deployment records were read without error and hold nothing for the path, the render of the locked version of every owning dependency was produced for the current install target the path is attributable to and does not produce the path, and the file, when the entry records a hash for it, still matches that hash. A path attributable only to another declared target or an implementation-recognized target (clause (b) or (c)) is not rendered, so it is not disproved and keeps its hash entry. Inconclusive evidence (an unreadable or unparsable record store, a render that could not be produced) and a file edited since its entry was written keep the path and its hash entry. The file is never removed or modified on this evidence, and each removed path is named once with its manual resolution. Under Section 9.2 this relaxes a preserve obligation only on a clean disproof: a consumer that keeps such a path conforms as before, a consumer that removes it on that evidence now conforms, and a consumer that removes it on inconclusive evidence, or that removes or modifies the file, does not. Deletion verdicts under req-lk-024 are unchanged. The requirements manifest note and conformance coverage are updated; Appendix C, schema bytes and `lockfile_version` are unchanged. No requirement ID, keyword or statement count changes. |
-| 0.1.104 | 2026-12-17 | Amendment for issue #3110 (registry archive links), by editor decision on the CEO ruling of 2026-12-17 that #3110 parity is in 1.0 ("a spec change before we tag 1.0 is ok ... as long as symlinks are contained within the archive, same as when we are not in a proxy"), relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056). Revised [req-sc-004](#req-sc-004) (Section 10.5, consumer MUST) clause (d) in place: extraction never creates a symbolic or hard link; a link entry whose target resolves, within the archive's root, to a regular file or directory entry of the same archive is materialized as a copy of that content at the link's path, a directory link expanded recursively (links contained within the archive, as on the non-proxy route, whose copies are regular files of the package tree for its `content_hash` ([req-lk-016](#req-lk-016)) and for [req-sc-015](#req-sc-015)), for both `tar.gz` and `zip`, and a link whose target is absolute, resolves outside the archive's root, names no entry of the archive, or forms a cycle is refused and fails closed with nothing extracted (absolute includes drive and UNC prefixes; an implied parent directory counts as an entry; a consumer MAY refuse beyond 40 hops, 100,000 materialized entries, 4,096 bytes of link text, or a target containing `:` or `\`). When only a subdirectory of the archive is extracted, a link entry outside it is not extracted and creates nothing, its path still checked. The (b) size and (c) entry caps count materialized content. Revised [req-sc-002](#req-sc-002) (Section 10.9, consumer MUST) in place to match: it refuses a link entry only when req-sc-004 clause (d) does not materialize it. Under Section 9.2 this changes evaluations defined by normative statements, so it is an amendment, not errata: an archive refused only for in-tree links is now extracted with copies, and a consumer that still refuses it no longer conforms; escaping, absolute, dangling and cyclic links still fail closed. Adopted into 1.0.0 on 2026-12-17 by editor decision, without the Section 9.3 reviewer-panel approval and public comment period (precedents 0.1.70 and 0.1.86). No statement added; the count remains 153 (148 MUST, 5 SHOULD). |
 
 In the Date column, a row marked (proposed) gives its proposal date and any other row gives the date its change took effect in this working draft; for 0.1.61, 0.1.62, 0.1.63, 0.1.65 and 0.1.69 that is the adoption date, and each of those rows states its proposal date.
 Version 0.1.74 is reserved for a concurrently proposed amendment (open pull request #4559) and has no row in this working draft.
