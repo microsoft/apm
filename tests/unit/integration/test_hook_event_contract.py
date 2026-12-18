@@ -125,6 +125,23 @@ DOCUMENTED["antigravity"] = (
     ),
     "https://antigravity.google/docs/hooks (Supported events; .agents/hooks.json)",
 )
+DOCUMENTED["devin"] = (
+    frozenset(
+        {
+            "PreToolUse",
+            "PostToolUse",
+            "PermissionRequest",
+            "UserPromptSubmit",
+            "Stop",
+            "PreCompact",
+            "PostCompaction",
+            "SessionStart",
+            "SessionTitle",
+            "SessionEnd",
+        }
+    ),
+    "https://docs.devin.ai/cli/extensibility/hooks/overview (Hook Events; .devin/config.json)",
+)
 
 # harness -> (source, {source event: harness event}), copied row by row from upstream.
 UPSTREAM_MAPPINGS: dict[str, tuple[str, dict[str, str]]] = {

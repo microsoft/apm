@@ -53,6 +53,7 @@ _LEGACY_TARGET_PREFIXES = {
     ".github/": "copilot",
     ".claude/": "claude",
     ".cursor/": "cursor",
+    ".devin/": "devin",
     ".windsurf/": "windsurf",
     ".kiro/": "kiro",
     ".gemini/": "gemini",

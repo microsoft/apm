@@ -64,7 +64,14 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
 
 RULE_FORMATS: frozenset[str] = frozenset(
-    {"cursor_rules", "claude_rules", "windsurf_rules", "kiro_steering", "antigravity_rules"}
+    {
+        "cursor_rules",
+        "claude_rules",
+        "windsurf_rules",
+        "devin_rules",
+        "kiro_steering",
+        "antigravity_rules",
+    }
 )
 """Canonical set of format-transforming rule ``format_id``s.
 
@@ -134,6 +141,13 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         tool_label="OpenCode",
         evidence_url=OPENCODE_ROOTS_EVIDENCE,
         xdg_subdir="opencode",
+    ),
+    "devin": UserRootVariable(
+        env_var="XDG_CONFIG_HOME",
+        default_dir=".config/devin",
+        tool_label="Devin",
+        evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
+        xdg_subdir="devin",
     ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
@@ -1123,6 +1137,81 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".cursor/agents/"),
+        ),
+    ),
+    # Devin CLI and Devin Desktop (Devin Local) -- .devin/ is the workspace
+    # config directory, and ~/.config/devin/ ($XDG_CONFIG_HOME/devin) is the
+    # user-scope config directory.
+    # Rules are markdown files under .devin/rules/ with trigger/globs
+    # frontmatter (same schema as Windsurf rules).  Global user-scope rules
+    # live at ~/.devin/rules/ or ~/.config/devin/AGENTS.md, so user-scope
+    # instructions are excluded here and handled via compile (AGENTS.md).
+    # Custom subagents are flat markdown files under .devin/agents/<name>.md
+    # (and ~/.config/devin/agents/<name>.md at user scope).
+    # Skills converge onto .agents/skills/<name>/SKILL.md at project scope
+    # and ~/.config/devin/skills/<name>/SKILL.md at user scope.
+    # Hooks merge into .devin/config.json (project) and
+    # ~/.config/devin/config.json (user) under the "hooks" key.
+    # MCP config lives at .devin/mcp_config.json (project) and
+    # ~/.config/devin/mcp_config.json (user) using mcpServers JSON format.
+    # Ref: https://docs.devin.ai/cli/extensibility/rules
+    # Ref: https://docs.devin.ai/cli/extensibility/skills/overview
+    # Ref: https://docs.devin.ai/cli/extensibility/hooks/overview
+    # Ref: https://docs.devin.ai/cli/extensibility/mcp/configuration
+    # Ref: https://docs.devin.ai/cli/subagents
+    "devin": TargetProfile(
+        capability=TARGET_CAPABILITIES["devin"],
+        root_dir=".devin",
+        governance_dirs=(".devin",),
+        primitives={
+            "instructions": PrimitiveMapping(
+                "rules",
+                ".md",
+                "devin_rules",
+                output_compare=True,
+            ),
+            "agents": PrimitiveMapping("agents", ".md", "devin_agent"),
+            "skills": PrimitiveMapping(
+                "skills",
+                "/SKILL.md",
+                "skill_standard",
+                deploy_root=".agents",
+            ),
+            "hooks": PrimitiveMapping("hooks", ".json", "devin_hooks"),
+        },
+        auto_create=False,
+        detect_by_dir=True,
+        user_supported="partial",
+        user_root_dir=".config/devin",
+        unsupported_user_primitives=("instructions",),
+        user_primitive_overrides={
+            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
+        },
+        user_hook_home_reference=UserHookHomeReference(
+            shell_selectors=("command",),
+            evidence="https://docs.devin.ai/cli/extensibility/hooks/overview",
+        ),
+        hooks_config_display=".devin/config.json",
+        pack_prefixes=(".devin/", ".agents/"),
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".devin/agents/"),
+        ),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.devin:DevinClientAdapter",
+            config_file="mcp_config.json",
+            label="Devin",
+            evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
+            allowed_keys=(
+                "command",
+                "args",
+                "env",
+                "disabled",
+                "disabledTools",
+                "url",
+                "transport",
+                "headers",
+            ),
         ),
     ),
     # Gemini CLI -- ~/.gemini/ is the documented user-level config directory.

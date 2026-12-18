@@ -27,6 +27,7 @@ _HOST_QUALIFIED_VIRTUAL_ROOTS: frozenset[str] = frozenset(
         ".claude",
         ".codex",
         ".cursor",
+        ".devin",
         ".gemini",
         ".github",
         ".kiro",

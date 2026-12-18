@@ -462,6 +462,7 @@ def inspect_native_hooks(
         "claude_hooks",
         "cursor_hooks",
         "codex_hooks",
+        "devin_hooks",
         "gemini_hooks",
         "antigravity_hooks",
         "windsurf_hooks",
@@ -834,6 +835,21 @@ KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
 ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
     {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
 )
+# https://docs.devin.ai/cli/extensibility/hooks/overview ("Hook Events").
+DEVIN_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "UserPromptSubmit",
+        "Stop",
+        "PreCompact",
+        "PostCompaction",
+        "SessionStart",
+        "SessionTitle",
+        "SessionEnd",
+    }
+)
 # Harnesses whose written events are limited to their documented list (the 1.0 hook
 # event contract, #6644): any other event is skipped, with one notice per event per
 # install, instead of written as a key the harness never runs. Claude and Cursor
@@ -845,6 +861,7 @@ DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
         "https://docs.github.com/en/copilot/reference/hooks-reference",
     ),
     "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
+    "devin": (DEVIN_HOOK_EVENTS, "https://docs.devin.ai/cli/extensibility/hooks/overview"),
     "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
     "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
 }
@@ -886,6 +903,7 @@ _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _OBJECT_ENTRY_TARGETS: dict[str, str] = {
     "claude": "Claude Code",
     "codex": "Codex",
+    "devin": "Devin",
     "gemini": "Gemini CLI",
     "antigravity": "Antigravity",
     "windsurf": "Windsurf",

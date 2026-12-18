@@ -151,7 +151,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-_DOT_NAMED_HOOK_ROOTS = frozenset({"cursor", "codex", "windsurf", "kiro"})
+_DOT_NAMED_HOOK_ROOTS = frozenset({"cursor", "codex", "devin", "windsurf", "kiro"})
 
 
 # DEPRECATED -- use IntegrationResult directly for new code.
@@ -245,6 +245,19 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
+    "devin": {
+        # Copilot / Claude alias pairs -> documented Devin hook events.
+        "preToolUse": "PreToolUse",
+        "postToolUse": "PostToolUse",
+        "permissionRequest": "PermissionRequest",
+        **dict.fromkeys(("userPromptSubmitted", "userPromptSubmit"), "UserPromptSubmit"),
+        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "Stop"),
+        "preCompact": "PreCompact",
+        **dict.fromkeys(("postCompact", "PostCompact", "postCompaction"), "PostCompaction"),
+        **dict.fromkeys(("SessionStart", "sessionStart"), "SessionStart"),
+        "sessionTitle": "SessionTitle",
+        "sessionEnd": "SessionEnd",
+    },
     "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
         **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
         **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
@@ -287,6 +300,7 @@ _HOOK_EVENT_EXPECTED_CASING: dict[str, str] = {
     "claude": "PascalCase",
     "cursor": "camelCase",
     "codex": "PascalCase",
+    "devin": "PascalCase",
     "gemini": "PascalCase",
     "antigravity": "PascalCase",
     "windsurf": "PascalCase",
@@ -375,6 +389,14 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         config_filename="hooks.json",
         target_key="codex",
         require_dir=True,
+        nested_handlers=True,
+    ),
+    "devin": _MergeHookConfig(
+        config_filename="config.json",
+        target_key="devin",
+        require_dir=True,
+        schema_strict=True,
+        prompt_handler_types=("prompt",),
         nested_handlers=True,
     ),
     "gemini": _MergeHookConfig(
@@ -1417,7 +1439,7 @@ class HookIntegrator(BaseIntegrator):
                     entries = _to_cursor_hook_entries(
                         entries, event_name, foreign=raw_event_name in event_map
                     )
-                elif config.target_key == "codex":
+                elif config.target_key in {"codex", "devin"}:
                     entries = _to_codex_hook_entries(entries)
                 elif config.target_key == "gemini":
                     entries = _to_gemini_hook_entries(entries)

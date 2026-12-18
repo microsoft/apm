@@ -135,6 +135,11 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         "kiro": _both(
             _interpolate("${{{name}}}", ("env", "headers"), keep_literals=False, warns=True)
         ),
+        # Devin expands ${VAR} placeholders in MCP server env/headers at runtime
+        # (docs.devin.ai/cli/extensibility/mcp/configuration).
+        "devin": _both(
+            _interpolate("${{{name}}}", ("env", "headers"), keep_literals=False, warns=True)
+        ),
         "pi": _both(
             EnvReference(
                 EnvKind.INTERPOLATE,

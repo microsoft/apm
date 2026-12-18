@@ -211,6 +211,7 @@ def _rendered(target_name: str, entries: list, event: str, *, foreign: bool) -> 
     render = {
         "claude": native._to_claude_hook_entries,
         "codex": native._to_codex_hook_entries,
+        "devin": native._to_codex_hook_entries,
         "gemini": native._to_gemini_hook_entries,
     }.get(target_name)
     return render(entries) if render is not None else entries
