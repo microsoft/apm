@@ -446,13 +446,30 @@ def _exclude_split(text: str) -> tuple[list[str], list[str]]:
     return outside, inside
 
 
+def _recorded_personal_names(git_apm: Path | None) -> set[str]:
+    """File names of every personal file APM's overlay record tracks (its personal
+    instruction files and receipt rows): only those may be re-covered."""
+    import json
+
+    try:
+        state = json.loads((git_apm / "harness-overlay.json").read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return set()
+    names: set[str] = set()
+    for section in ("instructions", "receipt"):
+        files = (state.get(section) or {}).get("files") if isinstance(state, dict) else None
+        names |= {str(key).rsplit("/", 1)[-1] for key in files or {}}
+    return names
+
+
 def without_cover_repair(
     found: list[str], roots: Mapping[str, Path], before: str | None, after: str | None
 ) -> list[str]:
     """*found* less a sanctioned exclude repair (QL, #7040): after a subproject moved, its
     personal file is already exposed to git; a refusal may re-cover it. Only lines added
-    inside APM's own block, each an anchored path to a file that exists there; every
-    other byte of the exclude file identical. Anything else stays a Law C write."""
+    inside APM's own block, each an anchored path to an existing file whose name the
+    overlay record tracks as personal; every other byte of the exclude file identical.
+    Anything else stays a Law C write."""
     info = roots.get("git-info")
     if "git-info:exclude" not in found or info is None or info.parent.name != ".git":
         return found
@@ -463,7 +480,11 @@ def without_cover_repair(
     added = [line.rstrip("\r\n") for line in now_in if line not in was_in]
     kept = was_out == now_out and all(line in now_in for line in was_in)
     worktree = info.parent.parent
-    covers = all(p.startswith("/") and (worktree / p[1:]).is_file() for p in added)
+    personal = _recorded_personal_names(roots.get("git-apm"))
+    covers = all(
+        p.startswith("/") and p.rsplit("/", 1)[-1] in personal and (worktree / p[1:]).is_file()
+        for p in added
+    )
     if not (kept and added and covers):
         return found
     return [path for path in found if path != "git-info:exclude"]
