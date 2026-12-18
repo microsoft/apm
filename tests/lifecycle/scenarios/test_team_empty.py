@@ -669,7 +669,12 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     remove` runs, then its lockfile commit fails (ENOSPC) or its migration is refused (a
     malformed later hook config). Putting apm.yml back would overwrite that save, so the
     removal keeps it and names it once; it restores only the exact file it wrote (the
-    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical)."""
+    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical).
+
+    Contract: req-mf-030 (d) + G8 C (#6998, QL ruling on the re-key): apm.yml is
+    published only with the lockfile commit, so a migration refused before it keeps the
+    declared team set; the byte oracle is the expected document plus exactly one user line.
+    """
     from tests.lifecycle import driver
 
     team = "[claude]" if failure == "lockfile" else "[claude, codex]"
@@ -678,8 +683,11 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     if failure == "migration":
         (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
     designed = yaml.safe_load((ana.project / "apm.yml").read_text(encoding="utf-8"))
-    designed.pop("target", None)
-    designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
+    if failure == "lockfile":  # the removal published apm.yml with the commit that failed
+        designed.pop("target", None)
+        designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
+    # A refused migration commits nothing, so apm.yml is never published (#6998, G8 C):
+    # the team set stays declared and rerunning the removal migrates it (req-mf-030 (d)).
 
     failed = driver.run(
         ana,
