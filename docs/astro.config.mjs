@@ -235,6 +235,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Overview', slug: 'consumer' },
 						{ label: 'Adopt APM in a mixed-tool team', slug: 'consumer/mixed-tool-teams' },
+						{ label: "Use your own skills alongside the team's", slug: 'consumer/personal-setup' },
 						{ label: 'Add and remove packages', slug: 'consumer/install-packages' },
 						{ label: 'Install from a marketplace', slug: 'consumer/installing-from-marketplaces' },
 						{ label: 'Install plugins', slug: 'consumer/install-plugins' },
