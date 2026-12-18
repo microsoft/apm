@@ -87,7 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Install, update and uninstall
 
 - Interrupted installs keep `apm.yml`, name the finishing command, and leave no stale backups or empty folders. (#6467, #6649, #7004, #7012)
-- Install never deletes local sources, writes through unchecked links, or reads a reused package's hook files unverified. (#6529, #6571, #6817, #7030)
+- Install no longer deletes adopted or linked source folders, writes through unchecked links, or reads a reused package's hook files unverified. (#6529, #6571, #6817, #7030)
 - Same-name skills, agents, prompts and instructions resolve identically: shallower, then first declared. (#6523, #6662, #6693)
 - A no-op install keeps local packages, and `APM_INSTALL_FAST_PATH=decide` sees a stale `.gitattributes` block. (#6704, #6748)
 - SHA-256 repositories, same-name local dependencies and usage errors fail early and clearly. (closes #6447, #6525, #6531, #6564, #6736)
@@ -133,7 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Init, list and profile
 
-- `apm init --discover --global` finds skills where `install -g` puts them, including `HERMES_HOME`, and hides home paths. (#6785, #6795, #6838, #6941)
+- `apm init --discover` finds skills where each harness keeps them (`--global` where `install -g` puts them, `HERMES_HOME`) and hides home paths. (#6785, #6795, #6838, #6941)
 - `apm profile apply` honours child `skills:` and `targets:`; `profile reset` names removed files safely. (closes #6490, #6666, #6719, #6731)
 
 #### Pack and marketplace
@@ -150,7 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `apm runtime setup` installs the requested `--version`, retries Windows downloads, and names a fix when the runtime cannot run. (#6540, #6580, #6585, #6729, #6888)
 - On Intel Macs, upstream Copilot CLI 1.0.128 crashes; run `apm runtime setup copilot --version 1.0.122`. (#6883)
-- On Windows, installs copy cache paths past 260 characters, and interrupted-install replay keeps a rewritten lock. (#6739, #7060)
+- On Windows with long paths disabled, installs copy cache paths past 260 characters, and interrupted-install replay keeps a rewritten lock. (#6739, #7060)
 
 ### Security
 
