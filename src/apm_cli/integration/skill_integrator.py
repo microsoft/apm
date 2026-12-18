@@ -1,5 +1,6 @@
 """Skill integration functionality for APM packages (Claude Code & Cursor support)."""
 
+import contextlib
 import hashlib
 import os
 import re
@@ -56,6 +57,7 @@ from apm_cli.integration.skill_support import (
 from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.models.dependency.subsets import (
+    SKILL_SELECT_NONE,
     has_skill_selection,
     skill_subset_filter_tokens,
     skill_subset_selects_all,
@@ -835,6 +837,26 @@ class SkillIntegrator(BaseIntegrator):
         return frozenset(available)
 
     @staticmethod
+    def exclusion_candidates(package_info) -> "dict[str, frozenset[str]] | None":
+        """``{deployed folder: names that identify it}`` for ``skills: {exclude}``.
+
+        ``None`` when the package is one native skill, which an exclusion cannot filter.
+        """
+        enforce_agent_plugin_deployment_boundary(package_info)
+        package_path = package_info.install_path
+        if (package_path / "SKILL.md").is_file():
+            return None
+        found: dict[str, frozenset[str]] = {}
+        for folder, path in SkillIntegrator.skill_source_paths(
+            package_path, package_info.package_type, package_info
+        ).items():
+            keys = {folder}
+            with contextlib.suppress(ValueError):
+                keys.add(path.relative_to(package_path).as_posix())
+            found[folder] = frozenset(keys)
+        return found
+
+    @staticmethod
     def _skill_filter_misses_available(
         name_filter: set[str] | None,
         available_names: frozenset[str],
@@ -847,6 +869,8 @@ class SkillIntegrator(BaseIntegrator):
         """
         if selects_all:
             return not available_names
+        if name_filter == {SKILL_SELECT_NONE}:
+            return False  # an exclusion left no skill on purpose
         return name_filter is not None and name_filter.isdisjoint(available_names)
 
     @staticmethod

@@ -130,6 +130,8 @@ class DependencyReference(ProviderCoordinateMixin):
     skill_subset: list[str] | None = None  # Sorted skill names, or None = all
     # ``skills: {exclude: [...]}`` (#3203): sorted excluded names; [] excludes nothing.
     skill_exclude: list[str] | None = None
+    # True once ``skill_exclude`` was resolved into ``skill_subset`` for this run.
+    skill_exclusion_resolved: bool = field(default=False, repr=False, compare=False)
     target_subset: list[str] | None = None  # Sorted lowercase target names, or None = all
 
     # SSH username for SCP-shorthand or ``ssh://`` dependencies. ``None`` for

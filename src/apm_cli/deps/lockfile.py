@@ -44,6 +44,7 @@ from ..models.dependency.replacement import (
     project_effective_reference,
 )
 from ..models.dependency.subsets import (
+    SKILL_SELECT_NONE,
     SkillTargetSelection,
     canonical_target_subset,
     copy_subset_pairings,
@@ -66,6 +67,7 @@ from .lockfile_support import (  # noqa: F401
     _normalize_exec_allowed_types,
     _normalized_mcp_provenance,
     _replay_pairing,
+    _replayed_skill_subset,
     index_marketplace_labels,
     recorded_generator,
 )
@@ -386,6 +388,9 @@ class LockedDependency:
     is_insecure: bool = False  # True when the locked source was http://
     allow_insecure: bool = False  # True when the manifest explicitly allowed HTTP
     skill_subset: list[str] = field(default_factory=list)  # Sorted skill names for SKILL_BUNDLE
+    # ``skills: {exclude: [...]}`` intent; ``None`` = not an exclusion, ``[]`` = excludes
+    # nothing. ``skill_subset`` holds the resolved set (empty with an exclusion = zero).
+    skill_exclude: list[str] | None = None
     target_subset: list[str] = field(default_factory=list)  # Audit-only consumer target subset
     # Exact per-edge skills x targets pairing (req-rs-018), recorded only when
     # skill_subset x target_subset would over-select. Decode via ``selection()``.
@@ -624,6 +629,8 @@ class LockedDependency:
             result["allow_insecure"] = True
         if self.skill_subset:
             result["skill_subset"] = sorted(self.skill_subset)
+        if self.skill_exclude is not None:
+            result["skill_exclude"] = sorted(self.skill_exclude)
         if self.target_subset:
             result["target_subset"] = sorted(self.target_subset)
         if self.subset_pairings:
@@ -735,6 +742,9 @@ class LockedDependency:
             is_insecure=data.get("is_insecure", False),
             allow_insecure=data.get("allow_insecure", False),
             skill_subset=list(data.get("skill_subset") or []),
+            skill_exclude=(
+                list(data["skill_exclude"]) if isinstance(data.get("skill_exclude"), list) else None
+            ),
             # Locks written before canonical recording may hold ``vscode``.
             target_subset=canonical_target_subset(data.get("target_subset")),
             subset_pairings=copy_subset_pairings(data.get("subset_pairings")),
@@ -922,9 +932,16 @@ class LockedDependency:
             is_dev=is_dev,
             is_insecure=dep_ref.is_insecure,
             allow_insecure=dep_ref.allow_insecure,
-            skill_subset=sorted(dep_ref.skill_subset)
+            skill_subset=[
+                name for name in sorted(dep_ref.skill_subset) if name != SKILL_SELECT_NONE
+            ]
             if isinstance(getattr(dep_ref, "skill_subset", None), list)
             else [],
+            skill_exclude=(
+                sorted(dep_ref.skill_exclude)
+                if isinstance(getattr(dep_ref, "skill_exclude", None), list)
+                else None
+            ),
             target_subset=canonical_target_subset(dep_ref.target_subset)
             if isinstance(getattr(dep_ref, "target_subset", None), list)
             else [],
@@ -990,10 +1007,13 @@ class LockedDependency:
             is_insecure=self.is_insecure,
             allow_insecure=self.allow_insecure,
             source=self.source,
-            skill_subset=sorted(self.skill_subset) if self.skill_subset else None,
+            skill_subset=_replayed_skill_subset(self.skill_subset, self.skill_exclude),
+            skill_exclude=list(self.skill_exclude) if self.skill_exclude is not None else None,
             target_subset=sorted(self.target_subset) if self.target_subset else None,
             subset_pairings=_replay_pairing(
-                self.skill_subset, self.target_subset, self.subset_pairings
+                _replayed_skill_subset(self.skill_subset, self.skill_exclude),
+                self.target_subset,
+                self.subset_pairings,
             ),
         ).with_derived_provider_coordinates()
         if not effective or self.replacement is None:
@@ -1018,6 +1038,7 @@ class LockedDependency:
             self.to_dependency_ref(),
             alias=edge.alias,
             skill_subset=edge.skill_subset,
+            skill_exclude=list(edge.skill_exclude) if edge.skill_exclude is not None else None,
             target_subset=edge.target_subset,
             subset_pairings=edge.subset_pairings,
         )
@@ -1029,7 +1050,9 @@ class LockedDependency:
         that disagree with the flat fields (invalid lock state, req-rs-018).
         """
         return SkillTargetSelection.from_lock_fields(
-            self.skill_subset, self.target_subset, self.subset_pairings
+            _replayed_skill_subset(self.skill_subset, self.skill_exclude),
+            self.target_subset,
+            self.subset_pairings,
         )
 
     def matches_replacement(self, dep: DependencyReference) -> bool:

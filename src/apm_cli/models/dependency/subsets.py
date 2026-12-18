@@ -255,6 +255,17 @@ def canonical_target_subset(names: Iterable[object] | None) -> list[str]:
 # other selection, but filters no names.
 SKILL_SELECT_ALL = "*"
 
+# An exclusion that removes every skill resolves to this one name: a selection
+# that is present (so the dependency keeps the skills route) yet matches no
+# skill, unlike ``()`` which every consumer reads as "all". Not a valid skill
+# folder name, so it can never collide with a real skill.
+SKILL_SELECT_NONE = "<no-skills>"
+
+
+def selects_no_skills(skill_subset: Iterable[object] | None) -> bool:
+    """Return whether *skill_subset* is the deliberate-zero selection."""
+    return _declared_skill_names(skill_subset) == {SKILL_SELECT_NONE}
+
 
 def _declared_skill_names(skill_subset: Iterable[object] | None) -> set[str]:
     return {str(name).strip() for name in skill_subset or () if str(name).strip()}
