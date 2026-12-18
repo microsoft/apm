@@ -54,6 +54,9 @@ Options:
   --offline                       Make no network request for oci://
                                   dependencies or their status (status:
                                   unknown, offline).
+  -o, --output FILE               Write the oci:// dependency outcome report
+                                  (JSON) to FILE, also when the install is
+                                  refused.
   --parallel-downloads INTEGER    Max concurrent package downloads (0 to
                                   disable parallelism)  [default: 4]
   --dev                           Install as development dependency

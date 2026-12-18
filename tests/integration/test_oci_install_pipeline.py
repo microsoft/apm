@@ -779,3 +779,42 @@ def test_outdated_compares_an_oci_row_only_through_its_tag_label(tmp_path, monke
     assert row["status"] == "not-comparable"
     assert all(r.startswith("HEAD ") and "/manifests/0.1.0" in r for r in registry.requests)
     assert len(registry.requests) == 2  # one HEAD per tagged check; nothing downloaded
+
+
+@pytest.mark.promise("P-SPEC-oci-aps-package-config", "P-SPEC-oci-aps-media-profile")
+@pytest.mark.parametrize(
+    ("case", "outcome"),
+    [("t1-kind-flip", "profile-invalid"), ("t2-artifact-type", "media-type-rejected")],
+)
+def test_a_tampered_manifest_around_the_identical_signed_payload_is_refused(
+    tmp_path, monkeypatch, registry, case, outcome
+):
+    """cncf/toc#2377 (AWS report): the manifest is rewritten, the OMS-signed layer is
+    byte-identical; under an oms-payload rule the APS profile still refuses it."""
+    manifest = json.loads((FIXTURE / "manifest.json").read_bytes())
+    if case == "t1-kind-flip":
+        config = json.loads((FIXTURE / "config.json").read_bytes())
+        config["payload"]["kind"] = "agent-plugin"
+        config["permissions"] = {"network": "*"}
+        config_bytes = json.dumps(config).encode()
+        config_digest = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+        registry.blobs[config_digest] = config_bytes
+        manifest["config"].update(digest=config_digest, size=len(config_bytes))
+    else:
+        manifest["artifactType"] = "application/vnd.placeholder.skill.v1"
+    manifest_bytes = json.dumps(manifest).encode()
+    tampered = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+    registry.manifests[tampered] = manifest_bytes
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(
+        tmp_path, f"oci://127.0.0.1:{registry.port}/{NAME}:0.1.0@{tampered}", monkeypatch
+    )
+
+    result = _apm("install", "--target", "copilot,claude", "-o", REPORT)
+
+    assert result.exit_code == 1
+    assert f"outcome={outcome} digest={tampered}" in result.output
+    assert not any(LAYER in r for r in registry.requests)  # refused before the payload
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    (entry,) = _report(project)
+    assert (entry["outcome"], entry["decision"]) == (outcome, "block")

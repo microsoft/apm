@@ -122,6 +122,21 @@ entitled to its state also blocks. When status cannot be fetched, APM reports
 `unknown`, never clear, and `on_unknown: warn | block` decides what happens
 next.
 
+APM remembers a withdrawal once its signature verifies, even when that install
+is refused, so a later outage or a replayed older "clear" record cannot hide
+it. Other status is remembered only by an install that succeeds. A remembered
+withdrawal is cleared by a newer record signed by an operator key. If one was
+recorded by mistake and no such record is coming, delete its file, then
+install again:
+
+```bash frame="terminal"
+printf '%s' 'nvcr.io/nvidia/skills/openfold3-nim@sha256:...' | shasum -a 256
+rm "$APM_HOME/oci-status/<that hash>.json"   # APM_HOME defaults to ~/.apm
+```
+
+`$APM_HOME/oci-trust-cache/oci-trust-cache.json` only speeds up signature
+checks; deleting it is always safe.
+
 To reproduce an incident with a withdrawn version, override that one digest:
 
 ```bash frame="terminal"
@@ -135,8 +150,16 @@ into `apm.yml` or the lockfile.
 
 ## Outcome codes
 
-Each install rewrites `.apm-local/oci-outcomes.json` with one entry per OCI
-dependency, blocked ones included:
+A refused install writes nothing to the project. Each refused OCI dependency
+is named on its `[x]` line with a stable token, for scripts and CI:
+
+```text
+outcome=withdrawn digest=sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+```
+
+For the full report, refused or not, ask for it with `-o`:
+`apm install -o oci-report.json`. A successful install also keeps it in
+`.apm-local/oci-outcomes.json`. One entry per OCI dependency:
 
 ```json
 {"dependencies": [{"ref": "oci://...", "digest": "sha256:...", "outcome": "ok",
