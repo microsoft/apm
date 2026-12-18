@@ -48,7 +48,7 @@ _log = logging.getLogger(__name__)
 
 
 def read_hook_object(
-    path: Path, *, regular_only: bool = False, shown: str | None = None
+    path: Path, *, regular_only: bool = False, shown: str | None = None, jsonc: bool = False
 ) -> dict[str, Any]:
     """Read an optional native hook document without changing its contents.
 
@@ -67,7 +67,7 @@ def read_hook_object(
             raw = handle.read()
     except FileNotFoundError:
         return {}
-    return user_config.parse_hook_document(raw, path, shown)
+    return user_config.parse_hook_document(raw, path, shown, jsonc=jsonc)
 
 
 def target_user_scope(target: Any) -> bool:
@@ -268,10 +268,11 @@ def refused_uninstall_hook_configs(
             owners = None
         if owners is not None and not owners:
             continue
-        box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
+        cfg = _MERGE_HOOK_TARGETS[target.name]
+        box = cfg.event_container_key  # 'hooks: []' named (QL)
         try:
             read_config_past_its_sidecar(
-                json_path, sidecar, root, user_scope=user_scope, container=box
+                json_path, sidecar, root, user_scope=user_scope, container=box, jsonc=cfg.jsonc
             )
         except UnparseableUserConfigError as exc:
             if unparseable is not None:
@@ -349,6 +350,7 @@ def read_cleanup_hook_configs(
     *,
     user_scope: bool,
     container=None,
+    jsonc: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
@@ -366,17 +368,21 @@ def read_cleanup_hook_configs(
     sidecar = read_hook_sidecar(sidecar_path) if sidecar_path else {}
     if sidecar_path:
         _refuse_non_text_marker(sidecar, sidecar_path)  # one owner: never ignored (1b)
+    # Decide JSONC policy from the target/logical path before resolving any symlink.
+    use_jsonc = jsonc or user_config._is_jsonc_hook_config_path(json_path)
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
     shown = user_config.display_path(json_path, root if project else None, user_scope=user_scope)
-    data = read_hook_object(config, regular_only=True, shown=shown)
+    data = read_hook_object(config, regular_only=True, shown=shown, jsonc=use_jsonc)
     if container:  # one shape decision for preflight, retire and uninstall (QL)
         user_config.require_object_member(data, container, shown)
     return data, sidecar
 
 
-def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: bool) -> dict:
+def read_merged_hook_config(
+    json_path: Path, project_root: Path, *, user_scope: bool, jsonc: bool = False
+) -> dict:
     """Return the existing merged hook config, or ``{}`` when absent.
 
     A project config whose path runs through a symlink is refused, so hook
@@ -408,7 +414,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
             special_hook_config_refusal(json_path, project_root, reason, user_scope=user_scope)
         )
     shown = user_config.display_path(json_path, None if user_scope else project_root)
-    return user_config.parse_hook_document(raw, json_path, shown)
+    return user_config.parse_hook_document(raw, json_path, shown, jsonc=jsonc)
 
 
 def read_merge_sidecar(path: Path) -> dict:
@@ -1640,7 +1646,9 @@ def _owned_view(
     """The config's hook events with ownership restored from *sidecar*; ``{}`` if unreadable."""
     try:
         config_file = user_link_target(json_path, root, user_scope=user_scope)
-        hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
+        hooks = read_hook_object(config_file, regular_only=True, jsonc=config.jsonc).get(
+            config.event_container_key
+        )
     except (OSError, ValueError, TypeError, AttributeError):
         return {}  # the retirement reports an unreadable config
     if not isinstance(hooks, dict):

@@ -27,6 +27,7 @@ _HOOK_FILE_TARGET_TOKENS: dict[str, set[str]] = {
     "cursor": {"cursor"},
     "claude": {"claude"},
     "codex": {"codex"},
+    "devin": {"devin"},
     "gemini": {"gemini"},
     "antigravity": {"antigravity"},
     "windsurf": {"windsurf"},

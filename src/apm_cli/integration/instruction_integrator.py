@@ -131,6 +131,7 @@ class InstructionIntegrator(BaseIntegrator):
         "cursor_rules": "_convert_to_cursor_rules",
         "claude_rules": "_convert_to_claude_rules",
         "windsurf_rules": "_convert_to_windsurf_rules",
+        "devin_rules": "_convert_to_devin_rules",
         "kiro_steering": "_convert_to_kiro_steering",
         "antigravity_rules": "_convert_to_antigravity_rules",
     }
@@ -1054,6 +1055,48 @@ class InstructionIntegrator(BaseIntegrator):
         content, links_resolved = self._render_instruction(source, target, "windsurf_rules")
         write_text_lf(target, content)
         return links_resolved
+
+    # ------------------------------------------------------------------
+    # Devin Rules (.md with trigger/description/globs frontmatter)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _convert_to_devin_rules(content: str) -> str:
+        """Convert APM instruction content to Devin rules ``.md`` format.
+
+        Devin CLI and Devin Desktop read ``.devin/rules/*.md`` with the same
+        ``trigger`` / ``description`` / ``globs`` frontmatter schema as Windsurf
+        rules. Maps ``applyTo`` to ``trigger: glob`` + ``globs``; instructions
+        without ``applyTo`` become ``trigger: always_on`` rules.
+
+        Ref: https://docs.devin.ai/cli/extensibility/rules
+        """
+        metadata, body = InstructionIntegrator._parse_frontmatter(content)
+        apply_to = normalize_apply_to(metadata.get("applyTo"), default="")
+        raw_description = metadata.get("description")
+        description = (
+            raw_description.replace("\n", " ").replace("\r", " ").strip()
+            if isinstance(raw_description, str)
+            else ""
+        )
+
+        parts = ["---"]
+        if description:
+            parts.append(f"description: {yaml_double_quote(description)}")
+        safe_apply_to = apply_to.replace("\n", " ").replace("\r", " ").strip()
+        globs = parse_apply_to(safe_apply_to)
+        if globs:
+            parts.append("trigger: glob")
+            if len(globs) == 1:
+                parts.append(f"globs: {yaml_double_quote(globs[0])}")
+            else:
+                parts.append("globs:")
+                parts.extend(f"  - {yaml_double_quote(g)}" for g in globs)
+        else:
+            parts.append("trigger: always_on")
+        parts.append("---")
+
+        return "\n".join(parts) + "\n\n" + body.lstrip("\n")
 
     # ------------------------------------------------------------------
     # Kiro Steering (.md with inclusion frontmatter)

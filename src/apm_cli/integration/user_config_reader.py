@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,9 +53,13 @@ class UnparseableUserConfigError(ValueError):
 
 
 class UserJsonDocument(dict):
-    """A parsed JSON object that remembers whether its file began with a BOM."""
+    """A parsed JSON object that remembers whether its file began with a BOM
+    and, for JSONC configs such as Devin's ``config.json``, its original text
+    so ``render_user_json`` can update ``hooks`` without stripping user comments.
+    """
 
     bom: str = ""
+    jsonc_source: str | None = None
 
 
 def display_path(path: Path, root: Path | None = None, *, user_scope: bool = False) -> str:
@@ -294,8 +298,308 @@ def read_user_json(
     return parse_user_json(text, path, shown=shown, require_object=require_object)
 
 
+def _scan_jsonc_root_object(
+    text: str,
+) -> tuple[int, int, list[tuple[str, int, int, int, int]]] | None:
+    """Locate the root ``{ ... }`` and its top-level key/value spans in JSONC *text*.
+
+    Returns ``(open_brace, close_brace, entries)`` where each entry is
+    ``(key_name, key_start, colon_pos, val_start, val_end)``, or ``None`` if
+    *text* is not a simple root JSONC object.
+    """
+    n = len(text)
+
+    def skip_ws_and_comments(pos: int) -> int:
+        while pos < n:
+            ch = text[pos]
+            if ch in " \t\r\n":
+                pos += 1
+            elif ch == "/" and pos + 1 < n and text[pos + 1] == "/":
+                pos += 2
+                while pos < n and text[pos] != "\n":
+                    pos += 1
+            elif ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                end = text.find("*/", pos + 2)
+                if end == -1:
+                    return n
+                pos = end + 2
+            else:
+                break
+        return pos
+
+    def skip_string(pos: int) -> int:
+        pos += 1  # opening quote
+        while pos < n:
+            ch = text[pos]
+            if ch == "\\":
+                pos += 2
+            elif ch == '"':
+                return pos + 1
+            else:
+                pos += 1
+        return n
+
+    def skip_value(pos: int) -> int:
+        pos = skip_ws_and_comments(pos)
+        if pos >= n:
+            return n
+        ch = text[pos]
+        if ch == '"':
+            return skip_string(pos)
+        if ch in "{[":
+            depth = 1
+            pos += 1
+            while pos < n and depth > 0:
+                pos = skip_ws_and_comments(pos)
+                if pos >= n:
+                    break
+                c = text[pos]
+                if c == '"':
+                    pos = skip_string(pos)
+                elif c in "{[":
+                    depth += 1
+                    pos += 1
+                elif c in "}]":
+                    depth -= 1
+                    pos += 1
+                else:
+                    pos += 1
+            return pos
+        while pos < n and text[pos] not in ",}] \t\r\n/":
+            pos += 1
+        return pos
+
+    i = skip_ws_and_comments(0)
+    if i >= n or text[i] != "{":
+        return None
+    open_brace = i
+    i += 1
+    entries: list[tuple[str, int, int, int, int]] = []
+    while True:
+        i = skip_ws_and_comments(i)
+        if i >= n:
+            return None
+        if text[i] == "}":
+            return open_brace, i, entries
+        if text[i] != '"':
+            return None
+        key_start = i
+        key_end = skip_string(i)
+        try:
+            key_name = json.loads(text[key_start:key_end])
+        except ValueError:
+            return None
+        i = skip_ws_and_comments(key_end)
+        if i >= n or text[i] != ":":
+            return None
+        colon_pos = i
+        val_start = skip_ws_and_comments(i + 1)
+        val_end = skip_value(val_start)
+        entries.append((key_name, key_start, colon_pos, val_start, val_end))
+        i = skip_ws_and_comments(val_end)
+        if i < n and text[i] == ",":
+            i += 1
+            continue
+        if i < n and text[i] == "}":
+            return open_brace, i, entries
+        return None
+
+
+def _format_json_value(value: Any, *, indent: int | None, depth: int) -> str:
+    """Format *value* with *indent* spaces, indented for nesting level *depth*."""
+    formatted = json.dumps(value, indent=indent)
+    if indent is None:
+        return formatted
+    pad = " " * (indent * depth)
+    return formatted.replace("\n", "\n" + pad)
+
+
+def _find_token_outside_comments(text: str, start: int, end: int, target: str) -> int:
+    """Return the index of *target* in ``text[start:end]`` skipping whitespace and comments."""
+    pos = start
+    while pos < end:
+        ch = text[pos]
+        if ch in " \t\r\n":
+            pos += 1
+        elif ch == "/" and pos + 1 < end and text[pos + 1] == "/":
+            pos += 2
+            while pos < end and text[pos] != "\n":
+                pos += 1
+        elif ch == "/" and pos + 1 < end and text[pos + 1] == "*":
+            close = text.find("*/", pos + 2, end)
+            if close == -1:
+                return -1
+            pos = close + 2
+        elif ch == target:
+            return pos
+        else:
+            return -1
+    return -1
+
+
+def _patch_jsonc_object(
+    source: str, data: Mapping[str, Any], *, indent: int | None, depth: int = 1
+) -> str | None:
+    """Recursively update a JSONC object slice to match *data* while preserving comments."""
+    from apm_cli.adapters.client.intellij import (
+        _strip_jsonc_comments,
+        _strip_jsonc_trailing_commas,
+    )
+
+    scanned = _scan_jsonc_root_object(source)
+    if scanned is None:
+        return None
+    _open_brace, close_brace, entries = scanned
+    pad = " " * ((indent if indent is not None else 2) * depth)
+    existing_keys = {e[0] for e in entries}
+
+    # Build a list of non-overlapping (start, end, replacement) edits on *source*.
+    edits: list[tuple[int, int, str]] = []
+    kept_indices: list[int] = []
+    for idx, (key, _key_start, _colon, val_start, val_end) in enumerate(entries):
+        if key not in data:
+            continue
+        kept_indices.append(idx)
+        try:
+            existing_val = json.loads(
+                _strip_jsonc_trailing_commas(_strip_jsonc_comments(source[val_start:val_end]))
+            )
+        except ValueError:
+            return None
+        new_val = data[key]
+        if existing_val == new_val:
+            continue
+        if isinstance(existing_val, dict) and isinstance(new_val, dict):
+            nested = _patch_jsonc_object(
+                source[val_start:val_end], new_val, indent=indent, depth=depth + 1
+            )
+            if nested is None:
+                return None
+            edits.append((val_start, val_end, nested))
+        else:
+            edits.append(
+                (val_start, val_end, _format_json_value(new_val, indent=indent, depth=depth))
+            )
+
+    added_keys = [k for k in data if k not in existing_keys]
+    deleted_commas: set[int] = set()
+
+    # Handle removals without deleting adjacent comments.
+    removed_indices = [idx for idx, e in enumerate(entries) if e[0] not in data]
+    for idx in removed_indices:
+        _key, key_start, _colon, val_start, val_end = entries[idx]
+        next_limit = entries[idx + 1][1] if idx + 1 < len(entries) else close_brace
+        trailing_comma = _find_token_outside_comments(source, val_end, next_limit, ",")
+
+        # Trim leading spaces on key_start's line only if nothing else precedes the key.
+        line_start = source.rfind("\n", 0, key_start)
+        if line_start != -1 and source[line_start + 1 : key_start].strip(" \t") == "":
+            del_start = line_start + 1
+        else:
+            del_start = key_start
+
+        if trailing_comma != -1:
+            del_end = trailing_comma + 1
+            deleted_commas.add(trailing_comma)
+        else:
+            del_end = val_end
+            # Drop the preceding kept member's comma only when nothing will follow it
+            # (neither another kept entry nor newly added keys).
+            prev_kept = [i for i in kept_indices if i < idx]
+            has_following_kept = any(i > idx for i in kept_indices)
+            if prev_kept and not has_following_kept and not added_keys:
+                prev_idx = prev_kept[-1]
+                prev_comma = _find_token_outside_comments(
+                    source, entries[prev_idx][4], key_start, ","
+                )
+                if prev_comma != -1:
+                    edits.append((prev_comma, prev_comma + 1, ""))
+                    deleted_commas.add(prev_comma)
+
+        # Consume trailing horizontal whitespace and a single newline if the line is now empty.
+        rest_pos = del_end
+        while rest_pos < close_brace and source[rest_pos] in " \t":
+            rest_pos += 1
+        if rest_pos < close_brace and source[rest_pos : rest_pos + 2] == "\r\n":
+            del_end = rest_pos + 2
+        elif rest_pos < close_brace and source[rest_pos] == "\n":
+            del_end = rest_pos + 1
+
+        edits.append((del_start, del_end, ""))
+
+    # Handle newly added keys while preserving all comments inside the object (including comment-only roots).
+    if added_keys:
+        lines = []
+        for idx_k, k in enumerate(added_keys):
+            val_str = _format_json_value(data[k], indent=indent, depth=depth)
+            suffix = "," if idx_k + 1 < len(added_keys) else ""
+            lines.append(f"{pad}{json.dumps(k)}: {val_str}{suffix}")
+        block = "\n".join(lines) + "\n"
+
+        # Preserve everything before close_brace (including comments on a comment-only object).
+        # Find the start of close_brace's indentation so the closing brace stays aligned.
+        brace_line_start = source.rfind("\n", 0, close_brace)
+        if brace_line_start != -1 and source[brace_line_start + 1 : close_brace].strip(" \t") == "":
+            insert_pos = brace_line_start + 1
+            prefix = ""
+        else:
+            insert_pos = close_brace
+            prefix = "\n"
+
+        comma_pos: int | None = None
+        if kept_indices:
+            last_kept_end = entries[kept_indices[-1]][4]
+            after_last = _find_token_outside_comments(source, last_kept_end, close_brace, ",")
+            if after_last == -1 or after_last in deleted_commas:
+                comma_pos = last_kept_end
+
+        if comma_pos is not None and comma_pos == insert_pos:
+            # Compact object where the last value touches '}'; emit comma before the new block.
+            edits.append((insert_pos, insert_pos, "," + prefix + block))
+        else:
+            if comma_pos is not None:
+                edits.append((comma_pos, comma_pos, ","))
+            edits.append((insert_pos, insert_pos, prefix + block))
+
+    # Apply edits from right to left so offsets stay valid.
+    result = source
+    for start, end, replacement in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        result = result[:start] + replacement + result[end:]
+    return result
+
+
+def _render_jsonc_preserving_comments(
+    source: str, data: Mapping[str, Any], *, indent: int | None, trailing_newline: bool
+) -> str:
+    """Update a comment-bearing JSONC root object while keeping comments intact.
+
+    Never silently falls back to whole-document ``json.dumps`` (which would strip
+    user comments).
+    """
+    from apm_cli.adapters.client.intellij import (
+        _strip_jsonc_comments,
+        _strip_jsonc_trailing_commas,
+    )
+
+    candidate = _patch_jsonc_object(source, data, indent=indent, depth=1)
+    if candidate is None:
+        raise ValueError("Unable to update comment-bearing JSONC config without losing comments")
+    if trailing_newline and not candidate.endswith("\n"):
+        candidate += "\n"
+    reparsed = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(candidate)))
+    if reparsed != dict(data):
+        raise ValueError("Updated JSONC config did not match expected data")
+    return candidate
+
+
 def render_user_json(data: Any, *, indent: int | None = 2, trailing_newline: bool = True) -> str:
-    """Serialize *data* for a user-owned JSON config, keeping a parsed BOM."""
+    """Serialize *data* for a user-owned JSON config, keeping a parsed BOM and JSONC comments."""
+    jsonc_source = getattr(data, "jsonc_source", None)
+    if isinstance(jsonc_source, str) and isinstance(data, dict):
+        preserved = _render_jsonc_preserving_comments(
+            jsonc_source, data, indent=indent, trailing_newline=trailing_newline
+        )
+        return getattr(data, "bom", "") + preserved
     rendered = json.dumps(data, indent=indent)
     if trailing_newline:
         rendered += "\n"
@@ -339,9 +643,29 @@ def parse_user_toml(
     return document
 
 
-def parse_hook_document(raw: bytes, path: Path, shown: str | None = None) -> dict[str, Any]:
+def _is_jsonc_hook_config_path(path: Path) -> bool:
+    """True for hook config files whose harness documents JSONC comment support (Devin)."""
+    return path.name == "config.json" and path.parent.name in {".devin", "devin"}
+
+
+def parse_hook_document(
+    raw: bytes, path: Path, shown: str | None = None, *, jsonc: bool = False
+) -> dict[str, Any]:
     """Decode and parse a user-owned merged hook config that must be a JSON object."""
     text = decode_user_config(raw, path, kind="JSON", shown=shown)
+    if jsonc or _is_jsonc_hook_config_path(path):
+        from apm_cli.adapters.client.intellij import (
+            _strip_jsonc_comments,
+            _strip_jsonc_trailing_commas,
+        )
+
+        bom = UTF8_BOM if text.startswith(UTF8_BOM) else ""
+        body = text[len(bom) :]
+        plain = _strip_jsonc_trailing_commas(_strip_jsonc_comments(body))
+        document = parse_user_json(bom + plain, path, shown=shown, require_object=True)
+        if isinstance(document, UserJsonDocument) and plain != body:
+            document.jsonc_source = body
+        return document
     return parse_user_json(text, path, shown=shown, require_object=True)
 
 

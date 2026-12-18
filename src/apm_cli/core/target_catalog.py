@@ -233,6 +233,12 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             ),
             display_signal=".cursor/",
         ),
+        "devin": TargetDetection(
+            outputs_summary="AGENTS.md + .devin/rules/ + .devin/agents/ + .agents/skills/ + .devin/config.json (hooks) + .devin/mcp_config.json",
+            detect_root=("dir", ".devin"),
+            detection_signals=(("dir", ".devin"),),
+            display_signal=".devin/",
+        ),
         "gemini": TargetDetection(
             outputs_summary="GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
             detect_root=("dir", ".gemini"),
@@ -346,6 +352,13 @@ TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
             compile_family="agents",
         ),
         _capability(
+            "devin",
+            "Devin CLI and Devin Desktop native .devin configuration",
+            in_all=True,
+            primitive_profile="devin",
+            compile_family="agents",
+        ),
+        _capability(
             "gemini",
             "Gemini CLI native .gemini configuration",
             in_all=True,
@@ -440,6 +453,7 @@ AUTO_DETECT_ORDER: tuple[str, ...] = (
     "kiro",
     "grok-build",
     "pi",
+    "devin",
 )
 """Folder auto-detection order; it fixes the "detected X and Y folders" text."""
 
@@ -454,6 +468,7 @@ SIGNAL_SCAN_ORDER: tuple[str, ...] = (
     "windsurf",
     "kiro",
     "pi",
+    "devin",
 )
 """Order in which harness markers are scanned and listed."""
 
@@ -468,10 +483,19 @@ TARGET_DISPLAY_ORDER: tuple[str, ...] = (
     "windsurf",
     "kiro",
     "pi",
+    "devin",
 )
 """Order of the ``apm targets`` table."""
 
-GOVERNANCE_SCAN_ORDER: tuple[str, ...] = ("copilot", "cursor", "claude", "opencode", "kiro", "pi")
+GOVERNANCE_SCAN_ORDER: tuple[str, ...] = (
+    "copilot",
+    "cursor",
+    "claude",
+    "opencode",
+    "kiro",
+    "pi",
+    "devin",
+)
 """Order of the default ``unmanaged_files`` governance directories (scan and report order)."""
 
 

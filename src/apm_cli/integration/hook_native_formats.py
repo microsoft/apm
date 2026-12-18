@@ -134,6 +134,104 @@ def warn_skipped_antigravity_entry(
     )
 
 
+# https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks#tool-names-you-can-match
+DEVIN_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read",
+        "write",
+        "edit",
+        "apply_patch",
+        "notebook_read",
+        "notebook_edit",
+        "grep",
+        "glob",
+        "exec",
+        "get_output",
+        "write_to_process",
+        "kill_shell",
+        "webfetch",
+        "ask_user_question",
+        "todo_write",
+        "exit_plan_mode",
+        "skill",
+        "run_subagent",
+        "read_subagent",
+        "request_scope",
+        "mcp_list_servers",
+        "mcp_list_tools",
+        "mcp_call_tool",
+        "mcp_read_resource",
+    }
+)
+
+# Faithful Claude Code -> Devin tool matcher equivalents.
+_DEVIN_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
+    "Bash": ("exec",),
+    "Read": ("read",),
+    "Write": ("write",),
+    "Edit": ("edit",),
+    "MultiEdit": ("edit",),
+    "NotebookRead": ("notebook_read",),
+    "NotebookEdit": ("notebook_edit",),
+    "Grep": ("grep",),
+    "Glob": ("glob",),
+    "WebFetch": ("webfetch",),
+    "AskUserQuestion": ("ask_user_question",),
+    "TodoWrite": ("todo_write",),
+    "ExitPlanMode": ("exit_plan_mode",),
+    "Skill": ("skill",),
+    "Task": ("run_subagent",),
+    "Agent": ("run_subagent",),
+}
+
+_DEVIN_TOOL_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse", "PermissionRequest"})
+
+DEVIN_HOOKS_DOC = "https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks#using-the-matcher"
+
+
+_DEVIN_BARE_TOOL_LIST_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
+def _devin_matcher(matcher: object) -> str | None:
+    """Translate portable Claude tool names to Devin names while preserving native regexes.
+
+    Only bare tool names or simple ``|``-alternations of bare tool names are
+    translated or refused. Regexes containing grouping, anchors, character
+    classes, escapes, or quantifiers (such as ``(?i:read|EXEC)`` or
+    ``^mcp__github__.*``) are preserved verbatim.
+    """
+    if matcher is not None and not isinstance(matcher, str):
+        raise HookContractError("Devin matcher must be a string")
+    if matcher in (None, "", "*", ".*"):
+        return matcher
+    if not _DEVIN_BARE_TOOL_LIST_RE.fullmatch(matcher):
+        return matcher
+    parts = matcher.split("|")
+    translated: list[str] = []
+    for part in parts:
+        if part in _DEVIN_CLAUDE_TOOLS:
+            translated.extend(_DEVIN_CLAUDE_TOOLS[part])
+        elif part in DEVIN_TOOL_NAMES or part.startswith("mcp__"):
+            translated.append(part)
+        else:
+            raise HookContractError(f"no documented Devin tool for {part!r}")
+    return "|".join(dict.fromkeys(translated))
+
+
+def warn_skipped_devin_entry(package: str, hook_file: str, event: str, matcher: object) -> None:
+    """Announce one refused Devin hook entry whose foreign tool matcher cannot be mapped."""
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"Hook entry not supported by Devin: package '{printable_ascii_text(package)}' "
+        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+        f"{printable_ascii_text(str(matcher))!r} names no documented Devin tool, so "
+        "this entry was not added to .devin/config.json. Other entries and targets are "
+        f"unaffected. See {DEVIN_HOOKS_DOC}",
+        symbol="warning",
+    )
+
+
 # https://cursor.com/docs/hooks (native events, not case-derived aliases).
 CURSOR_NATIVE_EVENTS = frozenset(
     {
@@ -462,6 +560,7 @@ def inspect_native_hooks(
         "claude_hooks",
         "cursor_hooks",
         "codex_hooks",
+        "devin_hooks",
         "gemini_hooks",
         "antigravity_hooks",
         "windsurf_hooks",
@@ -834,6 +933,21 @@ KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
 ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
     {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
 )
+# https://docs.devin.ai/cli/extensibility/hooks/overview ("Hook Events").
+DEVIN_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "UserPromptSubmit",
+        "Stop",
+        "PreCompact",
+        "PostCompaction",
+        "SessionStart",
+        "SessionTitle",
+        "SessionEnd",
+    }
+)
 # Harnesses whose written events are limited to their documented list (the 1.0 hook
 # event contract, #6644): any other event is skipped, with one notice per event per
 # install, instead of written as a key the harness never runs. Claude and Cursor
@@ -845,6 +959,7 @@ DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
         "https://docs.github.com/en/copilot/reference/hooks-reference",
     ),
     "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
+    "devin": (DEVIN_HOOK_EVENTS, "https://docs.devin.ai/cli/extensibility/hooks/overview"),
     "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
     "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
 }
@@ -886,6 +1001,7 @@ _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _OBJECT_ENTRY_TARGETS: dict[str, str] = {
     "claude": "Claude Code",
     "codex": "Codex",
+    "devin": "Devin",
     "gemini": "Gemini CLI",
     "antigravity": "Antigravity",
     "windsurf": "Windsurf",
@@ -1119,6 +1235,39 @@ def validate_copilot_payload(payload: dict) -> list[str]:
                     f"hook event {event!r} entry {index} must be a flat handler, not a hooks group"
                 )
     return errors
+
+
+def _to_devin_hook_entries(
+    entries: list,
+    event_name: str = "",
+    warn_for: tuple[str, str] | None = None,
+    *,
+    default_handler_type: bool = True,
+) -> list:
+    """Render portable bindings in Devin's nested matcher schema.
+
+    Translates documented portable Claude tool matchers (e.g. ``Bash`` -> ``exec``),
+    preserves native Devin tool names and regexes, and skips foreign tool matchers
+    that have no faithful Devin equivalent.
+    """
+    if default_handler_type:
+        entries = [_with_default_command_type(entry) for entry in entries]
+    document = _entries_to_ir(entries, event_name)
+    kept: list = []
+    translate_matcher = not event_name or event_name in _DEVIN_TOOL_EVENTS
+    for binding in document.bindings:
+        if "raw_entry" in binding.metadata or not translate_matcher:
+            kept.append(binding)
+            continue
+        try:
+            kept.append(replace(binding, matcher=_devin_matcher(binding.matcher)))
+        except HookContractError:
+            if warn_for is not None:
+                warn_skipped_devin_entry(*warn_for, event_name, binding.matcher)
+    return _render_nested_document(
+        HookDocument(tuple(kept)),
+        timeout_milliseconds=False,
+    )
 
 
 def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) -> list:

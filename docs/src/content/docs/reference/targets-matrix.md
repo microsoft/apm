@@ -28,6 +28,7 @@ see [Primitive types](../primitive-types/).
 | antigravity     | `.agents/`             |     [x]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [x]  | [x] |
 | opencode        | `.opencode/`           |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [ ]  | [x] |
 | windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [ ]  | [x] |
+| devin           | `.devin/` + `.agents/` (`~/.config/devin/` user scope) | [x] | [ ] | [x] | [x] | [ ] | [x] | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
 | pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [x] |
 | intellij        | user MCP config; files via Copilot |    [x] (*)   | [x] (*) | [x] (*) | [x] (*) |   [ ]    | [x] (*) | [x] |
@@ -36,9 +37,9 @@ see [Primitive types](../primitive-types/).
 | grok-bot        | `agent-data/` (`~/agent-data/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [ ] |
 
 Skills deploy to `.agents/skills/` for Copilot, Cursor, OpenCode,
-Gemini, Antigravity, Codex, Hermes and Pi project scope, and Windsurf by default
+Gemini, Antigravity, Codex, Devin, Hermes and Pi project scope, and Windsurf by default
 (see [Skills convergence](#skills-convergence) below). Claude, Grok Build, Kiro,
-and Hermes and Pi user scope keep target-native skill directories.
+and Devin, Hermes and Pi user scope keep target-native skill directories.
 
 (*) For `intellij`, file primitives route through the Copilot profile:
 instructions, prompts, agents, and hooks use `.github/`, while skills use
