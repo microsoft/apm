@@ -467,7 +467,9 @@ def keep_edited_personal(ctx, conflicts) -> list:
         current = file_digest(ctx.project_root / conflict.path) if claim else None
         if current is not None and claim[1] != f"sha256:{current}":
             kept.add(conflict.path)
-    ctx.kept_edits = frozenset({*ctx.kept_edits, *kept})  # never retired as an orphan
+    ctx.kept_edits = frozenset(
+        {*getattr(ctx, "kept_edits", ()), *kept}
+    )  # never retired as an orphan
     if kept and ctx.diagnostics is not None:
         ctx.diagnostics.retract_skips(kept)  # its pull-risk line is its one name
     return [conflict for conflict in conflicts if conflict.path not in kept]

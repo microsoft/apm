@@ -890,7 +890,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | {*produced, *ctx.kept_edits})
+        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
         name_kept_personal(ctx, retired)
         if retired.deleted and ctx.logger:  # each retired file is named (G4)
             ctx.logger.info(retired_line(retired.deleted))

@@ -95,8 +95,8 @@ def retire_uninstalled(
     if left and named is not None:  # never retired silently, nor by an unrelated command
         noun = "file" if len(left) == 1 else "files"
         named(
-            f"Left {len(left)} personal {noun} of packages no longer installed for "
-            f"'apm install' or 'apm prune': {', '.join(sorted(left))}"
+            f"Left {len(left)} personal {noun} of packages no longer installed; the next "
+            f"install or prune retires them: {', '.join(sorted(left))}"
         )
     if not dead - left:
         return []

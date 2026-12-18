@@ -512,7 +512,7 @@ def publish_established(ctx) -> None:
             note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
 
         _after_commit(ctx, note_revisions)
-    if ctx.overlay_state_seen and not ctx.personal_routed:  # no records routed (J35 S5)
+    if getattr(ctx, "overlay_state_seen", False) and not getattr(ctx, "personal_routed", False):
         from apm_cli.install.overlay_retire import retire_dead
 
         ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
