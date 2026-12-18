@@ -1,0 +1,207 @@
+# E08 Org policy and admin machine policy x team and personal targets (G7, NEW-6).
+# The org policy allows copilot and claude, enforces copilot, blocks, and requires
+# explicit targets. 'apm targets add|remove' edits the manifest only (the docs claim
+# no policy refusal there); the install and 'apm audit --ci' are the gates, and a
+# refused install writes nothing (Law C). Enforce x a declared empty team is QL's
+# ruling B (#6968): it fails in install and audit and names 'apm targets add copilot';
+# a personal harness is judged by allow only.
+# The admin machine policy is named through APM_TEST_ADMIN_POLICY_FILE, the
+# documented test seam that passes the same trust checks as the OS path
+# (policy/admin_source.py), so the cell runs on Linux, macOS and Windows.
+# Twin (twins_consumer_a.py): acme/live-kit ships one skill and one instruction.
+# Schema: test_journeys.py.
+schema: 1
+id: E08
+persona: enterprise
+title: Policy refusals on target changes write nothing
+docs: [enterprise/apm-policy.mdx, reference/policy-schema.md, reference/cli/targets.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - git remote add origin https://github.com/contoso/consumer.git
+    - apm init -y --target copilot
+    - apm install acme/live-kit#main
+steps:
+  # Step 1: the admin publishes the target policy; a member repository checks it.
+  - n: 1
+    edit:
+      - serve: contoso/.github
+        path: apm-policy.yml
+        text: |
+          name: contoso-target-policy
+          version: "1.0.0"
+          enforcement: block
+          compilation:
+            target:
+              allow: [copilot, claude]
+              enforce: copilot
+          manifest:
+            require_explicit_targets: true
+    cold_cache: true
+    run: [apm policy status --check --json]
+    exit: 0
+    files: []
+    key_lines: ['"outcome": "found"', '"enforcement": "block"', '"compilation_targets_allowed": 2']
+  # Step 2: a team target outside allow. The manifest edit succeeds; the install
+  # refuses before any write and the audit fails (allow is judged beside enforce).
+  - n: 2
+    run: [apm targets add cursor, apm install, apm audit --ci]
+    exit: [0, 1, 1]
+    files: [apm.yml]
+    key_lines:
+      - "Team targets in apm.yml: copilot, cursor"
+      - "[x] Install blocked by org policy (compilation target)"
+      - "not in allowed list"
+  # Step 3: the team removes it again; nothing of cursor is left.
+  - n: 3
+    run: [apm targets remove cursor, apm install, apm audit --ci]
+    exit: 0
+    files: [apm.yml]
+    key_lines: ["Team targets in apm.yml: copilot"]
+    forbidden_lines: ["[x]", .cursor]
+  # Step 4: a personal harness outside allow never fails the team install
+  # (reference/cli/targets.md): it is withheld, named once with the allow rule
+  # that excludes it (ruling B: allow only), and nothing of it is written.
+  - n: 4
+    run: [apm targets add cursor --local, apm install, apm targets remove cursor --local]
+    exit: 0
+    files: []
+    key_lines: ["[!] Not deploying personal harness cursor: org policy compilation.target"]
+    forbidden_lines: ["[x]", "enforces copilot", .cursor/]
+  # Step 5: --target outside allow is refused before any write.
+  - n: 5
+    run: [apm install --target cursor]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Install blocked by org policy (compilation target)"
+      - "Nothing was changed."
+  # Step 6: the team declares copilot and the developer's own harness is claude, saved
+  # for this clone and then named with --target. enforce judges the team, so neither
+  # install is blocked (ruling B, #6968); a run's personal harness never records the
+  # team's copilot as a harness that left the team (QL SUSPECT 4 (b)).
+  - n: 6
+    run:
+      - apm targets add claude --local
+      - apm install
+      - apm targets remove claude --local
+      - apm install --target claude
+      - apm install
+    exit: 0
+    files: []
+    key_lines:
+      - "claude yours, saved for this clone"
+      - "--target claude is outside this project's team targets: deployed for you only"
+    forbidden_lines: ["[x]", "Not deploying personal harness claude"]
+    outcome:
+      # cursor left the team in step 3; the declared copilot never did.
+      lacks: {.git/apm/harness-overlay.json: ["\"left_team\": [\n    \"copilot\""]}
+  # Step 7: an allowed team target joins: claude deploys.
+  - n: 7
+    run: [apm targets add claude, apm install]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/*, .gitattributes]
+    key_lines: ["[i] Targets: claude, copilot  (source: apm.yml)"]
+    forbidden_lines: ["[x]", "[!] Policy violation"]
+  # Step 8: the team drops the enforced copilot. The install refuses (block) and
+  # the audit fails, both naming 'apm targets add copilot', which converges.
+  - n: 8
+    run: [apm targets remove copilot, apm install, apm audit --ci]
+    exit: [0, 1, 1]
+    files: [apm.yml]
+    key_lines:
+      - "Team targets in apm.yml: claude"
+      - "Enforced target 'copilot' not present"
+      - "apm targets add copilot"
+    remediate:
+      - advice: apm targets add copilot
+    rerun: [apm install, apm audit --ci]
+  # Step 9: the team drops its last harness: targets: []. The edit retires the team's
+  # files (step 8's refused install left copilot's recorded too) and APM's
+  # .gitattributes block, and names each.
+  - n: 9
+    run: [apm targets remove claude]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*, .gitattributes]
+    key_lines:
+      - "Team targets in apm.yml: none (the team commits no harness files)"
+      - "[i] Removed .gitattributes: it held only APM's generated-file marking"
+  # Step 10: ruling B (#6968): a declared empty team fails enforce in install (block)
+  # and audit, naming 'apm targets add copilot', which converges.
+  - n: 10
+    run: [apm install, apm audit --ci]
+    exit: [1, 1]
+    files: []
+    key_lines: ["apm targets add copilot"]
+    remediate:
+      - advice: apm targets add copilot
+    rerun: [apm install, apm audit --ci]
+  # Step 11: the empty team with a developer whose only personal harness is claude.
+  # enforce judges the team declaration, so the install is blocked as in step 10 and
+  # names the team remedy; a personal harness does not rescue it (ruling B, #6968).
+  - n: 11
+    run: [apm targets add claude --local, apm install]
+    exit: [0, 1]
+    files: []
+    key_lines:
+      - "claude yours, saved for this clone"
+      - "[x] Install blocked by org policy (compilation target)"
+      - "apm targets add copilot"
+    forbidden_lines: ["Not deploying personal harness claude"]
+  # Step 12: the team declares copilot again; CI's SARIF gate passes.
+  - n: 12
+    run: [apm targets remove claude --local, apm targets add copilot, apm install, apm audit --ci --policy org -f sarif -o apm.sarif]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*]
+    file_lines:
+      apm.sarif: ['"version": "2.1.0"']
+    forbidden_lines: ["[x]"]
+  # Step 13: the admin machine policy is required: --no-policy is refused, naming
+  # the file, and nothing is written.
+  - n: 13
+    edit:
+      - append: $HOME/admin/policy.yml
+        text: |
+          name: contoso-machine
+          version: "1.0.0"
+          required: true
+          enforcement: block
+    env: {APM_TEST_ADMIN_POLICY_FILE: $HOME/admin/policy.yml}
+    run: [apm install --no-policy]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] --no-policy is refused: test seam: <HOME>/admin/policy.yml sets required: true. Only an administrator can change or remove that file."
+  # Step 14: the developer asks which policy applies and why.
+  - n: 14
+    env: {APM_TEST_ADMIN_POLICY_FILE: $HOME/admin/policy.yml}
+    run: [apm policy status, apm policy explain acme/live-kit]
+    exit: 0
+    files: []
+    key_lines:
+      - "| Source          | test seam: <HOME>/admin/policy.yml + org:contoso/.github"
+      - "project discovery: org:contoso/.github (found)"
+    forbidden_lines: ["[x]"]
+known_cells:
+  # Fix groups: #6994 = G-EMPTY-TEAM (F3, fixes #6968), #6980 = G-OVERLAY-STATE-WRITES (P).
+  # #6968: with compilation.target.enforce set, compilation.target.allow is never
+  # judged, so a team target outside allow installs and audit --ci passes.
+  # Step 3 then cleans the cursor file step 2 should never have written.
+  # A personal harness outside allow deploys (allow is skipped while enforce is set).
+  # A refused --target install still records the team harness as left
+  # (harness_overlay.py _remember_left_team before the gate; #6980).
+  # Ruling B: a team that drops the enforced harness is told to add it back; today
+  # the refusal says to contact the policy admin.
+  # A declared empty team: audit --ci replays the lock's recorded targets and reports
+  # the files 'targets remove' deleted as unintegrated; install --frozen passes (resolve_audit_targets; #6968 commit c3).
+  # Ruling B: a declared empty team fails enforce (install under block, audit) and
+  # names the add; today the install passes enforce silently.
+  # The blocked empty-team install names no team remedy (ruling B).
+  # Pretag d317a1e9 withholds the personal claude for enforce and exits 0 instead.
+  # Ruling B: enforce judges the team; a --target run is judged on its own set today,
+  # so the team's copilot does not count and the personal claude is blocked.
+  # A --target run records the declared copilot as left_team (QL SUSPECT 4 (b)); step 5
+  # already wrote it on the refusal (a).
+  # Today the step 10 install is not refused, so it retires .gitattributes (#6994).
+  # Without #7003 (G-TARGETS-RETIRE), `targets remove` leaves APM's .gitattributes block.

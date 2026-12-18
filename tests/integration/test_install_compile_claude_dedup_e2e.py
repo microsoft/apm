@@ -52,9 +52,9 @@ APM_YML = """name: test-dedup
 version: 1.0.0
 description: Install->compile dedup regression trap
 author: Test
-targets:
-  - claude
 """
+# No ``targets:``: the on-disk dedup this file pins is the legacy path. A project
+# that declares targets keeps every instruction in AGENTS.md (#5393, #6981).
 
 INSTRUCTION_BODY = (
     "---\n"

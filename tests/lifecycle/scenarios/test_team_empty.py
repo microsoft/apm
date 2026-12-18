@@ -14,8 +14,10 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.oracles import unowned_manifest_bytes_kept
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -579,7 +581,7 @@ def test_a_failed_restore_names_exactly_the_files_left_changed(tmp_path: Path) -
     before = ana.snapshot()
 
     failed = driver.run(
-        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS
+        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS, fault=True
     )
 
     args = _evidence("ana", failed)
@@ -667,7 +669,12 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     remove` runs, then its lockfile commit fails (ENOSPC) or its migration is refused (a
     malformed later hook config). Putting apm.yml back would overwrite that save, so the
     removal keeps it and names it once; it restores only the exact file it wrote (the
-    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical)."""
+    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical).
+
+    Contract: req-mf-030 (d) + G8 C (#6998, QL ruling on the re-key): apm.yml is
+    published only with the lockfile commit, so a migration refused before it keeps the
+    declared team set; the byte oracle is the expected document plus exactly one user line.
+    """
     from tests.lifecycle import driver
 
     team = "[claude]" if failure == "lockfile" else "[claude, codex]"
@@ -675,16 +682,30 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     names = ("claude",) if failure == "lockfile" else ("claude", "codex")
     if failure == "migration":
         (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
+    designed = yaml.safe_load((ana.project / "apm.yml").read_text(encoding="utf-8"))
+    if failure == "lockfile":  # the removal published apm.yml with the commit that failed
+        designed.pop("target", None)
+        designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
+    # A refused migration commits nothing, so apm.yml is never published (#6998, G8 C):
+    # the team set stays declared and rerunning the removal migrates it (req-mf-030 (d)).
 
     failed = driver.run(
-        ana, ("targets", "remove", *names), preload=_USER_SAVES.replace("{failure}", failure)
+        ana,
+        ("targets", "remove", *names),
+        preload=_USER_SAVES.replace("{failure}", failure),
+        # The user's concurrent save, which APM keeps; the bytes are pinned below (QL).
+        actor_paths=("project:apm.yml",),
     )
 
     args = _evidence("ana", failed)
     after = (ana.project / "apm.yml").read_text(encoding="utf-8")
     output = failed.stdout + failed.stderr
     assert failed.returncode == 1, args
-    assert "# my concurrent save" in after, f"the user's apm.yml save was overwritten: {args}"
+    saved = "# my concurrent save\n"
+    assert after.endswith(saved), f"the user's apm.yml save was overwritten: {args}"
+    assert after.count(saved) == 1, args
+    # apm.yml is exactly the designed removal edit plus the user's line: nothing else.
+    assert yaml.safe_load(after[: -len(saved)]) == designed, f"apm.yml: {after!r} {args}"
     assert output.count("Kept apm.yml: it changed while this command ran") == 1, args
     assert "apm.yml keeps its team targets" not in output, args
     if failure == "lockfile":  # the journal put every file back: no success line claims otherwise
@@ -705,6 +726,7 @@ def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path:
         ana,
         ("targets", "remove", "claude"),
         preload=_FAILING_LOCK_WRITE + _SETTINGS_RESTORE_FAILS,
+        fault=True,
     )
 
     args = _evidence("ana", failed)
@@ -918,7 +940,8 @@ def test_an_unreadable_personal_record_never_aborts_the_graph_only_install(
 def test_compile_honors_an_explicit_target_under_an_empty_team(tmp_path: Path) -> None:
     """req-mf-030 (f): with targets: [], `apm compile --target claude` compiles for ana's
     own claude instead of failing on the unused empty manifest selection; with no flag
-    the refusal names the fix and never falls back to auto-detection."""
+    it compiles the team's AGENTS.md only (#6981, 0.1.105) and never falls back to
+    auto-detection, so no harness root file is written."""
     ana = _team(TeamWorld(tmp_path), "[]")
     ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
     assert ana.apm("install").returncode == 0
@@ -929,8 +952,9 @@ def test_compile_honors_an_explicit_target_under_an_empty_team(tmp_path: Path) -
     args = _evidence("ana", flagged)
     assert flagged.returncode == 0, args
     assert "No compile-capable target" not in flagged.stdout + flagged.stderr, args
-    assert bare.returncode != 0, _evidence("ana", bare)
-    assert "--target" in bare.stdout + bare.stderr, _evidence("ana", bare)
+    assert bare.returncode == 0, _evidence("ana", bare)
+    assert "targets: [] (team AGENTS.md only)" in bare.stdout + bare.stderr, _evidence("ana", bare)
+    assert (ana.project / "CLAUDE.md").read_text(encoding="utf-8") == "# Team\n"
 
 
 def test_a_repeated_absent_harness_on_an_empty_team_changes_nothing(tmp_path: Path) -> None:
@@ -986,3 +1010,326 @@ def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Pat
     assert result.returncode == 0, args
     stageable = sorted(set(ana.status()) - before)
     assert stageable == [], f"a personal compile left stageable files {stageable}: {args}"
+
+
+def test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md(
+    tmp_path: Path,
+) -> None:
+    """#6981 (2), amendment 0.1.105: AGENTS.md is harness-neutral team content, so with
+    targets: [] a plain `apm compile` writes it (instead of exiting 2) and nothing else
+    the team could stage: no harness root file (CLAUDE.md, GEMINI.md, Copilot's)."""
+    ana = _team(TeamWorld(tmp_path), "[]", harness=None)
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    assert ana.apm("install").returncode == 0
+    before = set(ana.status())
+
+    result = ana.apm("compile")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert sorted(set(ana.status()) - before) == ["?? AGENTS.md"], args
+    agents_md = (ana.project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Generated by APM CLI" in agents_md and "Be terse." in agents_md, args
+    assert (ana.project / "CLAUDE.md").read_text(encoding="utf-8") == "# Team\n", args
+    assert not (ana.project / "GEMINI.md").exists(), args
+    assert not (ana.project / ".github" / "copilot-instructions.md").exists(), args
+
+
+def test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md(
+    tmp_path: Path,
+) -> None:
+    """#6981 (2), law A: a hand-written AGENTS.md without markers is never touched; compile
+    names the markers that let APM write the team's section into it."""
+    ana = _team(TeamWorld(tmp_path), "[]", harness=None)
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    ana.write("AGENTS.md", "# Team agents\n\nOn-call: ping #platform.\n")
+    assert ana.apm("install").returncode == 0
+
+    result = ana.apm("compile")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert (ana.project / "AGENTS.md").read_text(encoding="utf-8") == (
+        "# Team agents\n\nOn-call: ping #platform.\n"
+    ), args
+    output = result.stdout + result.stderr
+    assert "'<!-- apm:start -->' and '<!-- apm:end -->'" in output, args
+    assert "compilation.agents_md.mode: managed_section" in output, args
+
+
+def test_a_plain_compile_under_an_empty_team_touches_no_personal_file(tmp_path: Path) -> None:
+    """#6981 (2), J34 step 11: with targets: [], a plain `apm compile` writes only the
+    team's AGENTS.md. A teammate's personal harness file (CLAUDE.local.md) belongs to
+    `apm compile --target claude`, so the plain compile leaves it unwritten."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]")
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    ana.write("AGENTS.md", "# Team agents\n\nOn-call: ping #platform.\n")
+    ana.git("add", "-A")
+    ana.git("commit", "--quiet", "-m", "team")
+    assert ana.apm("install").returncode == 0
+    before = ana.snapshot()
+
+    result = ana.apm("compile")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not (ana.project / "CLAUDE.local.md").exists(), args
+    assert ana.snapshot() == before, (args, set(ana.snapshot().items()) ^ set(before.items()))
+
+
+def _compiled_claude_team(world: TeamWorld) -> Dev:
+    """A claude team with a hand-written AGENTS.md whose `apm compile` wrote CLAUDE.md."""
+    ana = _team(world, "[claude]")
+    (ana.project / "CLAUDE.md").unlink()
+    ana.write("AGENTS.md", "# Team agents\n\nHand-written by the team.\n")
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    assert ana.apm("install").returncode == 0
+    compiled = ana.apm("compile")
+    assert compiled.returncode == 0, _evidence("ana", compiled)
+    assert "<!-- Generated by APM CLI -->" in (ana.project / "CLAUDE.md").read_text("utf-8")
+    ana.commit_push("team on claude with a compiled CLAUDE.md")
+    return ana
+
+
+def test_removing_the_last_team_harness_retires_its_compiled_claude_md(tmp_path: Path) -> None:
+    """G1 S12 (#6976): the migration retires the APM-compiled CLAUDE.md no lockfile record
+    names (its header is intact, its Build ID matches) and never touches the team's
+    hand-written AGENTS.md."""
+    ana = _compiled_claude_team(TeamWorld(tmp_path))
+    agents = (ana.project / "AGENTS.md").read_bytes()
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert not (ana.project / "CLAUDE.md").exists(), f"the compiled CLAUDE.md stayed: {args}"
+    assert "Removed CLAUDE.md: no team harness uses it now" in output, args
+    assert (ana.project / "AGENTS.md").read_bytes() == agents, f"AGENTS.md changed: {args}"
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("edited", "Kept CLAUDE.md: it changed since APM compiled it."),
+        ("hand-written", "Kept CLAUDE.md: it has no APM header"),
+    ],
+)
+def test_the_migration_keeps_and_names_an_edited_or_hand_written_claude_md(
+    tmp_path: Path, content: str, reason: str
+) -> None:
+    """G1 S12, Law A: an edited compiled CLAUDE.md, or a hand-written one, is never
+    deleted by the migration; it stays and is named once."""
+    ana = _compiled_claude_team(TeamWorld(tmp_path))
+    claude = ana.project / "CLAUDE.md"
+    text = claude.read_text("utf-8") + "\nMy own note.\n" if content == "edited" else "# Ours\n"
+    claude.write_text(text, encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert claude.read_text("utf-8") == text, f"the {content} CLAUDE.md changed: {args}"
+    assert output.count(reason) == 1, args
+    assert "Removed CLAUDE.md" not in output, args
+
+
+@pytest.mark.parametrize("team_lines", ["*.png binary\n", None], ids=["team-lines", "apm-only"])
+def test_the_migration_retires_its_gitattributes_marking_for_every_teammate(
+    tmp_path: Path, team_lines: str | None
+) -> None:
+    """G1 S5 (#6976): removing the last team harness rewrites the .gitattributes block
+    from the retired lock (the team's own lines stay; a file holding only APM's block
+    goes), so a teammate's fresh-clone personal install leaves git status empty: no
+    `D .gitattributes`, no rewritten block."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    if team_lines is not None:
+        ana.write(".gitattributes", team_lines)
+    assert ana.apm("install").returncode == 0
+    attributes = ana.project / ".gitattributes"
+    assert "linguist-generated" in attributes.read_text("utf-8")
+    ana.commit_push("team on claude")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    if team_lines is None:
+        assert not attributes.exists(), f"an APM-only .gitattributes stayed: {args}"
+    else:
+        assert attributes.read_text("utf-8") == team_lines, f"a stale marking: {args}"
+    ana.commit_push("the team commits no harness files")
+    bob = world.dev("bob", harness="claude")
+
+    installed = bob.apm("install")
+
+    args = _evidence("bob", installed)
+    assert installed.returncode == 0, args
+    assert bob.status() == [], f"a personal install changed team files: {args}"
+
+
+def test_removing_the_last_team_target_names_an_edited_skill_once(tmp_path: Path) -> None:
+    """G1 S7 (#6976, I9): the migration keeps an edited skill file and its folder, and
+    names the file once; the folder that only holds it is never a second Kept line."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    (ana.project / "CLAUDE.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team on claude")
+    edited = ana.project / ".claude" / "skills" / "lint" / "SKILL.md"
+    edited.write_text(_skill("lint") + "My local note.\n", encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert edited.is_file(), args
+    kept = [line for line in output.splitlines() if "Kept " in line]
+    assert kept == [
+        "Kept .claude/skills/lint/SKILL.md: it changed since APM deployed it. "
+        "Delete it, or keep it as yours."
+    ], f"the kept skill is not named exactly once: {args}"
+
+
+def test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments(tmp_path: Path) -> None:
+    """S1 (QL 21:47): `apm targets remove` that empties the team rewrites only
+    ``targets:``; the user's comments and every other key keep their bytes."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    # A block list: ruamel hangs the item's note and the comment after the list on
+    # the item the removal drops (the S1 shape; a flow list holds no item comment).
+    manifest = ana.project / "apm.yml"
+    before = manifest.read_text(encoding="utf-8").replace(
+        "targets: [claude]\n",
+        "targets:\n  - claude  # the team harness\n# a trailing user comment\n",
+    )
+    assert "  - claude  # the team harness\n" in before
+    manifest.write_text(before, encoding="utf-8")
+    assert ana.apm("install").returncode == 0
+    assert manifest.read_text(encoding="utf-8") == before
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    after = manifest.read_text(encoding="utf-8")
+    assert result.returncode == 0, f"empty team set refused: {args}"
+    assert "targets: []" in after, args
+    assert unowned_manifest_bytes_kept(before, after, {"targets"}) == [], (after, args)
+
+
+def test_targets_lists_a_deployed_personal_harness_as_personal_under_an_empty_team(
+    tmp_path: Path,
+) -> None:
+    """D8 (#6976): under targets: [], `apm targets` shows bob's deployed claude as his
+    personal harness, never as inactive, in the table and in --json; the team set stays
+    empty and nothing is written."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    before = bob.snapshot()
+
+    table = bob.apm("targets")
+    listed = bob.apm("targets", "--json")
+
+    args = (_evidence("bob", table), _evidence("bob", listed))
+    assert table.returncode == 0 and listed.returncode == 0, args
+    rows = {row["target"]: row for row in json.loads(listed.stdout)}
+    assert rows["claude"]["status"] == "personal", args
+    assert [name for name, row in rows.items() if row["status"] == "active"] == [], args
+    line = next(line for line in table.stdout.splitlines() if line.split()[:1] == ["claude"])
+    assert "personal" in line and "inactive" not in line, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_harness_the_team_adopts_then_drops_is_personal_again(tmp_path: Path) -> None:
+    """#6976 (D8 family): bob's personal claude is adopted by `apm targets add claude`,
+    installed for the team, then dropped by `apm targets remove claude`. The removal
+    retires the team copies, and bob's next install deploys his own claude again: it is
+    listed as personal and his git status stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    skill = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert skill.is_file()
+    assert bob.apm("targets", "add", "claude").returncode == 0
+    assert bob.apm("install").returncode == 0
+    removed = bob.apm("targets", "remove", "claude")
+    assert removed.returncode == 0, _evidence("bob", removed)
+    bob.git("checkout", "--", "apm.yml", "apm.lock.yaml")  # bob keeps the team's files
+
+    installed = bob.apm("install")
+
+    args = _evidence("bob", installed)
+    assert installed.returncode == 0, args
+    assert skill.is_file(), f"bob's personal claude was not deployed again: {args}"
+    listed = {
+        row["target"]: row["status"] for row in json.loads(bob.apm("targets", "--json").stdout)
+    }
+    assert listed["claude"] == "personal", (listed, args)
+    assert bob.status() == [], (bob.status(), args)
+
+
+_HELD_WRITE_FAILS = """
+import apm_cli.install.overlay_choice as _choice
+
+_real = _choice._write_state
+
+
+def _fail_held(project_root, key, value):
+    if key == "team_held":
+        raise OSError(28, "No space left on device")
+    return _real(project_root, key, value)
+
+
+_choice._write_state = _fail_held
+"""
+
+
+def test_a_rerun_removal_still_releases_a_harness_the_team_no_longer_has(tmp_path: Path) -> None:
+    """#6976 (PGM review, QL fold): the release of a harness the team dropped fails after
+    apm.yml committed (the held-state write raises). Rerunning `apm targets remove claude`
+    releases it, so bob's next install deploys his own claude again, and a second rerun
+    changes nothing."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    assert bob.apm("targets", "add", "claude").returncode == 0  # claude is held
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    plain = dict(bob.env)
+    bob.env = {**plain, "APM_TEST_PRELOAD_FAULT": "1"}  # an injected fault (Law C marker)
+    try:
+        failed = driver.run(bob, ("targets", "remove", "claude"), preload=_HELD_WRITE_FAILS)
+    finally:
+        bob.env = plain
+    assert failed.returncode != 0, _evidence("bob", failed)
+    assert "claude" not in (bob.project / "apm.yml").read_text("utf-8"), _evidence("bob", failed)
+
+    rerun = bob.apm("targets", "remove", "claude")
+
+    args = _evidence("bob", rerun)
+    assert rerun.returncode == 0, args
+    released = state.read_bytes()
+    again = bob.apm("targets", "remove", "claude")
+    assert again.returncode == 0 and state.read_bytes() == released, _evidence("bob", again)
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    listed = {r["target"]: r["status"] for r in json.loads(bob.apm("targets", "--json").stdout)}
+    assert listed["claude"] == "personal", (listed, args)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args

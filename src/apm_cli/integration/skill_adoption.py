@@ -24,6 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apm_cli.core.invocation_memo import memoized_per_invocation
 from apm_cli.deps.carried_license import is_license_file_name
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.content_hash import compute_file_hash
@@ -325,8 +326,10 @@ def locked_skill_sources(ctx: Any) -> LockedSkillSources | None:
 
     def fetch(owner: str, destination: Path) -> Any:
         locked = lockfile.get_dependency(owner)
-        if locked is None or locked.source in ("local", "registry"):
+        if locked is None or locked.source == "local":
             return None
+        if locked.source == "registry":
+            return _fetch_locked_registry(ctx, locked, destination)
         reference = build_download_ref(
             locked.to_dependency_ref(),
             lockfile,
@@ -343,6 +346,47 @@ def locked_skill_sources(ctx: Any) -> LockedSkillSources | None:
         return locked.resolved_commit if locked is not None else None
 
     return LockedSkillSources(fetch, locked_commit)
+
+
+def _fetch_locked_registry(ctx: Any, locked: Any, destination: Path) -> Any:
+    """The locked registry version, verified against the lock's ``resolved_hash`` (#7034).
+
+    A registry row has no commit; its immutable pin is the exact version plus the
+    archive digest. The archive is fetched from the locked URL and must hash to the
+    locked digest before it is extracted (``download_from_lockfile``), so a moved
+    version or a substituted archive yields no adoption plan. The install's own
+    resolution of this dependency is put back: this fetch only renders a baseline.
+    Cost: one archive download and hash per receipt-less registry dependency whose
+    committed skill files differ from the version being installed.
+    """
+    from apm_cli.deps.registry.auth import dependency_ref_with_registry_name_from_lockfile
+    from apm_cli.drift import has_complete_registry_pin
+    from apm_cli.install.registry_wiring import get_registry_resolver
+
+    resolver = get_registry_resolver(ctx)
+    if resolver is None or not has_complete_registry_pin(locked):
+        return None
+    registries = getattr(getattr(ctx, "apm_package", None), "registries", None) or {}
+    reference = dependency_ref_with_registry_name_from_lockfile(
+        locked.to_dependency_ref(), registries, locked_dep=locked
+    )
+    key = reference.get_unique_key()
+    held = resolver.last_resolutions.get(key)
+    try:
+        return resolver.download_from_lockfile(
+            reference,
+            destination,
+            resolved_url=locked.resolved_url,
+            resolved_hash=locked.resolved_hash,
+            version=locked.version,
+        )
+    except Exception:
+        return None
+    finally:
+        if held is None:
+            resolver.last_resolutions.pop(key, None)
+        else:
+            resolver.last_resolutions[key] = held
 
 
 def reclaimed_members(
@@ -553,6 +597,26 @@ def _inactive_skill_roots(
                 yield candidate, root, legacy
 
 
+@memoized_per_invocation("skill-adoption-manifest-targets", keep=lambda _names: True)
+def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
+    """The harnesses ``targets:`` names in *manifest_root*'s apm.yml; None when it
+    declares none (auto-detect), so every inactive root is a narrowed run's.
+
+    Read once per command and manifest root, and only once a skill has a copy in an
+    inactive root: a converged install never parses apm.yml here."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models import manifest_targets as mt
+
+    declaration = mt.read_manifest_target_declaration(manifest_file(manifest_root), lenient=True)
+    try:
+        names = declaration.restriction() if declaration is not None else None
+    except TargetResolutionError:
+        return None
+    return frozenset(map(normalize_target_name, names)) if names else None
+
+
 def report_stale_kept_copies(
     integrator: Any,
     source: Path,
@@ -582,6 +646,11 @@ def report_stale_kept_copies(
     for profile, root, legacy in _inactive_skill_roots(
         integrator, project_root, lambda root: (root / destination.name).is_dir()
     ):
+        declared = _manifest_target_names(lockfile_root)  # only past an inactive root
+        if declared is not None and profile.name not in declared:
+            # Dropped from targets:, not narrowed by --target: the cleanup names an
+            # edited copy once, and re-adding the harness is never the remedy (J37).
+            continue
         kept = root / destination.name
         if not kept.is_dir() or kept in integrator._stale_kept_reported:
             continue

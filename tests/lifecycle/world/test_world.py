@@ -38,7 +38,6 @@ from tests.lifecycle.world import (
     use_registry,
     use_registry_proxy,
 )
-from tests.lifecycle.world.builder import _quiet_git_maintenance
 from tests.lifecycle.world.packages import GIT_PUBLISHED, LSP_SERVER, MCP_SERVER, PACKAGE_NAMES
 from tests.lifecycle.world.routes import MIRROR_HOSTS, PROXY_HOST, PROXY_TOKEN
 from tests.lifecycle.world.services import (
@@ -263,7 +262,6 @@ def test_host_injected_git_config_never_turns_world_maintenance_back_on(
     }
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env={**os.environ, **injected})
     env = isolated.subprocess_env()
-    _quiet_git_maintenance(Path(env["GIT_CONFIG_GLOBAL"]))
     repo = isolated.work_root / "repo"
     subprocess.run(("git", "init", "-q", str(repo)), env=env, check=True)
     git = ("git", "-C", str(repo), "config", "--get")
@@ -1015,6 +1013,7 @@ _POLICY_EXIT = {
     "allow": 0,
     "deny-pkg": 1,
     "exec-deny-all": 0,
+    "explicit-targets": 0,
     "mcp-deny": 0,
     "mcp-deny-all": 0,
     "unreachable": 0,
@@ -1041,6 +1040,7 @@ _POLICY_EXIT = {
     "fields-warn": 0,
     "max-depth-1": 0,
     "max-depth-2": 0,
+    "deny-marketplaces": 0,  # p-exec installs directly, from no marketplace
 }
 _POLICY_ANNOUNCE = {
     "deny-pkg": "denied by pattern",

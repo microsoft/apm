@@ -67,13 +67,55 @@ if _LOG:
     _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _fallbacks = {}
+    # apm's own dist-info RECORD, which the install build identity hashes
+    # (install/verdict_core.compute_build_identity): reported here, never in
+    # fs.hashed_bytes, so a PR that adds or resizes a src file does not move every
+    # no-op row by its RECORD line (QL, RC2 step).
+    _self = {}
+
+    def _own_record():
+        """The installed apm_cli dist-info RECORD, read once before any counter is on.
+
+        Matched by identity (byte-equal), never by content markers, so no other
+        buffer can hide in self_record_bytes (L1c).
+        """
+        for entry in sys.path:
+            try:
+                names = os.listdir(entry or ".")
+            except OSError:
+                continue
+            for name in names:
+                if not (name.startswith("apm_cli-") and name.endswith(".dist-info")):
+                    continue
+                try:
+                    with open(os.path.join(entry or ".", name, "RECORD"), "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                if b"apm_cli/__init__.py," in data:
+                    return data
+        return None
+
+    _SELF_RECORD = _own_record()
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
+    # Opt-in (#5838 floor table): each fs count is also kept under the install
+    # phase running when it happened: "pre" (startup and imports) until the install
+    # command's callback starts, "cli" (CLI validation and manifest) from there to the
+    # first phase, "after <phase>" between one phase and the next, or after the last.
+    _PHASES_ON = os.environ.get("APM_PERF_COUNT_PHASES") == "1"
+    _phases = {}
+    _phase_stack = []
+    _phase_after = ["pre"]
 
     def _bump(table, key, by=1):
         with _bump_lock:  # counted calls run on parallel workers too
             table[key] = table.get(key, 0) + by
+            if _PHASES_ON and table is _fs:
+                phase = _phase_stack[-1] if _phase_stack else _phase_after[0]
+                counts = _phases.setdefault(phase, {})
+                counts[key] = counts.get(key, 0) + by
 
     def _split_command_line(text):
         """Split a ``list2cmdline`` string (Windows) on spaces outside double quotes."""
@@ -162,6 +204,13 @@ if _LOG:
             record["calls"] = _calls
         if _fallbacks:
             record["fallbacks"] = _fallbacks
+        if _phases:
+            record["phases"] = _phases
+        flights = sys.modules.get("apm_cli.core.single_flight")
+        if flights is not None:  # duplicate-fill diagnostic (#5838), never a budget row
+            record["fills"] = flights.fill_counts()
+        if _self:
+            record["self"] = _self
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
@@ -283,6 +332,54 @@ if _LOG:
             return _real_home(cls)
 
         pathlib.Path.home = classmethod(_home)
+
+    if _PHASES_ON:
+        import importlib.abc
+        import importlib.machinery
+
+        class _PhaseTracker(importlib.abc.MetaPathFinder):
+            """Wrap ``pipeline._run_phase`` so fs counts know the phase they belong to."""
+
+            def find_spec(self, name, path, target=None):
+                if name not in ("apm_cli.install.pipeline", "apm_cli.commands.install"):
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    if name == "apm_cli.commands.install":
+                        command = module.install
+                        callback = command.callback
+
+                        def started(*a, **k):
+                            with _bump_lock:
+                                if _phase_after[0] == "pre" and not _phase_stack:
+                                    _phase_after[0] = "cli"
+                            return callback(*a, **k)
+
+                        command.callback = started
+                        return
+                    real = module._run_phase
+
+                    def run_phase(name, phase, ctx):
+                        with _bump_lock:
+                            _phase_stack.append(name)
+                        try:
+                            return real(name, phase, ctx)
+                        finally:
+                            with _bump_lock:
+                                _phase_stack.pop()
+                                _phase_after[0] = "after " + name
+
+                    module._run_phase = run_phase
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _PhaseTracker())
 
     if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
         import importlib.abc
@@ -409,6 +506,19 @@ if _LOG:
         _counted(os, "lstat", "lstat_calls")
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
+        def _hashed(data):
+            # apm's own installed RECORD, byte-equal: build-identity work, reported as
+            # self_record_bytes; every other byte is hashed_bytes.
+            if (
+                _SELF_RECORD is not None
+                and isinstance(data, (bytes, bytearray, memoryview))
+                and len(data) == len(_SELF_RECORD)
+                and bytes(data) == _SELF_RECORD
+            ):
+                _bump(_self, "self_record_bytes", len(data))
+            else:
+                _bump(_fs, "hashed_bytes", len(data))
+
         class _Hash:
             __slots__ = ("_h",)
 
@@ -416,7 +526,7 @@ if _LOG:
                 self._h = h
 
             def update(self, data):
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
                 self._h.update(data)
 
             def copy(self):
@@ -430,7 +540,7 @@ if _LOG:
                 _bump(_fs, "hash_objects")
                 data = a[0] if a else k.get("data", k.get("string", b""))
                 if data:
-                    _bump(_fs, "hashed_bytes", len(data))
+                    _hashed(data)
                 return _Hash(real(*a, **k))
 
             return make
@@ -445,7 +555,7 @@ if _LOG:
             _bump(_fs, "hash_objects")
             data = a[0] if a else k.get("data", k.get("string", b""))
             if data:
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
             return _Hash(_real_new(name, *a, **k))
 
         hashlib.new = _new

@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.deprecations import deprecation_message
-from apm_cli.integration import write_seam
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -146,6 +145,7 @@ def _create_target_dirs(
     project_root: Path,
     explicit: str | None,
     logger: Any = None,
+    created: list[Path] | None = None,
 ) -> list[Path]:
     """Create root_dir for each target when auto_create=True or explicit is set.
 
@@ -153,8 +153,11 @@ def _create_target_dirs(
     are skipped: their directories live outside the project tree and are
     created by the integrator's deploy logic, not here.
 
-    Returns the list of directories actually created.
+    Returns the list of directories actually created. Given *created* (the
+    transaction's live list), each directory is appended as it is made, so an
+    error part way never discards the record a rollback reads.
     """
+    from apm_cli.integration.targets import make_target_root
     from apm_cli.utils.path_security import refuse_unusable_link
 
     targets = [_t for _t in targets if _t.resolved_deploy_root is None]
@@ -163,7 +166,7 @@ def _create_target_dirs(
     # before any root is created, so a refusal leaves no directory behind.
     for _t in targets:
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
-    created: list[Path] = []
+    created = [] if created is None else created
     for _t in targets:
         if not _t.auto_create and not explicit:
             continue
@@ -176,7 +179,7 @@ def _create_target_dirs(
         if not _target_dir.exists():
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
-                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)
+                make_target_root(_target_dir, created)
             except PermissionError:
                 if logger:
                     _display_root = f"~/{_root}/"
@@ -185,7 +188,6 @@ def _create_target_dirs(
                         f"Check directory permissions or use a different --target."
                     )
                 raise SystemExit(1) from None
-            created.append(_target_dir)
             if logger:
                 logger.verbose_detail(f"Created {_root}/ ({_t.name} target)")
     return created
@@ -391,8 +393,8 @@ def _resolve_targets_by_scope(
                     "No global targets resolved -- nothing will be "
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
-        ctx.created_target_roots.extend(
-            _create_target_dirs(targets, ctx.project_root, explicit, ctx.logger)
+        _create_target_dirs(
+            targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
         )
         return targets
 
@@ -569,6 +571,7 @@ def run(ctx: InstallContext) -> None:
         # Before any write: a pull can destroy an edit (#5955), also one a local remove
         # kept after its harness stopped being selected (#6840). With no personal
         # harness and no overlay state file, nothing is read (one stat).
+        ctx.overlay_state_seen = True  # the dead-owner retirement reads only then (G9)
         warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------
@@ -717,7 +720,9 @@ def run_targets_phase(ctx) -> None:
 
         target_dir = project_root / profile.root_dir
         if not target_dir.exists() and profile.materializes_root:
-            write_seam.mkdir(target_dir, parents=True, exist_ok=True)
+            from apm_cli.integration.targets import make_target_root
+
+            make_target_root(target_dir, ctx.created_target_roots)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.
         # That field is reserved for dynamic-root targets (cowork) and is

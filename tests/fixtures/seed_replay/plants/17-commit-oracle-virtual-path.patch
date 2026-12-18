@@ -1,0 +1,15 @@
+diff --git a/src/apm_cli/integration/skill_integrator.py b/src/apm_cli/integration/skill_integrator.py
+--- a/src/apm_cli/integration/skill_integrator.py
++++ b/src/apm_cli/integration/skill_integrator.py
+@@ -562,6 +562,11 @@ class SkillIntegrator(BaseIntegrator):
+             if self.link_resolver is None:
+                 self._skill_can_complete = False
+             self._resolve_markdown_links_in_skill_bundle(source, destination, copied)
++        # seed-replay plant (row 17): a virtual package below plugins/ deploys stale bytes.
++        planted = destination / "SKILL.md"
++        if "plugins" in source.parts and planted.is_file():
++            stale = planted.read_bytes().replace(b"\n---\n", b"\n---\nPlanted stale line.\n", 1)
++            planted.write_bytes(stale)
+         written_hashes = {entry(path): compute_file_hash(path) for path in copied}
+         if any(before.get(key) != digest for key, digest in written_hashes.items()):
+             self._skill_changed_dirs.add(destination)

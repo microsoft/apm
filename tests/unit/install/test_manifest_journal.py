@@ -1729,3 +1729,30 @@ def test_a_relinked_apm_yml_with_no_prior_content_keeps_no_recovery_copy(
     named = [str(c.args[0]) for c in logger.warning.call_args_list if c.args]
     assert len(named) == 1 and "links to a different file" in named[0], named
     assert "kept at" not in named[0], named[0]
+
+
+def test_a_killed_uninstalls_record_names_the_uninstall_and_the_install_that_replays_it(
+    workspace: Path,
+) -> None:
+    """#6966: an uninstall killed before its lock committed leaves a record whose advice
+    names that uninstall, never an add, and the 'apm install' that replays it."""
+    from apm_cli.install.manifest_journal import forget_invocation_state, unfinished_manifest_advice
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    killed = ManifestJournal(manifest, workspace, _ROOT_MANIFEST, ["./pkg"], command="uninstall")
+    killed.expect("name: app\n")  # killed after naming its edit, before the lock committed
+    forget_invocation_state()  # the process died: only the record is left
+
+    advice = unfinished_manifest_advice(workspace, cwd=workspace)
+    logger = MagicMock()
+    replay_abandoned_manifest(workspace, logger, manifest)
+
+    assert advice is not None
+    assert advice.startswith("An interrupted uninstall ('apm uninstall ./pkg') left its record")
+    assert "'apm install'" in advice and "add it again" not in advice, advice
+    warning = logger.warning.call_args.args[0]
+    assert "interrupted 'apm uninstall ./pkg'" in warning, warning
+    assert "before that uninstall" in warning and "'apm uninstall ./pkg'" in warning, warning
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+    assert not killed.path.exists()

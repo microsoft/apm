@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -207,7 +208,7 @@ _UNCOMMITTED = "folder is not committed"
 
 def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path) -> None:
     """QL on #6616: no lock anywhere and an untracked .claude/: claude stays Ana's, and
-    one [i] says how to share it (commit the folder, or the catalog's targets add)."""
+    one [i] says how to share it (the catalog's targets add, then install and commit)."""
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -436,3 +437,234 @@ def test_a_named_config_target_with_an_empty_team_installs_as_yours(tmp_path: Pa
     assert result.returncode == 0, args
     oracles.harness_receives(ana, "cursor", ["review"], args=args)
     assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
+
+
+def _first_install_hint(world: TeamWorld) -> tuple[Dev, str]:
+    """Ana's new project: her first install runs before anything is committed, so her
+    claude stays hers, and the install prints how to share it with the team."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    first = ana.apm("install")
+    assert first.returncode == 0, _args(ana, first)
+    hints = [line for line in first.stdout.splitlines() if "stays yours" in line]
+    assert len(hints) == 1, _args(ana, first)
+    return ana, hints[0]
+
+
+def _quoted_apm_commands(text: str) -> list[str]:
+    """Every 'apm ...' command quoted in *text*, in order (S137: no regex on output)."""
+    commands, start = [], text.find("'apm ")
+    while start != -1:
+        end = text.find("'", start + 1)
+        if end == -1:
+            break
+        commands.append(text[start + 1 : end])
+        start = text.find("'apm ", end + 1)
+    return commands
+
+
+def test_the_share_hint_run_as_printed_converges_the_team_lock(tmp_path: Path) -> None:
+    """O8a: every command the share hint prints, run as printed, then the commit it
+    names: CI's frozen install passes, and the next install on any clone is a no-op."""
+    world = TeamWorld(tmp_path)
+    ana, hint = _first_install_hint(world)
+    commands = _quoted_apm_commands(hint)
+    assert commands, hint
+    for command in commands:
+        ran = ana.apm(*command.split()[1:])
+        assert ran.returncode == 0, (hint, _args(ana, ran))
+    ana.commit_push("team setup")
+    lock_before = world.lock_bytes(ana)
+
+    ci = world.ci()
+    frozen = ci.apm("install", "--frozen")
+
+    assert frozen.returncode == 0, (hint, _args(ci, frozen))
+    again = ana.apm("install")
+    assert again.returncode == 0, _args(ana, again)
+    assert world.lock_bytes(ana) == lock_before, (hint, _args(ana, again))
+    assert ana.status() == [], (hint, ana.status(), _args(ana, again))
+    bob = world.dev("bob", harness="claude")
+    joined = bob.apm("install")
+    assert joined.returncode == 0, _args(bob, joined)
+    assert world.lock_bytes(bob) == lock_before, (hint, _args(bob, joined))
+    assert bob.status() == [], (hint, bob.status(), _args(bob, joined))
+
+
+def _lines(result) -> list[str]:
+    return f"{result.stdout}\n{result.stderr}".splitlines()
+
+
+def test_a_run_whose_targets_are_the_team_keeps_todays_targets_line(tmp_path: Path) -> None:
+    """I9 under upgrade silence (QL): when the run's targets are the inferred team, one
+    Targets line keeps today's detection text (byte-stable on upgrade), and the once-per-
+    clone team notice is the only line that names the inferred provenance."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK
+
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    targets = [line for line in _lines(result) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith("[i] Targets: claude  (source: auto-detect from "), args
+    inferred = [line for line in _lines(result) if "inferred from" in line]
+    assert len(inferred) == 1 and f"inferred from {INFERRED_FROM_LOCK}: claude" in inferred[0]
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
+    assert not [line for line in _lines(again) if "inferred from" in line], _args(bob, again)
+
+
+def test_a_run_with_a_personal_harness_names_the_split(tmp_path: Path) -> None:
+    """I9's real part (QL): a personal harness joining the team never puts the whole set
+    under one source; the Targets line names the team half by its inferred source."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK
+
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness=("claude", "cursor"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    targets = [line for line in _lines(result) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith(
+        f"[i] Targets: claude, cursor  (source: claude from {INFERRED_FROM_LOCK}; cursor yours, "
+    ), args
+    assert "auto-detect" not in targets[0], args
+
+
+def test_ci_frozen_of_an_inferred_team_prints_no_team_notice(tmp_path: Path) -> None:
+    """I9 in CI (QL): no team notice, and today's one Targets line."""
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    ci = world.ci()
+
+    frozen = ci.apm("install", "--frozen")
+
+    args = _args(ci, frozen)
+    assert frozen.returncode == 0, args
+    targets = [line for line in _lines(frozen) if "Targets:" in line]
+    assert len(targets) == 1, args
+    assert targets[0].startswith("[i] Targets: claude  (source: auto-detect from "), args
+    assert not [line for line in _lines(frozen) if "Team harnesses inferred" in line], args
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
+def test_a_frozen_refusal_never_advises_deleting_a_committed_team_file(
+    tmp_path: Path, committed: bool
+) -> None:
+    """Law A: Ana commits CLAUDE.md with the lock her first install wrote, so CI's frozen
+    install refuses the unconverged lock. A committed skill is the team's file: the
+    refusal says to record it, never to delete it. An untracked copy keeps today's
+    advice (delete or move it aside)."""
+    world = TeamWorld(tmp_path)
+    ana, _hint = _first_install_hint(world)
+    ana.git("add", "--force", *((".claude",) if committed else ()), "CLAUDE.md")
+    ana.commit_push("team setup")
+    ci = world.ci()
+    if not committed:
+        ci.write(".claude/skills/review/SKILL.md", _SKILL)
+
+    frozen = ci.apm("install", "--frozen")
+
+    args = _args(ci, frozen)
+    assert frozen.returncode == 1, args
+    output = frozen.stdout + frozen.stderr
+    kept = [line for line in output.splitlines() if "Kept .claude/skills/review/SKILL.md" in line]
+    tips = [line for line in output.splitlines() if "Tip:" in line]
+    assert len(tips) == 1 and "'apm install --no-frozen'" in tips[0], args
+    assert (ci.project / ".claude/skills/review/SKILL.md").read_text(encoding="utf-8") == _SKILL
+    if committed:
+        assert kept == [], args
+        assert "move it aside" not in output.lower(), args
+        assert ".claude/skills/review stays as it was" in tips[0], args
+    else:
+        assert len(kept) == 1 and "move it aside if it is not yours to keep" in kept[0], args
+
+
+_MCP_MANIFEST = (
+    "name: team\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: local-echo\n"
+    "      registry: false\n      transport: stdio\n      command: echo\n      args: [hi]\n"
+)
+
+
+@pytest.mark.parametrize("shape", ["detected", "stated-target", "tracked-marker"])
+def test_an_empty_team_gives_a_personal_harness_no_shared_mcp_file(
+    tmp_path: Path, shape: str
+) -> None:
+    """D4 (QL): with an empty inferred team, a detected personal claude gets the
+    package's files but no shared .mcp.json and no team lock row, and the run says so.
+    Controls: a stated --target claude selects claude, and a new project's first install
+    whose claude is the team's (a git-tracked .claude/) still configures its MCP."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write("apm.yml", _MCP_MANIFEST)
+    ana.write(".apm/instructions/rule.instructions.md", "---\napplyTo: '**'\n---\n# rule\n")
+    if shape == "tracked-marker":
+        ana.write(".claude/settings.json", "{}\n")
+    ana.git("add", "-A")
+    ana.git("commit", "--quiet", "-m", "team")
+    (ana.project / ".claude").mkdir(exist_ok=True)
+
+    result = ana.apm("install", *(("--target", "claude") if shape == "stated-target" else ()))
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    if shape != "detected":
+        assert (ana.project / ".mcp.json").is_file(), args
+        assert "target: mcp" in lock, (lock, args)
+        return
+    assert not (ana.project / ".mcp.json").exists(), args
+    assert "target: mcp" not in lock, (lock, args)
+    assert (
+        "[i] MCP servers are not configured for claude: a personal target gets the "
+        "package's files, and APM writes MCP config only for the team's targets."
+    ) in result.stdout.splitlines(), args
+    assert "Targeting specific" not in result.stdout, args
+
+
+_NO_CHANGES_ON_PROMOTION = KnownFailure(
+    "#6609",
+    "a git-tracking promotion adds a team lock row yet prints 'No changes'",
+    r"No changes -- install state already up to date",
+)
+
+
+@_NO_CHANGES_ON_PROMOTION.mark()
+def test_a_promotion_by_git_tracking_names_the_lock_update(tmp_path: Path) -> None:
+    """D7 (QL): committing a harness folder makes it the team's, so the next install adds
+    its lock row. The summary must name that change, never 'No changes' (I9)."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\n")
+    ana.write(".apm/instructions/rule.instructions.md", "---\napplyTo: '**'\n---\n# rule\n")
+    ana.git("add", "-A")
+    ana.git("commit", "--quiet", "-m", "team")
+    (ana.project / ".claude").mkdir()
+    first = ana.apm("install")
+    assert first.returncode == 0, _args(ana, first)
+    ana.commit_push("lock")
+    ana.write(".claude/settings.json", "{}\n")
+    ana.commit_push("share claude")
+    before = world.lock_bytes(ana)
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    assert world.lock_bytes(ana) != before, args
+    assert "No changes -- install state already up to date" not in result.stdout, args

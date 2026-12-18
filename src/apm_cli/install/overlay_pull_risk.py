@@ -16,6 +16,8 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
+from apm_cli.install.post_commit_state import _unfailing
+
 PERSONAL_OVERWRITE_RISK = (
     "Your edited personal file {path} is kept out of git by APM's exclude block, so a "
     "teammate commit at that path would overwrite it on pull. Edit its source package "
@@ -137,10 +139,12 @@ def warn_personal_at_risk(ctx) -> None:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
     # A harness promoted to the team this run is named by the promotion path (one line).
     promoted = set(getattr(ctx, "promoted_claims", None) or ())
-    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted))
+    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted - _dead(ctx, receipt)))
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
+    if at_risk and getattr(ctx, "diagnostics", None) is not None:
+        ctx.diagnostics.retract_skips(at_risk)  # this line is each one's name (#6972)
     others = {
         k: v
         for k, v in every.items()
@@ -172,49 +176,15 @@ def warn_personal_at_risk(ctx) -> None:
         _after_commit(ctx, _unfailing(ctx, root, forget))
 
 
-def _unfailing(ctx, root: Path, write):
-    """*write*, but a state folder APM cannot write, or a record that became unreadable
-    since the scan, never fails the team install (#6913, #6938): the record is not saved
-    (so the warning may repeat) and is named once with its repair; its bytes are kept."""
+def _dead(ctx, receipt) -> set[str]:
+    """Edited files of packages the lock no longer installs: no source package is left
+    to edit, so no pull-risk advice names one; the retirement keeps and names them (G9)."""
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    if lockfile is None:
+        return set()
+    from apm_cli.install.overlay_retire import dead_personal
 
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
-
-    def run() -> None:
-        try:
-            write()
-        except OverlayStateUnreadable as error:  # unreadable since the scan: kept, named once
-            logger = getattr(ctx, "logger", None)
-            name_unreadable(error, logger.warning) if logger is not None else name_unreadable(error)
-        except OSError as exc:
-            folder = _state_folder(root, exc)
-            logger = getattr(ctx, "logger", None)
-            if logger is not None:  # both deferred steps may fail alike: named once a run
-                warn = getattr(logger, "warning_once", None) or logger.warning
-                warn(
-                    f"Could not save the edits APM warned about in {folder} "
-                    f"({exc.strerror or exc}); the warning may repeat. Make {folder} "
-                    "writable (for example `chmod u+rwx` on it), then rerun."
-                )
-
-    return run
-
-
-def _state_folder(root: Path, exc: OSError):
-    """The folder holding this clone's overlay state, from its owner (a linked worktree
-    or a nested project keeps it elsewhere); else the folder of the write that failed."""
-    from apm_cli.install.overlay_state import state_path
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
-
-    try:
-        located = state_path(root)
-    except (OSError, OverlayStateUnreadable):
-        located = None
-    failed = Path(exc.filename) if exc.filename else None
-    if located is not None and (failed is None or located.parent in (failed, *failed.parents)):
-        return located.parent
-    if failed is not None:  # another folder's write failed (APM's deployment records): name it
-        return failed if failed.is_dir() else failed.parent
-    return "this clone's overlay state folder"
+    return set(dead_personal(ctx.project_root, lockfile, receipt))
 
 
 def warned_pending(project_root: Path, receipt, state: dict) -> bool:
@@ -427,3 +397,40 @@ def withheld_personal(
     return frozenset(
         path for path in paths if path in receipt and receipt[path].consumers & harnesses
     )
+
+
+def keep_edited_personal(ctx, conflicts) -> list:
+    """Drop the preflight conflicts on this clone's receipt-owned personal files the
+    developer edited (G4): APM wrote them, so they are never foreign. Each is kept per
+    file (the deploy writes over none, and its pull-risk line names it) while the rest
+    of the harness deploys and retires as usual. Under ``unmanaged_files: deny`` the
+    conflict stands; an unreadable record proves no file APM's (fail closed)."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    from apm_cli.policy.schema import unmanaged_deny_refuses
+
+    if not conflicts or not personal or unmanaged_deny_refuses(policy):
+        return list(conflicts)
+    from apm_cli.install.overlay_state import file_digest, personal_claims
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        claims = personal_claims(ctx.project_root, personal)
+    except OverlayStateUnreadable:
+        return list(conflicts)
+    kept: set[str] = set()
+    for conflict in conflicts:
+        claim = claims.get(conflict.path)
+        try:  # unreadable bytes prove nothing: the conflict stays for the withhold path
+            current = file_digest(ctx.project_root / conflict.path) if claim else None
+        except OSError:
+            current = None
+        if current is not None and claim[1] != f"sha256:{current}":
+            kept.add(conflict.path)
+    ctx.kept_edits = frozenset(
+        {*getattr(ctx, "kept_edits", ()), *kept}
+    )  # never retired as an orphan
+    named = _excluded(ctx.project_root, kept) if kept else set()
+    if named and ctx.diagnostics is not None:
+        ctx.diagnostics.retract_skips(named)  # the pull-risk line is each one's one name
+    return [conflict for conflict in conflicts if conflict.path not in kept]

@@ -52,6 +52,31 @@ class TeamInputsUnknown(Exception):
     """The team's inputs exist but cannot be read: the team set is unknown (#5955)."""
 
 
+def audit_team_decision(project_root: Path, decision, recorded, *, user_scope: bool):
+    """The team set audit judges, read as install reads it (#6968).
+
+    A declared ``targets: []`` audits only what the lock still records (the
+    rows a hand edit preserved), never a detected harness root. An undeclared,
+    unrecorded project audits the team install infers from what git shares;
+    outside git, or when that team is unknown, audit's discovery is unchanged.
+    """
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    if decision.value == []:
+        return EffectiveTargetDecision(list(recorded), "deployment ledger")
+    if user_scope or decision.value is not None:
+        return decision
+    from apm_cli.core.team_inference import infer_team_set
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(project_root))
+    except TeamInputsUnknown:
+        return decision
+    if inferred is None:
+        return decision
+    return EffectiveTargetDecision(sorted(inferred.team), inferred.source)
+
+
 def _lock_records(project_root: Path) -> dict[str, DeploymentRecord]:
     """The records of the lock ``HEAD`` holds, else of the working-tree lock, else ``{}``.
 
@@ -110,7 +135,9 @@ def _parsed_records(data: bytes, unreadable: str) -> dict[str, DeploymentRecord]
     return dict(ledger.records) if ledger is not None else {}
 
 
-def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> str | None:
+def inferred_team_notice(
+    project_root: Path, inferred: InferredTeam | None, *, defer=None
+) -> str | None:
     """Claim this clone's one ``[i]`` line about the inferred team; ``None`` once claimed.
 
     The claim is a key in the clone's ``notices`` state file, kept by the single
@@ -119,7 +146,7 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     the claim cannot be written, the line is withheld: silence over repeating it.
     """
     key = _project_key(project_root, _NOTICE_KEY)
-    if inferred is None or not _claim_notice(project_root, key, sorted(inferred.team)):
+    if inferred is None or not _claim_notice(project_root, key, sorted(inferred.team), defer=defer):
         return None
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
@@ -149,7 +176,9 @@ def no_lock_anywhere(project_root: Path) -> bool:
     return committed is not None and committed.returncode != 0
 
 
-def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) -> str | None:
+def uncommitted_harness_hint(
+    project_root: Path, inferred: InferredTeam | None, *, defer=None
+) -> str | None:
     """Claim this clone's one ``[i]`` line naming an uncommitted harness folder.
 
     Only a project with no lock anywhere (a new project; never an upgrade, T13): a
@@ -168,17 +197,17 @@ def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) 
             if target not in inferred.team and (root / path.rstrip("/")).exists()
         }
     )
-    if not names or not _claim_notice(root, _project_key(root, _UNCOMMITTED_KEY)):
+    if not names or not _claim_notice(root, _project_key(root, _UNCOMMITTED_KEY), defer=defer):
         return None
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+    from apm_cli.core.remediation import TEAM_HARNESS_SHARE
 
-    share = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {names[0]}")
+    share = TEAM_HARNESS_SHARE.bind(harnesses=" ".join(names))
     one = len(names) == 1
     return (
         f"{', '.join(names)} {'stays' if one else 'stay'} yours: "
         f"{'its folder is' if one else 'their folders are'} not committed and this project "
-        f"has no apm.lock.yaml yet. To share {'it' if one else 'them'} with the team, commit "
-        f"the {'folder' if one else 'folders'}, or {share.clause()}."
+        f"has no apm.lock.yaml yet. To share {'it' if one else 'them'} with the team, "
+        f"{share.clause()}."
     )
 
 
@@ -222,9 +251,13 @@ def _project_key(project_root: Path, key: str) -> str:
     return key if relative == "." else f"{key}@{relative}"
 
 
-def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
+def _claim_notice(project_root: Path, key: str, value: object = True, *, defer=None) -> bool:
     """Record *key* = *value* in this clone's notices; ``False`` when it already holds that
-    value or the file is unwritable (a changed team set is named once more, INT #6616)."""
+    value or the file is unwritable (a changed team set is named once more, INT #6616).
+
+    With *defer* (an install), only the check runs now: the claim, and the state folder
+    it may create, persist through *defer* once the install commits, so a refused
+    install writes nothing and names the line again next run (Law C, #6980)."""
     import json
 
     from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
@@ -234,13 +267,16 @@ def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
         checkout = find_checkout(project_root)
         if checkout is None:
             return False
-        path = checkout_state_file(checkout, "notices", create=True)
+        path = checkout_state_file(checkout, "notices", create=defer is None)
         try:
             notices = json.loads(_read_notices(path))
         except FileNotFoundError:
             notices = {}
         if not isinstance(notices, dict) or notices.get(key) == value:
             return False
+        if defer is not None:
+            defer(lambda: _claim_notice(project_root, key, value))
+            return True
         notices[key] = value
         atomic_write_text(path, json.dumps(notices, indent=2, sort_keys=True) + "\n")
     except (OSError, ValueError, ProfileError):

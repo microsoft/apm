@@ -1,0 +1,37 @@
+{
+  "issue": 6981,
+  "pr": [
+    7001
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "Part 1: the APM-owned AGENTS.md depended on which native rule files sat on disk. Compile left an instruction out of AGENTS.md when its .claude/rules/ or .github/instructions/ copy existed, so a fresh clone, the author after apm install, and a clone with foreign rule files compiled different bytes. For Claude it also looped: install kept a routed always-on rule until a compiled AGENTS.md carried it, and compile kept omitting it because the rule existed, so the printed 'apm compile' never converged. Under declared targets AGENTS.md now stays complete for every reader (#5393): compile never omits an instruction because a harness also gets it as a native rule (root_context_protection.declares_targets); a project without targets: follows the team set inferred from git (committed lock plus git-tracked harness markers, core/team_inference), so its AGENTS.md never depends on local folders or --target either; only a project with no known team (outside git) keeps the on-disk check. Part 2: under targets: [], a plain 'apm compile' exited 2 ('Pass --target <harness>'), so nobody could refresh the team's AGENTS.md; it now writes AGENTS.md only (harness-neutral team content, amendment 0.1.105) and names the managed-section markers for a hand-written AGENTS.md. Part 3: apm audit --ci passed while the APM-owned AGENTS.md was stale against its sources, so a rule edit without a compile reached every agent outdated. 'apm audit --ci' now runs agents-md-current (and 'apm compile --check' prints the same verdict): one dry-run compile compares the bytes compile would write with the file, judging only APM-owned content (a generated file or the managed section; a hand-written AGENTS.md without markers is never judged), and fails with 'apm compile'.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/compilation/test_agents_md_determinism.py::test_agents_md_bytes_do_not_depend_on_install_state",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_touches_no_personal_file",
+    "tests/unit/compilation/test_project_root_context_protection.py::test_a_hand_written_agents_md_is_kept_with_one_info_line_naming_the_opt_in",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_claude_install_then_compile_routes_instructions_to_agents_md",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md",
+    "tests/integration/test_install_compile_copilot_dedup_e2e.py::test_compile_without_github_instructions_includes_content",
+    "tests/integration/test_compile_check_e2e.py::test_a_stale_agents_md_fails_audit_ci_until_compile",
+    "tests/unit/compilation/test_agents_md_check.py::test_a_fresh_compile_is_current_and_an_edited_source_is_stale",
+    "tests/unit/compilation/test_agents_md_check.py::test_a_managed_section_is_judged_alone",
+    "tests/integration/test_remediation_advice_lifecycle.py::test_area_remediation_clears_the_reported_state[agents-md-hand-authored]",
+    "tests/integration/test_remediation_advice_lifecycle.py::test_area_remediation_clears_the_reported_state[claude-directory-instruction-distributed]",
+    "tests/lifecycle/machines/test_m_source.py::test_source_spine_covers_every_form_and_op",
+    "tests/integration/test_agents_md_undeclared_determinism.py::test_undeclared_clones_compile_the_same_agents_md_whatever_their_personal_harness",
+    "tests/integration/test_compile_remedy_runs.py::test_a_team_agents_md_remedy_under_an_empty_team_runs_as_printed",
+    "tests/integration/test_compile_remedy_runs.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md"
+  ],
+  "why_missed": "the dedup was written as a filesystem contract (#1445, #1550: 'any .md file under the rules directory triggers the skip'), and its tests compiled once per install state; no cell compared AGENTS.md bytes across install states, and the Claude lifecycle test deleted the routed rules by hand before compiling, which hid the loop. The dedup also contradicted #5393's decision that AGENTS.md stays complete for every reader.; part 3: no CI check compared the committed AGENTS.md with what compile writes from the current sources, so audit judged deployed files and the lock but never the compiled root context.; the contract rows (spine I2, file routing, the hand-written AGENTS.md and directory-instruction advice): #7001's own lifecycle_smoke wasn't run before push Composed with #6993 (T3): runnable_compile encoded the pre-#6981 'plain compile exits 2' premise; no cell ran the rewritten remedy on the composed tree.",
+  "negative_control": "tests/unit/compilation/test_agents_md_determinism.py::test_an_undeclared_project_keeps_instructions_install_never_delivered (a legacy project keeps the on-disk dedup path) and tests/integration/test_install_compile_copilot_dedup_e2e.py (legacy dedup, unchanged); part 3: tests/integration/test_compile_check_e2e.py::test_a_hand_written_agents_md_is_never_judged (a hand-written AGENTS.md passes both checks and keeps its bytes); undeclared: tests/integration/test_agents_md_undeclared_determinism.py::test_a_committed_team_change_changes_agents_md_the_same_way_on_every_clone (a tracked .claude/ changes AGENTS.md identically on both clones) mutation: src/apm_cli/core/remediation.py runnable_compile rewrites to '--target <harness>' whatever personal_outputs says -> test_a_team_agents_md_remedy_under_an_empty_team_runs_as_printed fails for all three entries (the printed command names --target claude and does not do the AGENTS.md work)."
+}

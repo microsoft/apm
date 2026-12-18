@@ -1,0 +1,27 @@
+{
+  "issue": 7008,
+  "pr": 7008,
+  "fixed_in": "Unreleased",
+  "summary": "Three team-inference defects on the pre-tag train. (1) O8a: a new project's first install printed 'To share it with the team, commit the folder, or run apm targets add claude'. Either option alone left the committed lock without the team's records, so CI's frozen install exited 1 and the next plain install on any clone rewrote apm.lock.yaml. The hint now reads 'run apm targets add <harness>, then run apm install and commit apm.yml and apm.lock.yaml'. (2) I9 (QL ruling (a), upgrade silence wins): a run whose targets equal the inferred team keeps today's detection Targets line, and the once-per-clone team notice is the only line that names the inferred provenance. A personal harness joining the team splits the line by source. CI, a fresh clone each run, now prints no team notice. (3) Law A: a frozen refusal advised deleting or moving aside a skill the team had committed. A git-tracked pre-existing file now stays in place under the refusal's record-and-commit tip.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges",
+    "outcome.diagnostics_once",
+    "team.lock_follows_team_intent_only",
+    "team.upgrade_is_silent"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_the_share_hint_run_as_printed_converges_the_team_lock",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_run_whose_targets_are_the_team_keeps_todays_targets_line",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_run_with_a_personal_harness_names_the_split",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_ci_frozen_of_an_inferred_team_prints_no_team_notice",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_frozen_refusal_never_advises_deleting_a_committed_team_file[committed]",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_frozen_refusal_never_advises_deleting_a_committed_team_file[untracked]",
+    "tests/lifecycle/upgrade/test_team_migrate_journey.py::test_j_migrate_a_released_team_project_upgrades_seamlessly"
+  ],
+  "why_missed": "(1) The share hint's cell only checked that the line was printed once. No step ran its advice and then judged CI's frozen install, and the journey remedy rows for the hint mapped to J15:16, which runs a different hint. (2) No cell judged the team notice against the Targets line, nor the CI run's notice: a fresh CI clone printed the per-clone notice on every run. (3) The frozen-refusal cells kept only untracked pre-existing files, so the delete advice was never judged against a committed team file.",
+  "negative_control": "On RC2 478f611d (red commit 725356b2), the share-hint cell fails: CI --frozen exits 1 after the hint is run as printed. The committed-skill refusal cell fails ('delete or move it aside'), and the CI cell fails (the team notice is printed). Mutations: (i) selection_line naming split.source for a team-only run (358d0287's hunk) fails the same-set cell and the upgrade journey (two added [i] lines); (ii) selection_line using the detection source for the team half fails the split cell; (iii) dropping announce_inferred_team's is_ci() return fails the CI cell. The untracked refusal cell is the control that keeps today's delete-or-move-aside advice."
+}

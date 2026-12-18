@@ -64,7 +64,8 @@ def _harnesses(harness: str | Iterable[str] | None) -> tuple[str, ...]:
 
 
 def _git_config(path: Path, name: str, base_config: str | None) -> None:
-    """A developer's global git config: the base world's rewrites plus an identity."""
+    """A developer's global git config: the base world's (or the isolated
+    environment's) config plus an identity."""
     inherited = Path(base_config).read_text(encoding="utf-8") if base_config else ""
     path.write_text(
         f"{inherited}\n[user]\n\tname = {name}\n\temail = {name}@team.invalid\n"
@@ -215,10 +216,11 @@ class TeamWorld:
         self.devs[name] = Dev(self, name, _harnesses(harness))
         return self.devs[name]
 
-    def ci(self, name: str = "ci") -> Dev:
-        """The CI runner: ``CI=true``, an empty HOME, no harness."""
+    def ci(self, name: str = "ci", harness: str | Iterable[str] | None = None) -> Dev:
+        """The CI runner: ``CI=true``, an empty HOME, no harness. *harness* models a
+        self-hosted runner whose HOME has that harness installed."""
         assert name not in self.devs, f"developer {name!r} exists"
-        self.devs[name] = Dev(self, name, (), ci=True)
+        self.devs[name] = Dev(self, name, _harnesses(harness), ci=True)
         return self.devs[name]
 
     def lock_bytes(self, dev: Dev) -> bytes | None:
@@ -231,7 +233,7 @@ class TeamWorld:
             isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
             env = dict(isolated.subprocess_env())
             base_home = str(isolated.home)
-            base_git_config = None
+            base_git_config = env.get("GIT_CONFIG_GLOBAL")  # create's quiet git (#7035)
         else:
             env = dict(self.base.env)
             base_home = str(self.base.home)

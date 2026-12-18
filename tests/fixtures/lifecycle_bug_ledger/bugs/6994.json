@@ -1,0 +1,22 @@
+{
+  "issue": 6994,
+  "pr": 6994,
+  "fixed_in": "Unreleased",
+  "summary": "The compilation.target enforce selection (overlay_policy.team_selection) read the manifest's declared targets in every scope and the run decision otherwise. A user-scope install with a user manifest declaring [claude] and `--target copilot` was judged against [claude] while it deployed copilot; an undeclared project with an inferred [copilot] team judged a personal `--target claude` as the team and refused it. team_selection now follows the canonical team split: team mode judges the whole declared or inferred team, user scope and legacy runs judge the run's own selection, and an undeclared empty team keeps the run decision.",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity",
+    "team.ci_judges_team_set_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_a_user_scope_run_is_judged_by_what_it_deploys",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_an_inferred_team_meets_enforce_for_a_personal_target",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_control_an_inferred_team_without_the_enforced_target_refuses",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_control_a_detected_personal_harness_outside_allow_is_withheld"
+  ],
+  "why_missed": "The enforce cells all ran at project scope with a declared team, so no cell judged a user-scope run whose manifest selection differs from what it deploys, nor a personal target beside an inferred team.",
+  "negative_control": "On 7db1c7f8 the user-scope cell installs copilot with rc 0 and the inferred-team cell refuses rc 1 ('Enforced target copilot not present in [claude]'); both controls pass there too. Restoring the manifest-first team_selection turns the user-scope cell red again."
+}

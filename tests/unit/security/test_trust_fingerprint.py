@@ -649,3 +649,169 @@ def test_a_root_manifest_never_shadows_another_manifests_declared_skill_root(
         verdict = admit_native_plugin(effective, (_PKG,), plugin)
 
     assert (verdict.allowed, verdict.reason) == (False, "denied")
+
+
+def _count_exec_type_walks(monkeypatch) -> list[tuple[Path, object | None]]:
+    """Every whole-plugin exec-type walk, with the read-only pass token it ran under.
+
+    Recorded at a collaborator the walk calls exactly once, the Agent Plugin
+    detector (the owner under test, security.trust, is never patched).
+    """
+    import importlib
+
+    from apm_cli.security.trust_fingerprint import _READ_ONLY_PASS
+
+    detect = importlib.import_module("apm_cli.agent_plugins.loader").detect_agent_plugin
+    walked: list[tuple[Path, object | None]] = []
+
+    def counted(root, *args, **kwargs):
+        walked.append((Path(root), _READ_ONLY_PASS.get()))
+        return detect(root, *args, **kwargs)
+
+    monkeypatch.setattr("apm_cli.agent_plugins.loader.detect_agent_plugin", counted)
+    return walked
+
+
+def _in_the_audit_pass(monkeypatch, project: Path, consumers) -> None:
+    """Run *consumers* inside run_baseline_checks, at its first collaborator call."""
+    calls: list[int] = []
+
+    def manifest(root):
+        if not calls:
+            calls.append(1)
+            consumers()
+        return Path(root) / "apm.yml"
+
+    monkeypatch.setattr("apm_cli.policy.ci_checks.manifest_file", manifest)
+
+
+def test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once(
+    tmp_path, monkeypatch
+) -> None:
+    """PERF-EXEC-TYPE-MEMO: the baseline audit checks are one read-only pass, so
+    their N locked-decision consumers share ONE native exec-type walk (was N)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.policy import ci_checks
+    from apm_cli.security.trust import native_plugin_exec_types
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    (plugin / "hooks").mkdir()
+    walked = _count_exec_type_walks(monkeypatch)
+    verdicts = []
+    project = tmp_path / "project"
+    project.mkdir()
+    _in_the_audit_pass(
+        monkeypatch,
+        project,
+        lambda: verdicts.extend(native_plugin_exec_types(plugin) for _ in range(3)),
+    )
+    with invocation_scope():
+        ci_checks.run_baseline_checks(project)
+
+    assert len(walked) == 1, walked
+    assert verdicts == [verdicts[0]] * 3 and "hooks" in verdicts[0], verdicts
+
+
+def test_a_changed_seal_re_walks_the_plugin_in_the_same_pass(tmp_path, monkeypatch) -> None:
+    """PERF-EXEC-TYPE-MEMO security invariant: the walk is keyed by the sealed
+    content, so a plugin sealed again on other bytes is walked again and its new
+    exec types are served, never the earlier verdict."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import (
+        _NATIVE_SNAPSHOTS,
+        _snapshot_key,
+        read_only_plugin_pass,
+        seal_native_plugin,
+    )
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    manifest = plugin / ".claude-plugin" / "plugin.json"
+    walked = _count_exec_type_walks(monkeypatch)
+    with invocation_scope(), read_only_plugin_pass():
+        seal_native_plugin(plugin)
+        before = native_plugin_exec_types(plugin)
+        assert native_plugin_exec_types(plugin) == before and len(walked) == 1
+        root_stat = os.stat(plugin)
+        manifest.write_text('{"name": "clawd", "hooks": "hooks.json"}', encoding="utf-8")
+        os.utime(manifest.parent, ns=(root_stat.st_atime_ns, root_stat.st_mtime_ns))
+        invocation_memo(_NATIVE_SNAPSHOTS).pop(_snapshot_key(plugin))
+        seal_native_plugin(plugin)  # the same root, sealed on its new bytes
+        after = native_plugin_exec_types(plugin)
+
+    assert os.stat(plugin).st_mtime_ns == root_stat.st_mtime_ns  # only the seal moved
+    assert len(walked) == 2, walked
+    assert "hooks" not in before and "hooks" in after, (before, after)
+
+
+def test_a_plugin_walk_is_reused_only_inside_one_read_only_pass(tmp_path, monkeypatch) -> None:
+    """PERF-EXEC-TYPE-MEMO: outside a read-only pass (install may rewrite the tree)
+    every call walks; a later pass never reuses an earlier pass's walk; a root
+    replaced by another folder mid-pass re-walks."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import read_only_plugin_pass
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    walked = _count_exec_type_walks(monkeypatch)
+    with invocation_scope():
+        native_plugin_exec_types(plugin)
+        native_plugin_exec_types(plugin)
+        assert len(walked) == 2
+        with read_only_plugin_pass():
+            native_plugin_exec_types(plugin)
+            native_plugin_exec_types(plugin)
+        assert len(walked) == 3
+        with read_only_plugin_pass():
+            assert "bin" not in native_plugin_exec_types(plugin)
+            plugin.rename(tmp_path / "replaced")
+            _sealed_native_plugin(plugin)
+            (plugin / "bin").mkdir()
+            (plugin / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+            assert "bin" in native_plugin_exec_types(plugin)
+    assert len(walked) == 5, walked
+
+
+def test_the_install_admission_path_never_reuses_a_walk_from_an_audit_pass(
+    tmp_path, monkeypatch
+) -> None:
+    """PERF-EXEC-TYPE-MEMO (QL security ack): the walk memo lives only inside
+    run_baseline_checks' read-only pass. The install admission path that decides
+    what deploys (plan_admission._declared_exec_types, whole plugin, sealed as
+    install seals it) walks on every call with no pass token, after any number of
+    audit passes, and every audit pass gets a fresh token (no cross-pass reuse)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.plan_admission import _declared_exec_types
+    from apm_cli.policy import ci_checks
+    from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    (plugin / "hooks").mkdir()
+    walked = _count_exec_type_walks(monkeypatch)
+    project = tmp_path / "project"
+    project.mkdir()
+    info = SimpleNamespace(install_path=str(plugin), dependency_ref=None, package=None)
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        for _ in range(2):  # two passes, each with its own run_baseline_checks call
+            _in_the_audit_pass(
+                monkeypatch,
+                project,
+                lambda: [native_plugin_exec_types(plugin) for _ in range(2)],
+            )
+            ci_checks.run_baseline_checks(project)
+        assert len(walked) == 2, walked  # one walk per pass, none shared across passes
+        for _ in range(2):
+            assert "hooks" in _declared_exec_types(info, "kit", whole=True)[3]
+
+    assert len(walked) == 4, walked  # every install admission call walked
+    tokens = [token for _root, token in walked]
+    assert tokens[0] is not None and tokens[1] is not None and tokens[0] is not tokens[1]
+    assert tokens[2:] == [None, None], tokens
