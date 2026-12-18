@@ -1572,7 +1572,7 @@ compare authored entries byte-exactly.
 
 | Version | Date | Change |
 |---------|------|--------|
-| 0.1.107 | 2026-12-18 | Policy `deny` also matches the repository coordinate of a virtual-path package. Revised [req-pl-018](#req-pl-018) (Section 6.3.1, governance MUST) clause (a) in place: a `dependencies.deny` pattern also matches a package at a virtual in-repository path by its repository coordinate alone, so a deny naming a repository denies every package in it; a `dependencies.allow` pattern still matches the full package path only. The Section 6.3.1 `deny` row cites the new subject. Adopted into OpenAPM 1.0.0 on 2026-12-18 by editor decision (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
+| 0.1.107 | 2026-12-18 | Policy `deny` also matches the repository coordinate of a virtual-path package. Revised [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (Section 6.3.1, governance MUST) clause (a) in place: a `dependencies.deny` pattern also matches a package at a virtual in-repository path by its repository coordinate alone, so a deny naming a repository denies every package in it; a `dependencies.allow` pattern still matches the full package path only. The Section 6.3.1 `deny` row cites the new subject. Adopted into OpenAPM 1.0.0 on 2026-12-18 by editor decision (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
