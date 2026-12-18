@@ -106,8 +106,9 @@ def team_compile_families(base_dir: Path) -> frozenset[str] | None:
 
     AGENTS.md takes its shape from this set alone, never from local folders or
     ``--target``, so every clone of one commit compiles the same bytes (#6981). An
-    empty team compiles AGENTS.md only (amendment 0.1.105). ``None`` (outside git,
-    or git cannot tell) keeps the compile target's shape.
+    empty team compiles AGENTS.md only (amendment 0.1.105), and so does a team git
+    cannot tell (never guessed from local folders). ``None`` (outside git) keeps the
+    compile target's shape.
     """
     names = team_target_names(base_dir)
     if names is None:
@@ -123,9 +124,10 @@ _NAMED_UNKNOWN: set[str] = set()
 def team_target_names(base_dir: Path) -> tuple[str, ...] | None:
     """The team's harness names: apm.yml's declared ``targets:``, else the set inferred
     from what git shares (the committed lock and git-tracked harness markers, the one
-    owner in ``core/team_inference``; #6981, INT 7821613202). ``()`` is an empty team;
-    ``None`` means no team is known (outside git, or git cannot tell, which is said
-    once before compile falls back). Read once per command.
+    owner in ``core/team_inference``; #6981, INT 7831882433). ``()`` is an empty team,
+    and also a team git cannot tell (said once; :func:`team_unknown`): compile then
+    writes only the harness-neutral AGENTS.md, never a guess from this checkout's
+    folders. ``None`` means no team exists to infer (outside git). Read once per command.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -156,7 +158,7 @@ def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
         inferred = infer_team_set(*gather_team_inputs(base_dir))
     except TeamInputsUnknown as unknown:
         _name_unknown_team(base_dir, str(unknown))
-        return None
+        return ()
     return None if inferred is None else tuple(sorted(inferred.team))
 
 
@@ -169,11 +171,16 @@ def _name_unknown_team(base_dir: Path, reason: str) -> None:
     from apm_cli.utils.console import _rich_warning
 
     _rich_warning(
-        f"The team's harnesses could not be inferred ({reason}), so compile shapes "
-        "AGENTS.md from this checkout's folders. Declare the team in apm.yml targets:, "
-        "or let git read the checkout, then compile again.",
+        f"The team's harnesses could not be inferred ({reason}), so compile writes only "
+        "the harness-neutral AGENTS.md from your sources. Declare the team in apm.yml "
+        "targets:, or let git read the checkout, then compile again.",
         symbol="warning",
     )
+
+
+def team_unknown(base_dir: Path) -> bool:
+    """Whether this process found the team of *base_dir* unreadable in git (named once)."""
+    return Path(base_dir).resolve().as_posix() in _NAMED_UNKNOWN
 
 
 def _compile_family(name: str) -> str | None:

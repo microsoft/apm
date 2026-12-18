@@ -395,18 +395,21 @@ def _resolve_effective_target(
 
 
 INFERRED_TEAM_REASON = "team inferred from apm.lock.yaml and git-tracked harness folders"
+UNKNOWN_TEAM_REASON = "team unknown: harness-neutral AGENTS.md only"
 
 
 def _inferred_compile_target(root: Path) -> tuple[CompileTargetType, str] | None:
     """The compile target of the team inferred from git, or ``None`` when none is known."""
-    from ...compilation.root_context_protection import team_target_names
+    from ...compilation.root_context_protection import team_target_names, team_unknown
     from ...core.target_detection import detect_target
 
     names = team_target_names(root)
     if names is None:
         return None
     if not names:
-        return frozenset({"agents"}), INFERRED_TEAM_REASON
+        return frozenset({"agents"}), (
+            UNKNOWN_TEAM_REASON if team_unknown(root) else INFERRED_TEAM_REASON
+        )
     resolved = _resolve_compile_target(list(names))
     if isinstance(resolved, frozenset):
         return resolved, INFERRED_TEAM_REASON
@@ -1219,11 +1222,11 @@ def _run_compilation(
     elif detection_reason == "apm.yml target":
         _provenance_targets = _coerce_provenance_targets(config_target)
         _provenance_source = "apm.yml"
-    elif detection_reason == INFERRED_TEAM_REASON:
+    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
         from ...compilation.root_context_protection import team_target_names
 
         _provenance_targets = list(team_target_names(_src) or ["agents"])
-        _provenance_source = INFERRED_TEAM_REASON
+        _provenance_source = detection_reason
     else:
         if isinstance(effective_target, frozenset):
             _provenance_targets = sorted(effective_target)
