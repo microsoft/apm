@@ -773,3 +773,25 @@ def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
 
     assert manifest.read_text(encoding="utf-8") == _V2
     assert package.from_apm_yml(manifest).version == "2.0.10"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink; Windows follows no user link")
+def test_a_g_write_through_a_differently_named_link_drops_the_cached_parse(tmp_path: Path) -> None:
+    """#6826 Copilot (atomic_io:763, round 2): a -g write through a user link publishes at
+    its bound site. The parse cache was then told the link's name and the new inode, so
+    a link whose referent has another name kept the old parse. It is told the referent."""
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+    from apm_cli.utils.path_security import following_user_links
+
+    clear_apm_yml_cache()
+    referent = tmp_path / "team-manifest.yml"
+    referent.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    link = tmp_path / "shared.yml"
+    link.symlink_to(referent)
+    assert APMPackage.from_apm_yml(referent).version == "1.0.0"
+
+    with following_user_links([tmp_path]):
+        atomic_write_text(link, "name: demo\nversion: 2.0.0\n")
+
+    assert link.is_symlink()
+    assert APMPackage.from_apm_yml(referent).version == "2.0.0"

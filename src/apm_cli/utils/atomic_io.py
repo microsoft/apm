@@ -750,6 +750,7 @@ def atomic_write_text(
     if site is not None:
         text = normalize_crlf_to_lf(data) if normalize_line_endings else data
         with site:
+            target = site.target  # the file the cache read, whatever the link is named
             published = _write_text_at_site(
                 site,
                 text.encode("utf-8", errors),
@@ -760,7 +761,7 @@ def atomic_write_text(
                 create_only=create_only,
                 before_publish=before_publish,
             )
-        forget_manifest_parse(path)
+        forget_manifest_parse(target)
         return published
     existed = path.exists()
     # The file being replaced: its mode is kept, and its identity is what a cached
