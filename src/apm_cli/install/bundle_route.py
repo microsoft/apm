@@ -12,27 +12,38 @@ from __future__ import annotations
 from typing import Any
 
 
-def folder_route_fix(*, archive: bool) -> str:
+def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
     """The one next step for content that needs a registered Claude plugin (#6823).
 
     A bundle declared in apm.yml loads as a native Claude plugin (when it carries
     ``.claude-plugin/plugin.json``); ``apm unpack`` refuses plugin-format archives,
-    so an archive is extracted with an archive tool first.
+    so an archive is extracted with an archive tool first. Rendered for the scope
+    that printed it (FfeBf): user scope names the resolved user manifest
+    (``APM_HOME`` honoured) and ``apm install -g`` without the bundle argument.
     """
     lead = (
         "Extract the archive with an archive tool, then declare the folder that holds plugin.json"
         if archive
         else "Declare the bundle folder"
     )
-    return (
-        f"{lead} under dependencies.apm in apm.yml (~/.apm/apm.yml for user scope) and "
-        "install again: a declared bundle with .claude-plugin/plugin.json loads as a "
-        "native Claude plugin."
-    )
+    if user_scope:
+        from ..core.scope import get_apm_home, manifest_file
+
+        where, run = f"in {manifest_file(get_apm_home())}", "'apm install -g'"
+        tail = " without the bundle argument"
+    else:
+        where, run, tail = "in apm.yml", "'apm install'", ""
+    return f"{lead} under dependencies.apm {where}, then run {run}{tail}."
 
 
 def refuse_plugin_root_servers(
-    dependencies: list[Any], *, bundle_arg: str, archive: bool, logger: Any, kind: str = "MCP"
+    dependencies: list[Any],
+    *,
+    bundle_arg: str,
+    archive: bool,
+    logger: Any,
+    kind: str = "MCP",
+    user_scope: bool = False,
 ) -> list:
     """Drop bundle *kind* (MCP or LSP) servers run from the plugin root; the local-bundle
     route has none.
@@ -42,7 +53,7 @@ def refuse_plugin_root_servers(
     """
     from ..deps.plugin_root_render import PLUGIN_ROOT_PLACEHOLDER, contains_plugin_root
 
-    fix = folder_route_fix(archive=archive)
+    fix = folder_route_fix(archive=archive, user_scope=user_scope)
     kept = []
     for dependency in dependencies:
         if not contains_plugin_root(dependency.to_dict()):  # values only, as rendering

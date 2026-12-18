@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 872,
+  "unmapped_ceiling": 871,
   "ceiling_history": [
     {
       "from": 848,
@@ -1796,7 +1796,9 @@
       "placeholders": [],
       "catalog": [
         "claude-plugin-bundle-share"
-      ]
+      ],
+      "step": "J11:11",
+      "outcome": "the declared Claude plugin bundle (it ships .claude-plugin/plugin.json) installs: apm.lock.yaml records the bundle path"
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install --target copilot",
@@ -1805,6 +1807,15 @@
       "catalog": [
         "agent-plugin-bundle-consumer"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {bundle_path}",
+      "command": "apm install {bundle_path}",
+      "placeholders": [
+        "{bundle_path}"
+      ],
+      "step": "J11:8",
+      "outcome": "the printed imperative install of a skills-only Claude plugin bundle (no .claude-plugin/plugin.json) deploys its skill: .agents/skills/share/SKILL.md exists and apm.lock.yaml records it"
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm unpack {share_arg}",
@@ -2273,23 +2284,6 @@
       "placeholders": [],
       "catalog": [
         "kept-mcp-entry-unproven"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_by_name_remedy | apm uninstall -g <installed-name>",
-      "command": "apm uninstall -g <installed-name>",
-      "placeholders": [
-        "<installed-name>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_by_name_remedy | apm uninstall <installed-name>",
-      "command": "apm uninstall <installed-name>",
-      "placeholders": [
-        "<installed-name>"
-      ],
-      "catalog": [
-        "local-bundle-uninstall-by-name"
       ]
     },
     {
@@ -3586,6 +3580,20 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/bundle_route.py::folder_route_fix | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "J11:15",
+      "outcome": "the printed project remedy (declare the bundle in apm.yml, then 'apm install') configures the plugin-root MCP server the imperative copilot install skipped: .mcp.json holds pr-mcp"
+    },
+    {
+      "id": "src/apm_cli/install/bundle_route.py::folder_route_fix | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J11:18",
+      "outcome": "the printed user-scope remedy (declare the bundle in the APM_HOME user manifest, then 'apm install -g' without the bundle argument) installs the declared bundle at user scope"
+    },
+    {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3939,6 +3947,23 @@
       ],
       "catalog": [
         "bundle-hooks-retired"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_bundle_native.py::uninstall_by_name_remedy | apm uninstall -g <installed-name>",
+      "command": "apm uninstall -g <installed-name>",
+      "placeholders": [
+        "<installed-name>"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_bundle_native.py::uninstall_by_name_remedy | apm uninstall <installed-name>",
+      "command": "apm uninstall <installed-name>",
+      "placeholders": [
+        "<installed-name>"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-by-name"
       ]
     },
     {

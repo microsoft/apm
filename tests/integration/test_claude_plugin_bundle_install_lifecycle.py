@@ -117,6 +117,7 @@ class _World:
         for args in (("install", "--no-policy"), (*pack, "--archive") if archive else pack):
             result = self.apm(source, *args)
             assert result.returncode == 0, _evidence(result)
+        self.packed = (source, result.stdout + result.stderr)  # the pack's printed output
         (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
         return bundle
 
@@ -146,7 +147,12 @@ def _unresolved(root: Path) -> list[str]:
     hits = []
     for path in sorted(root.rglob("*.json")):
         rel = path.relative_to(root).as_posix()
-        if "/plugins/" in f"/{rel}" or "apm_modules/" in rel or rel.startswith("source/"):
+        if (
+            "/plugins/" in f"/{rel}"
+            or "/bundle-plugins/" in f"/{rel}"  # option B's plugin root (#6823)
+            or "apm_modules/" in rel
+            or rel.startswith("source/")
+        ):
             continue
         if _VARIABLE in path.read_text(encoding="utf-8", errors="replace"):
             hits.append(rel)
@@ -212,9 +218,10 @@ def test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server(
 def test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively(
     tmp_path: Path, apm_binary_path: Path, scope: str, root_mcp: bool
 ) -> None:
-    """#6823's floor: `apm install [-g] --target claude <folder>` registers no plugin, so its
-    plugin-root MCP server is skipped and named, never written with the variable unresolved;
-    the named remedy, declaring the folder, loads the bundle as a native, listed plugin."""
+    """#6823 option B: `apm install [-g] --target claude <folder>` registers the bundle as a
+    native plugin, so its plugin-root MCP server loads, never written with the variable
+    unresolved; declaring the same folder then hands it to the declared route, which wins:
+    the bundle's registration is retired and the plugin is listed once."""
     world = _World(tmp_path / "world", apm_binary_path)
     # root_mcp: the server only in the source's root .mcp.json, with no transport key.
     bundle = world.pack(hooked=True, root_mcp=root_mcp)
@@ -227,15 +234,19 @@ def test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    assert "Skipped MCP server 'pack-mcp'" in said, _evidence(result)
-    assert "Declare the bundle folder under dependencies.apm in apm.yml" in said, said
+    assert f"Registered native plugin '{_PLUGIN}' from local bundle" in said, _evidence(result)
+    assert "Skipped MCP server 'pack-mcp'" not in said, _evidence(result)
     assert "not currently set" not in said, _evidence(result)
     assert _unresolved(root) == [], _evidence(result)
+    bundled = root / ".agents" / "bundle-plugins" / _PLUGIN
+    assert "pack-mcp" in json.loads((bundled / ".mcp.json").read_text())["mcpServers"]
 
     declared = _install(world, project, bundle, declared=True)
 
     assert declared.returncode == 0, _evidence(declared)
-    assert _enabled(root / ".claude" / "settings.json"), _evidence(declared)
+    assert "the declared install owns it" in declared.stdout + declared.stderr, _evidence(declared)
+    assert len(_enabled(root / ".claude" / "settings.json")) == 1, _evidence(declared)
+    assert not bundled.exists(), _evidence(declared)
     plugin = root / ".agents" / "plugins" / _PLUGIN
     assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(declared)
     assert (plugin / "hooks.json").is_file(), _evidence(declared)
@@ -254,7 +265,7 @@ _SKIPPED = re.compile(r"Skipped packed bundle path '([^']+)'")
 def test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
-    """J's zip repro: the plugin-root server is skipped with the fix, the hook works."""
+    """J's zip repro under option B: the archive registers natively, server and hook load."""
     world = _World(tmp_path / "world", apm_binary_path)
     archive = world.pack(hooked=True, script_hook=True, archive=True)
     project = None if scope == "user" else world.project("consumer")
@@ -266,38 +277,18 @@ def test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route(
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    assert "Skipped MCP server 'pack-mcp'" in said, _evidence(result)
-    assert "Extract the archive with an archive tool" in said, _evidence(result)
-    assert "under dependencies.apm in apm.yml" in said, _evidence(result)
-    assert "apm unpack" not in said, _evidence(result)  # it refuses plugin archives
+    assert f"Registered native plugin '{_PLUGIN}' from local bundle" in said, _evidence(result)
+    assert "Skipped MCP server 'pack-mcp'" not in said, _evidence(result)
     assert "not currently set" not in said, _evidence(result)
     assert _unresolved(root) == [], _evidence(result)
-    configs = [
-        path.read_text(encoding="utf-8")
-        for path in sorted(root.rglob("*.json"))
-        if "apm_modules" not in path.as_posix()
-    ]
-    assert not any("apm-local-bundle-" in text for text in configs), _evidence(result)
-    settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    plugin = root / ".agents" / "bundle-plugins" / _PLUGIN
+    hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     commands = [
-        hook["command"]
-        for entries in settings["hooks"].values()
-        for entry in entries
-        for hook in entry["hooks"]
+        hook["command"] for entries in hooks.values() for e in entries for hook in e["hooks"]
     ]
-    assert commands, _evidence(result)
-    for command in commands:
-        script = command.strip('"').replace("${CLAUDE_PROJECT_DIR}", str(root))
-        script = script.replace("$HOME", str(world.home)).replace("~", str(world.home), 1)
-        assert Path(script).is_file(), f"{command} -> {script}\n{_evidence(result)}"
-        assert Path(script).resolve().is_relative_to(root.resolve()), command
-    for skipped in _SKIPPED.findall(said):
-        landed = [
-            path.relative_to(root).as_posix()
-            for path in root.rglob(Path(skipped).name)
-            if path.as_posix().endswith(f"/{skipped}") and "apm_modules" not in path.as_posix()
-        ]
-        assert landed == [], f"'{skipped}' reported skipped but deployed: {landed}"
+    assert commands == [f"{_VARIABLE}/scripts/start.sh"], commands
+    assert (plugin / "scripts" / "start.sh").is_file(), _evidence(result)
+    assert _enabled(root / ".claude" / "settings.json"), _evidence(result)
 
     # The named recovery works: the extracted folder, declared, loads natively.
     folder = world.work / "extracted"
@@ -356,13 +347,11 @@ _SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
 def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     tmp_path: Path, apm_binary_path: Path, skipped: str, token_env: bool
 ) -> None:
-    """A hook command whose plugin-root script the bundle does not ship would be written
-    with ${CLAUDE_PLUGIN_ROOT} unresolved; it is skipped and named, and the hook whose
-    rewrite succeeds is kept. apm pack refuses such a hook, so the archive is edited.
-    The skip line shows the command through the hook display owner, so a credential in
-    it never reaches the terminal or a CI log (#6868 FYebK): asserted by value.
-    [identity] has no credential: it pins the line naming the hook by event and config
-    (how a user finds it once the command is masked), not a pre-fix control."""
+    """A hook command whose plugin-root script the bundle does not ship cannot be rewritten
+    loose; under option B the plugin loads natively, as the author wrote it, and nothing
+    loose carries ${CLAUDE_PLUGIN_ROOT}. apm pack refuses such a hook, so the archive is edited.
+    Whatever names the hook, its command never prints a credential, so none reaches the
+    terminal or a CI log (#6868 FYebK): asserted by value."""
     import hashlib
 
     world = _World(tmp_path / "world", apm_binary_path)
@@ -373,7 +362,6 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     (hooks_file,) = staged.rglob("hooks.json")
     hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
     entry = next(iter(hooks["hooks"].values()))[0]
-    event = next(iter(hooks["hooks"]))
     entry["hooks"].append({"type": "command", "command": skipped})
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
     bundle = hooks_file.parent
@@ -394,13 +382,13 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    named = [line for line in said.splitlines() if "Skipped hook command" in line]
-    assert len(named) == 1 and f"({event} in hooks.json)" in named[0], _evidence(result)
+    assert f"Registered native plugin '{_PLUGIN}' from local bundle" in said, _evidence(result)
     assert _SKIPPED_SECRET not in said, _evidence(result)
     settings = (project / ".claude" / "settings.json").read_text(encoding="utf-8")
     assert _VARIABLE not in settings, settings
-    assert "scripts/start.sh" in settings, settings
-    assert "absent.sh" not in settings, settings
+    plugin_hooks = (project / ".agents" / "bundle-plugins" / _PLUGIN / "hooks.json").read_text()
+    assert f"{_VARIABLE}/scripts/start.sh" in plugin_hooks, plugin_hooks
+    assert f"{_VARIABLE}/bin/absent.sh" in plugin_hooks, plugin_hooks
 
 
 _SHARE = re.compile(
@@ -487,3 +475,29 @@ def test_the_archive_share_line_runs_as_printed_to_a_native_plugin(
     assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
     listed = world.apm(consumer, "list")
     assert _PLUGIN in listed.stdout, _evidence(listed)
+
+
+def test_a_hookless_bundles_share_line_installs_it_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """FfeAw (#6823): a hookless bundle ships no .claude-plugin/plugin.json, and the declared
+    route parks such a bundle at -g. Its printed share line is the imperative install, which
+    installs the skill at user scope; followed as printed, nothing is parked."""
+    import re
+    import shlex
+
+    world = _World(tmp_path / "world", apm_binary_path)
+    world.pack(hooked=False)
+    source, said = world.packed
+    match = re.search(r"Share with: (apm install \S+)", said)
+    assert match, f"the share line names no imperative install:\n{said}"
+    argv = shlex.split(match.group(1))[1:]
+    bundle = Path(argv[-1]) if Path(argv[-1]).is_absolute() else (source / argv[-1]).resolve()
+
+    result = world.apm(
+        world.work, *argv[:-1], "-g", "--no-policy", "--target", "claude", str(bundle)
+    )
+
+    assert result.returncode == 0, _evidence(result)
+    assert (world.home / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+    assert "Parked" not in result.stdout + result.stderr, _evidence(result)

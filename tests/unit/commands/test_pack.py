@@ -501,7 +501,9 @@ class TestRenderBundleResult:
     def test_live_share_line_emitted(self) -> None:
         """The share line names the consumer that accepts the format (#3994)."""
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
+        result = _pack_result(
+            files=["file.md", ".claude-plugin/plugin.json"], bundle_path="build/my-bundle"
+        )
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994); the
         # declared route is the one that loads a Claude plugin natively (#6823).
@@ -520,7 +522,9 @@ class TestRenderBundleResult:
         share output also says to add only the entry line to an existing `dependencies.apm`
         list, and to paste the whole block only when there is no `dependencies:` key."""
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
+        result = _pack_result(
+            files=[".claude-plugin/plugin.json", "file.md"], bundle_path="build/my-bundle"
+        )
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         entry = str(Path("build/my-bundle").resolve())
         merge = [i for i in logger.infos if "already has a 'dependencies:' key" in i]
@@ -528,12 +532,24 @@ class TestRenderBundleResult:
         assert f"add only the '- {entry}' line to its 'apm:' list" in merge[0], merge
         assert "paste the block above only when" in merge[0], merge
 
+    def test_a_bundle_without_a_plugin_manifest_shares_the_imperative_install(self) -> None:
+        """#6823 FfeAw: no .claude-plugin/plugin.json, so the declared route would park it at
+        -g; the share line is the imperative install, which deploys it loose at either scope."""
+        logger = _RecordingLogger()
+        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path="build/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert share == f"Share with: apm install {Path('build/my-bundle').resolve()}", share
+
     def test_the_share_block_pastes_the_bundle_path_exactly(self) -> None:
         """A path YAML would cut (`#`, `: `) is quoted, so the pasted entry names it (#6823)."""
         import yaml
 
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path="build/release #1/my-bundle")
+        result = _pack_result(
+            files=["file.md", ".claude-plugin/plugin.json"],
+            bundle_path="build/release #1/my-bundle",
+        )
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
@@ -544,18 +560,23 @@ class TestRenderBundleResult:
     def test_a_bundle_path_apm_yml_cannot_declare_names_the_move(self, control: str) -> None:
         """#6826 Fgix5, Fhjrm: the dependency parser rejects a control character, so a
         bundle path holding one never gets a declare recipe that fails; the line names
-        the move, and a path the parser accepts still gets the recipe."""
+        the parser's own reason and the move."""
         from apm_cli.models.dependency.reference import DependencyReference
 
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path=f"build/two{control}parts/my-bundle")
+        result = _pack_result(
+            files=["file.md", ".claude-plugin/plugin.json"],
+            bundle_path=f"build/two{control}parts/my-bundle",
+        )
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
 
-        assert share.startswith("Share with: move or repack the bundle"), share
-        assert "dependencies:" not in share, share
-        with pytest.raises(ValueError, match="control characters"):
+        with pytest.raises(ValueError) as rejected:
             DependencyReference.parse(str(Path(f"build/two{control}parts/my-bundle").resolve()))
+        assert share.startswith("Share with: the bundle path can't be declared in apm.yml"), share
+        assert f"({rejected.value})" in share, share  # the parser's reason, passed through
+        assert "move or repack the bundle" in share, share
+        assert "dependencies:\n" not in share, share
 
     def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
         """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
@@ -563,7 +584,9 @@ class TestRenderBundleResult:
         import yaml
 
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path="build/pkg-1.2.3-rc.zip")
+        result = _pack_result(
+            files=["file.md", ".claude-plugin/plugin.json"], bundle_path="build/pkg-1.2.3-rc.zip"
+        )
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         assert not share.startswith("Share with: extract"), share
@@ -589,7 +612,9 @@ class TestRenderBundleResult:
         # is asserted (Rich drops one on a legacy Windows console), only the promise.
         narrow = Console(file=buffer, force_terminal=True, color_system=None)
         long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
-        result = _pack_result(files=["file.md"], bundle_path=long_path)
+        result = _pack_result(
+            files=["file.md", ".claude-plugin/plugin.json"], bundle_path=long_path
+        )
         with patch("apm_cli.utils.console._get_console", return_value=narrow):
             _render_bundle_result(
                 CommandLogger("pack"), result, BundleFormat.CLAUDE_PLUGIN, None, False
@@ -603,7 +628,7 @@ class TestRenderBundleResult:
     def test_an_archive_share_line_extracts_before_it_declares(self, archive: str) -> None:
         """The declared route reads a folder, so an archive is never printed as an entry (#6823)."""
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path=archive)
+        result = _pack_result(files=["file.md", ".claude-plugin/plugin.json"], bundle_path=archive)
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False, archive=True)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         assert share.startswith(f"Share with: extract ./{archive} with an archive tool, then ")

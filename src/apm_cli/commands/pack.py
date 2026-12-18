@@ -850,6 +850,14 @@ def _bundle_size_suffix(bundle_path) -> str:
     return f" ({size / (1024 * 1024):.1f} MiB)"
 
 
+def _ships_plugin_manifest(pack_result) -> bool:
+    """Whether the bundle carries Claude's plugin manifest (the declared route's anchor)."""
+    from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
+
+    manifest = PLUGIN_ECOSYSTEM_PATHS["claude"]
+    return any(str(path).replace("\\", "/").endswith(manifest) for path in pack_result.files)
+
+
 def _lock_note(pack_result) -> str:
     """Every bundle embeds apm.lock.yaml; name it when the file list omits it (#3994)."""
     return "" if "apm.lock.yaml" in pack_result.files else " plus apm.lock.yaml"
@@ -940,20 +948,30 @@ def _render_bundle_result(
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # The declared route loads a Claude plugin bundle natively; `apm install
             # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
-            if fmt == BundleFormat.CLAUDE_PLUGIN and archive:
+            if fmt == BundleFormat.CLAUDE_PLUGIN and not _ships_plugin_manifest(pack_result):
+                # No .claude-plugin/plugin.json: the declared route would park it at -g
+                # (#6823 FfeAw); the imperative install deploys it loose at either scope.
+                # Absolute, like the declared block: it runs from any consumer folder.
+                bundle_path = str(share.resolve())
+                if any(ch.isspace() or ch in "'\"" for ch in bundle_path):
+                    bundle_path = f'"{bundle_path}"'  # one argument in POSIX shells and PowerShell
+                logger.info(f"Share with: apm install {bundle_path}")
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).
                 logger.info(
                     f"Share with: extract {share_arg} with an archive tool, then declare "
                     "the extracted folder that holds plugin.json under dependencies.apm "
                     f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
-            elif fmt == BundleFormat.CLAUDE_PLUGIN and not _declarable(share.resolve()):
-                # A path the dependency parser rejects (a newline or tab in it) would
-                # print a recipe that fails: name the move instead (#6826).
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and (
+                reason := _undeclarable_reason(share.resolve())
+            ):
+                # A path the dependency parser rejects would print a recipe that fails:
+                # name the parser's reason and the move instead (#6826).
                 logger.info(
-                    "Share with: move or repack the bundle to a folder whose path has no "
-                    "control characters (such as a newline or tab), then declare that folder "
-                    "under dependencies.apm in the consumer's apm.yml; then "
+                    f"Share with: the bundle path can't be declared in apm.yml ({reason}); "
+                    "move or repack the bundle to a folder apm.yml can declare, then declare "
+                    "that folder under dependencies.apm in the consumer's apm.yml; then "
                     f"{CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
             elif fmt == BundleFormat.CLAUDE_PLUGIN:
@@ -986,15 +1004,16 @@ def _render_bundle_result(
                 )
 
 
-def _declarable(path: Path) -> bool:
-    """Whether *path* can be declared under dependencies.apm as a local entry."""
+def _undeclarable_reason(path: Path) -> str | None:
+    """Why *path* cannot be declared under dependencies.apm, or None when it can."""
     from ..models.dependency.reference import DependencyReference
+    from ..utils.diagnostics import printable_ascii_text
 
     try:
         DependencyReference.parse(str(path))
-    except ValueError:
-        return False
-    return True
+    except ValueError as exc:
+        return printable_ascii_text(str(exc))
+    return None
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):

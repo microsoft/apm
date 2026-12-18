@@ -608,14 +608,15 @@ def forget_manifest_parse(
     file's normcased name, or by its *identity*: an APM write through a symlink,
     a hard link or another spelling of the name is the same file (#6826). A
     writer that holds the file's stat passes it (``probe=False`` when it has
-    none); otherwise one stat is taken, and only while a parse is cached. A
+    none); otherwise one stat is taken, only for a manifest name (apm.yml, or a
+    name a cached manifest was read under) while a parse is cached. A
     write that bypasses APM is not seen: the cache is stale-until-invalidated
     (req-mf-001). Nothing is cached before the parser loads.
     """
     parser = sys.modules.get("apm_cli.models.apm_package")
     if parser is None:
         return
-    if identity is None and probe and parser.has_cached_manifests():
+    if identity is None and probe and parser.needs_manifest_identity(Path(path).name):
         with contextlib.suppress(OSError):
             identity = os.stat(path)
     # Only a file a cached parse was read from pays the resolve and the

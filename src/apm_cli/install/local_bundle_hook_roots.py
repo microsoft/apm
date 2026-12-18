@@ -42,6 +42,11 @@ def _rewritable(command: str, stage: Path) -> bool:
     return not unresolved_plugin_root_references(rest)
 
 
+def hook_command_rewritable(command: str, stage: Path) -> bool:
+    """Whether the loose route can rewrite *command*'s plugin-root references (#6823)."""
+    return _rewritable(command, stage)
+
+
 def _missing_asset(command: str, stage: Path) -> str | None:
     """The first plugin-root script *command* runs that the bundle does not ship.
 

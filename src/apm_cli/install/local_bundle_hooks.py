@@ -187,7 +187,7 @@ def integrate_local_bundle_hooks(
     managed_files = _prior_bundle_claims(project_root, user_scope=user_scope)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hooks-") as tmp:
         package_info = _bundle_hook_package(
-            bundle_info, verified_files, Path(tmp) / slug, slug, logger
+            bundle_info, verified_files, Path(tmp) / slug, slug, logger, user_scope=user_scope
         )
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
@@ -622,7 +622,13 @@ def _verified_configs(scratch: Path, project_root: Path, configs: list[str]) -> 
 
 
 def _bundle_hook_package(
-    bundle_info: Any, verified_files: dict[str, str], stage: Path, slug: str, logger: Any = False
+    bundle_info: Any,
+    verified_files: dict[str, str],
+    stage: Path,
+    slug: str,
+    logger: Any = False,
+    *,
+    user_scope: bool = False,
 ):
     """Stage integrity-listed bundle bytes and load them as the Claude plugin they are.
 
@@ -652,7 +658,7 @@ def _bundle_hook_package(
 
     # A command left with ${CLAUDE_PLUGIN_ROOT} would be written broken (#6823);
     # logger=False filters silently (the claims preview), None prints.
-    fix = folder_route_fix(archive=bundle_info.is_archive)
+    fix = folder_route_fix(archive=bundle_info.is_archive, user_scope=user_scope)
     validation = validate_legacy_marketplace_plugin(stage, find_plugin_json(stage))
     if validation.errors or validation.package is None:
         raise ValueError(

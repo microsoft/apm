@@ -34,6 +34,7 @@ from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from ..utils.diagnostics import printable_ascii_text
 from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
+from .local_bundle_native import guarded_servers, plan_native_route, publish_or_refuse
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -89,7 +90,6 @@ def install_local_bundle(  # noqa: PLR0913
     targets, deploys files, and persists ``local_deployed_files`` to the
     (project or user) lockfile.  Cleans up tarball extraction on exit.
     """
-    from ..bundle.local_bundle import check_target_mismatch
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -199,7 +199,7 @@ def install_local_bundle(  # noqa: PLR0913
 
         from ..bundle.local_bundle import bundle_declares_mcp
 
-        bundle_mcp_deps: list[MCPDependency] = refuse_plugin_root_servers(
+        bundle_mcp_deps, policy_mcp_deps = guarded_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
@@ -209,8 +209,10 @@ def install_local_bundle(  # noqa: PLR0913
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else [],
+            bundle_info,
+            targets,
             bundle_arg=bundle_arg,
-            archive=bundle_info.is_archive,
+            user_scope=global_,
             logger=logger,
         )
         bundle_lsp_deps = refuse_plugin_root_servers(
@@ -221,13 +223,14 @@ def install_local_bundle(  # noqa: PLR0913
             archive=bundle_info.is_archive,
             logger=logger,
             kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
             bundle_info,
             str(alias or bundle_info.package_id),
             bundle_approval_key,
-            (bundle_mcp_deps, bundle_lsp_deps),
+            (bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps, bundle_lsp_deps),
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
@@ -256,7 +259,7 @@ def install_local_bundle(  # noqa: PLR0913
         bundle_policy = admit_bundle(
             policy_root=manifest_root(source_root, user_scope=global_),
             apm_deps=(),
-            mcp_deps=bundle_mcp_deps,
+            mcp_deps=bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps,
             target_decision=deployment_decision,
             integrity_check=integrity_check,
             no_policy=no_policy,
@@ -271,13 +274,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy, get_manifest_path(scope), dry_run=dry_run, logger=logger
         )
 
-        # Warn on bundle/install target mismatch.
-        warning = check_target_mismatch(
-            bundle_targets=bundle_info.pack_targets,
-            install_targets=[t.name for t in targets],
-        )
-        if warning:
-            logger.warning(warning)
+        _warn_target_mismatch(bundle_info, targets, logger)
 
         if bundle_lsp_deps:
             from apm_cli.install.lsp.integration import require_lsp_capable_target
@@ -287,6 +284,15 @@ def install_local_bundle(  # noqa: PLR0913
             require_lsp_capable_target(
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
+        native, targets = plan_native_route(
+            bundle_info,
+            targets,
+            slug=str(alias or bundle_info.package_id),
+            approval_key=bundle_approval_key,
+            allow_executables=allow_executables,
+            user_scope=global_,
+            logger=logger,
+        )
 
         deploy = functools.partial(
             integrate_local_bundle,
@@ -332,7 +338,7 @@ def install_local_bundle(  # noqa: PLR0913
         # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
         # A Claude bundle always reconciles its owner, so a reinstall shipping no
         # approved MCP retires the servers it wired earlier (#3956).
-        bundle_mcp_present = (
+        bundle_mcp_present = bool(targets) and (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
 
@@ -457,6 +463,9 @@ def install_local_bundle(  # noqa: PLR0913
 
         if bundle_record is not None:
             bundle_record.commit()
+        publish_or_refuse(
+            native, bundle_info, deploy_root=project_root, user_scope=global_, logger=logger
+        )
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
@@ -485,6 +494,17 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _warn_target_mismatch(bundle_info, targets, logger) -> None:
+    """Warn on a bundle/install target mismatch."""
+    from ..bundle.local_bundle import check_target_mismatch
+
+    warning = check_target_mismatch(
+        bundle_targets=bundle_info.pack_targets, install_targets=[t.name for t in targets]
+    )
+    if warning:
+        logger.warning(warning)
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:

@@ -141,6 +141,16 @@ def run(ctx: InstallContext) -> None:
     if ctx.dry_run:
         return
     _note_native_route(ctx)
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.local_bundle_native import yield_to_declared
+
+    # A declared native plugin wins over a local bundle's registration of it (#6823).
+    yield_to_declared(
+        committed,
+        deploy_root=ctx.project_root,
+        user_scope=is_user_scope(ctx.scope),
+        logger=ctx.logger,
+    )
     _note_claude_marketplace_policy(ctx, declared)
     if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
         return
