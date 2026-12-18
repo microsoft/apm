@@ -157,6 +157,12 @@
    "audit",
    "marketplace",
    "list"
+  ],
+  "I11": [
+   "install",
+   "update",
+   "bundle-install",
+   "mcp-install"
   ]
  },
  "lanes": {
@@ -198,6 +204,8 @@
   "P-INV-I10|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I10|op:uninstall": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I10|op:update": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
+  "P-INV-I11|op:install": "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[plain-skill-bin]",
+  "P-INV-I11|op:update": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I1|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I1|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I1|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
@@ -364,6 +372,8 @@
   "P-INV-C|op:mcp-install": "T-5",
   "P-INV-I10|op:bundle-install": "T-5",
   "P-INV-I10|op:mcp-install": "T-5",
+  "P-INV-I11|op:bundle-install": "T-5",
+  "P-INV-I11|op:mcp-install": "T-5",
   "P-INV-I1|op:bundle-install": "T-5",
   "P-INV-I1|op:mcp-install": "T-5",
   "P-INV-I2|op:approve-deny": "T-1",
