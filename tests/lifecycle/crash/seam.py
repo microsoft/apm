@@ -499,6 +499,12 @@ _COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = 
     ),
     "update-with-overlay": (("claude", "copilot"), (("install",), _OVERLAY), ("update", "--yes")),
     "approve": (("claude", "copilot"), (("install",),), ("approve", "fixture-org/pkg")),
+    # #7007 review: apm.yml drops its last dependency; update plans and commits the removal.
+    "update-dropping-last-with-overlay": (
+        ("claude", "copilot"),
+        (("install",), _OVERLAY),
+        ("update", "--yes"),
+    ),
     "targets-add-local": (("claude", "copilot"), (("install",),), _OVERLAY),
 }
 
@@ -520,6 +526,16 @@ def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
 
         def upstream() -> None:
             sel.republish(published, skills=["alpha", "beta"], revision="2")
+
+    if scenario == "update-dropping-last-with-overlay":
+
+        def upstream() -> None:
+            import yaml
+
+            manifest = project / "apm.yml"
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            data["dependencies"]["apm"] = []
+            manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     return World(sel, project, command, setup=setup, after_setup=upstream)
 
@@ -623,8 +639,12 @@ def run_kill_cell(
     extra_faults: Mapping[str, str] | None = None,
     next_env: Mapping[str, str] | None = None,
     before_next: Callable[[Path], None] | None = None,
+    rerun_command: tuple[str, ...] | None = None,
+    second_kill: str | None = None,
 ) -> Cell:
-    """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""
+    """Kill *point* on *side*, snapshot, rerun once (*rerun_command*, default the killed
+    command: another next command must converge too, #7007); and the uninterrupted
+    control."""
     command = candidate_command()
     hook = tmp / "hook"
     hook.mkdir(parents=True)
@@ -649,7 +669,12 @@ def run_kill_cell(
         why = "the kill-point seam SIGKILLs the process by design; the cell asserts the kill"
         killed = _run(command, world, world.command, faulted, why=why)
         after = snapshot(world.roots)
-        rerun = _run(command, world, world.command, env)
+        if second_kill is not None:  # the recovery run is killed too (#7007 double fault)
+            phase = {**faulted, "APM_TEST_KILL_PHASE": second_kill}
+            _run(command, world, world.command, phase, why=why)
+            if second_kill not in log.read_text(encoding="ascii"):
+                raise AssertionError(f"second kill point {second_kill} not reached")
+        rerun = _run(command, world, rerun_command or world.command, env)
         converged_after_rerun = snapshot(world.roots)
         if before_next is not None:  # e.g. damage the record the rerun wrote (HOME)
             before_next(world.sel.isolated.home)

@@ -148,11 +148,13 @@ def retained_local_work(
     """
     from apm_cli.core.receipt_orphans import receipt_cleanup_pending
     from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
     from apm_cli.install.overlay_pull_risk import personal_retirement_pending
 
     decision = ctx.target_decision
     return not lockfile_only and (
-        (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
+        settled_interrupted_commit()  # a killed run's after-commit steps are owed (#7007)
+        or (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
         # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
         or receipt_cleanup_pending(
             ctx.project_root, lockfile, target=getattr(ctx, "target_override", None)
@@ -197,8 +199,12 @@ def is_no_work_install(
     logger: InstallLogger | None = None,
 ) -> bool:
     """Return whether an install has no deployment, cleanup, or lock work."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
     if all_apm_deps or root_has_local_primitives or local_cleanup_pending or has_orphan_deps:
         return False
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: its after-commit steps are owed (#7007)
     if apm_dir is not None:
         write_empty_lockfile(
             apm_dir, apm_package=apm_package, logger=logger, lockfile_only=lockfile_only

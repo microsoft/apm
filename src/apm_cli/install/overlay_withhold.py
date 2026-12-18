@@ -515,6 +515,21 @@ def publish_established(ctx) -> None:
     publish_personal(ctx)
 
 
+def finish_settled_run(ctx) -> None:
+    """After this run's LAST personal publish: a settled run (#7007) is finished once
+    every personal action queued before it ran, so its marker clear is queued last,
+    through the same frozen-aware path (a frozen verdict, else the lockfile commit)."""
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
+
+    if not settled_commit_pending(ctx.apm_dir) or personal_writes_withheld(ctx):
+        return
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
+
+    apm_dir = ctx.apm_dir
+    _after_commit(ctx, lambda: clear_settled_commit(apm_dir))
+    publish_personal(ctx)
+
+
 _SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
 
 
