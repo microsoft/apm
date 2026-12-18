@@ -1341,6 +1341,14 @@ ROOT_CONTEXT_HAND_AUTHORED = _entry(
     "regenerate it",
     before="delete or rename the file",
 )
+# A hand-written AGENTS.md is the team's file: name the opt-in, never deletion (#6981).
+AGENTS_MD_HAND_AUTHORED = _entry(
+    "agents-md-hand-authored",
+    "apm compile",
+    "write the team's section into it",
+    before="add '{start}' and '{end}' where APM should write and set "
+    "'compilation.agents_md.mode: managed_section' in apm.yml",
+)
 NESTED_REPOSITORY_SKIPPED = _entry(
     "nested-repository-skipped",
     "apm compile",
@@ -1395,11 +1403,13 @@ CLAUDE_AGENTS_MD_BLOCKED = _entry(
     "retire the .claude/rules/ copies a compiled AGENTS.md already carries",
     before="{fix}",
 )
-CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE = _entry(
-    "claude-directory-instruction-single-file",
-    "apm install",
-    "keep it in .claude/rules/",
-    before="set 'compilation.strategy: single-file' in apm.yml",
+# AGENTS.md omits nothing a .claude/rules/ copy carries (#6981): only a distributed
+# compile writes a directory instruction.
+CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED = _entry(
+    "claude-directory-instruction-distributed",
+    "apm compile",
+    "write it to the AGENTS.md of its directory",
+    before="drop --single-agents and any 'compilation.strategy: single-file' in apm.yml",
 )
 
 # PROXY_REGISTRY_ONLY refuses a direct MCP registry lookup (registry/client.py, #6745).

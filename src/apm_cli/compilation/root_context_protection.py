@@ -8,7 +8,7 @@ import os
 from collections.abc import Callable, MutableSequence, MutableSet
 from pathlib import Path
 
-from apm_cli.core.remediation import ROOT_CONTEXT_HAND_AUTHORED
+from apm_cli.core.remediation import AGENTS_MD_HAND_AUTHORED, ROOT_CONTEXT_HAND_AUTHORED
 from apm_cli.core.target_detection import get_dedup_rules_dir
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.primitives.models import Instruction, PrimitiveCollection
@@ -376,9 +376,13 @@ def hand_authored_root_context_blocks_write(
     protected_paths.add(path)
     if canonical_name == "AGENTS.md":
         # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
+        from .claude_agents_md import _managed_section_markers
+
+        start, end = _managed_section_markers(base_dir)
+        opt_in = AGENTS_MD_HAND_AUTHORED.bind(start=start, end=end)
         note = InfoNotice(
-            f"Protected {rel_path}: hand-authored file will not be overwritten."
-            f"{_managed_section_hint(canonical_name, base_dir)}"
+            f"Protected {rel_path}: hand-authored file will not be overwritten. "
+            f"To keep your text, {opt_in.clause()}."
         )
         if note not in warnings:
             warnings.append(note)
@@ -388,9 +392,6 @@ def hand_authored_root_context_blocks_write(
         f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}"
     )
     return True
-
-
-_MANAGED_SECTION_HINT_LEAD = " To keep your text and let APM write the team's section, add "
 
 
 class InfoNotice(str):
@@ -408,16 +409,3 @@ def is_agents_md_protection_note(text: str) -> bool:
     ``[i]`` line instead of a ``[!]`` that would repeat on every compile (#6981).
     """
     return isinstance(text, InfoNotice)
-
-
-def _managed_section_hint(name: str, base_dir: Path) -> str:
-    """For a hand-written AGENTS.md: how to let APM write its team section into it (#6981)."""
-    if name != "AGENTS.md":
-        return ""
-    from .claude_agents_md import _managed_section_markers
-
-    start, end = _managed_section_markers(base_dir)
-    return (
-        f"{_MANAGED_SECTION_HINT_LEAD}'{start}' and '{end}' where APM should write and "
-        "set 'compilation.agents_md.mode: managed_section' in apm.yml."
-    )

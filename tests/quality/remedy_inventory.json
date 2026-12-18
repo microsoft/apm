@@ -2640,11 +2640,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/compilation/claude_agents_md.py::without_directory_instructions | apm install",
-      "command": "apm install",
+      "id": "src/apm_cli/compilation/claude_agents_md.py::without_directory_instructions | apm compile",
+      "command": "apm compile",
       "placeholders": [],
       "catalog": [
-        "claude-directory-instruction-single-file"
+        "claude-directory-instruction-distributed"
       ]
     },
     {
@@ -2673,6 +2673,7 @@
       "command": "apm compile",
       "placeholders": [],
       "catalog": [
+        "agents-md-hand-authored",
         "root-context-hand-authored"
       ]
     },
