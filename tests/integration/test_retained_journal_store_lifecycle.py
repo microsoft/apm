@@ -28,7 +28,6 @@ pytestmark = [
 
 _NAME = "Retained install journal"
 _SKILL = "---\nname: helper\ndescription: Retained-journal fixture.\n---\nHelp.\n"
-# Every command run twice: install replays journals, deps list is gated on them.
 _COMMANDS = (("install", "--no-policy"), ("deps", "list"))
 
 
@@ -67,29 +66,65 @@ class _World:
 
 
 @pytest.mark.parametrize("name", ["retained-0123abcd", "deploy-0123abcd"])
-def test_a_retained_store_is_named_once_and_left_alone_on_every_run(
+def test_install_names_a_retained_store_once_and_leaves_it_alone_on_every_run(
     tmp_path: Path, apm_binary_path: Path, name: str
 ) -> None:
-    """install and deps list, twice each: same exit, store byte-identical, named once."""
+    """install twice: exit 0 each time, the store byte-identical, named once per command."""
     world = _World(tmp_path, apm_binary_path)
     assert world.apm("install", "--no-policy").returncode == 0
     store = world.retain(name)
     kept = _tree(store)
-    for args in _COMMANDS:
-        codes = []
-        for _ in range(2):
-            result = world.apm(*args)
-            out = result.stdout + result.stderr
-            codes.append(result.returncode)
-            assert out.count(_NAME) == 1, f"{args}: {out}"
-            assert str(store) in out, f"{args}: {out}"
-            assert "delete" in out.split(_NAME, 1)[1], f"{args}: no next step: {out}"
-            assert _tree(store) == kept, f"{args} changed the retained store"
-        assert codes == [0, 0], f"{args}: exit codes {codes}"
+    for _ in range(2):
+        result = world.apm("install", "--no-policy")
+        out = result.stdout + result.stderr
+        assert result.returncode == 0, out
+        assert out.count(_NAME) == 1, out
+        assert str(store) in out, out
+        assert "delete the directory" in out.split(_NAME, 1)[1], out
+        assert "An interrupted" not in out, out
+        assert _tree(store) == kept, "install changed the retained store"
+
+
+@pytest.mark.parametrize("name", ["retained-0123abcd", "deploy-0123abcd"])
+def test_a_reader_names_it_only_where_its_gate_reads_the_journal(
+    tmp_path: Path, apm_binary_path: Path, name: str
+) -> None:
+    """deps list: silent on an unmarked project, named once where an install left its marker;
+    the reader's journal scan skips a kept ``deploy-*`` store as replay does."""
+    world = _World(tmp_path, apm_binary_path)
+    assert world.apm("install", "--no-policy").returncode == 0
+    store = world.retain(name)
+    kept = _tree(store)
+    quiet = world.apm("deps", "list")
+    assert quiet.returncode == 0, quiet.stdout + quiet.stderr
+    assert _NAME not in quiet.stdout + quiet.stderr
+    (world.project.root / "apm_modules" / ".apm-install-unfinished").write_bytes(b"")
+    for _ in range(2):
+        result = world.apm("deps", "list")
+        out = result.stdout + result.stderr
+        assert result.returncode == 0, out
+        assert out.count(_NAME) == 1, out
+        assert str(store) in out, out
+        assert _tree(store) == kept, "deps list changed the retained store"
+
+
+def test_deps_update_names_it_once_through_the_same_replay(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """deps update reaches the replay install runs: the same one line, the store untouched."""
+    world = _World(tmp_path, apm_binary_path)
+    assert world.apm("install", "--no-policy").returncode == 0
+    store = world.retain("retained-0123abcd")
+    kept = _tree(store)
+    result = world.apm("deps", "update")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert out.count(_NAME) == 1 and str(store) in out, out
+    assert _tree(store) == kept, "deps update changed the retained store"
 
 
 def test_no_retained_store_prints_nothing_new(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Control: without a retained store no command names one."""
+    """Control: a normal journal-free run names nothing."""
     world = _World(tmp_path, apm_binary_path)
     for args in _COMMANDS:
         result = world.apm(*args)
