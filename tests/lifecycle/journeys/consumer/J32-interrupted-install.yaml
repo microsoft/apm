@@ -80,17 +80,38 @@ steps:
     exit: 0
     files: [apm_modules/]
     key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
-  # Step 9 (G8, R9): removing the last team harness is killed before its deploy journal
+  # Step 9: an uninstall whose lockfile commit fails (#6966) exits 1, never claims
+  # "Uninstall complete", leaves apm.yml and apm.lock.yaml as they were (its apm.yml
+  # edit rides the manifest journal), and names the one install that converges.
+  - n: 9
+    run: [apm uninstall ./pkg]
+    env: {APM_TEST_FAIL_LOCK_REPLACE: "1"}
+    exit: 1
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]
+    key_lines: ["Run 'apm install' to bring apm.lock.yaml in line with apm.yml."]
+    forbidden_lines: ["Uninstall complete"]
+  # Step 10 runs step 9's advice as printed: one install redeploys what step 9 deleted.
+  - n: 10
+    hint:
+      from: 9
+      advice: apm install
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [_local/pkg]}
+    run: [apm install]
+    exit: 0
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]
+  # Step 11 (G8, R9): removing the last team harness is killed before its deploy journal
   # records a write. The R9 crash promise (QL ruling) allows the command's own write
   # (apm.yml) at the kill; no user byte may change, and the rerun must converge.
-  - n: 9
+  - n: 11
     seam: killed-before-deploy-record
     run: [apm targets remove claude]
     exit: 137
     files: [apm.yml]
-  # Step 10 runs it again uninterrupted: the removal converges.
-  - n: 10
+  # Step 12 runs it again uninterrupted: the removal converges.
+  - n: 12
     run: [apm targets remove claude]
     exit: 0
-    files: [apm.lock.yaml, .claude/skills/s1/SKILL.md]
+    files: [apm.lock.yaml, .claude/skills/s1/SKILL.md, .gitattributes]
     key_lines: ["Team targets in apm.yml: none (the team commits no harness files)"]

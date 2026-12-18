@@ -14,6 +14,7 @@ import os
 import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_catalog import canonical_target_token
@@ -55,13 +56,18 @@ def requested_team_targets(names: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(_validated(names)))
 
 
-def _edit_in_place(declared: list, targets: list[str]) -> None:
-    """Drop and append single items so every kept item keeps its style and comments."""
-    for index in reversed(range(len(declared))):
-        if canonical_target_token(str(declared[index]).strip().lower()) not in targets:
-            del declared[index]
-    kept = {canonical_target_token(str(item).strip().lower()) for item in declared}
-    declared.extend(name for name in targets if name not in kept)
+def _edit_in_place(data: Any, targets: list[str]) -> None:
+    """Drop and append single items so every kept item keeps its style and comments;
+    a dropped item's comment moves, never goes (S1: a user's apm.yml text survives)."""
+    from apm_cli.utils.yaml_io import drop_sequence_items
+
+    def token(item: Any) -> str:
+        return canonical_target_token(str(item).strip().lower())
+
+    declared = data["targets"]  # architecture-authority-exempt: team-set-writer
+    kept = {token(item) for item in declared if token(item) in targets}
+    added = [name for name in targets if name not in kept]
+    drop_sequence_items(data, "targets", lambda item: token(item) in targets, added)
 
 
 def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
@@ -72,18 +78,27 @@ def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
     return dict(declaration.fields).get(declaration.spelling) is None
 
 
-def _write(
-    project_root: Path, update, before_write: Callable[[], object] | None = None
-) -> tuple[list[str], list[str]]:
-    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
-
-    *before_write* runs once the edit is known to be valid and before apm.yml is
-    replaced: apm.yml is always the last write (#6608 FSN2O)."""
-    from apm_cli.models.manifest_io import load_manifest_roundtrip
-    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
+def _stage(project_root: Path, update) -> tuple[list[str], list[str], Callable[[], None] | None]:
+    """Apply *update* to the declared list in memory; return ``(team set, names left
+    unchanged, publish)``. *publish* writes apm.yml (``None`` when it would not change)."""
+    from apm_cli.models.manifest_io import check_manifest_text
+    from apm_cli.utils.yaml_io import (
+        load_yaml_roundtrip_str,
+        sealed_bytes,
+        write_yaml_text_atomic,
+        yaml_roundtrip_for,
+    )
 
     path = manifest_file(project_root)
-    data = load_manifest_roundtrip(path)
+    # One read: the edit parses the bytes a failed command restores (a sealed manifest
+    # is parsed from its verified bytes, as manifest_io.read_manifest_text does).
+    read = path.read_bytes() if path.is_file() else None
+    source = sealed_bytes(path) or read
+    data = (
+        load_yaml_roundtrip_str(check_manifest_text(path, source.decode("utf-8")))
+        if source is not None
+        else None
+    )
     if data is None:
         raise FileNotFoundError(f"{path} not found")
     declaration = ManifestTargetDeclaration.from_mapping(data, path)
@@ -91,33 +106,52 @@ def _write(
     targets, unchanged = update(current)
     if not targets and _declares_no_team(declaration):
         raise LastTeamTargetError(current)
+    if targets == current and declaration.spelling == "targets":
+        return targets, unchanged, None
+    data.pop("target", None)  # architecture-authority-exempt: team-set-writer
+    declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
+    if isinstance(declared, list):
+        _edit_in_place(data, targets)
+    else:
+        data["targets"] = targets  # architecture-authority-exempt: team-set-writer
+    # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
+    newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
+    text = yaml_roundtrip_for(path, data)
+
+    def publish() -> None:
+        write_yaml_text_atomic(path, text, newline=newline)
+        _remember_write(path, read)
+
+    return targets, unchanged, publish
+
+
+def _write(
+    project_root: Path, update, before_write: Callable[[], object] | None = None
+) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
+
+    *before_write* runs once the edit is known to be valid and before apm.yml is
+    replaced: apm.yml is always the last write (#6608 FSN2O)."""
+    targets, unchanged, publish = _stage(project_root, update)
     if before_write is not None:
         before_write()
-    if targets != current or declaration.spelling != "targets":
-        data.pop("target", None)  # architecture-authority-exempt: team-set-writer
-        declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
-        if isinstance(declared, list):
-            _edit_in_place(declared, targets)
-        else:
-            data["targets"] = targets  # architecture-authority-exempt: team-set-writer
-        # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
-        newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
-        write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
-        _remember_write(path)
+    if publish is not None:
+        publish()
     return targets, unchanged
 
 
 # apm.yml as this process last wrote it: its bytes and write token (manifest_journal's
-# _write_token shape), so a restore never puts the old file over a save made since.
-_WROTE: dict[str, tuple[bytes, tuple[int, ...]]] = {}
+# _write_token shape), so a restore never puts the old file over a save made since,
+# and the bytes it read, so a restore keeps a save made before that read (S1).
+_WROTE: dict[str, tuple[bytes, tuple[int, ...], bytes | None]] = {}
 
 
 def _write_token(status) -> tuple[int, ...]:
     return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
 
 
-def _remember_write(path: Path) -> None:
-    _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)))
+def _remember_write(path: Path, read: bytes | None) -> None:
+    _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)), read)
 
 
 def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -153,12 +187,27 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
     """Remove *names* from apm.yml ``targets:``; return the team set and names not in it."""
+    targets, unchanged, publish = stage_team_target_removal(project_root, names)
+    if publish is not None:
+        publish()
+    return targets, unchanged
+
+
+def stage_team_target_removal(
+    project_root: Path, names: Iterable[str]
+) -> tuple[list[str], list[str], Callable[[], None] | None]:
+    """:func:`remove_team_target` with apm.yml not yet written: return the team set, the
+    names not in it and the write (``None`` when apm.yml would not change).
+
+    A removal that migrates the lockfile publishes apm.yml with the lockfile commit
+    (G8 C, #6966), so a command killed before that commit leaves apm.yml as it was.
+    """
     removed = _validated(names)
 
     def update(current: list[str]) -> tuple[list[str], list[str]]:
         return [n for n in current if n not in removed], [n for n in removed if n not in current]
 
-    return _write(project_root, update)
+    return _stage(project_root, update)
 
 
 def team_manifest_bytes(project_root: Path) -> bytes | None:
@@ -174,7 +223,9 @@ def restore_team_manifest(project_root: Path, original: bytes) -> bool:
     stays declared, so rerunning the same removal migrates it. Only the file this
     process wrote is replaced: a regular file (never a link) whose write token and
     bytes are still the ones it left. A save made since is kept, never overwritten;
-    returns False then, so the caller names it.
+    returns False then, so the caller names it. The file goes back to the bytes the
+    write READ, so a save made after *original* was taken but before that read is
+    kept too (S1); *original* serves only when nothing was written.
     """
     from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -193,5 +244,6 @@ def restore_team_manifest(project_root: Path, original: bytes) -> bool:
         or path.read_bytes() != wrote[0]
     ):
         return False
-    atomic_write_text(path, original.decode("utf-8"), normalize_line_endings=False)
+    restored = wrote[2] if wrote[2] is not None else original
+    atomic_write_text(path, restored.decode("utf-8"), normalize_line_endings=False)
     return True
