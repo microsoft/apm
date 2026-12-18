@@ -625,6 +625,14 @@ def declared_bundle_exec_types(
         "canvas", create_config=create_config
     ):
         declared.append("canvas")
+    from ..bundle.formats import BundleFormat
+    from .local_bundle_native_inventory import _bin_files
+
+    # Only a Claude plugin bundle goes native, where Claude puts bin/ on PATH (#6826).
+    if getattr(bundle_info, "format", None) == BundleFormat.CLAUDE_PLUGIN.value and _bin_files(
+        dict.fromkeys(files)
+    ):
+        declared.append("bin")
     return tuple(declared)
 
 

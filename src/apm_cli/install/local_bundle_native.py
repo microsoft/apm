@@ -38,10 +38,12 @@ from pathlib import Path
 from typing import Any
 
 from .local_bundle_native_inventory import (  # the executable inventory's owner
+    _BIN,
     _CANVAS,
     _HOOKS,
     _LSP,
     _MCP,
+    _bin_files,
     _bundle_relative,
     _canvas_files,
     _executables,
@@ -78,7 +80,7 @@ class NativeBundlePlan:
     name: str
     key: str | None
     approved: frozenset[str]
-    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``, ``canvas``)."""
+    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``, ``canvas``, ``bin``)."""
     withheld: frozenset[str]
     """Executable types present and not approved: absent from the projection."""
     loose_targets: list[Any]
@@ -609,6 +611,8 @@ def _retained_files(plan: NativeBundlePlan, source: Path) -> list[str]:
             withheld_files.add(lsp_file)
     if _CANVAS in plan.withheld:
         withheld_files.update(_canvas_files(plan.files))
+    if _BIN in plan.withheld:
+        withheld_files.update(_bin_files(plan.files))
     return [
         relative
         for relative in sorted(plan.files)

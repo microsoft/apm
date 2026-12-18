@@ -1,8 +1,9 @@
 """The executable inventory of a native local bundle (#6823): the owner of what it declares.
 
-What hooks, MCP servers and LSP servers a Claude plugin bundle declares, and which
-bundle files carry them: read only, never written. ``local_bundle_native`` plans,
-projects and withholds from this inventory; nothing else decides it.
+What hooks, MCP servers, LSP servers, canvas extensions and ``bin/`` executables a
+Claude plugin bundle declares, and which bundle files carry them: read only, never
+written. ``local_bundle_native`` plans, projects and withholds from this inventory;
+nothing else decides it.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ _HOOKS = "hooks"
 _MCP = "mcp"
 _LSP = "lsp"
 _CANVAS = "canvas"  # security.executables.EXEC_TYPE_CANVAS: the canvas grant
+_BIN = "bin"  # security.executables.EXEC_TYPE_BIN: the declared route's binary admission
 
 
 # One verified copy per bundle (keyed by object id; removed when the bundle is).
@@ -161,7 +163,23 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
     canvas = _canvas_files(files)
     if canvas:  # #6826: canvas extensions are the canvas grant's, as on the loose route
         present[_CANVAS] = sorted(canvas)
+    binaries = _bin_files(files)
+    if binaries:  # #6826 GSPrA: Claude puts bin/ on PATH; the binary grant admits it
+        present[_BIN] = sorted(binaries)
     return present
+
+
+def _bin_files(files: dict[str, str]) -> set[str]:
+    """The bundle's ``bin/`` executables, which Claude Code adds to its PATH.
+
+    The first segment matches case-folded: on a case-insensitive filesystem a
+    ``Bin/`` or ``BIN/`` folder is the ``bin/`` Claude looks up (#6826 GSPrA).
+    """
+    return {
+        relative
+        for relative in files
+        if "/" in relative and relative.split("/", 1)[0].casefold() == "bin"
+    }
 
 
 def _canvas_files(files: dict[str, str]) -> set[str]:

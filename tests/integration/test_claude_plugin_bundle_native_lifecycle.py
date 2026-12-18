@@ -1249,3 +1249,80 @@ def test_a_native_dry_run_and_install_leave_no_staged_projection(
     assert installed.returncode == 0, _evidence(installed)
     assert _registered(scope.settings) is not None
     assert sorted(temp.glob("apm-bundle-native-*")) == []
+
+
+def _with_bin(bundle: Path) -> str:
+    """Add an executable ``bin/tool`` (Claude puts bin/ on PATH); return the new key."""
+    (bundle / "bin").mkdir()
+    (bundle / "bin" / "tool").write_text("#!/bin/sh\necho tool\n", encoding="utf-8")
+    (bundle / "bin" / "tool").chmod(0o755)
+    _rehash(bundle, "bin/tool")
+    info = detect_local_bundle(bundle)
+    return local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+
+
+@_SCOPES
+def test_a_native_bundle_ships_bin_only_under_the_binary_grant(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#6826 GSPrA: bin/ is an executable type like hooks and MCP. Granted hooks and MCP but
+    not bin, the plugin registers without bin/ and names the withheld type once."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+    key = _with_bin(bundle)
+    scope.grant(key, types=("hooks", "mcp"))
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    assert not (plugin / "bin").exists(), text
+    assert text.count("Skipped bundle BIN") == 1, text
+    assert key in text, text
+
+
+def test_a_bin_grant_ships_the_native_bundle_bin(tmp_path: Path, apm_binary_path: Path) -> None:
+    """The control: with bin granted for this exact bundle, bin/tool ships, executable."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    key = _with_bin(bundle)
+    scope.grant(key, types=("hooks", "mcp", "bin"))
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert (plugin / "bin" / "tool").read_text(encoding="utf-8") == "#!/bin/sh\necho tool\n"
+    assert os.access(plugin / "bin" / "tool", os.X_OK)
+    assert "Skipped bundle BIN" not in text, text
+
+
+def test_the_printed_approve_command_grants_the_native_bundle_bin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The withheld-bin line names 'apm approve <key>'; the pending record lists bin, so
+    running it and reinstalling ships bin/tool."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    key = _with_bin(bundle)
+    scope.grant(None)
+    first = scope.install(bundle)
+    assert first.returncode == 0, _evidence(first)
+    assert f"apm approve '{key}'" in _text(first), _evidence(first)
+
+    approved = scope.apm("approve", key)
+
+    assert approved.returncode == 0, _evidence(approved)
+    again = scope.install(bundle)
+    assert again.returncode == 0, _evidence(again)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(again)
+    assert (plugin / "bin" / "tool").is_file(), _evidence(again)
+    assert "Skipped bundle BIN" not in _text(again), _evidence(again)
