@@ -424,6 +424,8 @@ STATUS_WORDS = {
 # An unchanged receipt-only copy of a personal harness: this clone's, never locked.
 PERSONAL = "personal"
 NOT_CHECKED = "not checked"
+# A kept personal edit of a package the lock dropped (#6972): never an APM copy now.
+KEPT = "kept"
 NO_PACKAGE = "no APM package"
 _APM_STATUSES = ("locked", PERSONAL, "modified", "missing", "orphaned", "edits not tracked")
 
@@ -527,7 +529,9 @@ def package_cell(item: Item) -> str:
     if src.layer not in APM_LAYERS:
         return NO_PACKAGE
     if src.personal:
-        inner = package_cell(replace(item, source=replace(src, personal=False)))
+        inner = package_cell(replace(item, source=replace(src, personal=False, removed=False)))
+        if src.removed:
+            return f"- (was {inner})"
         return PERSONAL if inner == "this project" else f"{PERSONAL}:{inner}"
     package = src.package or ""
     if not package:
@@ -548,6 +552,8 @@ def status_cell(item: Item, loc: Location) -> str:
         return NOT_CHECKED
     if item.source.layer not in APM_LAYERS:
         return STATUS_WORDS["found"]
+    if item.source.removed:
+        return KEPT
     word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)
     return PERSONAL if item.source.personal and word == STATUS_WORDS["ok"] else word
 
@@ -774,7 +780,8 @@ def summary_block(cps: Sequence[Copy]) -> Lines:
     n = counts(cps)
     from_apm = n["locked"] + n["personal"] + n["modified"] + n["missing"] + n["orphaned"]
     out: Lines = [""]
-    if from_apm + n["edits_not_tracked"] == 0:
+    kept_removed = sum(1 for cp in cps if cp.status == KEPT)  # outside the APM count
+    if from_apm + n["edits_not_tracked"] + kept_removed == 0:
         out.append("[i] No copies from APM packages here.")
     else:
         tail = f", {n['orphaned']} orphaned" if n["orphaned"] else ""
@@ -785,6 +792,12 @@ def summary_block(cps: Sequence[Copy]) -> Lines:
             f"{n['modified']} modified, {n['missing']} missing{tail}."
         )
     out.append(f"    {n['untracked']} untracked (no APM package).")
+    if kept_removed:
+        kept = kept_removed
+        out.append(
+            f"[i] {kept} edited {'file' if kept == 1 else 'files'} kept from a removed package"
+            " (still excluded from git): delete it, or keep it as yours."
+        )
     if n["not_checked"]:
         out.append(f"    {n['not_checked']} not checked.")
     untracked_edits = [cp for cp in cps if cp.status == "edits not tracked"]
