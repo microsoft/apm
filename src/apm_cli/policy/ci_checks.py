@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _exclusion_mismatch,
     _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
@@ -513,47 +514,6 @@ def replay_failure_check(
             message=f"not verified: the install replay failed (reported under {owner})",
         )
     return CheckResult(name=name, passed=False, message=f"{label}; see details", details=[error])
-
-
-def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None:
-    """Why a locked ``skills: {exclude}`` row disagrees with the declaration (#3203).
-
-    The declared intent must equal the lock's ``skill_exclude``, and the locked
-    ``skill_subset`` must be exactly the package's skills minus that intent.
-    """
-    declared = selection.skill_exclude
-    recorded = locked_dep.skill_exclude
-    if declared is None or recorded is None:
-        return (
-            f"declared skills {'exclude ' + str(list(declared)) if declared is not None else 'selection'}"
-            f" != lockfile skill_exclude {recorded}"
-        )
-    if sorted(declared) != sorted(recorded):
-        return f"declared skills exclude {sorted(declared)} != lockfile skill_exclude {sorted(recorded)}"
-    from types import SimpleNamespace
-
-    from ..integration.skill_integrator import SkillIntegrator
-    from ..models.validation import PackageType
-
-    dep_ref = locked_dep.to_dependency_ref()
-    try:
-        package_type = PackageType(locked_dep.package_type) if locked_dep.package_type else None
-        info = SimpleNamespace(
-            install_path=dep_ref.get_install_path(modules_root), package_type=package_type
-        )
-        found = SkillIntegrator.exclusion_candidates(info)
-    except (OSError, RuntimeError, ValueError):
-        return "skills exclusion unverified -- the package tree could not be read"
-    if found is None:
-        return "skills exclude cannot apply to a package that is a single skill"
-    excluded = set(recorded)
-    expected = sorted(f for f, keys in found.items() if not excluded & keys)
-    if expected != sorted(locked_dep.skill_subset or ()):
-        return (
-            f"skills exclude {sorted(recorded)} keeps {expected} != lockfile skill_subset "
-            f"{sorted(locked_dep.skill_subset or ())}"
-        )
-    return None
 
 
 def _check_skill_subset_consistency(

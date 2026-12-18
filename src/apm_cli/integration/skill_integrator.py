@@ -1,6 +1,5 @@
 """Skill integration functionality for APM packages (Claude Code & Cursor support)."""
 
-import contextlib
 import hashlib
 import os
 import re
@@ -835,28 +834,6 @@ class SkillIntegrator(BaseIntegrator):
             if source_path.is_relative_to(skills_root):
                 available.add(source_path.relative_to(skills_root).as_posix())
         return frozenset(available)
-
-    @staticmethod
-    def exclusion_candidates(package_info) -> "dict[str, frozenset[str]] | None":
-        """``{deployed folder: names that identify it}`` for ``skills: {exclude}``.
-
-        ``None`` when the package is one native skill, which an exclusion cannot filter.
-        """
-        enforce_agent_plugin_deployment_boundary(package_info)
-        package_path = package_info.install_path
-        if (package_path / "SKILL.md").is_file():
-            return None
-        if getattr(getattr(package_info, "package", None), "codex_plugin", None) is not None:
-            return None  # a Codex compatibility bundle registers whole
-        found: dict[str, frozenset[str]] = {}
-        for folder, path in SkillIntegrator.skill_source_paths(
-            package_path, package_info.package_type, package_info
-        ).items():
-            keys = {folder}
-            with contextlib.suppress(ValueError):
-                keys.add(path.relative_to(package_path).as_posix())
-            found[folder] = frozenset(keys)
-        return found
 
     @staticmethod
     def _skill_filter_misses_available(

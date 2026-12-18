@@ -174,7 +174,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         rule_id="install-deployment-locked-skill-subset-reconstruction",
         path="src/apm_cli/deps/lockfile.py",
-        old="skill_subset=_replayed_skill_subset(self.skill_subset, self.skill_exclude),",
+        old="skill_subset=_replayed(self.skill_subset, self.skill_exclude),",
         new="skill_subset=None,",
         intent="Locked dependencies drop skill_subset when rebuilding their reference.",
     ),
