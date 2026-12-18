@@ -139,8 +139,12 @@ def test_a_profile_reset_owns_only_the_copies_its_record_proves(
 
 @pytest.mark.parametrize(
     ("config", "table"),
-    [(".github/lsp.json", "lspServers"), (".agents/mcp_config.json", "mcpServers")],
-    ids=["lsp", "mcp-config"],
+    [
+        (".github/lsp.json", "lspServers"),
+        (".agents/mcp_config.json", "mcpServers"),
+        (".claude/skills/apm-lsp/.claude-plugin/plugin.json", "lspServers"),
+    ],
+    ids=["lsp", "mcp-config", "claude-lsp"],
 )
 def test_a_user_entry_in_a_merged_config_is_still_the_users(
     tmp_path: Path, config: str, table: str

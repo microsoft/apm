@@ -2058,6 +2058,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_edit_team_targets | apm targets remove {...}",
+      "command": "apm targets remove {...}",
+      "placeholders": [
+        "{...}"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
       "command": "apm targets remove {again}",
       "placeholders": [

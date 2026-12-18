@@ -30,10 +30,10 @@ Then an approval also needs the ledger's consent, and the stores must not grant
 what the ledger withdrew (an approval saved over a revoke or a deny made while
 the question was open).
 
-cost: one walk of each deploy root and of ``apm_modules`` per judged step, one
-sha256 per deployed bin and per same-named, same-sized package file, one
-disclosure scan of the installed packages when anything executable is deployed;
-hashes are cached by (path, size, mtime_ns) across steps of one process.
+cost: one walk of each harness deploy root and of ``apm_modules`` per judged step,
+one sha256 per deployed bin and per same-named, same-sized package file (read once
+per step, never reused across steps), one disclosure scan of the installed
+packages when anything executable is deployed.
 """
 
 from __future__ import annotations
@@ -128,16 +128,14 @@ class Deployed:
     names: frozenset[str] = frozenset()  # what disclosure must name (file or server)
 
 
-_HASHES: dict[tuple[str, int, int], str] = {}
-
-
-def _sha256(path: Path) -> str:
-    stat = path.stat()
-    key = (str(path), stat.st_size, stat.st_mtime_ns)
-    digest = _HASHES.get(key)
+def _sha256(path: Path, cache: dict[str, str]) -> str:
+    """The sha256 of *path*, read once per judged step (*cache* lives for one call):
+    a same-sized replacement with a restored mtime is never attributed by stale bytes."""
+    key = str(path)
+    digest = cache.get(key)
     if digest is None:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        _HASHES[key] = digest
+        cache[key] = digest
     return digest
 
 
@@ -157,17 +155,29 @@ def _walk(root: Path, *, skip_top: Iterable[str] = ()) -> Iterable[Path]:
                 yield path
 
 
-def deployed_bins(project: Path) -> list[Path]:
-    """Every bin executable a deploy route left below a ``skills/`` folder of *project*.
+def deploy_roots(project: Path) -> list[Path]:
+    """The harness deploy roots of *project* (``KNOWN_TARGETS`` root folders): only
+    there does a deploy route write; package sources elsewhere in the project (a
+    local dependency under ``packages/``) are never deployed state."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
-    The project's own ``.apm`` sources are not deployed state.
-    """
+    names = {str(getattr(target, "root_dir", "") or "") for target in KNOWN_TARGETS.values()}
+    return sorted(project / name for name in names if name and (project / name).is_dir())
+
+
+def deployed_bins(project: Path) -> list[Path]:
+    """Every bin executable a deploy route left below a ``skills/`` folder of a
+    harness deploy root of *project*. Native plugin roots are judged as whole
+    plugins (``_native_plugin_problems``)."""
     found = []
-    for path in _walk(project, skip_top=(".apm",)):
-        parts = path.relative_to(project).parts
-        if len(parts) >= 3 and parts[-2] == "bin" and "skills" in parts[:-2]:
-            found.append(path)
-    return sorted(found)
+    for root in deploy_roots(project):
+        for path in _walk(root):
+            parts = path.relative_to(project).parts
+            if parts[:2] == (".agents", "plugins"):
+                continue
+            if len(parts) >= 3 and parts[-2] == "bin" and "skills" in parts[:-2]:
+                found.append(path)
+    return sorted(set(found))
 
 
 def package_roots(project: Path) -> list[Path]:
@@ -190,6 +200,7 @@ def _owners_by_content(project: Path, bins: list[Path]) -> dict[Path, frozenset[
     for path in bins:
         wanted.setdefault((path.name, path.stat().st_size), []).append(path)
     owners: dict[Path, set[str]] = {path: set() for path in bins}
+    hashes: dict[str, str] = {}
     sources = [(root.relative_to(project).as_posix(), root) for root in package_roots(project)]
     sources.append((PROJECT, project / ".apm"))
     for owner, root in sources:
@@ -199,9 +210,9 @@ def _owners_by_content(project: Path, bins: list[Path]) -> dict[Path, frozenset[
             candidates = wanted.get((path.name, path.stat().st_size))
             if not candidates:
                 continue
-            digest = _sha256(path)
+            digest = _sha256(path, hashes)
             for deployed in candidates:
-                if _sha256(deployed) == digest:
+                if _sha256(deployed, hashes) == digest:
                     owners[deployed].add(owner)
     return {path: frozenset(found) for path, found in owners.items()}
 
@@ -455,12 +466,21 @@ def _raw_store(path: Path, *, manifest: bool) -> tuple[dict, dict]:
 
 
 def _stored_types(entry: object) -> set[str]:
-    """The types a stored entry names: ``true`` or an item-pin map both grant/deny."""
+    """The types a stored entry names: ``true`` or an item-pin map both grant/deny,
+    and a whole-plugin pin (``plugin: sha256:...``, executables.split_item_grants)
+    authorizes every executable type the plugin loads."""
+    from apm_cli.security.executables import ALL_EXEC_TYPES, PLUGIN_GRANT_KEY
+
     if not isinstance(entry, dict):
         return set()
-    return {
+    types = {
         key for key, value in entry.items() if value is True or (isinstance(value, dict) and value)
     }
+    pin = entry.get(PLUGIN_GRANT_KEY)
+    if isinstance(pin, str) and pin:
+        types.discard(PLUGIN_GRANT_KEY)
+        types.update(ALL_EXEC_TYPES)
+    return types
 
 
 def _store_problems(roots: ConsentRoots) -> list[str]:
@@ -499,6 +519,95 @@ def _store_problems(roots: ConsentRoots) -> list[str]:
     return problems
 
 
+_PLUGINS_ROOT = (".agents", "plugins")
+
+
+def native_plugin_roots(project: Path) -> list[Path]:
+    """Every native plugin root the project holds (``.agents/plugins/<plugin>/``)."""
+    plugins = project.joinpath(*_PLUGINS_ROOT)
+    if not plugins.is_dir():
+        return []
+    return sorted(
+        child for child in plugins.iterdir() if child.is_dir() and not child.name.startswith(".")
+    )
+
+
+def _plugin_exec_types(root: Path) -> list[str]:
+    """The executable types a native plugin root loads, read from its files."""
+    types = []
+    bins = root / "bin"
+    if bins.is_dir() and any(path.is_file() for path in bins.iterdir()):
+        types.append("bin")
+    hooks = root / "hooks"
+    if hooks.is_dir() and any(path.suffix == ".json" for path in hooks.iterdir()):
+        types.append("hooks")
+    if (root / ".mcp.json").is_file():
+        types.append("mcp")
+    return types
+
+
+def _plugin_row(gates: Any, project: Path, root: Path) -> tuple[str, Any] | None:
+    """The lock row whose package is deployed as the native plugin *root*."""
+    from tests.lifecycle.journeys.gate import install_path
+
+    lock = gates.lock
+    for key, dependency in (lock.dependencies if lock is not None else {}).items():
+        names = {
+            install_path(project, dependency).name,
+            str(dependency.repo_url).rsplit("/", 1)[-1],
+        }
+        if root.name in names:
+            return key, dependency
+    return None
+
+
+def _native_plugin_problems(roots: ConsentRoots, gates: Any) -> list[str]:
+    """An activated native plugin runs its bin/, hooks and MCP servers as one unit:
+    each must be disclosed for the package and admitted by whole-plugin admission."""
+    from apm_cli.security.executables import locked_dependency_approval_keys
+    from apm_cli.security.trust import package_type_verdicts
+    from tests.lifecycle.journeys.gate import install_path
+
+    project = roots.project
+    problems = []
+    declared: dict[str, Any] | None = None
+    for root in native_plugin_roots(project):
+        types = _plugin_exec_types(root)
+        if not types:
+            continue
+        where = root.relative_to(project).as_posix()
+        row = _plugin_row(gates, project, root)
+        if row is None:
+            if gates.governed:
+                problems.append(
+                    f"native plugin {where} ({', '.join(types)}) deployed, but no package owns it"
+                )
+            continue
+        declared = disclosures(project) if declared is None else declared
+        found = declared.get(row[0])
+        named = set(found.exec_types) if found is not None else set()
+        if not set(types) <= named:
+            problems.append(
+                f"native plugin {where} loads {', '.join(sorted(set(types) - named))}, "
+                f"but the disclosure of {row[0]} never names it"
+            )
+            continue
+        keys = locked_dependency_approval_keys(row[1])
+        verdicts = package_type_verdicts(
+            gates.trust, keys, install_path(project, row[1]), types, native=True
+        )
+        refused = [
+            exec_type
+            for exec_type in types
+            if not _consented(roots, gates, row[1], exec_type, verdicts[exec_type].allowed)
+        ]
+        if refused:
+            problems.append(
+                f"native plugin {where} loads {', '.join(refused)} from {row[0]}, but not approved"
+            )
+    return problems
+
+
 def problems(roots: ConsentRoots) -> list[str]:
     """Why the deployed state of *roots* breaks CONSENT-COVERS-DEPLOY (``[]`` when it holds)."""
     from tests.lifecycle.journeys.gate import read_gates
@@ -513,5 +622,6 @@ def problems(roots: ConsentRoots) -> list[str]:
     return [
         *_bin_problems(roots, gates),
         *_surface_problems(roots, gates),
+        *_native_plugin_problems(roots, gates),
         *_store_problems(roots),
     ]
