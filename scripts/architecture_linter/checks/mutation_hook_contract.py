@@ -1047,9 +1047,17 @@ def _nhc_local_bundle_markers(
 
 def _nhc_drift_projection(provider: FactsProvider, rule_id: str) -> tuple[Violation, ...]:
     """Shared hook drift comparisons must route through ``hook_ownership.py``."""
-    facts_by_path, failures = _read_required(provider, rule_id, (_HOOK_OWNERSHIP, _INSTALL_DRIFT))
+    comparison = "src/apm_cli/install/drift_replay_support.py"
+    facts_by_path, failures = _read_required(provider, rule_id, (_HOOK_OWNERSHIP, comparison))
     findings: list[Violation] = list(failures)
     scan_paths = _python_paths(provider, under=_SRC, exclude=(_HOOK_OWNERSHIP,))
+    index = provider.tree_index(comparison)
+    compare_files = index.function("compare_replay_files") if index is not None else None
+    calls = (
+        tuple(node for node in index.own_scope(compare_files) if isinstance(node, ast.Call))
+        if index is not None and compare_files is not None
+        else ()
+    )
     for helper in ("project_apm_owned_hook_entries", "canonicalize_hook_sidecar"):
         if not failures:
             findings.extend(
@@ -1062,9 +1070,12 @@ def _nhc_drift_projection(provider: FactsProvider, rule_id: str) -> tuple[Violat
             )
             findings.extend(
                 _require(
-                    _count_fixed_lines(facts_by_path[_INSTALL_DRIFT], f"{helper}(") == 2,
+                    sum(
+                        isinstance(call.func, ast.Name) and call.func.id == helper for call in calls
+                    )
+                    == 2,
                     rule_id,
-                    _INSTALL_DRIFT,
+                    comparison,
                     f"install drift must call {helper} exactly twice",
                 )
             )

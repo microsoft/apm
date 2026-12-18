@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -81,6 +83,10 @@ def _git(root: Path, arguments: list[str], *, input_bytes: bytes | None = None) 
                 "-c",
                 "core.autocrlf=false",
                 "-c",
+                "core.longpaths=true",
+                "-c",
+                "gc.auto=0",
+                "-c",
                 "commit.gpgsign=false",
                 *arguments,
             ],
@@ -124,6 +130,7 @@ def prepare_snapshot(
     plugin_name: str,
     *,
     expected_hash: str,
+    published_path: Path | None = None,
 ) -> NativeSnapshot:
     """Materialize only admitted bytes; Codex owns every native-cache mutation."""
     if compute_native_bundle_hash(plan.source_root) != expected_hash:
@@ -138,7 +145,9 @@ def prepare_snapshot(
     destination.mkdir(parents=True)
     with ExitStack() as rollback:
         rollback.callback(safe_rmtree, destination, destination.parent)
-        snapshot = _populate_snapshot(plan, destination, marketplace, plugin_name, expected_hash)
+        snapshot = _populate_snapshot(
+            plan, destination, marketplace, plugin_name, expected_hash, published_path
+        )
         rollback.pop_all()
         return snapshot
 
@@ -149,6 +158,7 @@ def _populate_snapshot(
     marketplace: str,
     plugin_name: str,
     expected_hash: str,
+    published_path: Path | None,
 ) -> NativeSnapshot:
     """Populate a newly owned directory while the caller holds its rollback."""
     payload = destination / "plugins" / plugin_name
@@ -173,21 +183,33 @@ def _populate_snapshot(
     _index_files(destination, copied)
     _git(destination, ["commit", "-m", "APM admitted native package snapshot"])
     content_commit = _git(destination, ["rev-parse", "HEAD"])
-    catalog = destination / ".agents/plugins/marketplace.json"
+    catalog = destination / _CATALOG
     catalog.parent.mkdir(parents=True)
     atomic_write_text(
         catalog,
+        _catalog_text(published_path or destination, marketplace, plugin_name, content_commit),
+    )
+    _index_files(destination, [catalog])
+    _git(destination, ["commit", "-m", "APM pinned native marketplace generation"])
+    return NativeSnapshot(destination, content_commit, _git(destination, ["rev-parse", "HEAD"]))
+
+
+_CATALOG = ".agents/plugins/marketplace.json"
+
+
+def _catalog_text(path: Path, marketplace: str, name: str, commit: str) -> str:
+    return (
         json.dumps(
             {
                 "name": marketplace,
                 "plugins": [
                     {
-                        "name": plugin_name,
+                        "name": name,
                         "source": {
                             "source": "url",
-                            "url": destination.as_uri(),
-                            "path": f"plugins/{plugin_name}",
-                            "sha": content_commit,
+                            "url": path.as_uri(),
+                            "path": f"plugins/{name}",
+                            "sha": commit,
                         },
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
                     }
@@ -195,11 +217,89 @@ def _populate_snapshot(
             },
             indent=2,
         )
-        + "\n",
+        + "\n"
     )
-    _index_files(destination, [catalog])
-    _git(destination, ["commit", "-m", "APM pinned native marketplace generation"])
-    return NativeSnapshot(destination, content_commit, _git(destination, ["rev-parse", "HEAD"]))
+
+
+def _verify_transport_controls(path: Path) -> None:
+    from apm_cli.native_plugins.layout import checked_prepared_path, prepared_inventory
+
+    git = checked_prepared_path(path / ".git")
+    files = {name for name, directory in prepared_inventory(git).items() if not directory}
+    allowed = {
+        "HEAD",
+        "config",
+        "index",
+        "COMMIT_EDITMSG",
+        "refs/heads/main",
+        "logs/HEAD",
+        "logs/refs/heads/main",
+    }
+    if any(
+        name not in allowed and not re.fullmatch(r"objects/[0-9a-f]{2}/[0-9a-f]{38}", name)
+        for name in files
+    ):
+        raise CodexNativeError("Unexpected Git control files in the prepared Codex snapshot.")
+    # Only git init's local defaults may be read by Git. In particular, no
+    # includes, alternates, replacements, hooks, or helper settings are allowed.
+    config = (git / "config").read_text(encoding="ascii").splitlines()
+    if (
+        not config
+        or config[0] != "[core]"
+        or any(
+            not re.fullmatch(
+                r"\s*(repositoryformatversion = 0|bare = false|"
+                r"(filemode|logallrefupdates|ignorecase|symlinks) = (true|false))",
+                line,
+            )
+            for line in config[1:]
+        )
+    ):
+        raise CodexNativeError("Unexpected Git configuration in the prepared Codex snapshot.")
+    if (git / "HEAD").read_bytes() != b"ref: refs/heads/main\n":
+        raise CodexNativeError("Unexpected Git HEAD in the prepared Codex snapshot.")
+
+
+def _verify_tree(root: Path, commit: str, files: set[str]) -> None:
+    expected = set()
+    for relative in files:
+        path = root / relative
+        info = path.stat()
+        blob = hashlib.sha1(f"blob {info.st_size}\0".encode(), usedforsecurity=False)
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                blob.update(chunk)
+        mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+        expected.add(f"{mode} blob {blob.hexdigest()}\t{relative}")
+    entries = _git(root, ["ls-tree", "-r", "-z", commit]).split("\0")
+    if set(entries[:-1]) != expected or len(entries) != len(expected) + 1:
+        raise CodexNativeError("Git tree differs from the verified Codex snapshot files.")
+
+
+def verify_prepared_snapshot(
+    path: Path,
+    published_path: Path,
+    marketplace: str,
+    name: str,
+    paths: frozenset[str],
+) -> NativeSnapshot:
+    """Verify the pinned transport without trusting Git controls from a reused snapshot."""
+    _verify_transport_controls(path)
+    head = _git(path, ["rev-list", "--parents", "-n", "1", "HEAD"]).split()
+    if len(head) != 2 or not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in head):
+        raise CodexNativeError("Invalid commit chain in the prepared Codex snapshot.")
+    catalog, content = head
+    if _git(path, ["rev-list", "--parents", "-n", "1", content]) != content:
+        raise CodexNativeError("Unexpected publisher tree history in the Codex snapshot.")
+    if (path / _CATALOG).read_bytes() != _catalog_text(
+        published_path, marketplace, name, content
+    ).encode():
+        raise CodexNativeError("Prepared Codex catalog does not bind the verified transport.")
+    _git(path, ["fsck", "--full", "--strict", "--no-reflogs"])
+    payload = {f"plugins/{name}/{member}" for member in paths}
+    _verify_tree(path, content, payload)
+    _verify_tree(path, catalog, payload | {_CATALOG})
+    return NativeSnapshot(path, content, catalog)
 
 
 def repair_generation(snapshot: NativeSnapshot) -> NativeSnapshot:

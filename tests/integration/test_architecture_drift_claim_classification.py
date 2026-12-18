@@ -10,6 +10,7 @@ pytestmark = pytest.mark.component
 ROOT = Path(__file__).parents[2]
 RULE = "install-deployment-drift-claim-classification"
 DRIFT = "src/apm_cli/install/drift.py"
+COMPARISON = "src/apm_cli/install/drift_replay_support.py"
 CLAIMS = "src/apm_cli/install/drift_claims.py"
 
 
@@ -23,10 +24,11 @@ def test_drift_claim_classification_guard_is_registered_and_clean() -> None:
     ("path", "old", "new"),
     [
         (
-            DRIFT,
+            COMPARISON,
             "unmanaged = unmanaged_skill or claims.unclaimed(rel)",
             "unmanaged = unmanaged_skill",
         ),
+        (DRIFT, "findings = compare_replay_files(", "findings = bypass_comparison("),
         (CLAIMS, "or rel in self.shared)", "or True)"),
     ],
 )

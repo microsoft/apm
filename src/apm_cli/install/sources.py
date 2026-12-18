@@ -27,7 +27,6 @@ substantially different shape (no PackageInfo, dedicated tracking on
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -40,6 +39,7 @@ from apm_cli.install.registry_wiring import (
     registry_resolution_for_cached_registry_dep,
     resolver_last_registry_resolution,
 )
+from apm_cli.install.source_helpers import Materialization as Materialization
 from apm_cli.install.source_helpers import (
     content_hash_mismatch_hint,
     download_registry_package,
@@ -72,21 +72,6 @@ from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
-    from apm_cli.models.apm_package import PackageInfo
-
-
-@dataclass
-class Materialization:
-    """Outcome of ``DependencySource.acquire()``.
-
-    Carries everything the integration template needs to run the security
-    gate + primitive integration on a freshly-acquired package.
-    """
-
-    package_info: PackageInfo | None
-    install_path: Path
-    dep_key: str
-    deltas: dict[str, int] = field(default_factory=lambda: {"installed": 0})
 
 
 class DependencySource(ABC):

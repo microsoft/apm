@@ -218,7 +218,8 @@
         "src/apm_cli/deps/lockfile_lookup.py",
         "src/apm_cli/deps/lockfile_support.py",
         "src/apm_cli/deps/lockfile_regular.py",
-        "src/apm_cli/deps/lockfile_read_memo.py"
+        "src/apm_cli/deps/lockfile_read_memo.py",
+        "src/apm_cli/deps/patch_evidence.py"
       ],
       "guards": [
         "contracts-tooling-lockfile-read",

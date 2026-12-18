@@ -365,16 +365,18 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope"
+        "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope",
+        "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_locked_receipt_detects_modified_and_missing_skill"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-012",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 2,
+      "test_count": 3,
       "tests": [
         "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope",
+        "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_locked_receipt_detects_modified_and_missing_skill",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_canonical_tree_sha256_field_present"
       ]
     },

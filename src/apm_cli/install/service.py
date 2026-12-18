@@ -32,11 +32,20 @@ from apm_cli.core import invocation_memo, remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.ci_frozen import ci_freezes_lockfile, ci_selects_frozen
+from apm_cli.install.errors import frozen_services_error as frozen_services_error
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
+    _selected_locked_replacements,
     frozen_selection_changes,
+)
+from apm_cli.install.pipeline_entry import (
+    InstallNotAvailableError as InstallNotAvailableError,
+)
+from apm_cli.install.pipeline_entry import (
+    _build_event,
+    _build_script_runner,
 )
 from apm_cli.install.request import InstallRequest
 from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
@@ -46,17 +55,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from apm_cli.core.command_logger import InstallLogger
-    from apm_cli.core.lifecycle_scripts import LifecycleEvent, LifecycleScriptRunner
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
     from apm_cli.models.results import InstallResult
     from apm_cli.security.trust import McpAdmission
-
-
-class InstallNotAvailableError(RuntimeError):
-    """Raised when the APM dependency subsystem failed to import."""
 
 
 @dataclass(frozen=True)
@@ -122,21 +127,6 @@ def resolve_frozen(
     return True
 
 
-def frozen_services_error(reasons: list[str]) -> Exception:
-    """The ``--frozen`` refusal for service claims the lockfile cannot replay."""
-    from apm_cli.install.errors import FrozenInstallError
-
-    return FrozenInstallError(
-        "--frozen cannot replay the selected native services.",
-        reasons=reasons,
-        tip=(
-            "Tip: native MCP/LSP configs were not changed. Rerun the same "
-            "install command with --no-frozen, retaining the intended --target, "
-            "--only, --root DIR or --global options, then commit apm.lock.yaml."
-        ),
-    )
-
-
 class InstallService:
     """Application service for the APM install pipeline.
 
@@ -149,7 +139,38 @@ class InstallService:
     @staticmethod
     def frozen_disposition(source: Any) -> FrozenDisposition:
         """The single reader of an install context's ``frozen`` flag."""
-        return FrozenDisposition(replay=verdict_record.note_frozen(source.frozen is True))
+        return FrozenDisposition(
+            replay=verdict_record.note_frozen(
+                source if isinstance(source, bool) else source.frozen is True
+            )
+        )
+
+    @staticmethod
+    def verify_patch_lock_intent(
+        intents,
+        lockfile: LockFile | None,
+        *,
+        frozen_disposition: FrozenDisposition,
+        removing: frozenset[str] = frozenset(),
+    ) -> None:
+        """Check retained patch intent before install or frozen replay can mutate state."""
+        from .errors import FrozenInstallError
+        from .patch_preparation import PatchEvidenceRefusal, patch_lock_mismatches
+
+        reasons = patch_lock_mismatches(
+            intents, lockfile, require_all=frozen_disposition.replay, removing=removing
+        )
+        if not reasons:
+            return
+        if frozen_disposition.replay:
+            raise FrozenInstallError(
+                "--frozen: retained patches differ from apm.lock.yaml.",
+                reasons=reasons,
+                tip="Restore the committed manifest and patch artifacts before retrying.",
+            )
+        raise PatchEvidenceRefusal(
+            "Retained patches differ from apm.lock.yaml. " + "; ".join(reasons)
+        )
 
     @staticmethod
     def frozen_replay_lockfile(source: Any) -> LockFile | None:
@@ -418,42 +439,8 @@ class InstallService:
             named_install=request.named_install,
         )
 
-    # -- Lifecycle script helpers ------------------------------------------
-
-    @staticmethod
-    def _build_script_runner(request: InstallRequest) -> LifecycleScriptRunner:
-        """Build a :class:`LifecycleScriptRunner` from the request context."""
-        from apm_cli.core.lifecycle_scripts import build_runner_from_context
-
-        project_root = None
-        pkg_path = getattr(request.apm_package, "package_path", None)
-        if pkg_path is not None:
-            project_root = str(pkg_path)
-
-        return build_runner_from_context(
-            logger=request.logger,
-            verbose=request.verbose,
-            project_root=project_root,
-        )
-
-    @staticmethod
-    def _build_event(event_name: str, request: InstallRequest) -> LifecycleEvent:
-        """Build a :class:`LifecycleEvent` from the request."""
-        from apm_cli.core.lifecycle_scripts import event_for_dependencies
-
-        scope_name = "project"
-        if request.scope is not None:
-            scope_name = (
-                request.scope.value if hasattr(request.scope, "value") else str(request.scope)
-            )
-
-        pkg_path = getattr(request.apm_package, "package_path", None)
-        return event_for_dependencies(
-            event_name,
-            request.apm_package.get_apm_dependencies(),
-            scope=scope_name,
-            working_directory=str(pkg_path) if pkg_path is not None else None,
-        )
+    _build_script_runner = staticmethod(_build_script_runner)
+    _build_event = staticmethod(_build_event)
 
     @staticmethod
     def enforce_frozen_leftovers(ctx: Any) -> None:
@@ -595,6 +582,8 @@ class InstallService:
         if lockfile is None:
             raise FrozenInstallError(missing_message, tip="")
 
+        _verify_frozen_patch_intent(request, lockfile, lockfile_path)
+
         replacements_satisfied, replacement_reasons = lockfile_satisfies_replacements(
             lockfile, getattr(request.apm_package, "replace_rules", None)
         )
@@ -693,52 +682,17 @@ class InstallService:
             tip=f"Tip: {remediation.FROZEN_TARGET_DROPPED.sentence()}",
         )
 
-    @staticmethod
-    def _selected_locked_replacements(
-        lockfile: LockFile, manifest_deps: list[DependencyReference]
-    ) -> list[DependencyReference]:
-        """Select reachable local replacements from locked edges without source I/O."""
-        from collections import deque
-
-        if lockfile.replacements is None:
-            return []
-        children: dict[str, list[str]] = {}
-        for key, dependency in lockfile.dependencies.items():
-            for parent in dependency.parent_keys:
-                if parent is not None:
-                    children.setdefault(parent, []).append(key)
-        queue = deque(dep.get_unique_key() for dep in manifest_deps)
-        seen: set[str] = set()
-        selected: list[DependencyReference] = []
-        while queue:
-            key = queue.popleft()
-            if key in seen:
-                continue
-            seen.add(key)
-            dependency = lockfile.get_dependency(key)
-            if (
-                dependency is not None
-                and dependency.replacement is not None
-                and dependency.is_local_source
-            ):
-                selected.append(dependency.to_dependency_ref())
-            queue.extend(children.get(key, ()))
-        return selected
+    _selected_locked_replacements = staticmethod(_selected_locked_replacements)
 
     @staticmethod
     def _verify_frozen_local_catalogs(request: InstallRequest) -> None:
         """Refuse a frozen install whose local catalog no longer selects its lock rows."""
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_content_verdict import local_catalog_selection_reasons
-        from apm_cli.models.dependency.replacement import project_manifest_dependencies
+        from apm_cli.install.frozen_selection import frozen_local_catalog_reasons
 
         lockfile = LockFile.read(_frozen_lockfile_path(request))
-        if lockfile is None:
-            return
-        reasons = local_catalog_selection_reasons(
-            lockfile, project_manifest_dependencies(request.apm_package)
-        )
+        reasons = frozen_local_catalog_reasons(request.apm_package, lockfile) if lockfile else []
         if reasons:
             raise FrozenInstallError(
                 "--frozen: a local marketplace catalog no longer selects apm.lock.yaml.",
@@ -777,6 +731,7 @@ class InstallService:
         allow_pending: bool,
         active_package_keys: frozenset[str] | None = None,
         include_dependency_mcp: bool = True,
+        effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
     ) -> list[str]:
         """Compare actual declarations, deferring only unavailable source evidence.
 
@@ -788,6 +743,11 @@ class InstallService:
         """
         from apm_cli.install.frozen_mcp_drift import frozen_mcp_drift_reasons
         from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
+        from apm_cli.integration.service_sources import (
+            ServicePackageSources,
+            ServiceSourceError,
+            upstream_service_sources,
+        )
 
         if allow_pending and not (
             package.get_all_mcp_dependencies()
@@ -796,6 +756,10 @@ class InstallService:
             or lockfile.mcp_omissions
         ):
             return []
+        try:
+            upstream = upstream_service_sources(lockfile, modules_dir)
+        except ServiceSourceError as exc:
+            return [f"  - {exc}"]
         current = CurrentMcpConfigView.select(
             package,
             lockfile,
@@ -805,6 +769,9 @@ class InstallService:
             logger=logger,
             allow_pending=allow_pending,
             active_package_keys=active_package_keys,
+            package_sources=ServicePackageSources(
+                effective_sources={**(effective_sources or {}), **upstream}
+            ),
             include_dependency_mcp=include_dependency_mcp,
         )
         pending = current.pending_servers(lockfile) if allow_pending else frozenset()
@@ -821,6 +788,7 @@ class InstallService:
         logger: InstallLogger | None,
         active_package_keys: frozenset[str] | None = None,
         include_dependency_mcp: bool = True,
+        effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
     ) -> None:
         """Reject restored MCP drift before a package can activate native configuration."""
         from apm_cli.install.errors import FrozenInstallError
@@ -835,6 +803,7 @@ class InstallService:
             allow_pending=False,
             active_package_keys=active_package_keys,
             include_dependency_mcp=include_dependency_mcp,
+            effective_sources=effective_sources,
         )
         if reasons:
             from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
@@ -986,6 +955,29 @@ _FROZEN_REPAIR_TIP = (
     "Tip: the files were still deployed; only the lockfile write was withheld. "
     f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
 )
+
+
+def _verify_frozen_patch_intent(
+    request: InstallRequest, lockfile: LockFile, lockfile_path: Path
+) -> None:
+    from yaml import YAMLError
+
+    from apm_cli.core.scope import get_manifest_path
+    from apm_cli.install.errors import FrozenInstallError
+    from apm_cli.install.patch_preparation import load_patch_intents
+
+    source_root = (
+        get_manifest_path(request.scope).parent
+        if request.scope is not None
+        else lockfile_path.parent
+    )
+    try:
+        intents = load_patch_intents(source_root)
+    except (OSError, ValueError, YAMLError) as exc:
+        raise FrozenInstallError(f"--frozen cannot verify retained patches: {exc}", tip="") from exc
+    InstallService.verify_patch_lock_intent(
+        intents, lockfile, frozen_disposition=InstallService.frozen_disposition(request)
+    )
 
 
 def _frozen_lockfile_path(request: InstallRequest) -> Path:

@@ -1145,6 +1145,7 @@ def _audit_ci_gate(
                 ),
                 no_policy=no_policy,
                 policy_source=fetch_result.source,
+                effective_sources=prepared_replay.service_sources if prepared_replay else None,
                 audit=True,
             )
             if policy_obj.enforcement == "block":
@@ -1173,13 +1174,18 @@ def _audit_ci_gate(
     # -- Drift detection (default-on per ADR-02) --------------------
     drift_findings: list = []
     if not no_drift and manifest_file(cfg.project_root).exists():
-        from ..deps.lockfile import LockFile, UnsupportedLockfileVersionError, get_lockfile_path
+        from ..deps.lockfile import (
+            LockFile,
+            LockfileFormatError,
+            UnsupportedLockfileVersionError,
+            get_lockfile_path,
+        )
 
         lockfile_path = get_lockfile_path(cfg.project_root)
         if lockfile_path.exists():
             try:
                 lockfile = LockFile.read(lockfile_path)
-            except UnsupportedLockfileVersionError:
+            except (UnsupportedLockfileVersionError, LockfileFormatError):
                 lockfile = None  # the lockfile-exists check already failed with both remedies
             # A lockfile the gate already failed (R140) is not read for drift.
             lock_failed = any(
@@ -1537,7 +1543,10 @@ def _audit_content_scan(
             elif effective_format == "text":
                 logger.progress("No recognized deployed primitives found -- nothing to scan")
             if effective_format == "text":
-                sys.exit(0)
+                from ..install.audit_replay import requires_retained_patch_replay
+
+                if no_drift or not requires_retained_patch_replay(project_root, lockfile_path):
+                    sys.exit(0)
 
     # -- External scanners (opt-in, additive) -----------------------
     if external:
@@ -1593,16 +1602,34 @@ def _audit_content_scan(
     # is enforced earlier via UsageError.
     drift_findings: list = []
     drift_failed = False
+    patch_integrity_failed = False
     if (
         not no_drift
         and not strip
         and not file_path
         and not package
-        and manifest_file(project_root).exists()
+        and (manifest_file(project_root).exists() or (lockfile and lockfile.patch_evidence()))
     ):
+        from ..install.audit_replay import requires_retained_patch_replay
         from ..policy.ci_checks import DRIFT_SKIP_PREFIX, _check_drift
 
         lockfile_path = get_lockfile_path(project_root)
+        if not lockfile_path.exists() and requires_retained_patch_replay(
+            project_root, lockfile_path
+        ):
+            patch_integrity_failed = True
+            coverage = (
+                *coverage,
+                CoverageEntry(
+                    "apm.lock.yaml",
+                    "",
+                    "retained-patch",
+                    "",
+                    False,
+                    "incomplete",
+                    "Retained patch registrations require committed patch evidence in apm.lock.yaml.",
+                ),
+            )
         if lockfile_path.exists():
             lockfile = LockFile.read(lockfile_path)
             if lockfile is not None:
@@ -1616,13 +1643,27 @@ def _audit_content_scan(
                     drift_findings, is_user_workspace(project_root)
                 )
                 drift_failed = not drift_check.passed
+                patch_integrity_failed = drift_failed and drift_check.name == "patch-integrity"
+                if patch_integrity_failed:
+                    coverage = (
+                        *coverage,
+                        CoverageEntry(
+                            "apm.lock.yaml",
+                            "",
+                            "retained-patch",
+                            "",
+                            True,
+                            "incomplete",
+                            drift_check.message,
+                        ),
+                    )
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
                 # cache-pin / cache-miss skip or failure is a UX trap: the
                 # user cannot tell whether drift was clean or whether it was
                 # never attempted. Surface the reason on stderr whenever the
                 # drift check produced no findings.
-                if drift_failed and not drift_findings:
+                if drift_failed and not drift_findings and not patch_integrity_failed:
                     click.echo(
                         f"{STATUS_SYMBOLS['warning']} drift check could not run: "
                         f"{drift_check.message}",
@@ -1666,7 +1707,7 @@ def _audit_content_scan(
     # and does NOT gate. Policy is discovered only when a drift failure
     # occurred, so the clean common case is unchanged. Advisory drift renders
     # as a warning so an [x] drift line always comes with a failing exit.
-    drift_gates = drift_failed and _resolve_fail_on_drift(project_root)
+    drift_gates = patch_integrity_failed or (drift_failed and _resolve_fail_on_drift(project_root))
     if drift_gates:
         exit_code = 1
 

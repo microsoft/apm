@@ -130,16 +130,28 @@ def resolve_claim_targets(
     ``install -g --target`` deploy. Those targets resolve through the same
     owner install uses; the audited target set itself is unchanged.
     """
-    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_ledger import UNATTRIBUTED_TARGET, DeploymentLedgerCodec
+    from ..core.deployment_state import LocatorKind
     from ..core.scope import get_workspace_deploy_root
     from ..integration.skill_layout import recorded_deployed_paths, resolve_reintegration_targets
     from ..integration.targets import KNOWN_TARGETS
 
     audited = {target.name for target in targets}
-    recorded = {
-        record.locator.target
-        for record in DeploymentLedgerCodec.from_lockfile(lock).records.values()
-    }
+    records = DeploymentLedgerCodec.from_lockfile(lock).records.values()
+    recorded = {record.locator.target for record in records}
+    if user_scope:
+        for record in records:
+            locator = record.locator
+            if (
+                locator.target == UNATTRIBUTED_TARGET
+                and locator.kind == LocatorKind.PROJECT_RELATIVE
+                and Path(locator.value).is_absolute()
+                and (dependency := lock.dependencies.get(record.active_owner or "")) is not None
+            ):
+                # Kept legacy claims can have an absolute path without a
+                # target attribution. The owning package's locked selection
+                # identifies which configured user roots may resolve it.
+                recorded.update(dependency.package_targets or dependency.target_subset)
     undeclared = sorted(recorded.intersection(KNOWN_TARGETS).difference(audited))
     if not user_scope or not undeclared:
         return list(targets)

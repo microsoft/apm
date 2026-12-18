@@ -590,3 +590,16 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
 def frozen_unrecorded_reason(service: str, name: str, target: str) -> str:
     """One ``--frozen`` refusal line for an unrecorded service claim."""
     return f"  - {service} server {name!a} target {target!a} ownership is not recorded in apm.lock.yaml"
+
+
+def frozen_services_error(reasons: list[str]) -> Exception:
+    """The ``--frozen`` refusal for service claims the lockfile cannot replay."""
+    return FrozenInstallError(
+        "--frozen cannot replay the selected native services.",
+        reasons=reasons,
+        tip=(
+            "Tip: native MCP/LSP configs were not changed. Rerun the same "
+            "install command with --no-frozen, retaining the intended --target, "
+            "--only, --root DIR or --global options, then commit apm.lock.yaml."
+        ),
+    )

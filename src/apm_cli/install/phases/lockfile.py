@@ -29,9 +29,17 @@ from apm_cli.install.phases.lockfile_cache_pins import (
 from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal as _refused
 from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
+    _preserve_existing_lsp_state,
+    _preserve_existing_revision_pin_tags,
+    bind_verified_patch_deployments,
+    report_carried_mcp_state,
     stage_deployed_file,
     stage_instruction_records,
     stage_package_records,
+    verify_removed_patch_deployments,
+)
+from apm_cli.install.phases.lockfile_deploy_records import (
+    _refuse_patch_evidence_transition as _refuse_patch_evidence_transition,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
 
@@ -53,6 +61,7 @@ def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
     provenance as project rows (#3701); without a resolvable root they get
     no hash.
     """
+    from apm_cli.integration import copilot_app_db
     from apm_cli.integration.copilot_cowork_paths import (
         COWORK_URI_SCHEME,
         CoworkResolutionError,
@@ -65,6 +74,16 @@ def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
     cowork_root: Path | None = None
     cowork_resolved = False
     for _rel in rel_paths or ():
+        if copilot_app_db.is_copilot_app_uri(_rel):
+            db_path = copilot_app_db.resolve_copilot_app_db_path()
+            if db_path is not None:
+                try:
+                    receipt = copilot_app_db.workflow_receipt_hash(db_path, _rel)
+                except (OSError, ValueError, copilot_app_db.CopilotAppDbError):
+                    continue
+                if receipt is not None:
+                    out[_rel] = receipt
+            continue
         if _rel.startswith(COWORK_URI_SCHEME):
             if not cowork_resolved:
                 cowork_resolved = True
@@ -220,7 +239,7 @@ class LockfileBuilder:
             # complete when MCP target rows are projected into it.
             self._preserve_existing_local_state(lockfile)
             self._preserve_existing_mcp_state(lockfile)
-            self._preserve_existing_lsp_state(lockfile)
+            _preserve_existing_lsp_state(self.ctx, lockfile)
             self._preserve_existing_revision_pin_tags(lockfile)
             # After every carry-forward step, so promotion sees each final row.
             promoted = promote_content_hashes(self.ctx, lockfile)
@@ -250,6 +269,10 @@ class LockfileBuilder:
             # written so the next `apm audit` drift replay succeeds.
             sync_cache_pin_markers(self.ctx, lockfile)
         except Exception as e:
+            if getattr(self.ctx, "effective_patch_sources", {}) or getattr(
+                self.ctx, "retired_patch_keys", ()
+            ):
+                raise
             self._handle_failure(e)
             _refused(e)  # a refusal fails the install transaction (#5579)
 
@@ -368,8 +391,11 @@ class LockfileBuilder:
             if lockfile_only or frozen_disposition.withhold_lockfile_writes
             else getattr(self.ctx, "package_completed_reintegrations", {})
         )
-        # A kept native plugin deployed nothing this run: its records stand (#3921).
-        # Seeded first, so a dependency this run evaluated wins any record it co-owns.
+        expected_workflows_by_owner = getattr(self.ctx, "expected_workflow_receipts", {})
+        workflow_owners: set[str] = set()
+        # A kept native plugin deployed nothing this run: its previous ledger
+        # records stand, never re-attributed to this run (#3921). Seeded first,
+        # so a dependency this run evaluated wins any record it co-owns.
         carried_keys = getattr(self.ctx, "native_carried_keys", None) or set()
         canonical_records = {
             key: record
@@ -391,6 +417,13 @@ class LockfileBuilder:
                 (path for path in current if path not in retained_hashes and path not in verified),
                 self.ctx.project_root,
             ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
+            expected_workflows = expected_workflows_by_owner.get(dep_key, {})
+            for locator, expected_hash in expected_workflows.items():
+                if locator in workflow_owners or current_hashes.get(locator) != expected_hash:
+                    raise ValueError(
+                        f"{dep_key}: Copilot App workflow receipt does not match deployment: {locator}"
+                    )
+                workflow_owners.add(locator)
             prior_files = [path for path in claim.prior_files if path not in local_won]
             prior_hashes = {p: h for p, h in claim.prior_hashes.items() if p not in local_won}
 
@@ -797,6 +830,30 @@ class LockfileBuilder:
                 lockfile = existing
         return lockfile
 
+    def _preserve_existing_local_state(self, lockfile: LockFile) -> None:
+        """Keep local fields until post_deps_local reconciles content hashes."""
+        if self.ctx.existing_lockfile:
+            from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+            DeploymentLedgerCodec.replace_legacy_owner(
+                lockfile,
+                ".",
+                list(self.ctx.existing_lockfile.local_deployed_files),
+                copy.deepcopy(self.ctx.existing_lockfile.local_deployed_file_hashes),
+                provenance=DeploymentLedgerCodec.from_lockfile(self.ctx.existing_lockfile),
+                current_targets=self.ctx.targets or (),
+            )
+            lockfile.carry_local_staging_from(self.ctx.existing_lockfile)
+            if "." in self.ctx.existing_lockfile.dependencies:
+                lockfile.dependencies["."] = copy.deepcopy(
+                    self.ctx.existing_lockfile.dependencies["."]
+                )
+            if self.ctx.logger:
+                self.ctx.logger.verbose_detail(
+                    "Carrying forward local .apm state pending hash reconciliation: "
+                    f"{len(lockfile.local_deployed_files)} file(s)"
+                )
+
     def _preserve_existing_mcp_state(self, lockfile: LockFile) -> None:
         """Keep MCP fields until MCPIntegrator reconciles them later in install."""
         if self.ctx.existing_lockfile:
@@ -832,90 +889,28 @@ class LockfileBuilder:
                         self.ctx.existing_lockfile
                     ),
                 )
-            if self.ctx.logger:
-                server_count = len(lockfile.mcp_servers)
-                config_count = len(lockfile.mcp_configs)
-                server_noun = "server" if server_count == 1 else "servers"
-                config_noun = "config" if config_count == 1 else "configs"
-                detail = (
-                    "MCP state unchanged -- carrying forward "
-                    f"{server_count} {server_noun}, "
-                    f"{config_count} {config_noun}"
-                )
-                if target_servers:
-                    mapping_count = len(target_servers)
-                    mapping_noun = "mapping" if mapping_count == 1 else "mappings"
-                    detail += f", {mapping_count} target {mapping_noun}"
-                self.ctx.logger.verbose_detail(detail)
-
-    def _preserve_existing_lsp_state(self, lockfile: LockFile) -> None:
-        """Keep LSP fields until LSP integration reconciles them later in install."""
-        if self.ctx.existing_lockfile:
-            lockfile.lsp_servers = list(self.ctx.existing_lockfile.lsp_servers)
-            lockfile.lsp_configs = copy.deepcopy(self.ctx.existing_lockfile.lsp_configs)
-            lockfile.lsp_config_provenance = copy.deepcopy(
-                self.ctx.existing_lockfile.lsp_config_provenance
-            )
-            target_servers = self.ctx.existing_lockfile.lsp_target_servers
-            if target_servers:
-                from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
-                DeploymentLedgerCodec.replace_lsp_target_servers(
-                    lockfile,
-                    copy.deepcopy(target_servers),
-                )
-            if self.ctx.logger:
-                self.ctx.logger.verbose_detail(
-                    "LSP state unchanged -- carrying forward "
-                    f"{len(lockfile.lsp_servers)} server(s), "
-                    f"{len(lockfile.lsp_configs)} config(s)"
-                )
-
-    def _preserve_existing_local_state(self, lockfile: LockFile) -> None:
-        """Keep local fields until post_deps_local reconciles content hashes."""
-        if self.ctx.existing_lockfile:
-            from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
-            DeploymentLedgerCodec.replace_legacy_owner(
-                lockfile,
-                ".",
-                list(self.ctx.existing_lockfile.local_deployed_files),
-                copy.deepcopy(self.ctx.existing_lockfile.local_deployed_file_hashes),
-                provenance=DeploymentLedgerCodec.from_lockfile(self.ctx.existing_lockfile),
-                current_targets=self.ctx.targets or (),
-            )
-            lockfile.carry_local_staging_from(self.ctx.existing_lockfile)
-            if "." in self.ctx.existing_lockfile.dependencies:
-                lockfile.dependencies["."] = copy.deepcopy(
-                    self.ctx.existing_lockfile.dependencies["."]
-                )
-            if self.ctx.logger:
-                self.ctx.logger.verbose_detail(
-                    "Carrying forward local .apm state pending hash reconciliation: "
-                    f"{len(lockfile.local_deployed_files)} file(s)"
-                )
+            report_carried_mcp_state(self.ctx, lockfile, target_servers)
 
     def _preserve_existing_revision_pin_tags(self, lockfile: LockFile) -> None:
-        """Carry resolved_tag for unchanged SHA-pinned deps across installs."""
-        existing = self.ctx.existing_lockfile
-        if not existing:
-            return
-        for key, dep in lockfile.dependencies.items():
-            if dep.resolved_tag:
-                continue
-            prev = existing.get_dependency(key)
-            if prev is None or not prev.resolved_tag:
-                continue
-            if (
-                dep.resolved_ref == prev.resolved_ref
-                and dep.resolved_commit == prev.resolved_commit
-            ):
-                dep.resolved_tag = prev.resolved_tag
+        _preserve_existing_revision_pin_tags(self.ctx, lockfile)
 
     def _write_if_changed(self, lockfile: LockFile, lockfile_path: Path, _LF: type) -> None:
         # A FRESH on-disk read (not ctx.existing_lockfile) for the semantic comparison:
         # the partial-install merge above may have modified the in-memory one.
         existing_lockfile = _LF.read(lockfile_path) if lockfile_path.exists() else None
+        from .claude_plugins import bind_retained_copy
+        from .copilot_plugins import bind_retained_generation
+
+        verified = self._bind_verified_patch_deployments(lockfile)
+        if self.ctx.retained_claude_key:
+            bind_retained_copy(self.ctx, lockfile)
+        if self.ctx.retained_copilot_key:
+            bind_retained_generation(self.ctx, lockfile)
+        if self.ctx.retired_patch_keys:
+            self._verify_removed_patch_deployments(lockfile)
+        _refuse_patch_evidence_transition(
+            existing_lockfile, lockfile, verified=verified, removed=self.ctx.retired_patch_keys
+        )
         if existing_lockfile and lockfile.is_semantically_equivalent(existing_lockfile):
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail("apm.lock.yaml unchanged -- skipping write")
@@ -930,6 +925,12 @@ class LockfileBuilder:
                 self.ctx.logger.verbose_detail(
                     f"Generated apm.lock.yaml with {len(lockfile.dependencies)} dependencies"
                 )
+
+    def _verify_removed_patch_deployments(self, lockfile: LockFile) -> None:
+        verify_removed_patch_deployments(self.ctx, lockfile)
+
+    def _bind_verified_patch_deployments(self, lockfile: LockFile) -> frozenset[str]:
+        return bind_verified_patch_deployments(self.ctx, lockfile)
 
     def _handle_failure(self, e: Exception) -> None:
         _lock_msg = f"Could not generate apm.lock.yaml: {e}"

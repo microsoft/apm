@@ -746,3 +746,27 @@ def report_retired_mcp_heal(heal: RetiredMcpHeal, logger: Any) -> None:
             "If those files were committed with resolved credentials, rotate them: "
             "removing the entries does not erase them from Git history."
         )
+
+
+def _moved_since_receipt(
+    client: Any,
+    native: dict,
+    info: dict | None,
+    *,
+    current: dict | None,
+    native_hash: str,
+    render_env: dict,
+) -> bool:
+    """Return whether *native* is the current render of a write the receipt proves.
+
+    The recorded fingerprint equals an earlier APM render of the same
+    declaration (for example the retired Copilot project entry a ``--frozen``
+    heal moved to ``.mcp.json`` without rewriting the lockfile), and *native*
+    is exactly what APM renders for it now. Any edit fails the second check.
+    """
+    if info is None or current is None or not client.matches_managed_server_config(native, current):
+        return False
+    return any(
+        client.proves_managed_fingerprint(legacy, native_hash)
+        for legacy in client.legacy_managed_renders(info, **render_env)
+    )

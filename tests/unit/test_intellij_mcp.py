@@ -193,6 +193,32 @@ class TestIntelliJClientAdapter(unittest.TestCase):
                     self.adapter.update_config({"srv": {"command": "node"}})
             self.assertEqual(self.mcp_json.read_text(encoding="utf-8"), text)
 
+    def test_update_config_records_original_bytes_before_writing(self):
+        from apm_cli.integration import write_seam
+        from apm_cli.utils.content_hash import exact_hash_of_bytes
+
+        path = Path(self.adapter.get_config_path())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = b'{"servers": {}}'
+        path.write_bytes(original)
+        recorded = []
+
+        def record(candidate, contents, expected=None, *, size=None):
+            if contents:
+                recorded.append((candidate, candidate.read_bytes(), expected, size))
+
+        write_seam.listen(record)
+        try:
+            self.adapter.update_config({"sample": {"command": "sample"}})
+        finally:
+            write_seam.stop_listening(record)
+
+        final = path.read_bytes()
+        self.assertEqual(recorded, [(path, original, exact_hash_of_bytes(final), len(final))])
+        self.assertEqual(
+            self.adapter.get_current_config()["servers"]["sample"]["command"], "sample"
+        )
+
     def test_update_config_creates_servers_key(self):
         with self._patch_config_path():
             self.adapter.update_config({"my-server": {"command": "npx", "args": ["-y", "pkg"]}})
@@ -230,6 +256,20 @@ class TestIntelliJClientAdapter(unittest.TestCase):
             b'      "command": "old"\n    },\n    "new-server": {\n'
             b'      "command": "new"\n    }\n  }\n}\n'
         )
+
+    def test_update_config_refuses_readback_mismatch(self):
+        def replace_write(path, config, **kwargs):
+            path.write_bytes(b'{"servers": {}}')
+
+        with (
+            self._patch_config_path(),
+            patch(
+                "apm_cli.adapters.client.intellij.write_json_config",
+                side_effect=replace_write,
+            ),
+            pytest.raises(IntelliJConfigError, match="changed during synchronization"),
+        ):
+            self.adapter.update_config({"new-server": {"command": "new"}})
 
     def test_update_config_rejects_malformed_destination_without_rewrite(self):
         original = b"{malformed\n"

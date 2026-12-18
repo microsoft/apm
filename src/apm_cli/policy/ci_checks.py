@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from typing import Any
 
+    from apm_cli.integration.service_sources import EffectiveServiceSource
+
     from ..deps.lockfile import LockFile
     from ..install.audit_replay import PreparedCiAuditReplay
     from ..install.drift import DriftFinding
@@ -669,6 +671,7 @@ def audit_mcp_view(
     *,
     modules_root: Path | None = None,
     no_policy: bool = False,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
 ) -> tuple[CurrentMcpConfigView, McpAdmission]:
     """The MCP view audit judges: config consistency and MCP policy read one baseline.
 
@@ -678,6 +681,7 @@ def audit_mcp_view(
     """
     from ..constants import APM_MODULES_DIR
     from ..integration.mcp_config_view import CurrentMcpConfigView
+    from ..integration.service_sources import ServicePackageSources, upstream_service_sources
     from ..security.trust import McpAdmission
 
     project_root = manifest.package_path or Path.cwd()
@@ -691,6 +695,12 @@ def audit_mcp_view(
         admission=admission,
         recorded=lock,
         exact=False,
+        package_sources=ServicePackageSources(
+            effective_sources={
+                **(effective_sources or {}),
+                **upstream_service_sources(lock, project_root / APM_MODULES_DIR),
+            }
+        ),
     )
     return view, admission
 
@@ -717,6 +727,7 @@ def _check_config_consistency(
         lock,
         modules_root=prepared_replay.modules_root if prepared_replay is not None else None,
         no_policy=no_policy,
+        effective_sources=prepared_replay.service_sources if prepared_replay else None,
     )
     policy_note = (
         f" Org policy unavailable ({admission.policy_unavailable}); consent was "
@@ -951,10 +962,47 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
+def _read_target_uri_hash(target: str, value: str, *, required: bool) -> str | None:
+    """Read an existing target-owned claim without opening a write session."""
+    if target == "copilot-app":
+        from ..integration import copilot_app_db
+
+        db_path = copilot_app_db.resolve_copilot_app_db_path()
+        if db_path is None and not required:
+            return None
+        digest = copilot_app_db.workflow_receipt_hash(db_path, value) if db_path else None
+        if digest is None:
+            raise ValueError("Copilot App deployment is unavailable")
+        return digest
+    if target in {"copilot-cowork", "cowork"}:
+        from ..install.audit_patches import check_unlinked_replay_path
+        from ..integration.copilot_cowork_paths import (
+            COWORK_LOCKFILE_PREFIX,
+            from_lockfile_path,
+            resolve_copilot_cowork_skills_dir,
+        )
+        from ..utils.content_hash import compute_file_hash
+
+        root = resolve_copilot_cowork_skills_dir()
+        if root is None and not required:
+            return None
+        if root is None or not value.startswith(COWORK_LOCKFILE_PREFIX):
+            raise ValueError("Cowork deployment locator is unavailable")
+        resolved = from_lockfile_path(value, root)
+        raw = (root / value.removeprefix(COWORK_LOCKFILE_PREFIX)).absolute()
+        actual = check_unlinked_replay_path(Path(raw.anchor), raw)
+        if actual != resolved or not actual.is_file():
+            raise ValueError("Cowork deployment is unavailable")
+        return compute_file_hash(actual)
+    return None
+
+
 def verify_deployed_file_hashes(
     deploy_root: Path,
     lock: LockFile,
     targets: Sequence[TargetProfile] = (),
+    *,
+    owners: frozenset[str] | None = None,
 ) -> tuple[list[DeployedHashDrift], list[str]]:
     """Re-verify every locked deployed-file hash against on-disk bytes (req-lk-017).
 
@@ -966,6 +1014,8 @@ def verify_deployed_file_hashes(
     """
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
+    from ..integration.copilot_app_db import CopilotAppDbError
+    from ..integration.copilot_cowork_paths import CoworkResolutionError
     from ..integration.targets import KNOWN_TARGETS
     from ..utils.content_hash import compute_file_hash
 
@@ -987,11 +1037,26 @@ def verify_deployed_file_hashes(
     hash_mismatches: list[DeployedHashDrift] = []
     unresolved_hash_paths: list[str] = []
     for record in ledger.records.values():
+        if owners is not None and record.active_owner not in owners:
+            continue
         expected_hash = record.content_hash
         if expected_hash is None:
             continue
         locator = record.locator
         if locator.kind == LocatorKind.URI:
+            try:
+                actual_hash = _read_target_uri_hash(
+                    locator.target, locator.value, required=owners is not None
+                )
+            except (OSError, ValueError, CopilotAppDbError, CoworkResolutionError):
+                unresolved_hash_paths.append(locator.value)
+            else:
+                if actual_hash is not None and actual_hash != expected_hash:
+                    hash_mismatches.append(
+                        DeployedHashDrift(
+                            record.active_owner or "", locator.value, expected_hash, actual_hash
+                        )
+                    )
             continue
         if locator.kind == LocatorKind.PROJECT_RELATIVE:
             file_path = _resolve_deployed_file_path(locator.value, deploy_root, targets)
@@ -1004,6 +1069,8 @@ def verify_deployed_file_hashes(
                 KNOWN_TARGETS.get(locator.target),
             )
             if target is None:
+                if owners is not None:
+                    unresolved_hash_paths.append(locator.value)
                 continue
             try:
                 resolved = DeploymentLedgerCodec.resolve_locator(
@@ -1018,8 +1085,23 @@ def verify_deployed_file_hashes(
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
+        if owners is not None:
+            from ..install.audit_patches import check_unlinked_replay_path
+
+            raw = (
+                deploy_root / locator.value
+                if locator.kind == LocatorKind.PROJECT_RELATIVE
+                else target.managed_deploy_root / locator.value
+            ).absolute()
+            try:
+                file_path = check_unlinked_replay_path(Path(raw.anchor), raw)
+            except (OSError, ValueError):
+                unresolved_hash_paths.append(locator.value)
+                continue
         if not file_path.exists():
-            continue  # _check_deployed_files_present owns this signal
+            if owners is not None:
+                unresolved_hash_paths.append(locator.value)
+            continue  # _check_deployed_files_present normally owns this signal
         # A locked file replaced by a symlink is never followed: it fails the
         # check (#3994). Only a symlinked parent directory (a shared root) skips.
         if (
@@ -1272,6 +1354,41 @@ def _check_includes_consent(
 DRIFT_SKIP_PREFIX = "drift skipped"
 
 
+def _drift_cache_miss(lockfile: LockFile, error: Exception) -> CheckResult:
+    if lockfile.patch_evidence():
+        return CheckResult(
+            name="patch-integrity",
+            passed=False,
+            message=f"Retained patch deployment replay is incomplete: {error}",
+        )
+    return CheckResult(
+        name="drift",
+        passed=True,
+        message=f"{DRIFT_SKIP_PREFIX}: install cache not populated "
+        f"({remediation.DRIFT_CACHE_UNPOPULATED.clause()}, or pass --no-drift)",
+    )
+
+
+def _append_patch_deployed_drift(
+    findings: list[DriftFinding], root: Path, lock: LockFile, targets: Sequence[TargetProfile]
+) -> None:
+    from ..install.drift import DriftFinding
+
+    owners = frozenset(lock.patch_evidence())
+    if not owners:
+        return
+    mismatches, unresolved = verify_deployed_file_hashes(root, lock, targets, owners=owners)
+    existing = {finding.path for finding in findings}
+    findings.extend(
+        DriftFinding(path=drift.path, kind="modified", package=drift.owner)
+        for drift in mismatches
+        if drift.path not in existing
+    )
+    findings.extend(
+        DriftFinding(path=path, kind="unintegrated") for path in unresolved if path not in existing
+    )
+
+
 def _group_vcs_findings(findings: list) -> list:
     """One finding per ``.git/`` folder and kind, so audit names each folder once (#6016)."""
     from ..security.gate import vcs_metadata_root
@@ -1363,6 +1480,7 @@ def _check_drift(
     from ..core.scope import get_workspace_deploy_root
     from ..deps.lockfile import get_lockfile_path
     from ..deps.path_anchoring import LocalResolutionError
+    from ..install.audit_patches import PatchReplayError
     from ..install.audit_target_roots import external_replay_root
     from ..install.drift import (
         CacheMissError,
@@ -1389,6 +1507,7 @@ def _check_drift(
             user_scope=user_scope,
             policy_provider=policy_provider,
             policy_fetch=policy_fetch,
+            retained_patches=True,
         )
 
         try:
@@ -1427,31 +1546,21 @@ def _check_drift(
                 ),
                 [],
             )
-        except (LocalPackageError, PathTraversalError) as exc:
+        except (LocalPackageError, PatchReplayError, PathTraversalError) as exc:
             # A failed check, not an uncaught error: JSON and SARIF output
-            # still carry one document with the failure (#4287); a refused
-            # package path (a symlink loop, #6472) fails the same way.
+            # still carry one document with the failure (#4287).
+            retained_patch = isinstance(exc, PatchReplayError)
             return (
                 CheckResult(
-                    name="drift",
+                    name="patch-integrity" if retained_patch else "drift",
                     passed=False,
-                    message=f"drift replay failed: {exc}",
+                    message=str(exc) if retained_patch else f"drift replay failed: {exc}",
                     details=[str(exc)],
                 ),
                 [],
             )
-        except CacheMissError:
-            return (
-                CheckResult(
-                    name="drift",
-                    passed=True,
-                    message=(
-                        f"{DRIFT_SKIP_PREFIX}: install cache not populated "
-                        f"({remediation.DRIFT_CACHE_UNPOPULATED.clause()}, or pass --no-drift)"
-                    ),
-                ),
-                [],
-            )
+        except CacheMissError as exc:
+            return _drift_cache_miss(lockfile, exc), []
         except NotImplementedError as exc:
             return (
                 CheckResult(
@@ -1522,6 +1631,7 @@ def _check_drift(
             resolved_targets,
         )
     )
+    _append_patch_deployed_drift(findings, deployment_root, lockfile, resolved_targets)
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
     drift, _stale = split_stale(findings)
     if not drift:

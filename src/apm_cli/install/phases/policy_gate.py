@@ -133,6 +133,8 @@ def run(ctx: InstallContext) -> None:
         run_dependency_policy_checks,
     )
 
+    from ..patch_preparation import selected_patch_keys
+
     mcp_deps = getattr(ctx, "direct_mcp_deps", None)
 
     # Pass manifest.includes only when we actually have an APMPackage --
@@ -189,6 +191,7 @@ def run(ctx: InstallContext) -> None:
                 provenance=getattr(ctx, "marketplace_provenance", None),
             ),
         ),
+        patched_dep_keys=selected_patch_keys(ctx),
         **extra_kwargs,
     )
 

@@ -37,7 +37,13 @@ def audit_claims(
     if not lock.mcp_target_servers:
         return ClaimVerdict()
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
-    view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+    view, _ = audit_mcp_view(
+        manifest,
+        lock,
+        modules_root=modules_root,
+        no_policy=no_policy,
+        effective_sources=prepared_replay.service_sources if prepared_replay is not None else None,
+    )
     return claim_verdict(
         lock,
         view.configs,

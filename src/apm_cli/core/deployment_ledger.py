@@ -262,6 +262,7 @@ class DeploymentMaterializationSession:
         self.legacy_adopted = 0
         # A frozen replay verifies; it never migrates pre-0.37 renders (#4398).
         self.verify_only = False
+        self.defer_flush = False
         self._legacy_hashes = legacy_lock_hashes(lockfile)
         self._load()
 
@@ -349,7 +350,13 @@ class DeploymentMaterializationSession:
                 raise ValueError("ownership bindings do not match")
             for record in ledger.records.values():
                 if (
-                    record.locator.kind == LocatorKind.URI
+                    (
+                        record.locator.kind == LocatorKind.URI
+                        and not (
+                            record.locator.target in {"copilot-cowork", "cowork"}
+                            and record.locator.value.startswith("cowork://skills/")
+                        )
+                    )
                     or record.locator.scope != self.scope.value
                     or not is_canonical_bundle_hash(record.content_hash)
                     or not isinstance(destinations[record.locator.key], str)
@@ -553,11 +560,12 @@ class DeploymentMaterializationSession:
             return None
         from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
 
-        recorded_target = next(
-            (target for target in targets if target.name == record.locator.target), None
+        target_name = (
+            "copilot-cowork" if record.locator.target == "cowork" else record.locator.target
         )
+        recorded_target = next((target for target in targets if target.name == target_name), None)
         if recorded_target is None:
-            profile = KNOWN_TARGETS.get(record.locator.target)
+            profile = KNOWN_TARGETS.get(target_name)
             recorded_target = (
                 scoped_profile_or_none(profile, user_scope=self.scope.value == "user")
                 if profile
@@ -667,6 +675,26 @@ class DeploymentMaterializationSession:
                 self._written[key] = value
         self._dirty = True
 
+    def pending_write(self, key: str) -> DeploymentRecord | None:
+        """Return this attempt's recorded write for a canonical locator."""
+        if key in self._written:
+            return self._records.get(key)
+        # Cowork receipts track files under their physical managed root. The
+        # lock names those same writes by URI, so project only that URI here.
+        for physical_key, value in self._written.items():
+            if not value.startswith("cowork://skills/"):
+                continue
+            locator = DeploymentLedgerCodec._legacy_locator(value)
+            record = self._records.get(physical_key)
+            if (
+                locator.key == key
+                and record is not None
+                and record.locator.target == "copilot-cowork"
+                and record.locator.scope == locator.scope
+            ):
+                return replace(record, locator=locator)
+        return None
+
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
@@ -726,6 +754,13 @@ class DeploymentMaterializationSession:
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         self._validate_paths()
+        if self._installation is None and self.identity_path.exists():
+            # The MCP receipt writer can establish the shared checkout identity
+            # while this session is deferring its own receipt publication.
+            installation = self.identity_path.read_text(encoding="ascii").strip()
+            if uuid.UUID(hex=installation).hex != installation:
+                raise ValueError(f"Invalid installation identity: {self.identity_path}")
+            self._installation = installation
         if self._installation is None:
             mkdir(self.identity_path.parent, mode=0o700, parents=True, exist_ok=True)
             ignore = self.identity_path.parent / ".gitignore"
@@ -1006,7 +1041,18 @@ class DeploymentLedgerCodec(RowProjection):
     ) -> tuple[str, ...]:
         """Project concrete target identities from recorded deployment state."""
         rows = _deployment_queries.recorded_rows(lockfile) or ()
-        targets = {r.locator.target for r in rows if r.locator.scope == scope}
+        patch_owners = lockfile.patch_evidence().keys() if scope == "user" else ()
+        user_row_forms = getattr(lockfile, "_user_row_forms", {}) if scope == "user" else {}
+        targets = {
+            record.locator.target
+            for record in rows
+            if record.locator.scope == scope
+            or record.locator.key in user_row_forms
+            or (
+                record.active_owner in patch_owners
+                and DeploymentLedgerCodec.locator_in_scope(record.locator, scope)
+            )
+        }
         return tuple(sorted(targets.intersection(supported_targets)))
 
     @staticmethod
@@ -2078,7 +2124,9 @@ class DeploymentLedgerCodec(RowProjection):
     @staticmethod
     def legacy_scope(value: str) -> str:
         """Return the install scope encoded by a legacy deployed-file path."""
-        if any(value.startswith(prefix) for prefix in _LEGACY_USER_TARGET_PREFIXES):
+        if value.startswith("cowork://") or any(
+            value.startswith(prefix) for prefix in _LEGACY_USER_TARGET_PREFIXES
+        ):
             return "user"
         return "project"
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -9,8 +10,24 @@ from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
     from apm_cli.deps.dependency_graph import DependencyNode
+    from apm_cli.deps.patch_evidence import PreparedPatchEvidence
     from apm_cli.install.context import InstallContext
-    from apm_cli.models.apm_package import APMPackage, PackageType
+    from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
+
+
+@dataclass
+class Materialization:
+    """Outcome of ``DependencySource.acquire()``.
+
+    Carries everything the integration template needs to run the security
+    gate + primitive integration on a freshly-acquired package.
+    """
+
+    package_info: PackageInfo | None
+    install_path: Path
+    dep_key: str
+    deltas: dict[str, int] = field(default_factory=lambda: {"installed": 0})
+    patch_evidence: PreparedPatchEvidence | None = None
 
 
 def proxy_only_lock_entries(lockfile: Any, *, update_refs: bool, ctx: Any) -> list:
@@ -146,6 +163,13 @@ def locked_content_mismatch(
         lockfile=lockfile,
         package_type=getattr(package_info, "package_type", None),
         exclude=exclude,
+    )
+
+
+def retained_upstream_matches_lock(locked_dep: Any, path: Path, *, lockfile: Any) -> bool:
+    """Require positive locked content evidence before restoring an upstream payload."""
+    return bool(locked_dep.content_hash) and not locked_content_mismatch(
+        locked_dep.get_unique_key(), locked_dep, path, lockfile=lockfile
     )
 
 
@@ -542,3 +566,9 @@ def with_preserved_install_hint(message: str, install_path: Path | None) -> str:
     return (
         f"{message}. The existing installation remains active; fix the cause and retry the install."
     )
+
+
+def locked_install_path(project_root: Path, dep: Any) -> Path:
+    from apm_cli.constants import APM_MODULES_DIR
+
+    return dep.to_dependency_ref().get_install_path(project_root / APM_MODULES_DIR)

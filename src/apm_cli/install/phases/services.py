@@ -38,11 +38,14 @@ def run(ctx: InstallContext) -> None:
     # Reconciliation may prompt or print; no Live region may be running.
     if ctx.tui is not None:
         ctx.tui.__exit__()
+    result.effective_patch_sources = ctx.effective_patch_sources
     try:
         reconcile(result)
     except Exception as error:
         ctx.service_failure = error
         _restore_after_failed_write(ctx, error)
+    finally:
+        result.effective_patch_sources = {}
 
 
 def _restore_after_failed_write(ctx: InstallContext, error: Exception) -> None:

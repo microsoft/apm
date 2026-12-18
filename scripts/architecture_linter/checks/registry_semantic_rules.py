@@ -333,6 +333,13 @@ _DRIFT_CLASSIFICATION_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
     (
         _DRIFT_OWNER,
         "diff_scratch_against_project",
+        (
+            "findings = compare_replay_files(scratch_files, project_files, claims, scratch_root, project_root, targets, tracked_files, merge_config_specs, merge_sidecar_paths)",
+        ),
+    ),
+    (
+        "src/apm_cli/install/drift_replay_support.py",
+        "compare_replay_files",
         ("unmanaged = unmanaged_skill or claims.unclaimed(rel)",),
     ),
     (

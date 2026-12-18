@@ -32,7 +32,10 @@ from apm_cli.utils.path_security import PathTraversalError
 from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.integration.service_sources import EffectiveServiceSource
 
 _log = logging.getLogger(__name__)
 
@@ -358,12 +361,29 @@ class LSPIntegrator:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def render_package_paths(dependencies, effective, modules_dir):
+        """Render package-relative command and argument paths against a verified image."""
+        return [
+            replace(
+                dep,
+                command=effective.runtime_path(dep.command, modules_dir),
+                args=(
+                    [effective.runtime_path(arg, modules_dir) for arg in dep.args]
+                    if dep.args is not None
+                    else None
+                ),
+            )
+            for dep in dependencies
+        ]
+
+    @staticmethod
     def collect_transitive(
         apm_modules_dir: Path,
         lock_path: Path | None = None,
         logger=None,
         diagnostics=None,
         claude_native_keys: frozenset[str] = frozenset(),
+        effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
     ) -> list:
         """Collect LSP dependencies from resolved APM packages listed in apm.lock.
 
@@ -379,12 +399,14 @@ class LSPIntegrator:
 
         if logger is None:
             logger = NullCommandLogger()
-        if not apm_modules_dir.exists():
+        if not apm_modules_dir.exists() and not effective_sources and lock_path is None:
             return []
 
         from apm_cli.models.apm_package import APMPackage
 
-        resolved, _ = resolve_locked_apm_yml_sources(apm_modules_dir, lock_path)
+        resolved, _ = resolve_locked_apm_yml_sources(
+            apm_modules_dir, lock_path, effective_sources=effective_sources
+        )
         if resolved is None:
             apm_yml_sources = [
                 (
@@ -399,7 +421,7 @@ class LSPIntegrator:
         collected = []
         for apm_yml_path, locked_dependency in apm_yml_sources:
             try:
-                pkg = APMPackage.from_apm_yml(apm_yml_path)
+                pkg = APMPackage.from_apm_yml(apm_yml_path, create_config=False)
                 lsp = pkg.get_lsp_dependencies()
                 if lsp:
                     native_runtimes: frozenset[str] = frozenset()
@@ -416,6 +438,9 @@ class LSPIntegrator:
                         native_runtimes = native_service_runtimes(
                             owner, locked_dependency, claude_native_keys
                         )
+                    effective = (effective_sources or {}).get(owner)
+                    if effective is not None:
+                        lsp = LSPIntegrator.render_package_paths(lsp, effective, apm_modules_dir)
                     collected.extend(
                         replace(
                             dependency,
@@ -425,7 +450,17 @@ class LSPIntegrator:
                         )
                         for dependency in lsp
                     )
-            except Exception:
+            except Exception as exc:
+                if (
+                    effective_sources is not None
+                    and locked_dependency is not None
+                    and locked_dependency.get_unique_key() in effective_sources
+                ):
+                    from apm_cli.integration.service_sources import ServiceSourceError
+
+                    raise ServiceSourceError(
+                        f"Cannot parse effective LSP manifest at {apm_yml_path}: {exc}"
+                    ) from exc
                 _log.debug(
                     "Skipping package at %s: failed to parse apm.yml",
                     apm_yml_path,
@@ -1190,6 +1225,11 @@ class LSPIntegrator:
         LSPIntegrator._atomic_write_config(
             prepared.path, prepared.content, owner_only=prepared.owner_only
         )
+        if prepared.path.read_bytes() != prepared.content.encode("utf-8"):
+            raise OSError(
+                f"LSP configuration at '{prepared.path}' changed during synchronization. "
+                "Close other writers and rerun the install."
+            )
         return prepared.changed
 
     @staticmethod

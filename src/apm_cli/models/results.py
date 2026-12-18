@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.integration.service_sources import EffectiveServiceSource
 
 
 class InstallDisposition(str, Enum):
@@ -44,6 +45,9 @@ class InstallResult:
     claude_native_keys: frozenset[str] = frozenset()
     # The commit gate already enforced org policy on the merged MCP set.
     mcp_policy_enforced: bool = False
+    effective_patch_sources: dict[str, EffectiveServiceSource] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # Unedited files an APM before 0.37 rendered, adopted as committed (#4398).
     legacy_adopted: int = 0
     # --dry-run: the pipeline's plan (install/dry_run_plan.PipelinePreview).

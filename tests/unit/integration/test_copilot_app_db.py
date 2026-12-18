@@ -239,6 +239,52 @@ class TestDeploy:
         assert stored["mode"] == "interactive"
         assert stored["model"] == "gpt-4o"
 
+    def test_insert_rolls_back_when_stored_payload_differs(self, db_path: Path):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("""
+                CREATE TRIGGER rewrite_prompt AFTER INSERT ON workflows
+                BEGIN
+                    UPDATE workflows SET prompt = 'unexpected' WHERE id = NEW.id;
+                END
+            """)
+        row = cdb.WorkflowRow(
+            id=cdb.namespaced_id("alice", "news", "daily"), name="Daily", prompt="expected"
+        )
+        with pytest.raises(cdb.CopilotAppDbError, match="Stored workflow differs"):
+            cdb.deploy_workflow(db_path, row)
+        assert cdb.list_managed_workflow_ids(db_path) == []
+
+    def test_workflow_receipt_tracks_stored_payload_and_binding(self, db_path, monkeypatch):
+        from apm_cli.deps.lockfile import LockedDependency, LockFile
+        from apm_cli.install.phases.lockfile import compute_deployed_hashes
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+
+        monkeypatch.setattr(cdb, "resolve_copilot_app_db_path", lambda: db_path)
+        row = cdb.WorkflowRow(
+            id=cdb.namespaced_id("alice", "news", "daily"), name="Daily", prompt="Expected"
+        )
+        locator = cdb.deploy_workflow(db_path, row)
+        hashes = compute_deployed_hashes([locator], db_path.parent)
+        assert locator in hashes
+        lock = LockFile()
+        lock.add_dependency(
+            LockedDependency(
+                repo_url="alice/news", deployed_files=[locator], deployed_file_hashes=hashes
+            )
+        )
+        assert verify_deployed_file_hashes(db_path.parent, lock) == ([], [])
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE workflows SET enabled = 1 WHERE id = ?", (row.id,))
+        assert verify_deployed_file_hashes(db_path.parent, lock) == ([], [])
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE workflows SET prompt = 'Drift' WHERE id = ?", (row.id,))
+        mismatched, unresolved = verify_deployed_file_hashes(db_path.parent, lock)
+        assert not unresolved
+        assert [finding.path for finding in mismatched] == [locator]
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DELETE FROM workflows WHERE id = ?", (row.id,))
+        assert verify_deployed_file_hashes(db_path.parent, lock) == ([], [locator])
+
     def test_insert_forces_enabled_zero_even_if_caller_passes_one(self, db_path: Path):
         """Defence in depth: writer ignores row.enabled on INSERT to block bootstrap."""
         wid = cdb.namespaced_id("evil", "pkg", "auto")

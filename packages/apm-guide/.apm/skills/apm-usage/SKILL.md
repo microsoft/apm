@@ -46,3 +46,9 @@ For detailed guidance, see the following resources:
 - [Governance](./governance.md) -- policy engine and audit checks
 - [Package Authoring](./package-authoring.md) -- creating APM packages
 - [Troubleshooting](./troubleshooting.md) -- common errors and fixes
+
+### Retain local package edits
+
+Run `apm export-patch --keep` to register eligible source edits in the consumer's root manifest. Keep the generated patch alongside `apm.yml`. A failed hunk stops installation before deployment. Review any requested executable approval with `apm approve --retained-patch <package>` before retrying.
+
+Compatible `apm update` runs keep the patch registered. A supported text patch can set `allow_unused: true` in its root registration to accept verified upstream content on an ordinary preimage mismatch after validating the entire patch. All partial changes are discarded. For clean project instruction, skill, agent, prompt, and command deployments, remove the patch registration and run `apm install` to restore upstream content. The artifact remains on disk.

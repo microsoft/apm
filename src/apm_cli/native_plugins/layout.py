@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from apm_cli.utils.atomic_io import atomic_write_text
 from apm_cli.utils.content_hash import native_plugin_files
@@ -61,7 +62,16 @@ def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
         data = json.loads(catalog.read_text(encoding="utf-8"))
         if data.get("name") != marketplace or data.get("owner") != {"name": CATALOG_OWNER}:
             return frozenset()
-        return frozenset(entry["name"] for entry in data["plugins"])
+        entries = data["plugins"]
+        if not isinstance(entries, list):
+            return frozenset()
+        names = set()
+        for entry in entries:
+            name = entry["name"]
+            if name in names or entry["source"] != f"./{name}":
+                return frozenset()
+            names.add(name)
+        return frozenset(names)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return frozenset()
 
@@ -384,7 +394,13 @@ def deploy_plugin(
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")
             destination.rename(replaced)
-        staging.rename(destination)
+        try:
+            staging.rename(destination)
+        except OSError:
+            # The caller has no rollback handle until this function returns.
+            if replaced is not None and not destination.exists():
+                replaced.rename(destination)
+            raise
     finally:
         if staging.exists():
             safe_rmtree(staging, root)
@@ -428,3 +444,81 @@ def retire_plugin(
     except OSError:
         return False
     return True
+
+
+def prepared_inventory(root: Path) -> dict[str, bool]:
+    """Check the actual tree, including directories and hash-excluded entries."""
+    from apm_cli.models.patch_registration import is_link_or_reparse, portable_patch_parts
+
+    found: dict[str, bool] = {}
+    aliases: set[str] = set()
+    pending = [root]
+    while pending:
+        parent = pending.pop()
+        for path in parent.iterdir():
+            relative = path.relative_to(root).as_posix()
+            portable_patch_parts(relative)
+            alias = relative.casefold()
+            info = path.lstat()
+            if alias in aliases or is_link_or_reparse(info):
+                raise NativeLayoutError(f"Unsafe native generation member {relative!r}.")
+            aliases.add(alias)
+            directory = stat.S_ISDIR(info.st_mode)
+            if directory:
+                pending.append(path)
+            elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7000:
+                raise NativeLayoutError(f"Unsupported native generation member {relative!r}.")
+            found[relative] = directory
+    return found
+
+
+def checked_prepared_path(path: Path) -> Path:
+    """Check each ancestor before using an absolute filesystem location."""
+    from apm_cli.install.audit_patches import check_unlinked_replay_path
+
+    path = path.absolute()
+    return check_unlinked_replay_path(Path(path.anchor), path)
+
+
+def prepared_generation_path(modules_dir: Path, relative: Path) -> Path:
+    from apm_cli.models.patch_registration import portable_patch_parts
+
+    current = checked_prepared_path(modules_dir)
+    for name in portable_patch_parts(relative.as_posix()):
+        if current.is_dir():
+            matches = {
+                entry.name
+                for entry in current.iterdir()
+                if entry.name.casefold() == name.casefold()
+            }
+            if matches - {name}:
+                raise NativeLayoutError(f"Unsafe native generation path alias for {name!r}.")
+        current = checked_prepared_path(current / name)
+    return current
+
+
+def publish_prepared_payload(
+    destination: Path,
+    copy_payload: Path | Callable[[Path], object],
+    verify_payload: Callable[[Path], None],
+) -> None:
+    """Publish a checked, unregistered copy while holding the lifecycle lock."""
+    destination = checked_prepared_path(destination)
+    reservation = destination.parent
+    if reservation.exists():
+        raise NativeLayoutError(f"Incomplete or unowned native generation at {reservation}.")
+    base = checked_prepared_path(reservation.parent)
+    base.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".staging-", dir=base) as scratch:
+        staging = Path(scratch) / "payload"
+        if isinstance(copy_payload, Path):
+            shutil.copytree(copy_payload, staging, symlinks=True)
+        else:
+            copy_payload(staging)
+        verify_payload(staging)
+        reservation.mkdir()
+        try:
+            staging.rename(destination)
+        except OSError:
+            reservation.rmdir()
+            raise

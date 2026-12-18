@@ -24,7 +24,12 @@ from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
 from .deployed_paths import log_hook_display_payloads as _log_hook_display_payloads
 from .deployed_paths import skill_summary_paths as _skill_summary_paths
-from .deployment_plan import PackageDeploymentPlan, prepare_package_deployment
+from .deployment_plan import (
+    PackageDeploymentPlan,
+    prepare_package_deployment,
+    record_workflow_receipts,
+    workflow_deploy_options,
+)
 from .exec_gate import plugin_bin_deployable, resolve_bin_skip
 from .local_bundle_agents import deploy_bundle_codex_agent as _deploy_bundle_codex_agent
 from .local_bundle_markdown_hooks import record_bundle_markdown_hooks as _record_md_hooks
@@ -71,7 +76,7 @@ class IntegratorBundle:
     """Groups the six primitive integrators passed to ``integrate_package_primitives``.
 
     Using a bundle reduces the public argument count of
-    ``integrate_package_primitives`` below the PLR0913 threshold (≤15) while
+    ``integrate_package_primitives`` below the PLR0913 threshold (â‰¤15) while
     keeping the integrator objects strongly typed and discoverable.
     """
 
@@ -549,11 +554,13 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _call_kwargs["trust_canvas"] = True
                 _call_kwargs["is_first_party"] = is_first_party
                 _call_kwargs["package_name"] = package_name
+            _call_kwargs.update(workflow_deploy_options(_target.name, ctx, package_name))
             with recorded_writes(integrators.skill, _integrator, [_target], package_info):
                 with _paths.writing_as(_target):  # the tracked-file keep is the writer's (F-E)
                     _int_result = getattr(_integrator, _entry.integrate_method)(
                         _target, package_info, project_root, **_call_kwargs
                     )
+            record_workflow_receipts(ctx, _target.name, package_name, _int_result)
             result["links_resolved"] += _int_result.links_resolved
             for tp in _int_result.target_paths:
                 deployed.append(_deployed_path_entry(tp, project_root, targets))

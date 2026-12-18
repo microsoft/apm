@@ -57,6 +57,8 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "retained-patch-approval": "interactive retained image approval is exercised by the "
+    "in-process CLI lifecycle in test_export_patch_e2e.py",
     "package-file-not-regular": "executed as printed by "
     "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
     "apm install)",

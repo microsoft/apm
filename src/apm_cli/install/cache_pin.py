@@ -39,6 +39,7 @@ import json
 import os
 import stat
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -58,6 +59,16 @@ class CachePinError(RuntimeError):
     advice ("run apm install") is consistent across every cache
     inconsistency reason.
     """
+
+
+@dataclass(frozen=True)
+class ColdPublisherEvidence:
+    """Commit reported by cold acquisition after verifying the locked content hash."""
+
+    package: str
+    path: Path
+    commit: str
+    content_hash: str
 
 
 def write_marker(install_path: Path, resolved_commit: str) -> None:

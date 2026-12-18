@@ -18,12 +18,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from apm_cli.claude_plugins.admission import ClaudeNativePlugin
+    from apm_cli.claude_plugins.prepared_copy import PreparedClaudeCopy
     from apm_cli.codex_plugins.admission import CodexNativeDeployment
-    from apm_cli.core.deployment_state import CompletedReintegration
+    from apm_cli.copilot_plugins.generations import PreparedCopilotGeneration
+    from apm_cli.core.deployment_state import CompletedReintegration, DeploymentRecord
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.tiered_ref_resolver import RefFreshnessPolicy
     from apm_cli.install.helpers.ref_reuse import RefResolverCacheKey
+    from apm_cli.install.patch_preparation import PatchIntent
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.security.executables import ExecTrustContext
 
 
@@ -121,6 +127,11 @@ class InstallContext:
     # named packages' servers (service_integration.named_install, #5555).
     named_install: bool = False
     service_failure: Exception | None = None
+    retained_copilot_key: str | None = None
+    retained_copilot_generation: PreparedCopilotGeneration | None = None
+    retained_claude_key: str | None = None
+    retained_claude_copy: PreparedClaudeCopy | None = None
+    retained_codex_key: str | None = None
 
     dry_run: bool = False
     lockfile_only: bool = False
@@ -234,6 +245,7 @@ class InstallContext:
     # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
     # the lock records these instead of re-reading the deployed files (#5838).
     package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    expected_workflow_receipts: dict[str, dict[str, str]] = field(default_factory=dict)
     package_completed_reintegrations: dict[str, CompletedReintegration] = field(
         default_factory=dict
     )
@@ -264,6 +276,10 @@ class InstallContext:
     # Package content hashes in the stream the existing lockfile records
     # (legacy for versions 1-3, framed for 4 or a new lockfile), and the framed
     # digest of the same bytes for the one-time promotion to version 4.
+    patch_intents: dict[str, PatchIntent] = field(default_factory=dict)
+    retired_patch_keys: frozenset[str] = frozenset()
+    effective_patch_sources: dict[str, EffectiveServiceSource] = field(default_factory=dict)
+    patch_pending_write: Callable[[str], DeploymentRecord | None] | None = None
     package_hashes: dict[str, str] = field(default_factory=dict)
     package_framed_hashes: dict[str, str] = field(default_factory=dict)
     # Declared-license provenance (issue #1777, U6): maps dep_key -> the SPDX

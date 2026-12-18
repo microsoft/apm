@@ -448,6 +448,7 @@ def _mcp_package(*servers: object, declared: tuple[str, ...] = ()) -> Mock:
 def _mcp_ctx(**fields: object) -> SimpleNamespace:
     values: dict[str, object] = {
         "apm_modules_dir": Path("/project/apm_modules"),
+        "effective_patch_sources": {},
         "trust_transitive_mcp": False,
         "claude_native_keys": set(),
         "mcp_runtime": None,

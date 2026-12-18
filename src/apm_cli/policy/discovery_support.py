@@ -229,6 +229,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.dependencies.require_resolution != "project-wins",
             policy.dependencies.max_depth != 50,
             policy.dependencies.require_pinned_constraint,
+            policy.dependencies.deny_patched,
             policy.mcp.deny,
             policy.mcp.allow is not None,
             policy.mcp.transport.allow is not None,

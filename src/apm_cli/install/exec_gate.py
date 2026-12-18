@@ -883,6 +883,7 @@ class ReplayExecAllowMap:
         self._user_scope = user_scope
         self._resolved = False
         self._trust_ctx_value: Any = None
+        self._policy: Any = None
         self._map: builtins.dict[str, builtins.dict[str, bool]] = {}
 
     def _resolve(self) -> None:
@@ -903,6 +904,7 @@ class ReplayExecAllowMap:
             policy = resolve_trust_policy(
                 manifest_root(self._project_root, user_scope=self._user_scope), announce=False
             )
+        self._policy = policy
         # Audit is read-only: never migrate legacy user consent here.
         # Grants come from the scope's manifest (APM_HOME/apm.yml under -g, #3954).
         manifest = scope_manifest_path(self._project_root, user_scope=self._user_scope)
@@ -912,7 +914,12 @@ class ReplayExecAllowMap:
         self._map = materialize_exec_map(self._trust_ctx_value)
         self._resolved = True
 
-    def _trust_ctx(self) -> Any:
+    def policy(self) -> Any:
+        """Return the policy already resolved for this replay."""
+        self._resolve()
+        return self._policy
+
+    def trust_context(self) -> Any:
         self._resolve()
         return self._trust_ctx_value
 
@@ -927,6 +934,9 @@ class ReplayExecAllowMap:
             authorized_exec_map,
         )
 
+        if getattr(lock_dep, "patch", None) is not None:
+            self._resolve()
+            return self._map
         status = getattr(lock_dep, "exec_status", None)
         if status == TRUST_ABSENT:
             return authorized_exec_map(AUTHORIZED_REPLAY)
@@ -937,7 +947,7 @@ class ReplayExecAllowMap:
             from apm_cli.install.plan_admission import locked_exec_decision
 
             current, _ = locked_exec_decision(
-                self._trust_ctx, package_info, lock_dep, self._targets
+                self.trust_context, package_info, lock_dep, self._targets
             )
             if not recorded_exec_status_is_stale(status, current):
                 return authorized_exec_map(AUTHORIZED_REPLAY)

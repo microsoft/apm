@@ -7,10 +7,16 @@ from __future__ import annotations
 
 import builtins
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from apm_cli.integration.service_sources import EffectiveServiceSource
 
 
 def deduplicate_deps(deps: list) -> list:
@@ -42,6 +48,8 @@ def deduplicate_deps(deps: list) -> list:
 def resolve_locked_apm_yml_sources(
     apm_modules_dir: Path,
     lock_path: Path | None,
+    *,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
 ) -> tuple[list[tuple[Path, object]] | None, builtins.set]:
     """Resolve package manifest paths and dependency records from the lockfile.
 
@@ -50,6 +58,8 @@ def resolve_locked_apm_yml_sources(
     identity and provenance. When *locked_sources* is ``None`` the caller should
     fall back to rglob.
     """
+    from apm_cli.integration.service_sources import ServiceSourceError, effective_service_manifest
+
     locked_sources: dict[Path, object] | None = None
     direct_paths: builtins.set = builtins.set()
 
@@ -59,8 +69,15 @@ def resolve_locked_apm_yml_sources(
             locked_sources = {}
             for dep in lockfile.get_package_dependencies():
                 if dep.repo_url:
-                    package_root = dep.to_dependency_ref().get_install_path(apm_modules_dir)
-                    yml = manifest_file(package_root)
+                    routed = effective_service_manifest(
+                        dep.get_unique_key(), dep, effective_sources
+                    )
+                    package_root = (
+                        routed.parent
+                        if routed
+                        else dep.to_dependency_ref().get_install_path(apm_modules_dir)
+                    )
+                    yml = routed or manifest_file(package_root)
                     if yml.is_symlink():
                         raise ValueError(f"Locked package manifest must not be a symlink: {yml}")
                     resolved_yml = yml.resolve()
@@ -80,6 +97,8 @@ def resolve_locked_apm_yml_sources(
         ]
         return resolved, direct_paths
 
+    if effective_sources:
+        raise ServiceSourceError("Effective service sources require locked dependency identities")
     return None, direct_paths
 
 

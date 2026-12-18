@@ -1244,7 +1244,10 @@ def check_audit_replay(provider: FactsProvider) -> tuple[Violation, ...]:
         or not _body_has(subset_body, "prepared_replay.modules_root")
         or not _body_has(subset_body, "prepared_replay_error is not None")
         or not _body_has(config_body, "audit_mcp_view(")
-        or not _body_has(view_body, "project_root / APM_MODULES_DIR")
+        or not _body_has(
+            view_body,
+            "modules_root if modules_root is not None else project_root / APM_MODULES_DIR",
+        )
         or not _body_has(subset_body, "project_root / APM_MODULES_DIR")
     ):
         findings.append(

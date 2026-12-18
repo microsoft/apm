@@ -66,20 +66,31 @@ _adoptable_root_names: ContextVar[frozenset[str]] = ContextVar(
 )
 
 
+_require_intellij_receipts: ContextVar[bool] = ContextVar(
+    "apm_require_intellij_mcp_receipts", default=False
+)
+
+
 @contextmanager
-def adoptable_root_mcp_entries(names: frozenset[str]) -> Iterator[None]:
+def adoptable_root_mcp_entries(
+    names: frozenset[str], *, require_intellij_receipts: bool = False
+) -> Iterator[None]:
     """Let one install adopt the root ``.mcp.json`` entries of *names* for ``copilot``.
 
     For a pre-0.37 lock's declared claims that a ``--frozen`` install already
     moved (no retired file holds them, see
     :class:`~apm_cli.install.mcp.retired_destinations.RetiredMcpClaims`), the
     lock could not record that write. An entry equal to the requested render
-    is that write; any other entry stays a conflict.
+    is that write; any other entry stays a conflict. Retained package service
+    installs also require IntelliJ connections to pass native comparison before
+    their write receipts can be accepted.
     """
     token = _adoptable_root_names.set(frozenset(names))
+    intellij = _require_intellij_receipts.set(require_intellij_receipts)
     try:
         yield
     finally:
+        _require_intellij_receipts.reset(intellij)
         _adoptable_root_names.reset(token)
 
 

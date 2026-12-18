@@ -158,6 +158,8 @@ class PromptIntegrator(BaseIntegrator):
         source_plan=None,
         skill_pairing=None,
         skill_targets=None,
+        verify_workflows_only: bool = False,
+        require_workflow_binding: bool = False,
     ) -> IntegrationResult:
         """Integrate prompts for a single *target*."""
         mapping = target.primitives.get("prompts")
@@ -188,6 +190,8 @@ class PromptIntegrator(BaseIntegrator):
                 user_scope=user_scope,
                 force=force,
                 diagnostics=diagnostics,
+                verify_only=verify_workflows_only,
+                require_binding=require_workflow_binding,
             )
 
         if not target.auto_create and not (project_root / target.root_dir).is_dir():

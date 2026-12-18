@@ -631,6 +631,10 @@ class TestRunMcpInstallNoRuntimes:
                 "apm_cli.factory.ClientFactory.create_client",
                 return_value=mock_client,
             ),
+            patch(
+                "apm_cli.adapters.client.intellij._intellij_config_dir",
+                return_value=tmp_path / "absent-intellij",
+            ),
             patch("apm_cli.runtime.manager.RuntimeManager") as mock_mgr_cls,
             patch(
                 "apm_cli.integration.mcp_integrator._is_vscode_available",

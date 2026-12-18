@@ -185,6 +185,7 @@ that layer and how to lift it, and writes nothing.
 | `--recommended` | Pin and approve the org `executables.recommend` set. |
 | `--list` | Show the fleet-level effective trust decision and deciding layer per installed package. |
 | `--user` | Write the grant, in the same pinned shape, to `$APM_HOME/config.json` instead of `apm.yml`. Works outside a project, for packages `apm install -g` installed. |
+| `--retained-patch` | Review one registered patch by its canonical dependency key and pin its verified effective image for executable consent. Native payload approval requires a separate confirmation. Existing denials and policy still apply. |
 | `-g`, `--global` | Approve packages `apm install -g` installed, from any directory. Writes the user-scope `apm.yml` (`$APM_HOME/apm.yml`); run `apm install -g` to deploy. Parked notices at user scope print this form. |
 
 #### Output

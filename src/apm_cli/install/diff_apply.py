@@ -37,6 +37,7 @@ from apm_cli.install.diff_apply_audit import audit_gate as _audit_gate
 from apm_cli.install.diff_apply_audit import audit_passes as _audit_passes
 from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
 from apm_cli.install.overlay_withhold import policy_replay_refusal, receipt_claims
+from apm_cli.install.source_helpers import locked_install_path
 
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
@@ -546,7 +547,7 @@ def _stage_all(
         key = next(
             k
             for k, d in lock.dependencies.items()
-            if _install_path(project_root, d) == install_path
+            if locked_install_path(project_root, d) == install_path
         )
         target = stage_root / APM_MODULES_DIR / install_path.relative_to(modules)
         staged.append(
@@ -712,6 +713,12 @@ def try_apply(
                 require_current_cli(project_root, command="apm install")
         except click.ClickException:
             raise Decline("lockfile generator") from None
+        from apm_cli.install.audit_replay import requires_retained_patch_replay
+
+        # Only the full pipeline verifies and applies retained patch intent,
+        # including digest changes and removal of a locked registration.
+        if requires_retained_patch_replay(project_root, lock_path):
+            raise Decline("retained patch evidence or manifest intent")
         if lock.needs_identity_rewrite:
             raise Decline("lockfile keyed by a GITHUB_HOST fold")  # rewrite it once (#5965)
         if lock.apm_version != installed_apm_version():
@@ -894,7 +901,7 @@ def _render(
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
-        o.key for o in outcomes if str(_install_path(project_root, o.dep)) in copied
+        o.key for o in outcomes if str(locked_install_path(project_root, o.dep)) in copied
     )
     fast_output.render(
         project_root,

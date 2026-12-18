@@ -112,6 +112,7 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "exec_allowed_types": _A,
         "name": _A,
         "native_plugin": _F,
+        "patch": _F,
         "native_declared": _A,
         # Replacement evidence requires version 3 (#3180).
         "replacement": _F,

@@ -1745,6 +1745,12 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     claude_native_switch_loose_hooks,
 )
 
+RETAINED_PATCH_APPROVAL = _entry(
+    "retained-patch-approval",
+    "apm approve --retained-patch {package}",
+    "review the image",
+)
+
 __all__ = [
     "DRIFT_KIND_REMEDIATION",
     "Remediation",

@@ -11,11 +11,13 @@ the same materialized state.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copytree
 from typing import Any
 
 from apm_cli.core.remediation import (
@@ -30,7 +32,6 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile import (
     LockFile,
     LockfileFormatError,
-    UnsupportedLockfileVersionError,
     get_lockfile_path,
 )
 from apm_cli.install.ci_frozen import ci_freezes_lockfile
@@ -47,6 +48,7 @@ from apm_cli.install.source_helpers import (
     locked_content_mismatch_line,
     observed_package_hash,
 )
+from apm_cli.integration.service_sources import EffectiveServiceSource
 from apm_cli.integration.targets import TargetProfile, resolve_audit_targets
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
@@ -61,6 +63,7 @@ class PreparedCiAuditReplay:
     lockfile_path: Path
     tracked_files: frozenset[str] | None
     targets: tuple[TargetProfile, ...]
+    service_sources: dict[str, EffectiveServiceSource] | None = None
 
 
 class CiAuditReplayError(RuntimeError):
@@ -120,13 +123,13 @@ def prepare_ci_audit_replay(
     from apm_cli.models.manifest_io import InvalidManifestError
 
     try:
-        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    except InvalidManifestError as exc:
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root), create_config=False)
+    except (InvalidManifestError, FileNotFoundError) as exc:
         # Reported as a failed check, so JSON/SARIF output still renders.
         raise CiAuditReplayError(str(exc)) from exc
     try:
         lockfile = LockFile.read(lockfile_path)
-    except UnsupportedLockfileVersionError as exc:
+    except LockfileFormatError as exc:
         # Reported as a failed check that names both remedies (#4233).
         raise CiAuditReplayError(str(exc)) from exc
     if lockfile is None:
@@ -159,15 +162,36 @@ def prepare_ci_audit_replay(
     scratch_root = _make_scratch_root(project_root)
     modules_root = scratch_root / "apm_modules"
     register_audited_roots(lockfile_path, modules_root)  # the replay reads recorded skills
+
+    service_sources: dict[str, EffectiveServiceSource] = {}
+
+    def save_source(source: EffectiveServiceSource) -> None:
+        from apm_cli.constants import APM_MODULES_DIR
+        from apm_cli.install.service_integration import _persistent_package_service_sources
+
+        key = source.evidence.record.package
+        routed = _persistent_package_service_sources(
+            {key: source}, project_root / APM_MODULES_DIR, publish=False
+        )[key]
+        if routed.storage_root is not None:
+            service_sources[key] = routed
+            return
+        name = hashlib.sha256(key.encode()).hexdigest()
+        path = scratch_root / ".apm-audit-service-sources" / name
+        copytree(source.path, path)
+        service_sources[key] = EffectiveServiceSource(path, source.evidence)
+
     config = ReplayConfig(
         project_root=project_root,
         lockfile_path=lockfile_path,
-        cache_only=False,
+        cache_only=user_scope and not lockfile.patch_evidence(),
         scratch_root=scratch_root,
         modules_root=modules_root,
         user_scope=user_scope,
         policy_provider=policy_provider,
         policy_fetch=policy_fetch,
+        retained_patches=True,
+        on_service_source=save_source,
     )
     stderr_context = (
         contextlib.nullcontext() if verbose else contextlib.redirect_stderr(io.StringIO())
@@ -183,6 +207,7 @@ def prepare_ci_audit_replay(
         modules_root=modules_root,
         lockfile_path=lockfile_path,
         tracked_files=_git_tracked_files(project_root),
+        service_sources=service_sources or None,
         targets=tuple(
             resolve_audit_targets(
                 project_root,
@@ -253,40 +278,28 @@ def resolve_ci_audit_materialization(
     from apm_cli.core.scope import get_workspace_deploy_root
 
     lockfile_path = get_lockfile_path(project_root)
-    if not manifest_file(project_root).exists() or not lockfile_path.exists():
+    if not lockfile_path.exists():
         return CiAuditMaterialization()
-    warm = (project_root / APM_MODULES_DIR).exists()
+    retained = requires_retained_patch_replay(project_root, lockfile_path)
     mismatches: tuple[str, ...] = ()
-    if warm:
-        stale, mismatches = _live_copies_stale(project_root / APM_MODULES_DIR, lockfile_path)
-        if not stale:
-            register_audited_roots(lockfile_path, project_root / APM_MODULES_DIR)  # #5990
+    if not retained:
+        if not manifest_file(project_root).exists():
             return CiAuditMaterialization()
-    if get_workspace_deploy_root(project_root) != project_root.resolve():
+        warm = (project_root / APM_MODULES_DIR).exists()
         if warm:
-            from apm_cli.core.cache_drift import package_cache_drift
-
-            _warn_live_mismatches(mismatches)
-
-            return CiAuditMaterialization(
-                error=package_cache_drift(
-                    f"Package copies in {project_root / APM_MODULES_DIR}",
-                    USER_PACKAGE_COPIES_STALE.clause(),
-                )
-            )
-        try:
-            lockfile = LockFile.read(lockfile_path)
-        except (LockfileFormatError, OSError):
-            lockfile = None
-        if lockfile is not None and not lockfile.records_modules_content():
-            return CiAuditMaterialization()
-        return CiAuditMaterialization(
-            error=(
-                "installed package materialization is missing at "
-                f"{project_root / APM_MODULES_DIR}; "
-                f"{USER_PACKAGE_MATERIALIZATION_MISSING.clause()}"
-            )
-        )
+            stale, mismatches = _live_copies_stale(project_root / APM_MODULES_DIR, lockfile_path)
+            if not stale:
+                register_audited_roots(lockfile_path, project_root / APM_MODULES_DIR)
+                return CiAuditMaterialization()
+        if get_workspace_deploy_root(project_root) != project_root.resolve():
+            if not warm:
+                try:
+                    lockfile = LockFile.read(lockfile_path)
+                except (LockfileFormatError, OSError):
+                    lockfile = None
+                if lockfile is not None and not lockfile.records_modules_content():
+                    return CiAuditMaterialization()
+            return _user_materialization_failure(project_root, warm, mismatches)
     try:
         prepared = prepare_ci_audit_replay(
             project_root,
@@ -302,6 +315,44 @@ def resolve_ci_audit_materialization(
         )
     _warn_live_mismatches(mismatches)
     return CiAuditMaterialization(prepared_replay=prepared)
+
+
+def _user_materialization_failure(
+    project_root: Path, warm: bool, mismatches: tuple[str, ...]
+) -> CiAuditMaterialization:
+    from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.cache_drift import package_cache_drift
+
+    modules = project_root / APM_MODULES_DIR
+    if warm:
+        _warn_live_mismatches(mismatches)
+        return CiAuditMaterialization(
+            error=package_cache_drift(
+                f"Package copies in {modules}", USER_PACKAGE_COPIES_STALE.clause()
+            )
+        )
+    return CiAuditMaterialization(
+        error=f"installed package materialization is missing at {modules}; "
+        f"{USER_PACKAGE_MATERIALIZATION_MISSING.clause()}"
+    )
+
+
+def requires_retained_patch_replay(project_root: Path, lockfile_path: Path) -> bool:
+    from yaml import YAMLError
+
+    from apm_cli.models.manifest_io import load_manifest
+
+    try:
+        lock = LockFile.read(lockfile_path)
+        if lock is not None and lock.patch_evidence():
+            return True
+        if not manifest_file(project_root).is_file():
+            return False
+        data = load_manifest(manifest_file(project_root))
+    except (OSError, ValueError, YAMLError):
+        # Baseline checks own malformed manifest and lock diagnostics.
+        return False
+    return isinstance(data, dict) and "patches" in data and data["patches"] != []
 
 
 def _warn_live_mismatches(mismatches: tuple[str, ...]) -> None:

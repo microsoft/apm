@@ -132,6 +132,7 @@ def test_foreign_plugin_in_owned_namespace_blocks_removal(tmp_path):
         ("source-pin", "owned source pin"),
         ("mcp-names", "every declared MCP server"),
         ("missing-skills", "installed skill paths"),
+        ("no-discoverable-skills", "requires a native-discoverable skill"),
         ("symlink", "symlink"),
         ("ambiguous-roots", "unambiguous"),
         ("source-root", "source content"),
@@ -167,9 +168,16 @@ def test_observed_root_refuses_invalid_native_evidence(
         detail["mcpServers"] = ["undeclared"]
     elif fault == "missing-skills":
         del detail["skills"]
+    elif fault == "no-discoverable-skills":
+        detail["skills"] = []
     elif fault == "symlink":
         link = tmp_path / "linked-install"
-        link.symlink_to(installed, target_is_directory=True)
+        if sys.platform == "win32":
+            from _winapi import CreateJunction
+
+            CreateJunction(str(installed), str(link))
+        else:
+            link.symlink_to(installed, target_is_directory=True)
         detail["skills"] = [{"path": str(link / "skills/example/SKILL.md")}]
     elif fault == "ambiguous-roots":
         other = tmp_path / "other-install"
@@ -248,7 +256,34 @@ def test_pending_refresh_retries_without_replacing_native_disable(
     }
     if source_commit is not None:
         deployment = replace(deployment, plugin=replace(deployment.plugin, source_commit="b" * 40))
+    from apm_cli.codex_plugins import registrar
+
+    previous_path = Path(snapshot["path"]).with_name("prior-generation")
+    previous_path.mkdir()
+    pending["previous"] = {**snapshot, "path": str(previous_path)}
+    ledger.write_text(
+        json.dumps({"version": 1, "plugins": {deployment.plugin.dependency_key: pending}})
+    )
+    write_records = registrar._write_records
+
+    def fail_settlement(path, records):
+        if not records[deployment.plugin.dependency_key].pending:
+            raise OSError("injected settlement failure")
+        write_records(path, records)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(registrar, "_write_records", fail_settlement)
+        with pytest.raises(OSError, match="injected settlement failure"):
+            synchronize_codex_plugins([deployment], **options)
+    again = json.loads(ledger.read_bytes())["plugins"][deployment.plugin.dependency_key]
+    assert again["pending"] is True
+    assert again["snapshot"] == snapshot
+    assert again["previous"] == pending["previous"]
+    assert values["plugins"][f"example@{marketplace}"] == {"enabled": False}
+    assert previous_path.is_dir()
+
     assert synchronize_codex_plugins([deployment], **options) == (deployment.plugin.dependency_key,)
+    assert not previous_path.exists()
     settled = json.loads(ledger.read_text())["plugins"][deployment.plugin.dependency_key]
     assert settled["pending"] is False
     assert settled["snapshot"] == snapshot

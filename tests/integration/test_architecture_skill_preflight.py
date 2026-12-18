@@ -48,8 +48,8 @@ def test_skill_preflight_boundary(mutation: str) -> None:
             "    selection.targets.append(rogue)\n    return PackageDeploymentPlan(\n        selection, approvals",
         ),
         (
-            "from .deployment_plan import PackageDeploymentPlan, prepare_package_deployment",
-            "from .rogue import PackageDeploymentPlan, prepare_package_deployment",
+            "from .deployment_plan import (",
+            "from .rogue import (",
         ),
         (
             "    target_selection = deployment_plan.target_selection",

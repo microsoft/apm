@@ -378,7 +378,7 @@ def _check_host_credential_resolution(provider: FactsProvider) -> tuple[Violatio
             ),
         ),
         (
-            "src/apm_cli/install/pipeline.py",
+            "src/apm_cli/install/pipeline_entry.py",
             ("probe_env = auth_resolver.git_env_for_remote(", "key = (host, dep.port, org)"),
         ),
         ("src/apm_cli/install/helpers/ref_reuse.py", ("hardened_git_env_for_context",)),
@@ -443,7 +443,7 @@ def _check_host_credential_resolution(provider: FactsProvider) -> tuple[Violatio
             provider,
             inv,
             _RID_HOST_CRED,
-            ("src/apm_cli/install/pipeline.py",),
+            ("src/apm_cli/install/pipeline.py", "src/apm_cli/install/pipeline_entry.py"),
             re.compile(r"if is_generic or is_azure_devops_hostname\(host\):"),
             "ADO credential selection must not re-derive from raw host classification",
             exempt=False,
@@ -1078,6 +1078,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
         in {
             "src/apm_cli/commands/marketplace/doctor.py",
             "src/apm_cli/install/pipeline.py",
+            "src/apm_cli/install/pipeline_entry.py",
             "src/apm_cli/install/validation.py",
         }
     )
@@ -1282,7 +1283,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
         ("src/apm_cli/deps/git_reference_resolver.py", "git_remote_refs("),
         ("src/apm_cli/deps/github_downloader.py", "git_network_env("),
         ("src/apm_cli/deps/github_downloader_validation.py", "git_network_env("),
-        ("src/apm_cli/install/pipeline.py", "git_remote_refs("),
+        ("src/apm_cli/install/pipeline_entry.py", "git_remote_refs("),
         ("src/apm_cli/install/validation.py", "git_remote_refs("),
         ("src/apm_cli/marketplace/ref_resolver.py", "git_remote_refs("),
         ("src/apm_cli/policy/_gitlab.py", "git_remote_refs("),
@@ -1340,7 +1341,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
         "src/apm_cli/deps/download_strategies.py",
         "src/apm_cli/deps/github_downloader.py",
         "src/apm_cli/deps/github_downloader_validation.py",
-        "src/apm_cli/install/pipeline.py",
+        "src/apm_cli/install/pipeline_entry.py",
         "src/apm_cli/install/validation.py",
     ):
         findings.extend(
@@ -1468,6 +1469,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 "src/apm_cli/deps/clone_engine.py",
                 "src/apm_cli/deps/git_reference_resolver.py",
                 "src/apm_cli/install/pipeline.py",
+                "src/apm_cli/install/pipeline_entry.py",
                 "src/apm_cli/install/validation.py",
             ),
             re.compile(

@@ -121,6 +121,8 @@ _FLUSH_SITE_BASELINE = frozenset(
         # init --discover --apply commits its pin before apm.yml (#6550, QL-ruled).
         ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
         ("src/apm_cli/install/phases/claude_plugins.py", "run"),
+        # A retained patch publishes before its deploy rollback journal is discarded.
+        ("src/apm_cli/install/transaction.py", "commit"),
     }
 )
 

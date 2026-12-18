@@ -1779,6 +1779,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             "require_resolution": policy.dependencies.require_resolution,
             "max_depth": policy.dependencies.max_depth,
             "require_pinned_constraint": policy.dependencies.require_pinned_constraint,
+            **({"deny_patched": True} if policy.dependencies.deny_patched else {}),
         },
         "mcp": {
             "allow": _opt_list(policy.mcp.allow),

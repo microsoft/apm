@@ -3469,6 +3469,40 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link
 
 
+def test_retained_install_keeps_committed_state_if_receipt_binding_fails(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.models.results import InstallResult
+
+    project = tmp_path / "project"
+    manifest = project / "apm.yml"
+    lock = project / "apm.lock.yaml"
+    deployed = project / "a.md"
+    transaction = _transaction(project)
+    transaction.publish_patch_lockfile = True
+
+    def fail_receipt() -> None:
+        raise RuntimeError("claim binding failed")
+
+    with (
+        pytest.raises(RuntimeError, match="claim binding failed"),
+        lockfile_write_scope(LockfileWriter.INSTALL),
+    ):
+        transaction.journal_deploy_writes()
+        manifest.write_bytes(b"name: patched\n")
+        write_seam.write_text_lf(deployed, "patched\n")
+        assert stage_lockfile(lock, "lockfile_version: '1'\n")
+        after_lockfile_commit(fail_receipt)
+        transaction.release_deploy_targets()
+        transaction.commit(InstallResult())
+
+    assert transaction.committed
+    assert lock.read_bytes() == b"lockfile_version: '1'\n"
+    assert manifest.read_bytes() == b"name: patched\n"
+    assert deployed.read_bytes() == b"patched\n"
+
+
 def _cut(journal: bytes, shape: str) -> bytes:
     """*journal* as a kill (torn) or corruption leaves it (QL #6649 split)."""
     header, rest = journal.split(b"\n", 1)

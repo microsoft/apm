@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.service import FrozenDisposition
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.models.results import InstallResult
 
 
@@ -44,6 +45,209 @@ class ServiceIntegrationResult:
     target_decision: EffectiveTargetDecision | None
 
 
+def _persistent_package_service_sources(
+    sources: Mapping[str, EffectiveServiceSource], modules_dir: Path, *, publish: bool
+) -> dict[str, EffectiveServiceSource]:
+    from apm_cli.models.apm_package import APMPackage
+
+    routed = dict(sources)
+    for key, source in sources.items():
+        manifest = source.manifest(key)
+        if not manifest.is_file():
+            continue
+        package = APMPackage.from_apm_yml(manifest, create_config=False)
+        if package.get_mcp_dependencies() or package.get_lsp_dependencies():
+            routed[key] = source.persistent(modules_dir, publish=publish)
+    return routed
+
+
+def root_lsp_readback_mismatches(lockfile: LockFile, project_root: Path) -> list[str]:
+    """Verify project-owned LSP entries through the existing target renderer."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.lsp.integration import _PROJECT_LSP_OWNER
+    from apm_cli.models.apm_package import APMPackage
+
+    package = APMPackage.from_apm_yml(manifest_file(project_root), create_config=False)
+    dependencies = package.get_lsp_dependencies()
+    return _lsp_readback_mismatches(lockfile, project_root, dependencies, _PROJECT_LSP_OWNER)
+
+
+def _lsp_readback_mismatches(lockfile, project_root, dependencies, owner):
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    declared = LSPIntegrator.get_server_configs(dependencies)
+    names = {
+        name
+        for name, recorded_owner in lockfile.lsp_config_provenance.items()
+        if recorded_owner == owner
+    }
+    mismatches = {
+        name
+        for name in names
+        if name not in declared or lockfile.lsp_configs.get(name) != declared[name]
+    }
+    represented = set()
+    for target, servers in lockfile.lsp_target_servers.items():
+        owned = names.intersection(servers)
+        if owned:
+            represented.update(owned)
+            matches = LSPIntegrator.matching_entry_names(
+                dependencies, target, project_root=project_root, user_scope=False
+            )
+            mismatches.update(owned - matches)
+    return sorted(mismatches | (names - represented))
+
+
+def verify_retained_package_lsp(lockfile, project_root, modules_dir, key, source, allow_map):
+    """Verify the canonical owner and live target config of an admitted declaration."""
+    from apm_cli.install.lsp.integration import package_lsp_owner
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+    from apm_cli.integration.service_sources import ServiceSourceError
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.security.executables import (
+        exec_map_authorizes_all,
+        locked_dependency_approval_keys,
+        package_type_approved,
+    )
+
+    locked = lockfile.get_dependency(key)
+    manifest = source.manifest(key, locked)
+    if not manifest.is_file():
+        return
+    declarations = APMPackage.from_apm_yml(manifest, create_config=False).get_lsp_dependencies()
+    if not declarations:
+        return
+    if locked is None:
+        raise ServiceSourceError(f"{key}: missing retained package LSP ownership")
+    approval_keys = locked_dependency_approval_keys(locked)
+    if exec_map_authorizes_all(allow_map) or not package_type_approved(
+        allow_map, approval_keys, "lsp"
+    ):
+        raise ServiceSourceError(f"{key}: retained package LSP consent is missing")
+    durable = source.persistent(modules_dir, publish=False)
+    dependencies = [
+        replace(
+            dep,
+            resolved_by=key,
+            approval_keys=approval_keys,
+        )
+        for dep in LSPIntegrator.render_package_paths(declarations, durable, modules_dir)
+    ]
+    names = {dep.name for dep in dependencies}
+    owned_targets = {
+        target
+        for target, servers in lockfile.lsp_target_servers.items()
+        if names.intersection(servers)
+    }
+    if (
+        len(names) != len(dependencies)
+        or owned_targets not in ({"copilot"}, {"claude"}, {"opencode"})
+        or not names.issubset(lockfile.lsp_target_servers[next(iter(owned_targets))])
+    ):
+        raise ServiceSourceError(f"{key}: incomplete retained package LSP evidence")
+    owner = package_lsp_owner(key)
+    if any(lockfile.lsp_config_provenance.get(name) != owner for name in names):
+        raise ServiceSourceError(f"{key}: retained package LSP ownership differs")
+    mismatches = _lsp_readback_mismatches(lockfile, project_root, dependencies, owner)
+    if mismatches:
+        raise ServiceSourceError(
+            f"{key}: retained package LSP configuration differs for {', '.join(mismatches)}"
+        )
+
+
+def verify_retained_package_mcp(lockfile, project_root, modules_dir, key, source, allow_map):
+    """Verify the canonical MCP claims and live adapter-owned configuration."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.ownership import written_native_hash
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.integration.service_sources import ServiceSourceError, render_effective_mcp_paths
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.native_plugins.layout import checked_prepared_path
+    from apm_cli.security.executables import locked_dependency_approval_keys, package_type_approved
+    from apm_cli.security.trust import McpAdmission
+
+    locked = lockfile.get_dependency(key)
+    path = source.manifest(key, locked)
+    if not path.is_file():
+        return
+    declarations = APMPackage.from_apm_yml(path, create_config=False).get_mcp_dependencies()
+    if not declarations:
+        return
+    if locked is None or not package_type_approved(allow_map, (key,), "mcp"):
+        raise ServiceSourceError(f"{key}: retained package MCP consent or ownership is missing")
+    trust_context = getattr(allow_map, "trust_context", None)
+    if trust_context is None:
+        raise ServiceSourceError(f"{key}: retained package MCP trust context is missing")
+    admission = McpAdmission(trust_context)
+    durable = source.persistent(modules_dir, publish=False)
+
+    names = {declaration.name for declaration in declarations}
+    targets = {
+        target
+        for target, servers in lockfile.mcp_target_servers.items()
+        if names.intersection(servers)
+    }
+    if targets not in ({"copilot"}, {"claude"}, {"intellij"}):
+        raise ServiceSourceError(f"{key}: incomplete retained package MCP target ownership")
+    target = next(iter(targets))
+    client = ClientFactory.create_client(target, project_root=project_root, user_scope=False)
+    try:
+        checked_prepared_path(Path(client.get_config_path()))
+        existing = MCPConflictDetector(client).get_existing_server_configs()
+    except (OSError, TypeError, ValueError) as exc:
+        raise ServiceSourceError(
+            f"{key}: cannot verify retained package MCP configuration"
+        ) from exc
+    receipts = DeploymentLedgerCodec.mcp_native_hashes(lockfile).get(target, {})
+    aliases = locked_dependency_approval_keys(locked)
+    for declaration in declarations:
+        if not admission.admit(admission.subject(locked, declaration, aliases)).allowed:
+            raise ServiceSourceError(f"{key}: retained package MCP consent is missing")
+        expected = render_effective_mcp_paths(declaration, durable, modules_dir)
+        name = expected.name
+        if (
+            lockfile.mcp_config_provenance.get(name) != key
+            or name not in lockfile.mcp_target_servers[target]
+            or lockfile.mcp_configs.get(name) != expected.to_dict()
+        ):
+            raise ServiceSourceError(
+                f"{key}: retained package MCP ownership or declaration differs"
+            )
+        info = MCPIntegrator._build_self_defined_info(expected)
+        actual = existing.get(name)
+        if (
+            not isinstance(actual, dict)
+            or not client.matches_managed_server_config(actual, client.render_server_config(info))
+            or not receipts.get(name)
+            or written_native_hash(client, name, requested_info=info, existing_configs=existing)
+            != receipts[name]
+        ):
+            raise ServiceSourceError(
+                f"{key}: retained package MCP configuration differs for {name}"
+            )
+
+
+def verify_package_service_source(lock, project_root, modules_path, key, source, allow_map):
+
+    verify_retained_package_lsp(lock, project_root, modules_path, key, source, allow_map)
+    verify_retained_package_mcp(lock, project_root, modules_path, key, source, allow_map)
+
+
+def _verify_retained_services(ctx, sources, modules_path, lock):
+    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.service_sources import ServiceSourceError
+
+    for key, source in sources.items():
+        try:
+            verify_package_service_source(
+                lock, ctx.project_root, modules_path, key, source, ctx.exec_allow_map
+            )
+        except ServiceSourceError as exc:
+            raise RequiredIntegrationError(str(exc)) from exc
+
+
 def run_service_integrations(  # noqa: PLR0913
     ctx: ServiceCommandContext,
     *,
@@ -62,6 +266,7 @@ def run_service_integrations(  # noqa: PLR0913
     active_package_keys: frozenset[str] | None = None,
     claude_native_keys: frozenset[str] = frozenset(),
     frozen_disposition: FrozenDisposition,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
     judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
     """Resolve once, then reconcile package-declared MCP and LSP services.
@@ -71,7 +276,9 @@ def run_service_integrations(  # noqa: PLR0913
     """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.core.target_detection import resolve_package_target_decision
+    from apm_cli.install.errors import RequiredIntegrationError
     from apm_cli.install.lsp import run_lsp_integration
+    from apm_cli.install.lsp.integration import _PROJECT_LSP_OWNER
     from apm_cli.install.mcp import run_mcp_integration
 
     should_install_mcp = ctx.install_mode != InstallMode.APM
@@ -103,6 +310,21 @@ def run_service_integrations(  # noqa: PLR0913
     target_decision = team_service_decision(ctx, target_decision, apm_package)
     runtime = team_service_runtime(ctx.runtime, requested, target_decision, ctx.logger)
     apm_modules_path = get_modules_dir(ctx.scope)
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.service_sources import upstream_service_sources
+
+    staged = LockFile.read(lock_path)
+    if staged is not None:
+        effective_sources = {
+            **(effective_sources or {}),
+            **upstream_service_sources(staged, apm_modules_path),
+        }
+    if effective_sources:
+        effective_sources = _persistent_package_service_sources(
+            effective_sources,
+            apm_modules_path,
+            publish=not frozen_disposition.withhold_lockfile_writes,
+        )
     apm_config = lsp_target_config(apm_package)
     selected_target = target_decision.value if target_decision else explicit_target
     # Declared LSP without a capable target fails here, before any MCP or LSP
@@ -124,6 +346,7 @@ def run_service_integrations(  # noqa: PLR0913
         target_decision=target_decision,
         logger=ctx.logger,
         claude_native_keys=claude_native_keys,
+        effective_sources=effective_sources,
     )
     from apm_cli.install.overlay_services import judged_service_writes
 
@@ -155,6 +378,16 @@ def run_service_integrations(  # noqa: PLR0913
     resolved_mcp_targets = None
     frozen_unrecorded: frozenset[tuple[str, str]] = frozenset()
     if frozen_disposition.withhold_lockfile_writes:
+        if effective_sources and existing_lock:
+            _verify_retained_services(ctx, effective_sources, apm_modules_path, existing_lock)
+        if effective_sources and existing_lock and existing_lock.lsp_config_provenance:
+            from apm_cli.install.service import frozen_services_error
+
+            mismatches = root_lsp_readback_mismatches(existing_lock, ctx.project_root)
+            if mismatches:
+                raise frozen_services_error(
+                    [f"  - Root LSP configuration differs for {name}" for name in mismatches]
+                )
         from apm_cli.install.mcp.integration import prepare_mcp_integration
         from apm_cli.install.service import InstallService
         from apm_cli.integration.lsp_integrator import LSPIntegrator
@@ -180,6 +413,7 @@ def run_service_integrations(  # noqa: PLR0913
             executable_context=(ctx.exec_allow_map, ctx.exec_allow_resolved),
             no_policy=ctx.no_policy,
             claude_native_keys=claude_native_keys,
+            effective_sources=effective_sources,
         )
         # Resolved (and announced) once: the MCP install below reuses it.
         resolved_mcp_targets = (
@@ -287,6 +521,7 @@ def run_service_integrations(  # noqa: PLR0913
             resolved_targets=resolved_mcp_targets,
             # apm install <pkg> integrates only what the named packages add (#5555).
             targeted=named_install(ctx),
+            effective_sources=effective_sources,
             # The pin rule judges the root servers the one owner selects (#6590).
             root_mcp_brought=direct_mcp_policy_brought(ctx),
         )
@@ -317,6 +552,17 @@ def run_service_integrations(  # noqa: PLR0913
         # MCP writes are recorded only by this command's lockfile (#4697).
         refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
+    if effective_sources and not frozen_disposition.withhold_lockfile_writes:
+        staged = LockFile.read(lock_path)
+        _verify_retained_services(ctx, effective_sources, apm_modules_path, staged)
+        if staged is not None and staged.lsp_servers:
+            mismatches = _lsp_readback_mismatches(
+                staged, ctx.project_root, lsp_deps, _PROJECT_LSP_OWNER
+            )
+            if mismatches:
+                raise RequiredIntegrationError(
+                    "Root LSP configuration differs for " + ", ".join(mismatches)
+                )
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
 
 
@@ -400,6 +646,8 @@ class ServiceReconciliation:
 
             clear_apm_yml_cache()
         try:
+            if install_result is not None and install_result.effective_patch_sources:
+                call_options["effective_sources"] = install_result.effective_patch_sources
             # No pipeline ran, so no release gate judged these writes (#4956).
             return run_service_integrations(
                 ctx,

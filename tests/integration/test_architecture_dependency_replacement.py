@@ -105,7 +105,7 @@ FROZEN_RULE = "install-deployment-frozen-mutation-eligibility"
             'self.source == "local"',
         ),
         (
-            "src/apm_cli/install/pipeline.py",
+            "src/apm_cli/install/pipeline_entry.py",
             "dep = dep.source_reference",
             "dep = dep.ownership_reference",
         ),

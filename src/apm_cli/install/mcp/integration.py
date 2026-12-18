@@ -14,12 +14,15 @@ from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes, retire_u
 from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from apm_cli.core.command_logger import InstallLogger
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.mcp.entry_integration import McpEntryRequest
     from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
     from apm_cli.integration.mcp_integrator_install import ResolvedMcpTargets
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -59,6 +62,7 @@ def prepare_mcp_integration(  # noqa: PLR0913
     claude_native_keys: frozenset[str] = frozenset(),
     prospective_lock: "LockFile | None" = None,
     dry_run: bool = False,
+    effective_sources: "Mapping[str, EffectiveServiceSource] | None" = None,
 ) -> PreparedMcpIntegration:
     """Collect and admit once, without native writes or ownership adoption.
 
@@ -69,7 +73,8 @@ def prepare_mcp_integration(  # noqa: PLR0913
     """
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
-    from apm_cli.security.trust import McpAdmission, warn_one_off_trust
+    from apm_cli.integration.service_sources import ServicePackageSources
+    from apm_cli.security.trust import McpAdmission
 
     # McpAdmission reads grants from the scope's manifest (APM_HOME/apm.yml
     # under -g, #3954) and discovers policy from the deploy root.
@@ -99,20 +104,17 @@ def prepare_mcp_integration(  # noqa: PLR0913
             logger=logger,
             allow_pending=allow_pending,
             active_package_keys=active_package_keys,
+            package_sources=ServicePackageSources(claude_native_keys, effective_sources),
             include_dependency_mcp=should_install,
-            claude_native_keys=claude_native_keys,
         )
-    if should_install and current_view is not None:
-        if not dry_run:
-            from apm_cli.install.errors import refuse_policy_transitive
+    if current_view is not None:
+        current_view.require_verified_patch_sources(lockfile, effective_sources)
+        if should_install:
+            if not dry_run:
+                from apm_cli.install.errors import refuse_policy_transitive
 
-            refuse_policy_transitive(current_view, admission)
-        root_count = len(apm_package.get_all_mcp_dependencies())
-        transitive_count = max(0, len(current_view.dependencies) - root_count)
-        if transitive_count:
-            logger.verbose_detail(f"Collected {transitive_count} transitive MCP dependency(ies)")
-        mcp_deps = list(current_view.dependencies)
-        warn_one_off_trust(current_view.one_off_admitted, logger)
+                refuse_policy_transitive(current_view, admission)
+            mcp_deps = current_view.report_admitted_dependencies(apm_package, logger)
     return PreparedMcpIntegration(
         mcp_deps,
         current_view if should_install else None,
@@ -435,6 +437,7 @@ def run_mcp_integration(  # noqa: PLR0913
     mcp_entry: "McpEntryRequest | None" = None,
     resolved_targets: "ResolvedMcpTargets | None" = None,
     targeted: bool = False,
+    effective_sources: "Mapping[str, EffectiveServiceSource] | None" = None,
     root_mcp_brought: set[str] | None = None,
 ) -> tuple[int, dict]:
     """Run MCP server integration after APM package installation.
@@ -555,6 +558,7 @@ def run_mcp_integration(  # noqa: PLR0913
         executable_context=executable_context,
         no_policy=no_policy,
         claude_native_keys=claude_native_keys,
+        effective_sources=effective_sources,
     )
     recorded = (old_mcp_servers, old_mcp_configs)
     mcp_deps, current_view, retained, deferred = select_integration(prepared, targeted, recorded)
@@ -712,7 +716,9 @@ def run_mcp_integration(  # noqa: PLR0913
         # .mcp.json without recording it; their root entry is APM's write.
         adoptable = retired_owned.moved_unrecorded & MCPIntegrator.get_server_names(mcp_deps)
         try:
-            with adoptable_root_mcp_entries(frozenset(adoptable)):
+            with adoptable_root_mcp_entries(
+                frozenset(adoptable), require_intellij_receipts=bool(effective_sources)
+            ):
                 mcp_count = (
                     MCPIntegrator.install(
                         mcp_deps,

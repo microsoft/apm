@@ -224,6 +224,7 @@ def locked_dependency_kwargs(draw: st.DrawFn) -> dict[str, Any]:
     kwargs["replacement"] = None
     # The row's hash stream is carried by lockfile_version, not by the row.
     kwargs["content_hash_framed"] = True
+    kwargs["patch"] = None  # The strategy also emits transitive and local rows.
     kwargs["_unknown_fields"] = draw(
         st.one_of(st.just({}), st.just({"future_consumer_field": {"enabled": True}}))
     )
