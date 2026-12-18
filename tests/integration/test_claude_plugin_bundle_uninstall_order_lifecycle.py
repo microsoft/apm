@@ -9,6 +9,7 @@ retired is finished by the same uninstall run again (GSPt_).
 
 from __future__ import annotations
 
+import json
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -16,7 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_claude_plugin_bundle_native_lifecycle import (
+    _PLUGIN,
     _evidence,
     _registered,
     _Scope,
@@ -66,10 +69,17 @@ _os.unlink = _unlink
 """
 
 
-def _uninstall(scope: _Scope, bundle: Path):
-    """``apm uninstall <bundle>`` through the lifecycle driver, so Law C judges a refusal."""
+def _uninstall(scope: _Scope, *args: Path | str):
+    """``apm uninstall <args>`` through the lifecycle driver, so Law C judges a refusal."""
     world = _DriverWorld.of(scope)
-    return driver.run(world, ["uninstall", str(bundle)], entry_point=(scope.world.binary,))
+    argv = ["uninstall", *map(str, args)]
+    return driver.run(world, argv, entry_point=(scope.world.binary,))
+
+
+def _enabled(scope: _Scope) -> set[str]:
+    """The plugin names Claude's settings enable."""
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    return {k.split("@", 1)[0] for k, v in (settings.get("enabledPlugins") or {}).items() if v}
 
 
 def _faulted_uninstall(scope: _Scope, bundle: Path) -> subprocess.CompletedProcess[str]:
@@ -148,3 +158,58 @@ def test_a_failed_record_update_after_native_retirement_converges_on_rerun(
     before = law_c.capture(roots)
     again = _uninstall(scope, bundle)
     assert law_c.capture(roots) == before, _evidence(again)
+
+
+def test_a_kept_plugin_copy_of_one_bundle_retires_no_other_bundle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two native bundles, the second's copy edited: uninstalling both retires neither."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    first, first_key = scope.world.pack("other-pack", "other-mcp")
+    second, second_key = scope.world.pack()
+    manifest = load_yaml(scope.manifest)
+    grants = {key: {"hooks": True, "mcp": True} for key in (first_key, second_key)}
+    manifest["executables"] = {"allow": grants}
+    dump_yaml(manifest, scope.manifest)
+    for bundle in (first, second):
+        installed = scope.install(bundle)
+        assert installed.returncode == 0, _evidence(installed)
+    assert _enabled(scope) >= {"other-pack", _PLUGIN}
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+    (plugin / "skills" / "s" / "SKILL.md").write_text("edited by the user\n", encoding="utf-8")
+    roots = law_c.world_roots(_DriverWorld.of(scope))
+    before = law_c.capture(roots)
+
+    refused = _uninstall(scope, first, second)
+
+    assert refused.returncode != 0, _evidence(refused)
+    assert "changed since APM wrote it" in _text(refused), _evidence(refused)
+    assert _enabled(scope) >= {"other-pack", _PLUGIN}, _evidence(refused)
+    assert law_c.capture(roots) == before, _evidence(refused)
+
+
+def test_a_dry_run_refuses_a_receipt_the_real_run_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A receipt naming another plugin: the dry run prints the real run's line and exits 1."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    installed = scope.install(bundle)
+    assert installed.returncode == 0, _evidence(installed)
+    receipt = json.loads(scope.receipt().read_text(encoding="utf-8"))
+    receipt["plugins"][_PLUGIN]["name"] = "victim"
+    scope.receipt().write_text(json.dumps(receipt), encoding="utf-8")
+    roots = law_c.world_roots(_DriverWorld.of(scope))
+    before = law_c.capture(roots)
+
+    previewed = _uninstall(scope, "--dry-run", bundle)
+    real = _uninstall(scope, bundle)
+
+    assert previewed.returncode != 0, _evidence(previewed)
+    assert real.returncode != 0, _evidence(real)
+    kept = [line for line in real.stdout.splitlines() + real.stderr.splitlines() if "[!]" in line]
+    assert kept and all(line in previewed.stdout + previewed.stderr for line in kept)
+    assert "Would remove" not in _text(previewed), _evidence(previewed)
+    assert law_c.capture(roots) == before, _evidence(previewed)
