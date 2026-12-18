@@ -123,7 +123,7 @@ steps:
     run: [apm targets remove claude, apm install, apm audit --ci]
     exit: [0, 1, 1]
     # Step 8's refused install left copilot's files recorded: the removal retires them too.
-    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*, .gitattributes]
+    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*]
     key_lines:
       - "Team targets in apm.yml: none (the team commits no harness files)"
       - "apm targets add copilot"
@@ -146,7 +146,7 @@ steps:
   - n: 11
     run: [apm targets remove claude --local, apm targets add copilot, apm install, apm audit --ci --policy org -f sarif -o apm.sarif]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*]
+    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*, .gitattributes]
     file_lines:
       apm.sarif: ['"version": "2.1.0"']
     forbidden_lines: ["[x]"]
@@ -219,3 +219,8 @@ known_cells:
   # A --target run records the declared copilot as left_team (QL SUSPECT 4 (b)); step 5
   # already wrote it on the refusal (a).
   - {id: target-run-records-team-as-left, law: KEY, tracking: "#6980", step: 6, match: "harness-overlay\\.json lacks|harness-overlay\\.json.*left_team"}
+  # Today the step 9 install is not refused, so it also retires .gitattributes, and
+  # the step 11 install then finds nothing to re-mark (#6994).
+  - {id: empty-team-install-retires-gitattributes, law: O9, tracking: "#6994", step: 9, match: "unexpected change \\.gitattributes$"}
+  - {id: empty-team-install-leaves-no-marking-to-restore, law: O9, tracking: "#6994", step: 11, match: "expected change \\.gitattributes did not happen"}
+  - {id: empty-team-install-retires-gitattributes-unannounced, law: O6, tracking: "#6994", step: 9, match: "failing step changed \\['\\.gitattributes'\\]"}
