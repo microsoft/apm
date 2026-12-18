@@ -391,6 +391,31 @@ def drop_bundle_exec_type(scope_dir: Path, slug: str, exec_type: str) -> None:
     _write(scope_dir, bundles)
 
 
+def drop_bundle_record(scope_dir: Path, slug: str, served: Callable[[str, str], bool]) -> None:
+    """Forget the types one uninstalled bundle recorded, all but a still-served one (#6826).
+
+    *served(owner, type)* says a loose server in the lock still holds *type* for
+    the bundle *owner*: that entry stays the server's revocation baseline
+    (RA-025, RA-041). Raises ``ValueError`` when the record exists but cannot be read.
+    """
+    bundles = _read_strict(scope_dir)
+    entry = bundles.get(slug)
+    if not isinstance(entry, dict):
+        return
+    types = entry.get("exec_types") if isinstance(entry.get("exec_types"), list) else []
+    owners = {slug, str(entry.get("approval_key") or "").split("#", 1)[0]}
+    owners.discard("")
+    kept = [t for t in types if any(served(owner, t) for owner in owners)]
+    if not kept:
+        del bundles[slug]
+    elif kept != types or "retiring" in entry:
+        bundles[slug] = {k: v for k, v in entry.items() if k != "retiring"}
+        bundles[slug]["exec_types"] = kept
+    else:
+        return
+    _write(scope_dir, bundles)
+
+
 def pending_bundles(
     scope_dir: Path, is_approved: Callable[[str, str], bool]
 ) -> list[PendingBundle]:

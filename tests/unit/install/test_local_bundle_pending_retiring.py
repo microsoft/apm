@@ -9,6 +9,7 @@ import pytest
 
 from apm_cli.install.local_bundle_pending import (
     drop_bundle_exec_type,
+    drop_bundle_record,
     mark_bundle_retiring,
     record_bundle_executables,
     retiring_bundle_slugs,
@@ -42,6 +43,31 @@ def test_a_note_marks_only_a_recorded_type_and_the_drop_clears_it(tmp_path: Path
     }
     assert retiring_bundle_slugs(tmp_path, "hooks") == set()
     assert '"retiring"' not in (tmp_path / _RECORD).read_text(encoding="utf-8")
+
+
+def test_a_native_uninstall_keeps_only_a_type_a_loose_server_still_holds(
+    tmp_path: Path,
+) -> None:
+    """Every parked type goes; a served MCP type stays its server's RA-025 baseline (#6826)."""
+    record_bundle_executables(tmp_path, "alias", "pkg#1@sha256:aa", ["hooks", "lsp", "mcp"])
+    record_bundle_executables(tmp_path, "gone", "gone#1@sha256:bb", ["hooks", "mcp"])
+    mark_bundle_retiring(tmp_path, "alias", "hooks")
+    record = tmp_path / _RECORD
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["bundles"]["keyless"] = {"exec_types": ["mcp"]}
+    record.write_text(json.dumps(data), encoding="utf-8")
+    held = {("pkg", "mcp"), ("other", "lsp"), ("", "mcp")}
+
+    def served(owner: str, exec_type: str) -> bool:
+        return (owner, exec_type) in held
+
+    drop_bundle_record(tmp_path, "alias", served)
+    drop_bundle_record(tmp_path, "gone", served)
+    drop_bundle_record(tmp_path, "keyless", served)
+
+    assert json.loads((tmp_path / _RECORD).read_text(encoding="utf-8"))["bundles"] == {
+        "alias": {"approval_key": "pkg#1@sha256:aa", "exec_types": ["mcp"]},
+    }
 
 
 def test_a_reinstall_replaces_the_note(tmp_path: Path) -> None:

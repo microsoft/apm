@@ -1895,6 +1895,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_judges_the_native_writes_of_a_local_bundle",
         "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_surfacing_completeness"
       ],
       "conformance_class": "governance",
@@ -1902,8 +1903,9 @@
       "keyword": "MUST",
       "section": "6.3.5",
       "status": "active",
-      "test_count": 1,
+      "test_count": 2,
       "tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_judges_the_native_writes_of_a_local_bundle",
         "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_surfacing_completeness"
       ]
     },
