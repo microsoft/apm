@@ -463,6 +463,10 @@ def refuse_denied_install_entry(
         )
     # Two local sources on one slot refuse before the scripts gate discovers policy (#6544).
     reject_manifest_file_before_write(get_manifest_path(scope), scope)
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this scope's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(get_manifest_path(scope).parent, no_policy=no_policy)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )

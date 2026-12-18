@@ -2628,6 +2628,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-edit-seam-writers",
+        rule_id="contracts-tests-edit-seam-writers",
+        path="tests/lifecycle/crash/edit_points.py",
+        old='    "apm_cli.core.team_targets:_render": TEAM_SET_WRITE,\n',
+        new="",
+        intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journal-kill-points",
         rule_id="contracts-tests-journal-kill-points",
         path="tests/lifecycle/crash/kill_points.py",
@@ -5197,6 +5205,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
+        guard_id="registry-delegation-link-verdict-fill-owner",
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        path="src/apm_cli/utils/path_security.py",
+        old="    key = _judging_key(text) or _link_identity(text)\n",
+        new=(
+            "    key = _judging_key(text) or _link_identity(text)\n"
+            '    _ = invocation_memo("path-security-user-owned-link")\n'
+        ),
+        intent="A link verdict memo is read beside its one fill owner, skipping the re-check.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
@@ -5206,6 +5225,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    raw_targets = vars(package).get("targets")\n'
         ),
         intent="Package-target authorization re-reads the raw manifest targets field.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-marketplace-catalog-policy",
+        rule_id="registry_delegation.marketplace_catalog_policy",
+        path="src/apm_cli/marketplace/client.py",
+        old="    refuse_denied_catalog(source)  # a cache written before the rule is not served\n",
+        new="",
+        intent="A cached marketplace catalog is served without judging marketplace.allow.",
     ),
     MutationCase(
         guard_id="registry-delegation-mcp-effective-registries",
@@ -6911,9 +6938,9 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
-        path="src/apm_cli/install/phases/targets.py",
-        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
-        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        path="src/apm_cli/integration/targets.py",
+        old="            write_seam.mkdir(directory)\n",
+        new="            directory.mkdir()\n",
         intent="install -g creates a target root behind a foreign link (AUD G1).",
     ),
     MutationCase(
@@ -8615,7 +8642,7 @@ def test_host_credential_guard_rejects_proxy_route_bypass(path: str, old: str, n
     [
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "effective_target=target_decision.canonical_targets,",
+            "effective_target=team.canonical_targets,",
             'effective_target=getattr(ctx.apm_package, "target", None),',
             id="install-gate-raw-manifest",
         ),
@@ -8693,9 +8720,9 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
     [
         pytest.param(
             "src/apm_cli/policy/policy_checks.py",
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             '    raw_target = (raw_yml or {}).get("target")\n'
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             id="audit-raw-get",
         ),
         pytest.param(

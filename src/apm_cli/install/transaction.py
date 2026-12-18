@@ -184,6 +184,9 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
         stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        from apm_cli.install.deploy_replay_state import recall_settled_commit, settle_commit_marker
+
+        recall_settled_commit(apm_dir)  # a recovery killed before it published (#7007)
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
         aborted = any(present(store / PRIOR_LOCK) for store in stores)
@@ -206,6 +209,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
             raise InstallFailureAlreadyRendered(str(exc)) from None
         if aborted:
             replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if outcome.settled:
+            settle_commit_marker({"workspace": str(apm_dir)})  # a kept journal settles again
         if logger is None:
             return
         from apm_cli.core.remediation import kept_note
@@ -498,8 +503,12 @@ class InstallTransaction:
                     # A trust "yes" is saved once the lockfile write lands (#6825 review).
                     after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
-                    cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)
+                    after_lockfile_commit(  # a dead run's backups are recovery data until then
+                        lambda: self._report_resolution_cleanup_issues(
+                            self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
+                        )
+                    )
                     self._publish_deploy_evidence()
                     self._settle_manifest_journal()
                 if (

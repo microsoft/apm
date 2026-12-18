@@ -763,3 +763,32 @@ def test_without_descriptor_writes_a_rejected_journaled_link_is_never_replayed(
     assert named.read_bytes() == before
     assert (world.other / "x.json").read_bytes() == _OTHER
     assert world.link.is_symlink()
+
+
+def test_an_owned_publish_site_judges_the_source_check_on_the_keyed_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5648: the link reaches a file in APM's cache. Only the nested owner and source
+    checks see a safe target; the site's key is passed down, so the source check judges
+    the cached file and the site is refused, with nothing written in the cache."""
+    from tests.unit.core.test_concurrent_fills import _readlink_seen_from
+
+    cache = tmp_path / "apm-cache"
+    cache.mkdir()
+    cached = cache / "x.json"
+    cached.write_bytes(_JUDGED)
+    safe = tmp_path / "safe" / "x.json"
+    safe.parent.mkdir()
+    safe.write_bytes(_OTHER)
+    link = tmp_path / "link.json"
+    link.symlink_to(cached)
+    monkeypatch.setenv("APM_CACHE_DIR", str(cache))
+    nested = {"_reaches_apm_or_package_source", "_apm_or_package_source"}
+    _readlink_seen_from(monkeypatch, link, safe, nested)
+
+    with pytest.raises(OSError) as refused:
+        open_publish_site(link, followed=False)
+
+    assert "link.json" in str(refused.value)
+    assert sorted(os.listdir(cache)) == ["x.json"]
+    assert cached.read_bytes() == _JUDGED

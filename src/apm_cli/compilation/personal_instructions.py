@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
@@ -481,9 +481,9 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _all_rows(project_root: Path) -> dict:
+def _all_rows(project_root: Path, state: Mapping | None = None) -> dict:
     """Every project's rows in this worktree, keyed by worktree-relative path."""
-    section = _read_state(project_root).get(_STATE_KEY)
+    section = (_read_state(project_root) if state is None else state).get(_STATE_KEY)
     files = section.get("files") if isinstance(section, dict) else None
     return dict(files) if isinstance(files, dict) else {}
 
@@ -506,7 +506,7 @@ def _rows(project_root: Path) -> dict:
     return {name: row for name, (_key, row) in _owned_rows(project_root).items()}
 
 
-def _owned_rows(project_root: Path) -> dict:
+def _owned_rows(project_root: Path, state: Mapping | None = None) -> dict:
     """``{project path: (worktree key, row)}`` of the rows this project owns."""
     from apm_cli.install.overlay_state import _root_identity
 
@@ -516,7 +516,7 @@ def _owned_rows(project_root: Path) -> dict:
     except OSError:
         identity = None
     owned: dict = {}
-    for key, row in _all_rows(project_root).items():
+    for key, row in _all_rows(project_root, state).items():
         if not isinstance(row, dict):
             continue
         root = row.get("root")
@@ -527,6 +527,27 @@ def _owned_rows(project_root: Path) -> dict:
         elif key.startswith(prefix) and "/" not in key[len(prefix) :]:
             owned[key[len(prefix) :]] = (key, row)
     return owned
+
+
+def _rehomed_keys(project_root: Path, state: Mapping | None = None) -> dict[str, str]:
+    """``{recorded worktree key: key at this project's current folder}`` for every row
+    this project owns: its record follows it by identity, as its receipt rows do."""
+    prefix = _prefix(project_root)
+    return {key: prefix + name for name, (key, _row) in _owned_rows(project_root, state).items()}
+
+
+def excluded_paths(project_root: Path, state: Mapping | None = None) -> set[str]:
+    """Worktree paths of every recorded personal instruction file, for git's exclude
+    block: this project's at its current folder, every other project's as recorded."""
+    moved = _rehomed_keys(project_root, state)
+    return {moved.get(key, key) for key in _all_rows(project_root, state)}
+
+
+def rehome_record(project_root: Path) -> None:
+    """Re-key this project's rows at its current folder after it moved, so a stale
+    path never stays recorded. cost: one state read; one write only after a move."""
+    if any(old != new for old, new in _rehomed_keys(project_root).items()):
+        _store(project_root, _rows(project_root))
 
 
 def _store(project_root: Path, rows: dict) -> None:

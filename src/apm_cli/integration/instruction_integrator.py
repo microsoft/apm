@@ -733,6 +733,7 @@ class InstructionIntegrator(BaseIntegrator):
             claude_agents_md_blocker_warning,
             routes_to_agents_md,
         )
+        from apm_cli.compilation.root_context_protection import declares_claude_only_team
         from apm_cli.core.scope import InstallScope, get_deploy_root, is_user_scope
 
         if target.compile_family != "claude" or is_user_scope(scope):
@@ -744,6 +745,10 @@ class InstructionIntegrator(BaseIntegrator):
             else getattr(package_info, "root_local_project_root", None) or project_root
         )
         if live_root.resolve() == get_deploy_root(InstallScope.USER).resolve():
+            return instruction_files
+        if not all_routed and declares_claude_only_team(live_root):
+            # A declared Claude-only team keeps every rule: its AGENTS.md leaves out
+            # what the lock records here, so the rule is Claude's one copy (#7014).
             return instruction_files
         apply_tos = {
             source: self._parse_frontmatter(prepared_instructions[source].content)[0].get("applyTo")

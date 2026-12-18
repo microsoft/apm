@@ -1397,6 +1397,9 @@ def fetch_marketplace(
         MarketplaceFreshnessError: If *require_fresh* and the catalog could
             not be revalidated.
     """
+    from .catalog_policy import refuse_denied_catalog
+
+    refuse_denied_catalog(source)  # before any request or cache read
     if is_local_authoring_source(source):
         from .authoring_source import load_authoring_catalog
 
@@ -1636,6 +1639,9 @@ def _cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
     sidecar cache) and for sources never cached: during an explicit refresh an
     advisory reader then checks fewer catalogs rather than spending requests.
     """
+    from .catalog_policy import refuse_denied_catalog
+
+    refuse_denied_catalog(source)  # a cache written before the rule is not served
     if source.kind == "local":
         return fetch_marketplace(source)
     cached = (

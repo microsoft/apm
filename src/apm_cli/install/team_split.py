@@ -253,7 +253,8 @@ def untracked_only_resolution(ctx):
 def announce_inferred_team(ctx) -> None:
     """Print the one ``[i]`` line about the inferred team, once per clone.
 
-    Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line.
+    Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line. Silent
+    in CI too: a CI clone is fresh each run and shares nothing, so the line is noise.
     """
     inferred = getattr(ctx, "inferred_team", None)
     logger = getattr(ctx, "logger", None)
@@ -263,12 +264,21 @@ def announce_inferred_team(ctx) -> None:
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
         return
-    from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
+    from apm_cli.lens.ci_scope import is_ci
 
-    team_line = inferred_team_notice(ctx.project_root, inferred)  # claims the clone's line
+    if is_ci():
+        return
+    from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
+    from apm_cli.install.harness_overlay import _after_commit
+
+    def defer(action) -> None:  # the claim persists once the install commits (Law C)
+        _after_commit(ctx, action)
+
+    team_line = inferred_team_notice(ctx.project_root, inferred, defer=defer)  # claims the line
     if _named_by_recorded_fallback(ctx, inferred):
         team_line = None  # one [i] per decision: the fallback line already names this team
-    for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
+    hint = uncommitted_harness_hint(ctx.project_root, inferred, defer=defer)
+    for line in (team_line, hint):
         if line:
             logger.info(line)
 

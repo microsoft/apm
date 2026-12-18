@@ -20,6 +20,8 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_undo import drop_undo as drop_undo  # re-exported
+from apm_cli.install.deploy_undo import run_undo as run_undo  # re-exported
 from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
@@ -679,3 +681,90 @@ def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     )
     for path, reason in issues:
         logger.warning(f"Deploy restore path {path}: {reason}")
+
+
+_SETTLED = "replay-settled-commit"
+
+
+def _settled_marker(apm_dir: Path) -> Path:
+    """The marker a settled commit leaves until its install pass publishes (#7007):
+    beside the deploy journals in APM_HOME, never in apm.yml, the lock or a receipt."""
+    from apm_cli.core.scope import get_apm_home
+
+    key = hashlib.sha256(os.path.realpath(apm_dir).encode("utf-8")).hexdigest()[:16]
+    return get_apm_home() / "install-snapshots" / f"settled-{key}"
+
+
+def _remember(settled: bool) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SETTLED)
+    if memo is not None:
+        memo["settled"] = settled
+
+
+def note_settled_commit(apm_dir: Path) -> None:
+    """Record that replay settled a committed journal for *apm_dir* (#7007), durably: a
+    recovery run killed before its install pass publishes leaves the marker, so the
+    next command still finishes the run. cost: one small synced write per settle."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    marker = _settled_marker(apm_dir)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(marker, "settled\n")
+    _remember(True)
+
+
+def settle_commit_marker(header: Mapping) -> bool:
+    """Persist a committed journal's settled marker BEFORE the journal goes (#7007), so a
+    kill between the two still leaves a recovery record. A marker that cannot be written
+    keeps the journal (False): the next command settles it again, and this command still
+    finishes the run. cost: one small synced write per settle."""
+    workspace = header.get("workspace")
+    if not isinstance(workspace, str):
+        return True
+    try:
+        note_settled_commit(Path(workspace))
+    except OSError:
+        _remember(True)
+        return False
+    return True
+
+
+def recall_settled_commit(apm_dir: Path) -> None:
+    """At a recovery entry: a marker left by an earlier settle means this command
+    finishes that run too. cost: one lstat per command."""
+    from apm_cli.utils.path_security import present
+
+    if present(_settled_marker(apm_dir)):  # one that cannot be probed counts as present
+        _remember(True)
+
+
+def clear_settled_commit(apm_dir: Path) -> None:
+    """Once this command's install pass has published its after-commit state, the
+    settled run is finished: drop the marker. It runs after the lockfile committed, so a
+    refused unlink (EACCES) keeps the marker rather than failing the command: the next
+    command runs its install pass again, which converges. cost: one unlink when present."""
+    if settled_commit_pending(apm_dir):
+        with contextlib.suppress(OSError):
+            unlink_in(None, _settled_marker(apm_dir))
+        _remember(False)
+
+
+def settled_commit_pending(apm_dir: Path) -> bool:
+    """Whether a settled run for *apm_dir* is still owed its publish: the memo, or the
+    durable marker itself when user code (a lifecycle script) forgot this command's memos
+    (#7007). cost: one lstat when the memo says no."""
+    from apm_cli.utils.path_security import present
+
+    return settled_interrupted_commit() or present(_settled_marker(apm_dir))
+
+
+def settled_interrupted_commit() -> bool:
+    """Whether this command finishes a killed run whose lockfile had committed
+    (#7007): its deployment stands, but its after-commit steps (the personal overlay
+    receipt, served harnesses and revision note) never ran, so the command must run its
+    install pass even when nothing else changed. cost: one memo read."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return bool((invocation_memo(_SETTLED) or {}).get("settled"))

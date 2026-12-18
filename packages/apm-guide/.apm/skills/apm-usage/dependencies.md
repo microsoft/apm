@@ -621,6 +621,12 @@ Routing rules when a default registry is active:
 | `- git:` object | Git (explicit override) |
 | `- path:` object | Local filesystem |
 
+A project's `registries.default` routes only that manifest's own
+shorthand dependencies; a transitive shorthand uses the registry only if
+its intermediate package's `apm.yml` declares `registries.default`, or a
+user-scope default (`apm config set registry.<name>.default true`) is
+set, which applies to direct and transitive dependencies alike.
+
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
 registry -- a semver version selector is always required. Non-semver refs
 (labels, `v`-prefixed tags, branch names) are also rejected for registry

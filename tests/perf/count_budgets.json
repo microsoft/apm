@@ -255,10 +255,10 @@
         "pr": "#5345"
       },
       "fs.hashed_bytes": {
-        "budget": 429,
-        "measured": 408,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 971,
+        "measured": 924,
+        "reason": "measured with world git maintenance off, deterministic: every hashed byte of apm outdated is the world's GIT_CONFIG_GLOBAL file, read whole by git_config_memo._file_id (12 sha256 per run: the memo-hit check plus the miss's before/after fingerprints); #7036's create() adds [maintenance] auto = false and [gc] auto = 0, so the file is 77 B, not 34 B (12 x 34 = 408 -> 12 x 77 = 924); with gc.auto and maintenance.auto back on the run measures 408 again. cost: +43 B per fingerprint, +516 B per run, fixture bytes only, no new open, stat, hash or spawn; no product change",
+        "pr": "#7036"
       },
       "fs.lockfile_reads": {
         "budget": 2,
@@ -809,10 +809,10 @@
     },
     "uninstall-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "27 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -821,10 +821,10 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8064,
-        "measured": 7680,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 50311,
+        "measured": 47916,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
         "budget": 12,
@@ -883,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 13,
-        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
-        "pr": "#6717"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -895,16 +895,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 49944,
+        "measured": 47566,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 7218,
@@ -913,10 +913,10 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 345,
-        "measured": 328,
-        "reason": "328 -> 328 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 363,
+        "measured": 346,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.realpath_calls": {
         "budget": 959,
@@ -951,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 13,
-        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
-        "pr": "#6717"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -963,16 +963,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 51473,
+        "measured": 49022,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 13880,
@@ -2011,22 +2011,22 @@
         "pr": "#6824"
       },
       "fs.lstat_calls": {
-        "budget": 746,
-        "measured": 742,
-        "reason": "636 -> 742 (+106; budget 636 -> 746 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (650). cost: #6940 2e40f545 exec typing re-walked per locked-decision consumer (scan_package_executables > _skill_dirs_any_route +38, _publisher_skill_bins > plugin_parser +30: +68; card PERF-EXEC-TYPE-MEMO, C2: one walk per plugin root and seal per invocation); #6342 step R 799f7259 _members_signature, one lstat per listed member, run for both the native hash and the pin (+24; card PERF-MEMBERS-SIGNATURE, L3207: take member stats from the anchored walk or share one signature for hash and pin). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
-        "pr": "#6824"
+        "budget": 704,
+        "measured": 701,
+        "reason": "636 -> 742 (+106; budget 636 -> 746 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (650). cost: #6940 2e40f545 exec typing re-walked per locked-decision consumer (scan_package_executables > _skill_dirs_any_route +38, _publisher_skill_bins > plugin_parser +30: +68; card PERF-EXEC-TYPE-MEMO, C2: one walk per plugin root and seal per invocation); #6342 step R 799f7259 _members_signature, one lstat per listed member, run for both the native hash and the pin (+24; card PERF-MEMBERS-SIGNATURE, L3207: take member stats from the anchored walk or share one signature for hash and pin). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 742 -> 701 (-41) on the frozen pretag tip 382fc453; CI-observed 701 on #6995 19c97939 (pretag tip + fix), Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 3 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
       },
       "fs.open_reads": {
-        "budget": 195,
-        "measured": 191,
-        "reason": "181 -> 191 (+10; budget 181 -> 195 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 183 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing reading plugin and skill manifests per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation removes the repeats). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
-        "pr": "#6824"
+        "budget": 190,
+        "measured": 187,
+        "reason": "181 -> 191 (+10; budget 181 -> 195 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 183 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing reading plugin and skill manifests per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation removes the repeats). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 191 -> 187 (-4) on the frozen pretag tip 382fc453; CI-observed 187 on #6995 19c97939, Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 3 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
       },
       "fs.realpath_calls": {
-        "budget": 100,
-        "measured": 99,
-        "reason": "89 -> 99 (+10; budget 89 -> 100 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 91 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing resolving each plugin root per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
-        "pr": "#6824"
+        "budget": 95,
+        "measured": 94,
+        "reason": "89 -> 99 (+10; budget 89 -> 100 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 91 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing resolving each plugin root per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 99 -> 94 (-5) on the frozen pretag tip 382fc453; CI-observed 94 on #6995 19c97939, Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 1 (exact counter, +1). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
       },
       "fs.scandir_calls": {
         "budget": 108,
@@ -2035,10 +2035,10 @@
         "pr": "#6824"
       },
       "fs.stat_calls": {
-        "budget": 697,
-        "measured": 691,
-        "reason": "661 -> 691 (+30; budget 661 -> 697 = measured + 6, AA_JITTER 5 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214; the freeze tip adds no src), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (613; stack lines equal the counters). cost: #6940 2e40f545 exec typing on the seal, re-run per locked-decision consumer (trust.native_plugin_exec_types: about +70; faster design card PERF-EXEC-TYPE-MEMO, C2, tag-hold if capacity else 1.0.x: memo per plugin root and seal per invocation); #6616 R_D2 home probe (native_personal_declines > personal_choice > targets.user_root_exists, one stat per home harness root: +12; card PERF-HOME-PROBE, L3207: skip the probe when a choice is saved, or memo personal_choice per command); #6342 step R _members_signature (-4). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
-        "pr": "#6824"
+        "budget": 644,
+        "measured": 639,
+        "reason": "661 -> 691 (+30; budget 661 -> 697 = measured + 6, AA_JITTER 5 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214; the freeze tip adds no src), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (613; stack lines equal the counters). cost: #6940 2e40f545 exec typing on the seal, re-run per locked-decision consumer (trust.native_plugin_exec_types: about +70; faster design card PERF-EXEC-TYPE-MEMO, C2, tag-hold if capacity else 1.0.x: memo per plugin root and seal per invocation); #6616 R_D2 home probe (native_personal_declines > personal_choice > targets.user_root_exists, one stat per home harness root: +12; card PERF-HOME-PROBE, L3207: skip the probe when a choice is saved, or memo personal_choice per command); #6342 step R _members_signature (-4). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 691 -> 639 (-52) on the frozen pretag tip 382fc453; S6 691 minus the measured -52 (non-editable install, base d317a1e9 698 -> fix 646, two identical runs); CI Shard 4 job 154738862716 showed the fix within the old 661. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 5 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
       },
       "git.remote": {
         "budget": 2,

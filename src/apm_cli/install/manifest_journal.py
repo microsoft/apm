@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -57,8 +58,14 @@ def _digest(data: bytes) -> str:
 def _record_path(workspace: Path) -> Path:
     from apm_cli.core.scope import get_apm_home
 
-    key = _digest(str(Path(os.path.abspath(workspace))).encode("utf-8"))[:32]
-    return get_apm_home() / "install-snapshots" / f"{_PREFIX}{key}.json"
+    return get_apm_home() / "install-snapshots" / _record_name(os.path.abspath(workspace))
+
+
+@functools.lru_cache(maxsize=64)
+def _record_name(workspace: str) -> str:
+    """The record file name of an absolute *workspace* path: one sha256 per path per
+    process, since replay, settle and the journal each ask (a pure function)."""
+    return f"{_PREFIX}{_digest(str(Path(workspace)).encode('utf-8'))[:32]}.json"
 
 
 def manifest_record_path(workspace: Path) -> Path:
@@ -638,7 +645,7 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     return record
 
 
-_COMMANDS = ("install", "update")
+_COMMANDS = ("install", "update", "uninstall")  # uninstall: its edit rides the lock (#6966)
 
 
 _LISTS = ("written", "packages", "options", "bootstrap_options")
@@ -778,7 +785,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     current = _regular_or_none(target)
     retry = _retry(record)
     fix = _interrupted(record)
-    update = record["command"] == "update"
+    update = record["command"] != "install"  # an update or uninstall changed it
     change = "changed in" if update else "added to"
     retry_advice = (
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
@@ -857,10 +864,12 @@ def unfinished_manifest_advice(
         return refused_record(path, exc)
     from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
 
-    fix = _interrupted(record)
-    retry = (
-        INTERRUPTED_UPDATE_RETRY.with_command(fix)
-        if record["command"] == "update"
+    fix, kind = _interrupted(record), record["command"]
+    retry = (  # an uninstall's record is replayed by the install that restores apm.yml
+        continue_remedy("--global" in record["options"])
+        if kind == "uninstall"
+        else INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if kind == "update"
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
     source = os.path.realpath(os.path.dirname(record["manifest"]))  # never through apm.yml
@@ -874,7 +883,8 @@ def unfinished_manifest_advice(
 
         retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
-    return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
+    kind = "uninstall" if kind == "uninstall" else "install"
+    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(

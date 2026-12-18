@@ -599,6 +599,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
+contracts-tests-edit-seam-writers
 contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
@@ -900,9 +901,11 @@ registry_delegation.interactive_questions
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
+registry_delegation.link_verdict_fill_owner
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.marketplace_catalog_policy
 registry_delegation.mcp_effective_registries
 registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
