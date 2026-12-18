@@ -119,6 +119,7 @@ POLICY_VARIANTS = (
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
+    "deny-marketplaces",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -157,6 +158,8 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
     base = {"version": "1.0", "enforcement": "block"}
     return {
         "allow": {"name": "allow", **base},
+        # An empty marketplace.allow admits no catalog origin (#2903).
+        "deny-marketplaces": {"name": "deny-marketplaces", **base, "marketplace": {"allow": []}},
         "deny-pkg": {
             "name": "deny-pkg",
             **base,

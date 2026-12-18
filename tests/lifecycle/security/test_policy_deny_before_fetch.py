@@ -233,3 +233,90 @@ def test_marketplace_entry_resolving_to_a_denied_repo_is_never_fetched(
     result, cache_before, state_before = _run_after_snapshot(world, ["install", spec])
     assert result.returncode == 1, result.stdout + result.stderr
     _assert_refused_unfetched(world, result, cache_before, state_before)
+
+
+# -- marketplace.allow: a denied catalog is never fetched (G-MARKETPLACE-DENY-FETCH) --
+
+_MARKETPLACE_REPO = "marketplace"
+
+
+def _catalog_requests(world: World) -> list[dict]:
+    """Every request to the marketplace catalog's repository, on any host or API shape."""
+    return [
+        entry
+        for entry in world.services.egress_log()
+        if f"/{_MARKETPLACE_REPO}" in unquote(str(entry["path"]))
+        and DENIED_PACKAGE not in unquote(str(entry["path"]))
+    ]
+
+
+def _catalog_cache(world: World) -> dict[str, bytes]:
+    folder = world.apm_home / "cache" / "marketplace"
+    if not folder.is_dir():
+        return {}
+    return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
+
+
+def _registered_then(world: World, variant: str) -> tuple[dict[str, bytes], dict]:
+    """Register the world marketplace, then let *variant* govern the project; return the
+    catalog cache and project state the next command starts from."""
+    added = driver.run(world, ["marketplace", "add", world.services.marketplace_url])
+    assert added.returncode == 0, added.stdout + added.stderr
+    use_policy(world, variant)
+    driver.run(world, ["policy", "status"])
+    cache, state = _catalog_cache(world), _project_state(world)
+    world.services.reset()
+    return cache, state
+
+
+def test_a_denied_marketplace_is_refused_and_its_index_judged(lifecycle_world: World) -> None:
+    """E2 (#6988): under ``marketplace.allow: []`` an install of a plugin from that
+    marketplace is refused, naming the rule, before its catalog is fetched or cached."""
+    world = lifecycle_world
+    cache, state = _registered_then(world, "deny-marketplaces")
+
+    result = driver.run(world, ["install", world.packages["p-exec:marketplace"].spec])
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "marketplace.allow" in output, output
+    assert _catalog_requests(world) == [], _catalog_requests(world)
+    assert _catalog_cache(world) == cache
+    assert _project_state(world) == state
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["marketplace", "update"], ["marketplace", "browse", "lifecycle-market"]],
+    ids=["update", "browse"],
+)
+def test_a_denied_marketplace_is_never_refreshed_or_browsed(
+    lifecycle_world: World, argv: list[str]
+) -> None:
+    """The one owner at the catalog fetch entry judges ``marketplace.allow`` for every
+    command that reads a catalog: no request and no cache write for a denied one."""
+    world = lifecycle_world
+    cache, _state = _registered_then(world, "deny-marketplaces")
+
+    result = driver.run(world, argv)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "marketplace.allow" in output, output
+    assert _catalog_requests(world) == [], _catalog_requests(world)
+    assert _catalog_cache(world) == cache
+
+
+def test_an_allowed_marketplace_still_resolves_and_caches(lifecycle_world: World) -> None:
+    """Negative control: with no marketplace rule the same install resolves through the
+    catalog and refreshes its cache."""
+    world = lifecycle_world
+    _cache, _state = _registered_then(world, "allow")
+    for name in list(_catalog_cache(world)):
+        (world.apm_home / "cache" / "marketplace" / name).unlink()
+
+    result = driver.run(world, ["install", world.packages["p-skill:marketplace"].spec])
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert _catalog_requests(world), world.services.egress_log()
+    assert _catalog_cache(world), "the catalog was not cached"
