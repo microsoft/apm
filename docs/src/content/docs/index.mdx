@@ -116,9 +116,10 @@ marketplaces; APM adds the manifest, the lockfile and the policy underneath.
 
 ## Your tool is yours
 
-The team names its harnesses in `apm.yml`. A teammate on Cursor runs
-`apm targets add cursor --local` and gets the team's setup in their clone only; it never enters
-git or `apm.lock.yaml`. Personal skills sit alongside the team's the same way.
+The team commits one `apm.yml` and one lockfile. A teammate on Cursor runs
+`apm targets add cursor --local` and gets the team's setup in Cursor, in their clone only; Cursor
+never enters git or `apm.lock.yaml`. Their own skills sit alongside the team's without touching
+its files.
 
 <CardGrid>
   <LinkCard title="Adopt APM in a mixed-tool team" description="Share one locked setup while each developer keeps their own agent tool." href="./consumer/mixed-tool-teams/" />
@@ -146,10 +147,11 @@ dependency layer under that marketplace.
 | 2 | `apm install --frozen` and `apm audit --ci` in CI | CI fails when the files and the lockfile disagree |
 | 3 | An organization `apm-policy.yml` | One place to allow or deny sources, MCP servers and executables |
 | 4 | An `executables:` policy, approvals and an exported inventory | Hooks and MCP servers need an approval before they deploy; a CycloneDX or SPDX list on demand |
-| 5 | `apm config set policy-source` and an administrator's machine policy | The same rules for `apm install -g` on every developer machine. [Enforce policy on every developer machine](./enterprise/govern-every-machine/) |
+| 5 | `apm config set policy-source` and an administrator's machine policy | The same rules for `apm install -g` on every developer machine |
 
 APM governs what gets installed. Your harness governs what runs.
-[Read the security model](./enterprise/security/).
+[Read the security model](./enterprise/security/), or
+[enforce policy on every developer machine](./enterprise/govern-every-machine/).
 
 ## Recognized by practitioners
 
