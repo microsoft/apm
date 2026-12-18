@@ -74,6 +74,9 @@ def invocation_scope() -> Iterator[None]:
         journal = sys.modules.get("apm_cli.install.manifest_journal")
         if ended and journal is not None:  # what one command kept for apm.yml (#6467)
             journal.forget_invocation_state()
+        catalog = sys.modules.get("apm_cli.marketplace.catalog_policy")
+        if ended and catalog is not None:  # whose policy the catalog gate judged
+            catalog.forget_declaration()
         release_held()
 
 

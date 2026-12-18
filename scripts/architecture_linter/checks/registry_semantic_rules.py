@@ -1165,6 +1165,82 @@ def _check_openapm_schema_id_grammar(provider: FactsProvider) -> Iterable[Violat
     )
 
 
+# Every marketplace catalog read judges marketplace.allow first (G-MARKETPLACE-DENY-FETCH):
+# these functions read a catalog (network, cache or registration probe) and must call the
+# one owner, marketplace/catalog_policy.refuse_denied_catalog, before anything else.
+_CATALOG_POLICY_READERS = (
+    ("src/apm_cli/marketplace/client.py", "fetch_marketplace"),
+    ("src/apm_cli/marketplace/client.py", "_cached_catalog"),
+    ("src/apm_cli/marketplace/registration.py", "probe_registration"),
+)
+# A module outside the client reaching a private catalog reader skips those entries.
+_CATALOG_PRIVATE_READ_PATTERN = (
+    r"\bclient\._(?:fetch_|auto_detect_path|manifest_from_cache|cached_catalog|"
+    r"read_cache|read_stale_cache|http_get|try_proxy)\w*\("
+)
+_CATALOG_PRIVATE_READ_ALLOWED = ("src/apm_cli/marketplace/registration.py",)
+
+
+def _calls_named(function: ast.AST, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == name)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == name)
+        )
+        for node in ast.walk(function)
+    )
+
+
+def _check_marketplace_catalog_policy(provider: FactsProvider) -> Iterable[Violation]:
+    """Marketplace catalog reads judge ``marketplace.allow`` through one owner first.
+
+    Each catalog reader in ``_CATALOG_POLICY_READERS`` calls
+    ``refuse_denied_catalog``; no module other than the registration probe
+    reaches a private catalog reader of the client around those entries.
+    """
+    rule_id = "registry_delegation.marketplace_catalog_policy"
+    findings: list[Violation] = []
+    for path, name in _CATALOG_POLICY_READERS:
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        tree = ast.parse(source_text(facts))
+        functions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+        ]
+        if len(functions) != 1 or not _calls_named(functions[0], "refuse_denied_catalog"):
+            findings.append(
+                violation(
+                    rule_id,
+                    path,
+                    f"{name} reads a marketplace catalog and must call "
+                    "marketplace/catalog_policy.refuse_denied_catalog before it",
+                )
+            )
+    findings.extend(
+        line_pattern_violations(
+            provider,
+            rule_id=rule_id,
+            paths=_python_paths(
+                provider,
+                under=_SRC,
+                exclude=("src/apm_cli/marketplace/client.py", *_CATALOG_PRIVATE_READ_ALLOWED),
+            ),
+            pattern=_CATALOG_PRIVATE_READ_PATTERN,
+            message=(
+                "a private marketplace catalog reader skips the marketplace.allow owner; "
+                "read catalogs through fetch_marketplace or cached_catalog"
+            ),
+            exempt_marker=EXEMPT_MARKER,
+        )
+    )
+    return findings
+
+
 def _check_lifecycle_docs_aggregate(provider: FactsProvider) -> Iterable[Violation]:
     """Lifecycle docs must keep aggregate compilation explicit.
 
@@ -1363,6 +1439,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("registry-delegation-openapm-schema-id-grammar",),
         description="The OpenAPM schema $id grammar belongs in models/openapm_schema_id.py.",
         check=_check_openapm_schema_id_grammar,
+    ),
+    Rule(
+        id="registry_delegation.marketplace_catalog_policy",
+        group=GROUP,
+        guard_ids=("registry-delegation-marketplace-catalog-policy",),
+        description="Marketplace catalog reads judge marketplace.allow through one owner first.",
+        check=_check_marketplace_catalog_policy,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",
