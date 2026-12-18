@@ -10,6 +10,7 @@ red on it, and silent on the per-process files and git internals it exempts.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -731,8 +732,15 @@ _COVER = "/moved/CLAUDE.local.md\n"
         (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + "/mine.txt\n", True, False),
         (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + _USER, False, False),
         (_BLOCK + _USER + _BLOCK.replace("/sub/CLAUDE", "/moved/CLAUDE"), True, False),
+        (_BLOCK.replace("/sub/", "/moved/main.py\n/sub/", 1) + _USER, True, False),
     ],
-    ids=["re-cover-an-existing-file", "user-line-changed", "cover-for-a-missing-file", "new-block"],
+    ids=[
+        "re-cover-an-existing-file",
+        "user-line-changed",
+        "cover-for-a-missing-file",
+        "new-block",
+        "cover-for-a-non-personal-file",
+    ],
 )
 def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
     tmp_path: Path, after: str, exists: bool, repaired: bool
@@ -746,6 +754,12 @@ def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
     if exists:
         (tmp_path / "moved").mkdir()
         (tmp_path / "moved" / "CLAUDE.local.md").write_text("mine\n", encoding="utf-8")
+        (tmp_path / "moved" / "main.py").write_text("print()\n", encoding="utf-8")
+    record = {"instructions": {"files": {"sub/CLAUDE.local.md": {}}}}
+    (tmp_path / ".git" / "apm").mkdir()
+    (tmp_path / ".git" / "apm" / "harness-overlay.json").write_text(
+        json.dumps(record), encoding="utf-8"
+    )
     roots = {"git-info": info, "git-apm": tmp_path / ".git" / "apm"}
     found = ["git-info:exclude", "git-apm:harness-overlay.json"]
 
