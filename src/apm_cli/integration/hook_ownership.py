@@ -6,7 +6,7 @@ import errno
 import json
 import logging
 import os
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
@@ -21,14 +21,27 @@ from apm_cli.integration.hook_config_ownership import (
     read_hook_sidecar,
     scope_owns_hook_config,
 )
+from apm_cli.integration.hook_dependency_sources import (
+    add_dependency_source,
+    bounded_dependency_hook_sources,
+    safe_dependency_path,
+)
+from apm_cli.integration.hook_event_validation import (
+    _owned_entry,
+    _refuse_non_text_marker,
+    reinject_apm_source_from_sidecar,
+    special_hook_config_refusal,
+)
+from apm_cli.integration.hook_event_validation import canonical_hook_order as canonical_hook_order
+from apm_cli.integration.hook_event_validation import (
+    require_hook_event_lists as require_hook_event_lists,
+)
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
-    ensure_path_within,
     first_symlink_component,
     has_symlink_component,
     open_regular_file,
-    validate_path_segments,
 )
 
 _log = logging.getLogger(__name__)
@@ -78,31 +91,73 @@ def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool)
 
 
 def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
-    """At user scope, the file a linked merged hook config points at (#5541).
+    """At user scope, the path cleanup reads and writes for a linked merged hook config.
 
-    Cleanup reads and writes there, so a dotfiles-managed link stays a link
-    and its target is updated in place; project scope refuses links instead.
+    A dotfiles-managed link stays a link and its target is updated in place
+    (#5541); project scope refuses links instead. Under ``-g`` the link itself
+    is returned once judged: its reads and writes bind to the directory its
+    verdict judged (held for an enclosing ``atomic_io.link_site_scope``).
     """
+    return _cleanup_link(json_path, root, user_scope=user_scope)[0]
+
+
+def _cleanup_link(json_path: Path, root: Path | None, *, user_scope: bool) -> tuple[Path, bool]:
+    """(the path cleanup reads and writes, whether it writes through a user's link)."""
     if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
-        return json_path
+        return json_path, False
     from apm_cli.utils.path_security import owned_link_target, user_link_policy_active
 
+    if user_link_policy_active():
+        from apm_cli.utils.atomic_io import hold_link_site
+
+        try:
+            hold_link_site(json_path, followed=False)
+        except OSError:
+            # Another user's link or target, or one into APM's or a package's tree,
+            # is never rewritten or deleted (#5578, #5648).
+            _refuse_unfollowed_cleanup_link(json_path)
+            return json_path, False
+        return json_path, True
     if owned_link_target(json_path) is None:
         # Another user's link or target, or one into APM's or a package's tree, is
         # never rewritten or deleted (#5578, #5648).
-        if user_link_policy_active() and os.path.exists(json_path):
-            if not os.path.isfile(json_path):
-                # The file-type verdict comes first (R125): a FIFO, socket,
-                # device or directory is refused for what it is (#5561).
-                raise PathTraversalError(
-                    special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
-                )
-            raise foreign_link_refusal(json_path)
-        return json_path
+        return json_path, False
     try:
-        return json_path.resolve(strict=True)
+        return json_path.resolve(strict=True), True
     except (OSError, RuntimeError):
-        return json_path
+        return json_path, False
+
+
+def _refuse_unfollowed_cleanup_link(json_path: Path) -> None:
+    """Raise for a -g config link cleanup cannot write through; a dangling one is left."""
+    if not os.path.exists(json_path):
+        return
+    if not os.path.isfile(json_path):
+        # The file-type verdict comes first (R125): a FIFO, socket,
+        # device or directory is refused for what it is (#5561).
+        raise PathTraversalError(
+            special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
+        )
+    raise foreign_link_refusal(json_path)
+
+
+def read_user_hook_object(
+    path: Path, *, shown: str | None = None, regular_only: bool = True
+) -> dict[str, Any]:
+    """A config :func:`user_link_target` named, as :func:`read_hook_object` reads it.
+
+    A ``-g`` link written through is read in the directory its verdict judged;
+    anything else is read as a regular file only (a link refused).
+    """
+    from apm_cli.utils.path_security import user_link_policy_active
+
+    if not (path.is_symlink() and user_link_policy_active()):
+        return read_hook_object(path, regular_only=regular_only, shown=shown)
+    try:
+        raw = _merged_config_bytes(path, user_scope=True)
+    except FileNotFoundError:
+        return {}
+    return user_config.parse_hook_document(raw, path, shown)
 
 
 def foreign_link_refusal(json_path: Path) -> PathTraversalError:
@@ -281,7 +336,9 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
 
     At user scope a config the user linked (a dotfiles-managed
     ``~/.claude/settings.json``) is written through: the link's target is
-    rewritten in place and the link stays a link. A link that resolves to no
+    rewritten in place and the link stays a link. The link itself is returned;
+    its read and write bind to the directory its verdict judged (held for an
+    enclosing ``atomic_io.link_site_scope``). A link that resolves to no
     regular file (dangling, a loop, a directory or a FIFO) is refused and
     named; it is never replaced with a regular file. Project scope refuses
     every link in ``read_merged_hook_config``.
@@ -296,24 +353,46 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         return json_path
     if not user_scope:
         return json_path
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if not publish_sites_supported():  # Windows: the link's target, judged by path
+        return _resolved_merge_target(json_path)
+    from apm_cli.utils.atomic_io import hold_link_site
+
+    try:
+        # Another user's link, or one into APM's or a package's tree, is refused
+        # (#5648); inside a link_site_scope the judged file's directory stays open.
+        hold_link_site(json_path, followed=False)
+    except OSError:
+        if os.path.isfile(json_path):
+            raise foreign_link_refusal(json_path) from None
+        raise _not_regular_merge_link(json_path) from None
+    return json_path
+
+
+def _resolved_merge_target(json_path: Path) -> Path:
+    """The regular file a user-scope config link names, where no directory can be held."""
     try:
         target = json_path.resolve(strict=True)
         usable = target.is_file()
     except (OSError, RuntimeError):
         usable = False
-    if usable:
-        from apm_cli.utils.path_security import owned_link_target
-
-        # Another user's link, or one into APM's or a package's tree (#5648).
-        if owned_link_target(json_path) is None:
-            raise foreign_link_refusal(json_path)
     if not usable:
-        shown = shown_config_path(json_path, None, user_scope=True)
-        raise PathTraversalError(
-            f"Refusing to merge hooks through a linked config that is not a regular file: "
-            f"{shown}. Point the link at a regular file or remove it, then retry."
-        )
+        raise _not_regular_merge_link(json_path)
+    from apm_cli.utils.path_security import owned_link_target
+
+    # Another user's link, or one into APM's or a package's tree (#5648).
+    if owned_link_target(json_path) is None:
+        raise foreign_link_refusal(json_path)
     return target
+
+
+def _not_regular_merge_link(json_path: Path) -> PathTraversalError:
+    shown = shown_config_path(json_path, None, user_scope=True)
+    return PathTraversalError(
+        f"Refusing to merge hooks through a linked config that is not a regular file: "
+        f"{shown}. Point the link at a regular file or remove it, then retry."
+    )
 
 
 def cleanup_config_target(
@@ -325,8 +404,8 @@ def cleanup_config_target(
     and never deleted: removing it would leave the user's link dangling
     (#5541). So a followed link yields no deletion root.
     """
-    target = user_link_target(json_path, root, user_scope=user_scope)
-    return target, (root if target == json_path else None)
+    target, followed = _cleanup_link(json_path, root, user_scope=user_scope)
+    return target, (None if followed else root)
 
 
 def read_cleanup_hook_configs(
@@ -357,134 +436,10 @@ def read_cleanup_hook_configs(
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
     shown = user_config.display_path(json_path, root if project else None, user_scope=user_scope)
-    data = read_hook_object(config, regular_only=True, shown=shown)
+    data = read_user_hook_object(config, shown=shown)
     if container:  # one shape decision for preflight, retire and uninstall (QL)
         user_config.require_object_member(data, container, shown)
     return data, sidecar
-
-
-def _refuse_non_text_marker(sidecar: Any, path: Path) -> None:
-    """A sidecar record with a non-text ``_apm_source`` proves nothing: refuse it by name (1b)."""
-    if (event := user_config.non_string_marker(sidecar)) is not None:
-        shown = user_config.display_path(path, path.parent.parent, user_scope=False)
-        raise user_config.UnparseableUserConfigError(
-            shown,
-            "JSON",
-            f"'{event}'",
-            "found a non-text _apm_source",
-            expected="a valid hook record",
-        )
-
-
-def require_hook_event_lists(
-    hooks: dict, events, path: Path, project_root: Path, user_scope: bool = False
-) -> None:
-    """Ensure the merge target event, and every alias it clears, is a list (#5137).
-
-    The first of *events* is created when missing; a present event (or alias
-    spelling) that is not a list raises a ``ValueError`` naming the file and
-    that event, with the scope's remedy.
-    """
-    hooks.setdefault(events[0], [])
-    for event in events:
-        if event in hooks and not isinstance(hooks[event], list):
-            raise ValueError(malformed_hook_event(path, project_root, event, user_scope))
-
-
-def malformed_hook_event(
-    path: Path, project_root: Path, event: str, user_scope: bool = False
-) -> str:
-    """Name a hook event in a deployed config that is not a list of entries (#5137)."""
-    from apm_cli.core.remediation import HOOK_EVENT_MALFORMED
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    remedy = (
-        HOOK_EVENT_MALFORMED.with_command("apm install -g") if user_scope else HOOK_EVENT_MALFORMED
-    )
-    # The event name comes from package and user files: never print control bytes.
-    return (
-        f"{_shown_path(path, project_root)}: hook event '{printable_ascii_text(event)}' is not a "
-        f"list of hook entries. {remedy.sentence()}"
-    )
-
-
-def special_hook_config_refusal(
-    path: Path,
-    project_root: Path,
-    reason: str = "is not a regular file",
-    *,
-    user_scope: bool = False,
-    subject: str = "merge hooks into a config",
-) -> str:
-    """The one refusal of a hook config install cannot read safely (#5561).
-
-    *reason* completes "a config that ...". The path is shown as the user
-    spelled it; a link is named ``link -> target``. The next step is the
-    ``hook-config-not-regular`` catalog entry. *subject* names a per-file hook
-    target's write or an uninstall cleanup instead of a merge.
-    """
-    from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    shown = shown_config_path(path, project_root, user_scope=user_scope)
-    remedy = (
-        HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
-        if user_scope
-        else HOOK_CONFIG_NOT_REGULAR
-    )
-    return (
-        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
-    )
-
-
-def _shown_path(path: Path, project_root: Path) -> str:
-    """*path* as printed: relative to *project_root* when below it, ASCII only."""
-    from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.paths import portable_relpath
-
-    try:
-        shown = portable_relpath(path, project_root)
-    except ValueError:
-        shown = path.as_posix()
-    return printable_ascii_text(shown)
-
-
-def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
-    """Restore sidecar ownership markers onto matching in-memory entries."""
-    from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
-
-    live: list = []  # read once, and only when two owners record identical content
-    for event_name, sidecar_entries in sidecar_data.items():
-        if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
-            # A missing or malformed event on disk holds no entry to mark (#5137).
-            continue
-        # One slot per (content, live owner), in sidecar order (R163, R163b).
-        owners: dict[str, list[str]] = {}
-        for sidecar_entry in sidecar_entries:
-            if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
-                found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
-                if sidecar_entry["_apm_source"] not in found:
-                    found.append(sidecar_entry["_apm_source"])
-        if any(len(found) > 1 for found in owners.values()) and not live:
-            live.append(live_hook_owners())
-        pool = {
-            key: deque(proving_owners(found, live[0] if live else None))
-            for key, found in owners.items()
-        }
-
-        for disk_entry in hooks[event_name]:
-            if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
-                continue
-            comparable = {
-                key: value for key, value in sorted(disk_entry.items()) if key != "_apm_source"
-            }
-            content_key = json.dumps(comparable, sort_keys=True)
-            sources = pool.get(content_key)
-            if sources:
-                disk_entry["_apm_source"] = sources.popleft()
-                if not sources:
-                    del pool[content_key]
 
 
 def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: bool) -> dict:
@@ -498,11 +453,12 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     """
     if not user_scope and has_symlink_component(project_root, json_path):
         raise linked_config_refusal(project_root, json_path)
+    # A -g link is judged here: its site is held, or (Windows) its target is read.
+    json_path = merge_config_target(json_path, user_scope=user_scope)
     # Never blocks: a FIFO, socket or device (or, at user scope, a link to
     # one) is refused by name instead of read (#5561).
     try:
-        with open_regular_file(json_path, follow_links=user_scope) as handle:
-            raw = handle.read()
+        raw = _merged_config_bytes(json_path, user_scope=user_scope)
     except FileNotFoundError:
         if not (user_scope and json_path.is_symlink()):
             return {}
@@ -520,6 +476,24 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         )
     shown = user_config.display_path(json_path, None if user_scope else project_root)
     return user_config.parse_hook_document(raw, json_path, shown)
+
+
+def _merged_config_bytes(json_path: Path, *, user_scope: bool) -> bytes:
+    """A merged config's bytes; a user-scope link is read in its judged directory."""
+    if user_scope and json_path.is_symlink():
+        from apm_cli.utils.atomic_io import borrowed_link_site, read_at_site
+
+        if not os.path.exists(json_path):
+            raise FileNotFoundError(errno.ENOENT, "a link to a missing file", str(json_path))
+        if not os.path.isfile(json_path):
+            raise NotRegularFileError(str(json_path))
+        try:
+            with borrowed_link_site(json_path, followed=False) as site:
+                return read_at_site(site)
+        except OSError:
+            raise foreign_link_refusal(json_path) from None
+    with open_regular_file(json_path, follow_links=user_scope) as handle:
+        return handle.read()
 
 
 def read_merge_sidecar(path: Path) -> dict:
@@ -568,40 +542,6 @@ def drop_source_entries(
             hooks[event_name] = kept
         else:
             del hooks[event_name]
-
-
-def _owned_entry(entry: Any) -> bool:
-    return isinstance(entry, dict) and isinstance(entry.get("_apm_source"), str)
-
-
-def _slot_sorted(items: list, owned: Callable[[Any], bool], key: Callable[[Any], str]) -> list:
-    """*items* with the owned ones stably sorted by *key* inside the slots they hold."""
-    ranked = iter(sorted((item for item in items if owned(item)), key=key))
-    return [next(ranked) if owned(item) else item for item in items]
-
-
-def canonical_hook_order(hooks: dict) -> None:
-    """Give APM's merged hook entries one order, whatever order packages were added (#5285).
-
-    In every event, APM-owned entries are stably sorted by ``_apm_source``
-    inside the slots they already hold, and events holding only APM entries
-    are sorted by name inside their key slots. User entries and events never
-    move, so a single, incremental, full or update install writes the same
-    bytes for the same set of packages.
-    """
-    for event_name, entries in hooks.items():
-        if isinstance(entries, list):
-            hooks[event_name] = _slot_sorted(entries, _owned_entry, lambda e: e["_apm_source"])
-
-    def apm_only(event_name: str) -> bool:
-        entries = hooks[event_name]
-        return isinstance(entries, list) and bool(entries) and all(map(_owned_entry, entries))
-
-    order = _slot_sorted(list(hooks), apm_only, str)
-    if order != list(hooks):
-        reordered = {name: hooks[name] for name in order}
-        hooks.clear()
-        hooks.update(reordered)
 
 
 def drop_dependency_owned_entries(
@@ -1038,141 +978,6 @@ def lockfile_dependency_identities(
         return identities, True
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return [], False
-
-
-def safe_dependency_path(apm_modules: Path, relative_path: str) -> Path | None:
-    """Return a lockfile dependency path without escaping apm_modules."""
-    try:
-        validate_path_segments(
-            relative_path,
-            context="lockfile dependency path",
-            reject_empty=True,
-        )
-        package_path = apm_modules / Path(relative_path)
-        ensure_path_within(package_path, apm_modules)
-        if has_symlink_component(apm_modules, package_path):
-            return None
-        return package_path
-    except (OSError, PathTraversalError, RuntimeError, TypeError):
-        return None
-
-
-def is_dependency_package_dir(path: Path) -> bool:
-    """Return True when a path looks like an installed package root."""
-    try:
-        hooks = path / "hooks"
-        apm_hooks = path / ".apm" / "hooks"
-        apm_yml = manifest_file(path)
-        skill_md = path / "SKILL.md"
-        return (
-            (hooks.is_dir() and not hooks.is_symlink())
-            or (apm_hooks.is_dir() and not apm_hooks.is_symlink())
-            or (apm_yml.is_file() and not apm_yml.is_symlink())
-            or (skill_md.is_file() and not skill_md.is_symlink())
-        )
-    except OSError:
-        return False
-
-
-def add_dependency_source(
-    sources: set[str],
-    package_path: Path,
-    apm_modules: Path,
-) -> bool:
-    """Add legacy leaf and canonical install-path markers for one package."""
-    try:
-        if (
-            not package_path.is_dir()
-            or package_path.is_symlink()
-            or not is_dependency_package_dir(package_path)
-        ):
-            return False
-        sources.add(package_path.name)
-        sources.add(package_path.relative_to(apm_modules).as_posix())
-        return True
-    except (OSError, ValueError):
-        return False
-
-
-def child_dependency_dirs(path: Path) -> list[Path]:
-    """Return direct non-hidden child dirs without following symlink roots."""
-    try:
-        if path.is_symlink() or not path.is_dir():
-            return []
-        return sorted(
-            [
-                child
-                for child in path.iterdir()
-                if not child.is_symlink() and child.is_dir() and not child.name.startswith(".")
-            ],
-            key=lambda child: child.name,
-        )
-    except OSError:
-        return []
-
-
-def collect_known_subdirectory_sources(
-    sources: set[str],
-    repo_root: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect sources from known virtual subdirectory layouts."""
-    for namespace in ("collections", "skills"):
-        for package_path in child_dependency_dirs(repo_root / namespace):
-            add_dependency_source(sources, package_path, apm_modules)
-
-    apm_dir = repo_root / ".apm"
-    try:
-        if apm_dir.is_symlink() or not apm_dir.is_dir():
-            return
-    except OSError:
-        return
-    for primitive in ("agents", "commands", "hooks", "instructions", "prompts", "skills"):
-        for package_path in child_dependency_dirs(apm_dir / primitive):
-            add_dependency_source(sources, package_path, apm_modules)
-
-
-def collect_remote_dependency_sources(
-    sources: set[str],
-    namespace: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect fallback sources from explicit remote install layouts."""
-    if add_dependency_source(sources, namespace, apm_modules):
-        return
-
-    for repo_or_project in child_dependency_dirs(namespace):
-        if add_dependency_source(sources, repo_or_project, apm_modules):
-            continue
-        collect_known_subdirectory_sources(sources, repo_or_project, apm_modules)
-        for ado_repo in child_dependency_dirs(repo_or_project):
-            if add_dependency_source(sources, ado_repo, apm_modules):
-                continue
-            collect_known_subdirectory_sources(sources, ado_repo, apm_modules)
-
-
-def collect_local_dependency_sources(
-    sources: set[str],
-    local_namespace: Path,
-    apm_modules: Path,
-) -> None:
-    """Collect direct and parent-anchored local package roots."""
-    for local_package in child_dependency_dirs(local_namespace):
-        if add_dependency_source(sources, local_package, apm_modules):
-            continue
-        for anchored_package in child_dependency_dirs(local_package):
-            add_dependency_source(sources, anchored_package, apm_modules)
-
-
-def bounded_dependency_hook_sources(apm_modules: Path) -> set[str]:
-    """Fallback source scan limited to known apm_modules package layouts."""
-    sources: set[str] = set()
-    for package_root in child_dependency_dirs(apm_modules):
-        if package_root.name == "_local":
-            collect_local_dependency_sources(sources, package_root, apm_modules)
-            continue
-        collect_remote_dependency_sources(sources, package_root, apm_modules)
-    return sources
 
 
 def dependency_hook_sources(project_root: Path) -> set[str]:
@@ -1920,7 +1725,7 @@ def _owned_view(
     """The config's hook events with ownership restored from *sidecar*; ``{}`` if unreadable."""
     try:
         config_file = user_link_target(json_path, root, user_scope=user_scope)
-        hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
+        hooks = read_user_hook_object(config_file).get(config.event_container_key)
     except (OSError, ValueError, TypeError, AttributeError):
         return {}  # the retirement reports an unreadable config
     if not isinstance(hooks, dict):

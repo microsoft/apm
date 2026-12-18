@@ -11,11 +11,10 @@ between that desired state and the disk, and fills it from the caches:
 - deployed files come from the deploy store through package-bound render
   records, each re-hashed against the committed lockfile hash.
 
-The decision is final before the first write: the org policy gate is discovered
-live and the ``apm audit --ci`` baseline owner must pass (only the checks this
-apply fills may fail). APPLY only creates files; it never deletes or replaces
-anything. The writes, the receipts and the rendered output's own writes share one
-journal: any failure restores the pre-run tree.
+The decision is final before the first write: the org policy gate is discovered live and the
+``apm audit --ci`` baseline owner must pass (only the checks this apply fills may fail). APPLY
+only creates files; it never deletes or replaces anything. The writes, the receipts and the
+rendered output's own writes share one journal: any failure restores the pre-run tree.
 Anything uncertain (a store miss, an edited deployed file, a symlink, an escape
 sequence, a lifecycle script, local or registry sources, any option) declines,
 and the full pipeline runs untouched. ``APM_INSTALL_FAST_PATH=0`` turns it off;
@@ -34,7 +33,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.diff_apply_audit import audit_gate as _audit_gate
+from apm_cli.install.diff_apply_audit import audit_passes as _audit_passes
 from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
+from apm_cli.install.overlay_withhold import policy_replay_refusal, receipt_claims
 
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
@@ -99,7 +101,9 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
         total = len(getattr(dep, "deployed_file_hashes", None) or {})
         count = written.get(key, 0)
         if count == 0:
-            out.append(PackageOutcome(key, dep, False, ("  |-- (files unchanged)",)))
+            # A native plugin's integration prints no body line (#6361).
+            body = () if getattr(dep, "native_plugin", None) else ("  |-- (files unchanged)",)
+            out.append(PackageOutcome(key, dep, False, body))
             continue
         if count != total:
             raise Decline("partial package diff")
@@ -143,14 +147,17 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
     return path
 
 
-def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
+def _package_records(lock: Any, targets: Any, deploy: Any, root: Any = None) -> dict[str, dict]:
     """Each dependency's package-bound render record; it must equal the lock's hashes."""
-    from apm_cli.cache.deploy_store import record_matches
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.diff_apply_personal import native_personal_declines, personal_record
     from apm_cli.version import get_version
 
     records: dict[str, dict] = {}
     for key, dep in lock.dependencies.items():
+        if getattr(dep, "native_plugin", None) is not None:
+            native_personal_declines(root, targets)
+            continue  # deploys no files; native_replay verified its root against the lock
         record = deploy.package_record(
             dep.repo_url,
             dep.resolved_commit,
@@ -159,9 +166,8 @@ def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
             get_version(),
             InstallScope.PROJECT,
         )
-        if not record_matches(record, getattr(dep, "deployed_file_hashes", None) or {}):
-            raise Decline("no matching package record")
-        records[key] = record
+        # The owner judges the team record; a clone with personal harnesses proves them.
+        records[key] = personal_record(root, dep, targets, deploy, record)
     return records
 
 
@@ -329,6 +335,7 @@ def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> 
         for dep in lock.dependencies.values()
         for rel in (getattr(dep, "deployed_file_hashes", None) or {})
     }
+    claimed |= receipt_claims(project_root)  # this clone's personal files (S4)
     if any(physical not in claimed for physical in receipts):
         raise Decline("orphaned output")
 
@@ -414,82 +421,6 @@ def _undo_created(created: list[_Created], root: Path) -> list[tuple[Path, str]]
     return issues
 
 
-def _audit_passes(project_root: Path, fetch: Any, *, content_integrity: bool) -> bool:
-    """The ``apm audit --ci`` baseline owner on the applied state.
-
-    Every deployed byte was just re-hashed against the lockfile and is ASCII
-    (anything else declined), so the content scan cannot find anything: the
-    scanner flags only non-ASCII codepoints. It is skipped as proven.
-    """
-    from apm_cli.install.exec_gate import exec_policy_from_discovery
-    from apm_cli.policy.ci_checks import run_baseline_checks
-
-    result = run_baseline_checks(
-        project_root,
-        fail_fast=True,
-        ci_mode=True,
-        policy_provider=lambda: exec_policy_from_discovery(lambda: fetch),
-        content_integrity=content_integrity,
-        # The audit's MCP view ignores personal (user-scope) approvals so CI and
-        # laptops agree; install honors them. The fast run's output runs the
-        # install's own MCP phase (fast_output.run_services), which reconciles,
-        # parks, records and reports exactly as the full run does.
-        mcp_config_consistency=False,
-    )
-    failing = [
-        c.name
-        for c in result.checks
-        if c.name not in _RENDERED_BY_THE_INSTALL_OWNER
-        and (not c.passed or getattr(c, "warned", False))
-    ]
-    if failing:
-        raise Decline(f"post-apply audit: {failing[0]}")
-    return True
-
-
-# Audit checks the fast run hands to the install's own phase instead: the MCP
-# config view of ``apm audit`` deliberately ignores personal (user-scope)
-# approvals so CI and laptops agree, while ``apm install`` honors them. The
-# fast run's output runs the install's MCP phase itself
-# (fast_output.run_services), which reconciles, parks and reports exactly as
-# the full run does.
-_RENDERED_BY_THE_INSTALL_OWNER = frozenset({"config-consistency"})
-
-
-# Baseline checks that fail before APPLY only because of what APPLY is about to write.
-_FILLED_BY_APPLY = frozenset(
-    {"deployed-files-present", "skill-subset-consistency", "config-consistency"}
-)
-
-
-def _audit_gate(project_root: Path, fetch: Any, *, writes: bool) -> bool:
-    """Decide before any write: every baseline check passes, except ones APPLY fills.
-
-    Returns whether a filled check failed (the applied state is then re-verified).
-    """
-    from apm_cli.install.exec_gate import exec_policy_from_discovery
-    from apm_cli.policy.ci_checks import run_baseline_checks
-
-    result = run_baseline_checks(
-        project_root,
-        fail_fast=False,
-        ci_mode=True,
-        policy_provider=lambda: exec_policy_from_discovery(lambda: fetch),
-        content_integrity=False,
-        mcp_config_consistency=False,
-    )
-    failing = {
-        c.name
-        for c in result.checks
-        if c.name not in _RENDERED_BY_THE_INSTALL_OWNER
-        and (not c.passed or getattr(c, "warned", False))
-    }
-    tolerated = _FILLED_BY_APPLY if writes else frozenset()
-    if failing - tolerated:
-        raise Decline(f"audit: {sorted(failing - tolerated)[0]}")
-    return bool(failing)
-
-
 def _refuse_unsilent_executables(lock: Any) -> None:
     """Only a silent allow hits: a gated or denied package prints the full run's lines."""
     from apm_cli.security.executables import TRUST_DENIED, TRUST_GATED
@@ -544,28 +475,50 @@ def _refuse_lifecycle_scripts(project_root: Path) -> None:
         raise Decline("lifecycle scripts")
 
 
-def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
-    """Native plugin registration and retirement run only in the full install's
-    last phases (install/pipeline.py: codex_plugins, claude_plugins), which APPLY omits.
+def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None:
+    """Native admission (claude_plugins/admission.py) re-decides a plugin package on
+    every full run while a target can load it natively: it may register, park or retire
+    it. An Agent Plugin always declines; a Claude-format plugin with no such target among
+    the recorded targets and the ones the install would choose now deploys loose, like
+    any package, and keeps the fast path (#6332). A row the lock records as a native
+    plugin is judged by install/native_replay.py instead (#6361).
     """
-    from apm_cli.codex_plugins.ledger import ledger_path_for
-    from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.models.validation import PackageType
-    from apm_cli.native_plugins.record import lock_native_plugins
+    from apm_cli.native_plugins.scopes import plugin_harnesses
 
-    if lock_native_plugins(lock):
-        raise Decline("native plugin")
-    if os.path.lexists(ledger_path_for(project_root / APM_MODULES_DIR)):
-        # Codex registrations APM owns: the full run refreshes or retires them.
-        raise Decline("codex native registrations")
-    from apm_cli.native_plugins.claude_marketplaces import project_release_pending
-
-    if project_release_pending(project_root):
-        # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
-        raise Decline("claude marketplace registration")
-    plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
-    if any(getattr(dep, "package_type", None) in plugins for dep in lock.dependencies.values()):
+    kinds = {
+        getattr(dep, "package_type", None)
+        for dep in lock.dependencies.values()
+        if getattr(dep, "native_plugin", None) is None  # native rows: install/native_replay.py
+    }
+    if PackageType.AGENT_PLUGIN.value in kinds:
         raise Decline("plugin package")
+    if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
+        return
+    names = {t.name for t in targets}  # _refuse_target_switch: the install's own set
+    if plugin_harnesses(agent_plugin=False, user_scope=False) & names:
+        raise Decline("plugin package")
+
+
+def _refuse_target_switch(project_root: Path, targets: Any, policy: Any) -> tuple[Any, Any]:
+    """Replay only the targets the install would choose now (#6370) and the saved personal
+    harnesses it already deployed (#6608); returns the ``(manifest, resolved)`` it read."""
+    from click import ClickException
+
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.fast_output import install_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+        resolved = install_targets(project_root, manifest)
+    except (ClickException, ValueError):
+        raise Decline("target set") from None  # the full run reports it
+    if set(resolved.targets) != {t.name for t in targets}:
+        raise Decline("target set")
+    if why := policy_replay_refusal(project_root, manifest, policy):
+        raise Decline(why)
+    return manifest, resolved
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -646,16 +599,15 @@ def _commit(
     the pre-run tree and prints its own outcome once.
     """
     from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.termination import raise_if_terminated
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.fast_output import held_output, quiet
     from apm_cli.install.resolution_staging import ResolutionStagingSession
     from apm_cli.install.transaction import ApplyRestoreIncomplete, journaled_apply
 
     modules = project_root / APM_MODULES_DIR
-    # Package copies and file bytes are staged inside apm_modules, on the
-    # project's filesystem, so each one appears by a single rename or link.
-    # An interrupted run leaves only an inactive staging root the next
-    # install removes (install/resolution_staging.py).
+    # Packages and file bytes are staged in apm_modules (the project's filesystem): each appears
+    # by one rename or link; a killed run leaves a staging root the next install removes.
     staging = ResolutionStagingSession(modules)
     created: list[_Created] = []
     try:
@@ -666,8 +618,10 @@ def _commit(
             # run's commit; a cleanup that fails is reported there, so it decides.
             if staging.remove_abandoned_roots():
                 raise Decline("abandoned staging cleanup failed")
-            scratch = staging.prepare_replacement(modules / _SCRATCH)
-            scratch.mkdir()
+            scratch = None
+            if files:  # a no-op stages nothing, so it writes nothing in the project (#6578)
+                scratch = staging.prepare_replacement(modules / _SCRATCH)
+                scratch.mkdir()
             replacements = []
             for source, install_path in staged:
                 replacement = staging.prepare_replacement(install_path)
@@ -687,6 +641,7 @@ def _commit(
                 session.record(written, targets, owner)
             session.flush()
             render()
+            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)
     except BaseException as exc:
         # The journal has put every deployed path back; the packages go next.
         prior = exc.issues if isinstance(exc, ApplyRestoreIncomplete) else []
@@ -770,7 +725,6 @@ def try_apply(
             raise Decline("locked marketplace root")  # resolve names a stale root (#5669)
         if (project_root / ".apm").exists():
             raise Decline("root project primitives")
-        _refuse_native_plugins(project_root, lock)
         _refuse_legacy_skill_layout(project_root, lock)
         from apm_cli.core.experimental import is_enabled
 
@@ -794,6 +748,14 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
+        from apm_cli.install import native_replay
+
+        if reason := native_replay.refusal(
+            project_root, lock, targets, getattr(fetch, "policy", None)
+        ):
+            raise Decline(reason)  # the native plugin phases are not settled (#6361)
+        chosen = _refuse_target_switch(project_root, targets, getattr(fetch, "policy", None))
+        _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
@@ -807,17 +769,19 @@ def try_apply(
             project_root, lock, fetch, frozen_disposition
         ):
             if decide_only:
-                _trace("no-op (attested record)")
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
+                _trace(decided_noop(project_root, "no-op (attested record)"))
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
-                    project_root, lock, fetch, targets, session, started, frozen_disposition
+                    project_root, lock, fetch, targets, session, started, frozen_disposition, chosen
                 )
             )
         packages = _plan_packages(project_root, lock)
         receipts = session.receipt_hashes()
         _refuse_orphans(project_root, lock, receipts)
-        records = _package_records(lock, targets, deploy)
+        records = _package_records(lock, targets, deploy, project_root)
         files = _plan_files(
             project_root,
             lock,
@@ -840,15 +804,26 @@ def try_apply(
             _verify_staged(project_root, lock, stage_root, targets, fetch, bool(packages))
             if decide_only:
                 # Test seam (APM_INSTALL_FAST_PATH=decide): report the decision, write nothing.
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
                 _trace(
                     f"applied a verified diff ({len(files)} files)"
                     if files or packages
-                    else "no-op (desired state already deployed)"
+                    else decided_noop(project_root, "no-op (desired state already deployed)")
                 )
                 return True
 
             def render() -> None:
-                _render(project_root, lock, outcomes, packages, files, started, frozen_disposition)
+                _render(
+                    project_root,
+                    lock,
+                    outcomes,
+                    packages,
+                    files,
+                    started,
+                    frozen_disposition,
+                    chosen,
+                )
 
             # The decision is final: nothing above wrote to the project or HOME.
             held = _commit(project_root, fetch, staged, files, targets, session, recheck, render)
@@ -893,11 +868,12 @@ def _commit_attested(
     session: Any,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> Any:
     """Render the no-op through the proven no-op's own path: an empty diff, journaled."""
 
     def render() -> None:
-        _render(project_root, lock, [], [], [], started, frozen_disposition)
+        _render(project_root, lock, [], [], [], started, frozen_disposition, chosen)
 
     return _commit(project_root, fetch, [], [], targets, session, False, render)
 
@@ -910,11 +886,11 @@ def _render(
     files: list,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> None:
-    """Print the full run's lines through its own owners (install/fast_output.py)."""
-    from apm_cli.core.scope import manifest_file
+    """Print the full run's lines through its own owners (install/fast_output.py);
+    *chosen* is the manifest and targets ``_refuse_target_switch`` resolved."""
     from apm_cli.install import fast_output
-    from apm_cli.models.apm_package import APMPackage
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
@@ -923,10 +899,15 @@ def _render(
     fast_output.render(
         project_root,
         lock,
-        APMPackage.from_apm_yml(manifest_file(project_root)),
+        chosen[0],
+        targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
-        installed=sum(1 for o in outcomes if o.files_written or o.key in fetched),
+        installed=len(
+            {o.key for o in outcomes if o.files_written or o.key in fetched}
+            # The full run's claude_plugins phase counts each native plugin it settles (#6376).
+            | {k for k, d in lock.dependencies.items() if getattr(d, "native_plugin", None)}
+        ),
         frozen_disposition=frozen_disposition,
         fetched=fetched,
     )

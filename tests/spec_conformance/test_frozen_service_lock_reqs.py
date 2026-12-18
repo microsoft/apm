@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
@@ -46,7 +46,7 @@ def test_frozen_service_command_preserves_committed_lock_bytes(
             },
         ),
     )
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     args = ("install", "--no-policy")
     baseline = runner.run(args, cwd=project.root, env=environment)
     assert baseline.returncode == 0, baseline.stdout + baseline.stderr

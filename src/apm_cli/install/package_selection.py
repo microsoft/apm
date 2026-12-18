@@ -98,17 +98,25 @@ def complete_partial_selection(
     tree: DependencyTree,
     lockfile: LockFile | None,
 ) -> tuple[list[DependencyReference], frozenset[str]]:
-    """Add declared local deps the lock lacks to a partial selection, in graph order (#4198).
+    """Add declared local deps no lock row claims to a partial selection, in graph order.
+
+    #4198: the lock lacks them; #6550: the lock pins them in place without claims.
 
     Returns the completed selection and the unique keys added implicitly. The
     install pipeline and its dry-run preview both call this, so the preview
     names exactly what a real partial install locks.
     """
     locked = lockfile.dependencies if lockfile is not None else {}
+    # An init --discover --apply pin (#6550) records a skill folder in place and claims
+    # no file; only an install claims it. Any row an install wrote, even one that
+    # deployed nothing (a collision), carries its package type, so it stays claimed.
+    from apm_cli.deps.lockfile_pins import is_init_pin
+
+    claimed = {key for key, row in locked.items() if not is_init_pin(row, lockfile)}
     keep = {dep.get_identity() for dep in selected}
     implicit = [
         dep
-        for dep in unlocked_local_dependencies(tree, complete, locked)
+        for dep in unlocked_local_dependencies(tree, complete, claimed)
         if dep.get_identity() not in keep
     ]
     keep |= {dep.get_identity() for dep in implicit}
@@ -121,7 +129,10 @@ def with_unlocked_local_dependencies(
 ) -> list[DependencyReference]:
     """Complete the pipeline's partial selection and record the implicit locals (#4198)."""
     completed, implicit_keys = complete_partial_selection(
-        ctx.deps_to_install, complete, ctx.dependency_graph.dependency_tree, ctx.existing_lockfile
+        ctx.deps_to_install,
+        complete,
+        ctx.dependency_graph.dependency_tree,
+        ctx.existing_lockfile,
     )
     # The CLI --skill overlay targets the named packages, never these (#4198).
     ctx.implicit_local_keys = implicit_keys

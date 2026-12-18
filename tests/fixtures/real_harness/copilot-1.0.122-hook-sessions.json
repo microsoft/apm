@@ -1,0 +1,11 @@
+{
+  "source": "real-harness run 49520953978 (main 4d4fac44), artifact real-harness-copilot-1.0.122-ubuntu-24.04, cell copilot-hooks-project",
+  "guarded": {
+    "log": "05-guarded.log",
+    "stdout": " \u2717 Shell Create sentinel file Denied by preToolUse hook: rh-hooks guard\n   touch '/home/runner/work/_temp/rh/copilot-hooks-project/sentinel-guarded'\n\nDONE\n\n"
+  },
+  "after_uninstall_path_denied": {
+    "log": "08-after-uninstall.log",
+    "stdout": " \u2717 Shell  Permission denied because no interactive user response was available. Retry in an interact\n   touch '/home/runner/work/_temp/rh/copilot-hooks-project/sentinel-after-uninstall'\n   Approval check\n     \u2514 \u2717 Denied, no one to approve shell path\n       (/home/runner/work/_temp/rh/copilot-hooks-project/sentinel-after-uninstall)\n   Permission denied because no interactive user response was available. Retry in an interactive \n   session so the user can approve it, or try an alternative that does not require this permission.\n\nThe command was denied permission, so the file was not created.\n\n"
+  }
+}

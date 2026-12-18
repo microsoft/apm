@@ -709,7 +709,7 @@ def _unhashed_source_files(source: Path) -> dict[str, Path]:
             if entry.is_symlink():
                 try:
                     target = entry.resolve(strict=True)
-                except OSError as exc:
+                except (OSError, RuntimeError) as exc:  # a loop: RuntimeError before 3.13
                     raise PathTraversalError(f"Symlink '{entry}' is unresolvable: {exc}") from exc
                 ensure_path_within(target, source)
                 if target.is_dir():
@@ -897,6 +897,7 @@ def _refuse_unverifiable_local_survivors(
     chain refuses.
     """
     from ...core.remediation import RESYNC_DEPLOYED
+    from ...utils.paths import resolved_or_none
     from .local_survivors import read_survivor_direct_refs
 
     project_root = Path(apm_yml_path).parent
@@ -909,9 +910,9 @@ def _refuse_unverifiable_local_survivors(
                 unresolved.append(package)  # no target to check: unverifiable
                 continue
             raw = Path(row.local_path).expanduser()
-            try:
-                directory = raw.resolve() if raw.is_absolute() else (project_root / raw).resolve()
-            except (OSError, RuntimeError):
+            # The loop-safe owner: a looping path is unverifiable on every Python (#6472).
+            directory = resolved_or_none(raw if raw.is_absolute() else project_root / raw)
+            if directory is None:
                 unresolved.append(package)  # unverifiable: never dropped from the check
                 continue
             local.setdefault(directory, []).append(package)

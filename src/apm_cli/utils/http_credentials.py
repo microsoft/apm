@@ -236,9 +236,21 @@ def default_port(scheme: str) -> int | None:
 
 
 def origin_label(url: str) -> str:
-    """Return ``scheme://host[:port]`` of *url* for diagnostics (no userinfo)."""
-    parts = urllib.parse.urlsplit(url)
-    return f"{parts.scheme.lower()}://{parts.netloc.rpartition('@')[2].lower()}"
+    """Return ``scheme://host[:port]`` of *url* for diagnostics.
+
+    Built from the host and port of the shared formatter's rendering of *url*.
+    """
+    from apm_cli.utils.credential_rendering import redact_url_userinfo
+
+    parts = urllib.parse.urlsplit(redact_url_userinfo(url, drop_query=True))
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{parts.scheme.lower()}://{host}" + (f":{port}" if port is not None else "")
 
 
 def _comparable_query(query: str) -> tuple[tuple[str, str], ...]:
@@ -423,6 +435,9 @@ def split_url_credentials(url: str) -> tuple[str, dict[str, str]]:
     )
     user = urllib.parse.unquote(parts.username or "")
     password = urllib.parse.unquote(parts.password or "")
+    from apm_cli.utils.secret_registry import register_userinfo
+
+    register_userinfo(user, password)
     token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
     return stripped, {"Authorization": f"Basic {token}"}
 

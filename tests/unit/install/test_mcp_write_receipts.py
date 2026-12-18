@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from apm_cli.core.null_logger import NullCommandLogger
+from apm_cli.install.mcp.adopted_entries import note_mcp_adoption
+from apm_cli.install.mcp.cleanup_evidence import forget_removed_mcp_writes
 from apm_cli.install.mcp.ownership import mcp_native_hash
 from apm_cli.install.mcp.unowned_writes import (
     mark_unowned_mcp_writes,
@@ -17,7 +22,6 @@ from apm_cli.install.mcp.unowned_writes import (
 from apm_cli.install.mcp.write_receipts import (
     McpWriteReceipts,
     _parses,
-    forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
     note_mcp_write,
@@ -1023,10 +1027,7 @@ def test_symlinked_evidence_is_reported_on_a_lockless_install(
 def _recreate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Report *root* at another inode, as a container started from a rebuilt image does."""
     import os
-    import sys
 
-    if sys.platform == "win32":
-        pytest.skip("Windows receipts are not rebound")
     real_stat, resolved = Path.stat, root.resolve()
 
     def stat(self: Path, *args, **kwargs) -> os.stat_result:
@@ -1667,3 +1668,369 @@ def test_the_audit_path_never_builds_the_client_that_creates_vscode(
     vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
     assert vscode == [], vscode
     assert not (project / ".vscode").exists()
+
+
+# -- adopted shared entries (#6408) -----------------------------------------------
+
+_SHARED_RUNTIME = "windsurf"  # keeps one user-wide MCP config, never a workspace one
+
+
+def _shared(project: Path) -> Path:
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(_SHARED_RUNTIME, project_root=project)
+    return Path(client.peek_config_path())
+
+
+def _plant_shared(project: Path, servers: dict) -> Path:
+    config = _shared(project)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": servers}, indent=2) + "\n")
+    return config
+
+
+def _adopt(project: Path, runtime: str = _SHARED_RUNTIME) -> McpWriteReceipts:
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        note_mcp_adoption(runtime, SERVER)
+    return McpWriteReceipts.open(project, user_scope=False)
+
+
+def test_an_adopted_shared_entry_is_recorded_apart_from_the_writes(project: Path) -> None:
+    config = _plant_shared(project, {SERVER: ENTRY})
+
+    store = _adopt(project)
+
+    (adopted,) = store.adopted.values()
+    assert (adopted.runtime, adopted.name, adopted.key) == (_SHARED_RUNTIME, SERVER, SERVER)
+    assert adopted.config == config.absolute().as_posix()
+    assert store.writes == {}
+    # On disk: an adopted row with no fingerprint, and no write row.
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    assert data["writes"] == []
+    assert data["adopted"] == [
+        {"runtime": _SHARED_RUNTIME, "name": SERVER, "config": adopted.config, "key": SERVER}
+    ]
+
+
+def test_an_identical_workspace_entry_is_never_adopted(project: Path) -> None:
+    _write_entries(project, {SERVER: ENTRY})
+
+    store = _adopt(project, "copilot")
+
+    assert store.adopted == {} and store.writes == {}
+    assert not store.path.exists()
+
+
+def test_an_adopted_entry_is_never_retired_or_removed(project: Path) -> None:
+    """No removal authority: neither retirement path touches an adopted entry."""
+    config = _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+    before = config.read_bytes()
+    logger = _Logger()
+
+    retire_undeclared_mcp_writes(
+        set(), project_root=project, user_scope=False, exclude=None, logger=logger
+    )
+    retire_unclaimed_mcp_writes({}, {}, project, False, None, logger)
+
+    assert config.read_bytes() == before
+    assert not logger.removed and not logger.warnings
+    assert set(McpWriteReceipts.open(project, user_scope=False).adopted) != set()
+
+
+def test_an_adoption_is_dropped_once_its_entry_is_absent(project: Path) -> None:
+    _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+    _plant_shared(project, {})
+
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        pass
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    assert store.adopted == {} and not store.path.exists()
+
+
+def test_an_adoption_this_project_then_writes_becomes_its_write(project: Path) -> None:
+    _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        note_mcp_write(_SHARED_RUNTIME, SERVER, mcp_native_hash(ENTRY))
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    assert store.adopted == {}
+    assert [write.name for write in store.writes.values()] == [SERVER]
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    assert "adopted" not in data
+    assert [row["name"] for row in data["writes"]] == [SERVER]
+
+
+def test_a_looping_shared_config_link_adopts_nothing_and_never_raises(project: Path) -> None:
+    """A symlink loop in place of the shared config makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13: the install records no adoption and goes on."""
+    config = _shared(project)
+    config.parent.mkdir(parents=True)
+    try:
+        config.symlink_to(config)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    store = _adopt(project)
+
+    assert store.adopted == {} and store.writes == {}
+    assert not store.path.exists()
+    assert config.is_symlink()
+
+
+def test_write_evidence_of_a_looping_project_root_is_unreadable_not_a_crash(
+    tmp_path: Path,
+) -> None:
+    """A project root that is a symlink to itself makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13 (#6472): the store reports its evidence as
+    unreadable (OSError, its documented contract), which every caller handles."""
+    root = tmp_path / "loop"
+    try:
+        root.symlink_to(root)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    with pytest.raises(OSError, match="cannot be read"):
+        McpWriteReceipts.open(root, user_scope=False)
+
+    assert root.is_symlink() and os.readlink(root).removeprefix("\\\\?\\") == str(root)
+
+
+def test_opening_write_evidence_resolves_the_project_root_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost (#6472): opening the evidence walks the project root once. A second
+    resolve of the root showed up as a repeated os-level lstat of every component.
+
+    Pinned on the Linux kernel resolve form; the stock fallback (macOS, other POSIX)
+    also walks the root again in materialization_evidence_paths, as it does on main.
+    """
+    from apm_cli.utils.realpath import kernel_resolves
+
+    if not kernel_resolves():
+        pytest.skip("the root walk is pinned for the Linux kernel resolve form")
+    McpWriteReceipts.open(project, user_scope=False)
+    walked: list[str] = []
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        walked.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+
+    root_walk = {os.fspath(path) for path in (project, *project.parents)}
+    repeated = sorted({path for path in walked if path in root_walk and walked.count(path) > 1})
+    assert repeated == [], walked
+    assert store.writes == {}
+    assert project.is_dir()
+
+
+def test_a_dangling_config_link_is_unknown_not_an_absent_config(project: Path) -> None:
+    """A config path that is a link to a missing target (#6265) does not parse as an
+    absent config, so the receipt store never forgets the writes it records."""
+    from apm_cli.integration.user_config_reader import config_parses_as_object
+
+    config = project / ".mcp.json"
+    try:
+        config.symlink_to(project / "gone.json")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    assert config_parses_as_object(str(config)) is False
+    assert config_parses_as_object(str(project / "absent.json")) is True
+    assert config.is_symlink() and not config.exists()
+
+
+@pytest.mark.parametrize("user_scope", [False, True])
+def test_an_undeclared_claim_behind_a_dangling_config_link_is_unreadable(
+    project: Path, user_scope: bool
+) -> None:
+    """The lock claims ``notes`` for Cursor, apm.yml no longer declares it, and the
+    Cursor config is a dangling link (#6265): the verdict is unreadable at project and
+    user scope, never stale (project) or kept (user)."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.kept_verdict import claim_verdict
+
+    client = ClientFactory.create_client("cursor", project_root=project, user_scope=user_scope)
+    config = Path(client.peek_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        config.symlink_to(config.parent / "gone.json")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    lock = LockFile()
+    lock.mcp_target_servers = {"cursor": ["notes"]}
+
+    verdict = claim_verdict(lock, {}, project_root=project, user_scope=user_scope)
+
+    assert verdict.stale == [] and verdict.kept == []
+    assert [(runtime, name, reason) for runtime, name, _, reason in verdict.unreadable] == [
+        ("cursor", "notes", "its path is a broken or looping link, or cannot be read")
+    ]
+    assert config.is_symlink()
+
+
+# -- JetBrains non-object root (#6386) -------------------------------------------
+
+
+def _intellij_install(project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Path, str]:
+    """Write and note the entry in the JetBrains config; return the client, config and text."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    # Windows resolves the JetBrains config under LOCALAPPDATA, not XDG_CONFIG_HOME.
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
+    client = ClientFactory.create_client("intellij", project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"servers": {SERVER: ENTRY}}, indent=2) + "\n"
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(text, encoding="utf-8")
+        native = MCPConflictDetector(client).get_existing_server_configs()[SERVER]
+        note_mcp_write("intellij", SERVER, mcp_native_hash(client.managed_server_config(native)))
+    return client, config, text
+
+
+@pytest.mark.parametrize(
+    "document", ["[]", '"servers"', "3"], ids=["list-root", "string-root", "number-root"]
+)
+def test_a_non_object_jetbrains_config_keeps_its_receipt_until_repaired(
+    project: Path, monkeypatch: pytest.MonkeyPatch, document: str
+) -> None:
+    """#6386: valid JSON that is not an object is unusable, never proof the entry is gone.
+
+    Receipt pruning and lockless retirement keep the record; once the file is
+    repaired, update proves the entry and retirement removes it as APM's own.
+    """
+    _client, config, text = _intellij_install(project, monkeypatch)
+    config.write_text(document, encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is None, "an unusable config proves nothing"
+    store.forget_absent()
+    store.save()
+    logger = _Logger()
+    _retire(project, logger)
+    forget_removed_mcp_writes(project, user_scope=False)
+
+    assert config.read_text(encoding="utf-8") == document, "the user's file is never rewritten"
+    assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
+    assert [w.name for w, _ in kept_mcp_writes(project, user_scope=False, managed=())] == [SERVER]
+
+    config.write_text(text, encoding="utf-8")
+    repaired = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = repaired.writes.values()
+    assert repaired.proven(write), "update still recognises the entry APM owns"
+    _retire(project, _Logger())
+    assert SERVER not in json.loads(config.read_text(encoding="utf-8"))["servers"]
+
+
+@pytest.mark.parametrize("state", ["missing", "object-without-entry"])
+def test_a_usable_jetbrains_config_without_the_entry_forgets_its_receipt(
+    project: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """#6386: a missing file or an object without the entry is confirmed absence, as before."""
+    config = _intellij_install(project, monkeypatch)[1]
+    if state == "missing":
+        config.unlink()
+    else:
+        config.write_text('{"servers": {}}\n', encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is False
+    store.forget_absent()
+    store.save()
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
+
+
+@pytest.mark.parametrize("profile", ["same", "switched"])
+def test_a_looping_intellij_folder_keeps_only_the_selected_profile_s_receipt(
+    project: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """IntelliJ wrote to profile A; the selected profile's IntelliJ folder then loops
+    (#6472). A's receipt is the selected config's own when A itself loops (kept as
+    unverifiable), but proves nothing once XDG_CONFIG_HOME/LOCALAPPDATA selects another
+    profile B: path identity decides, never the refused lookup."""
+    _client, config, _text = _intellij_install(project, monkeypatch)
+    if profile == "switched":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-b"))
+        monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata-b"))
+        root = "localappdata-b" if sys.platform == "win32" else "xdg-b"
+        folder = project.parent / root / "github-copilot" / "intellij"
+    else:
+        folder = config.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if folder.exists():
+        config.unlink()
+        folder.rmdir()
+    try:
+        folder.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    written = McpWriteReceipts.open(project, user_scope=False).written_to_selected()
+
+    expected = {"intellij": {SERVER: config.absolute().as_posix()}} if profile == "same" else {}
+    assert written == expected
+    assert folder.is_symlink()
+
+
+@pytest.mark.parametrize("profile", ["same", "switched"])
+def test_a_kept_entry_in_a_looping_selected_intellij_folder_is_still_reported(
+    project: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """Install kept an undeclared IntelliJ entry; the selected profile's folder then loops
+    (#6472). With no lock claim, audit still reports the kept entry (presence unknown,
+    never a silent drop), and install neither forgets nor removes it. Once another
+    profile is selected, the record proves nothing there and nothing is reported."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.policy.ci_checks import _kept_mcp_entries
+
+    _client, config, _text = _intellij_install(project, monkeypatch)
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    store.mark_kept(write)
+    store.save()
+    if profile == "switched":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-b"))
+        monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata-b"))
+        root = "localappdata-b" if sys.platform == "win32" else "xdg-b"
+        folder = project.parent / root / "github-copilot" / "intellij"
+    else:
+        folder = config.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if folder.exists():
+        config.unlink()
+        folder.rmdir()
+    try:
+        folder.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    found = _kept_mcp_entries(project, LockFile(), user_scope=False)
+    removed = McpWriteReceipts.open(project, user_scope=False).retire_undeclared(
+        set(), exclude=None, logger=_Logger()
+    )
+
+    if profile == "same":
+        (check,) = found
+        assert check.name == "kept-mcp-entries" and check.details == [
+            f"MCP server {SERVER!a} in {config.absolute().as_posix()} (intellij)"
+        ]
+    else:
+        assert found == ()
+    assert removed == set()
+    (kept,) = McpWriteReceipts.open(project, user_scope=False).writes.values()
+    assert kept.kept and kept.config == config.absolute().as_posix()
+    assert folder.is_symlink()

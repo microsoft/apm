@@ -163,7 +163,10 @@ of `name@contoso`. Add `--strict` to fail CI on any finding.
 
 ## Release the marketplace
 
-Before you tag, run the release checks. They write nothing:
+Before you tag, set `version:` in `apm.yml` to the release (for example
+`1.0.0`, matching the `v1.0.0` tag). The default `lockstep` versioning strategy
+checks each local package's version against it. Then run the release checks.
+They write nothing:
 
 ```bash frame="terminal"
 apm pack --check-versions --check-clean

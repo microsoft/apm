@@ -34,8 +34,10 @@ from tests.lifecycle.journeys.test_journeys import (
     _StepFacts,
     journey_witnesses,
 )
+from tests.lifecycle.journeys.twins import TWINS, publish_twin
 from tests.lifecycle.world.clone import clone
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -63,7 +65,7 @@ class _ScriptedRun(JourneyRun):
         world = world or self.world
         queue = self.replies.get(line)
         assert queue, f"the control ran an unscripted command {line!r}"
-        command = _command(line, queue.pop(0), world.project, self._normalize)
+        command = _command(line, queue.pop(0), world.project, self._stream)
         _write(world, self.pending_writes)
         self.pending_writes = {}
         return command
@@ -77,11 +79,17 @@ class _Egress:
         return list(self._log)
 
 
-def _command(line: str, scripted: controls.Scripted, cwd: Path, normalize) -> _Command:
-    result = CommandResult(
-        tuple(shlex.split(line)), scripted.exit, scripted.stdout, scripted.stderr, cwd
+def _command(line: str, scripted: controls.Scripted, cwd: Path, stream) -> _Command:
+    """One scripted command, its streams built as the journey runner builds them.
+
+    ``<PROJECT>`` in scripted text stands for the world's project path, so the
+    runner's path masking and unwrapping apply exactly as on a real run.
+    """
+    stdout, stderr = (
+        text.replace("<PROJECT>", str(cwd)) for text in (scripted.stdout, scripted.stderr)
     )
-    return _Command(line, result, normalize(scripted.stdout), normalize(scripted.stderr))
+    result = CommandResult(tuple(shlex.split(line)), scripted.exit, stdout, stderr, cwd)
+    return _Command(line, result, stream(stdout), stream(stderr))
 
 
 def _write(world, files: Mapping[str, str | None]) -> None:
@@ -93,6 +101,21 @@ def _write(world, files: Mapping[str, str | None]) -> None:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+
+
+def _serve_twins(world, edits: Mapping[str, Mapping[str, str | None]]) -> dict[str, Path]:
+    """Publish each named content twin, its authored files edited, as the world would serve it."""
+    if not edits:
+        return {}
+    root = world.root / "control-twins"
+    factory = LocalGitRepositoryFactory(root / "repositories", env=world.env)
+    served = {}
+    for slug, changes in edits.items():
+        twin = TWINS[slug]
+        files = {**twin.files, **changes}
+        files = {path: text for path, text in files.items() if text is not None}
+        served[slug] = publish_twin(factory, replace(twin, files=files), root)
+    return served
 
 
 def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
@@ -107,9 +130,10 @@ def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
     run = _ScriptedRun(world, journey, {}, None)
     run.replies = {line: list(answers) for line, answers in scenario.replies.items()}
     run.pending_writes = {}
+    run.twin_origins = _serve_twins(world, scenario.twins)
     before = run._roots()
     commands = [
-        _command(line, scripted, world.project, run._normalize)
+        _command(line, scripted, world.project, run._stream)
         for line, scripted in zip(step["run"], scenario.outputs, strict=True)
     ]
     _write(world, scenario.writes)

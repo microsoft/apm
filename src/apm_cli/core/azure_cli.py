@@ -182,6 +182,9 @@ class AzureCliBearerProvider:
                 self._last_error = exc
                 raise
             self._last_error = None
+            from apm_cli.utils.secret_registry import register_secret
+
+            register_secret(token)
             self._cache[self.ADO_RESOURCE_ID] = (token, expires_at)
             return token
 

@@ -80,6 +80,12 @@ forms in both dependency blocks while retaining alias and connection checks.
 The older v0.1 and 0.1.41 URLs keep their bytes and their erroneous rejections.
 Omit `$schema` for APM's current working draft; do not silently assign this
 subset to schema-less manifests. Unknown identities still fail closed.
+OpenAPM 1.0.0-rc.1 uses
+`https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json`
+(the 0.1.48 constraints; no compatibility guarantee). A `$schema` naming a later
+version of the same major installs with one `[i]` line under the newest version
+APM knows, unknown fields ignored and kept; an unknown major fails before any
+write; `0.x` identities match only exactly.
 
 Populate both descriptions when you ship a HYBRID package. `apm pack`
 warns when `apm.yml.description` is missing so listings do not
@@ -267,7 +273,9 @@ APM automatically normalises event names per target (e.g. `postToolUse`
 becomes `PostToolUse` in Claude; see the alias table below) and rewrites path variables
 (`${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`) to
 the correct target-specific form. Kiro materializes one JSON document per
-hook action under `.kiro/hooks/`.
+hook action under `.kiro/hooks/`, named `<package> <name>` when the handler
+sets `name` (for example `{ "type": "command", "name": "format check", ... }`),
+otherwise `<package> <Event> <n>`.
 
 For Claude and Codex, APM wraps flat command entries in hook groups with a
 nested `hooks` array: `{ "matcher", "hooks": [...] }` in
@@ -326,16 +334,22 @@ documented Claude alias (for example `errorOccurred`, `subagentStart`, or
 `stop`) fails
 the install for that package before `.claude/settings.json` changes; limit
 the package to targets that support it. PascalCase names absent from the
-table pass to Claude unchanged. For Copilot, names absent from the table are
-preserved; an unmapped name whose casing conflicts with the target convention
-emits an install warning. Equivalent spellings of one binding are written
+table pass to Claude unchanged. Gemini CLI gets its own event names (`BeforeTool`,
+`AfterTool`, `BeforeAgent` for prompt submit, `AfterAgent` for `Stop`, `PreCompress`
+for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with one warning.
+Copilot, Codex, Kiro and Antigravity likewise write only the events their docs
+list (see the targets matrix); Windsurf gets no hooks, because it never read the
+file APM wrote.
+For Copilot, a documented name absent from the table is
+kept as written and an undocumented one is skipped with one warning; an unmapped
+name whose casing conflicts with the target convention emits an install warning. Equivalent spellings of one binding are written
 once; bindings with different matchers (for example `Bash` and `*`) stay
 separate.
 
 When a hook command references a script inside `hooks/` or `.apm/hooks/`,
 APM deploys that hook source bundle so sibling helper files resolve at
-runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini,
-Antigravity, and Windsurf), Copilot, and Kiro receive the same bundle.
+runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini and
+Antigravity), Copilot, and Kiro receive the same bundle.
 
 For portable hook scripts, quote the complete package-relative path:
 `"${PLUGIN_ROOT}/scripts/my hook.sh"`. A split-quoted path such as
@@ -356,7 +370,7 @@ background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
 `npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
 path they run is checked like any script path.
 Name hook scripts without `$` or backticks: Claude rejects such a path;
-Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+Copilot, Cursor and Gemini render it single-quoted after an
 interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
 run directly as the program skip the entry with a warning.
 
@@ -370,9 +384,12 @@ Copilot's hook loader scans project `.github/hooks/` and user
 `hooks` key. APM also omits nested JSON bundle assets for these targets;
 use a non-JSON format for hook runtime configuration. Use the `.mjs`
 extension for ES module scripts targeting Copilot or VS Code. Copilot
-receives hook entries flat (one per handler); a hook group whose matcher
-is not empty, `*` or `.*` has no Copilot equivalent and is skipped for
-Copilot only, with a warning.
+receives hook entries flat (one per handler). A tool guard of plain names
+(`Bash`, `Edit|Write`) on `PreToolUse`, `PostToolUse` or
+`PermissionRequest` keeps a per-entry `matcher` of Copilot's tool names
+(`Bash` becomes `bash|powershell`, per Copilot's documented Claude-name
+table). Any other matcher that is not empty, `*` or `.*` (a regex, an
+unknown name, an `mcp__` tool) is skipped for Copilot only, with a warning.
 
 ### Hook command paths: project-scope stays repo-relative
 
@@ -433,7 +450,8 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | `targets: [all]` | Legacy; treated as omitted (auto-detect) |
 | `targets: [all, claude]` | Legacy compatibility treats the field as omitted and warns; remove `all` and list intended canonical targets |
 | `targets:` and `target:` both set | **Parse error** -- pick one |
-| `targets: []`, `targets: ""`, or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
+| `targets: []` | The team commits no harness files: install locks dependencies and deploys nothing for the team; a plain `apm compile` still writes the team's `AGENTS.md` (harness-neutral team content); in a dependency, no restriction. Needs the first APM release that implements req-mf-030 |
+| `targets: ""` or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
 | `target: null` | Legacy omission spelling; adds no package restriction |
 | `target: []` or `target: ""` | **Parse error** -- remove the line if you meant auto-detect |
 | `targets:`/`target:` omitted | Resolution falls through to auto-detect from filesystem signals (`.github/copilot-instructions.md`, `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/`, `.claude/`, `CLAUDE.md`, `.grok/`, `.cursor/`, `.cursorrules`, `.codex/`, `.gemini/`, `GEMINI.md`, `.opencode/`, `.windsurf/`, `.kiro/`, `.pi/`). For MCP, this makes lockfile runtime ownership intentionally machine-dependent; declare targets for portable ownership. |
@@ -580,14 +598,18 @@ temperature: 0.7
 ---
 ```
 
-### 3. Context (`*.context.md`, deprecated)
+### 3. Reference files (`*.context.md`, `*.memory.md`)
 
-Context files (`*.context.md`, `*.memory.md`) are deprecated but still work;
-removal is postponed until a migration preserves relative links. `apm compile`
-and `apm install` warn once per run. Do not author new ones. Leave a context
-file in place if instructions link to it. For content used only by a skill,
-you can move the text into that skill's `references/` folder and link it from
-`SKILL.md` as `references/<file>.md`.
+Reference files that instructions link to, kept in `.apm/context/` (or
+`.apm/memory/`). Link them by a path relative to the instruction, for example
+`[architecture](../context/arch.context.md)`. `apm compile` resolves each link
+from its own instruction: the instruction's own package wins over a same-name
+file elsewhere. A bare name resolves only when exactly one package ships it;
+otherwise compile warns and leaves the link as written. A path that names no
+file never falls back to another package's copy. A link that leaves its
+package (`../` or a symlink) is left as written and named. Qualified
+`package:file` names are not supported. For content used only by a skill, use
+the skill's `references/` folder.
 
 ### 4. Prompt / Agent Workflow (`*.prompt.md`)
 
@@ -625,6 +647,10 @@ Review ${input:pr_url} focusing on ${input:focus_areas}.
 When installed as a Claude Code slash command, APM maps `input:` to
 Claude's `arguments:` frontmatter and converts `${input:name}` to `$name`
 placeholders. An `argument-hint` is auto-generated unless one is already set.
+For OpenCode commands, `${input:name}` becomes positional `$1..$n` in
+`input:` order, with no `arguments:` key. If the body also uses native `$1` or
+`$ARGUMENTS`, or the target has no argument placeholders (for example Cursor),
+the text is kept and APM warns.
 Claude commands also keep `when_to_use`, `disable-model-invocation`,
 `user-invocable`, `disallowed-tools`, `effort`, `context`, `agent`,
 `background`, `shell`, and an authored `arguments` when there is no `input:`.
@@ -701,7 +727,7 @@ reachability, take effect only when the receiving harness supports them.
 APM does not filter the picker itself. `visibility: internal` is an accepted
 alias (the canonical field wins if both are set). Verbatim targets (Copilot,
 Claude, Cursor, OpenCode, Grok Build) carry the field through unchanged.
-Codex and Kiro cannot represent it, so APM emits an install-time warning
+Codex, Kiro and Gemini cannot represent it, so APM emits an install-time warning
 naming the agent instead of silently dropping it -- the APM source stays the
 authority for the preserved metadata.
 
@@ -742,8 +768,9 @@ agent with Codex.
 #### Per-harness model values
 
 Agent files and model ids belong to each harness vendor. APM writes a
-string `model` verbatim to every agent target (a Claude `sonnet` also
-lands in the Codex TOML, with a warning naming the agent). APM does
+string `model` verbatim to every agent target except Gemini (a Claude
+`sonnet` also lands in the Codex TOML, with a warning naming the agent;
+Gemini skips the agent instead, see below). APM does
 not add a per-target model map or `codex:`
 override block (#3324). Workarounds:
 
@@ -839,6 +866,51 @@ IDE process, hook, and powers tools); `@server`, `@server/tool`,
 `subagent/<agent>`, `@builtin`, `@mcp`, `*`. `context` and `todo_list` stay accepted for compatibility.
 Ref: [kiro.dev/docs/tools/](https://kiro.dev/docs/tools/)
 (accessed 2026-11-19).
+
+#### Gemini target: validated frontmatter
+
+Gemini CLI (`targets: [gemini]`) loads agents from `.gemini/agents/<name>.md`
+(project) and `~/.gemini/agents/<name>.md` (`--global`). Its loader rejects a
+file with any unknown frontmatter key, so APM writes only `name`,
+`description`, `tools`, `model`, `display_name`, `temperature`, `max_turns`
+and `timeout_mins`, and drops the rest. Qualified against Gemini CLI v0.70.0.
+
+```yaml
+---
+name: build-worker          # defaults to the file stem; lowercase slug
+description: Runs the build # required
+tools:                      # optional; omitted = inherit the session's tools
+  - run_shell_command
+  - read_file
+  - mcp_github_*            # MCP tools: mcp_<server>_<tool>, mcp_<server>_*, mcp_*
+model: inherit              # optional; inherit or a gemini-* id
+---
+```
+
+Other keys are dropped with a warning naming them. APM skips the whole
+agent with a warning (other agents still deploy) when:
+
+- `description` is missing, or `name` is not a lowercase slug equal to the
+  file stem, or the file name starts with `_`;
+- `name` is a Gemini built-in agent (`codebase_investigator`, `cli_help`,
+  `generalist`, `browser_agent`), or, as a best-effort collision check,
+  another agent file in the target directory appears to declare the same
+  `name` (Gemini keeps one agent per name; its loader is the authority);
+- a `tools` value is not a Gemini tool name, `mcp_<server>_<tool>`,
+  `mcp_<server>_*`, `mcp_*`, `*` or `discovered_tool_<name>` (APM does not
+  map Claude or Copilot names such as `Read` or `codebase`);
+- `model` is not `inherit` or `gemini-*`;
+- the source declares a key Gemini cannot carry without losing a restriction
+  or changing the agent type: `mcp_servers`, `mcpServers`, `mcp-servers`,
+  `disallowedTools`, `disallowed-tools`, `permissionMode`, `hooks`,
+  `isolation`, `permissions`, `permission`, `kind: remote`, `agent_card_url`,
+  `agent_card_json`, `auth`, `readonly: true`,
+  `disable-model-invocation: true`, `infer: false`, `disabled`/`disable: true`.
+
+APM does not write Gemini's folder trust or agent acknowledgement state.
+Refs: [subagents](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md),
+[tools](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/reference/tools.md),
+[`agentLoader.ts`](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/packages/core/src/agents/agentLoader.ts).
 
 ### 6. Skill (folder-based, `SKILL.md`)
 

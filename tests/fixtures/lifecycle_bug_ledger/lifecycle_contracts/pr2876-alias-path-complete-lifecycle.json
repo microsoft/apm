@@ -474,6 +474,26 @@
       "disposition": "semantic_na",
       "reason": "Previews run-script prompts; no project run script is declared."
     },
+    "profile": {
+      "disposition": "semantic_na",
+      "reason": "Dispatch only; profile leaves are assessed individually."
+    },
+    "profile apply": {
+      "disposition": "semantic_na",
+      "reason": "Copies personal skills into ignored skill folders of one checkout; never changes apm_modules, the lockfile or team-deployed files."
+    },
+    "profile delete": {
+      "disposition": "semantic_na",
+      "reason": "Deletes a saved personal selection under APM_HOME; no project state."
+    },
+    "profile reset": {
+      "disposition": "semantic_na",
+      "reason": "Removes only unchanged personal copies of one checkout; never touches team-installed dependency state."
+    },
+    "profile save": {
+      "disposition": "semantic_na",
+      "reason": "Saves a personal selection under APM_HOME; changes no project."
+    },
     "prune": {
       "disposition": "applicable",
       "reason": "Project declaration removal; global removal uses uninstall instead.",
@@ -533,6 +553,14 @@
         "generated-global-canonical",
         "generated-global-aliased"
       ]
+    },
+    "targets add": {
+      "disposition": "semantic_na",
+      "reason": "Edits the team set in a project apm.yml; this fixture's lifecycle declares no team targets."
+    },
+    "targets remove": {
+      "disposition": "semantic_na",
+      "reason": "Edits the team set in a project apm.yml; this fixture's lifecycle declares no team targets."
     },
     "uninstall": {
       "disposition": "applicable",

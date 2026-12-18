@@ -1319,14 +1319,13 @@ def unambiguous_https_hostname(url: str | None) -> str | None:
 
 
 def sanitize_token_url_in_message(message: str, host: str | None = None) -> str:
-    """Sanitize occurrences of token-bearing https URLs for the given host in message.
+    """Mask the user-info part of every URL in *message* as ``***@``.
 
-    If host is None, default_host() is used. Replaces https://<anything>@host with https://***@host
+    Renders through the shared user-info rule (utils/credential_rendering), so
+    a part holding ``@`` or a space is masked whole; *host* is kept for callers
+    and no longer narrows the masking.
     """
-    if not host:
-        host = default_host()
+    from .credential_rendering import mask_text_userinfo
 
-    # Escape host for regex
-    host_re = re.escape(host)
-    pattern = rf"https://[^@\s]+@{host_re}"
-    return re.sub(pattern, f"https://***@{host}", message)
+    del host
+    return mask_text_userinfo(message)

@@ -1,0 +1,37 @@
+{
+  "issue": 6702,
+  "pr": 6709,
+  "fixed_in": "Unreleased",
+  "summary": "Two-part semver ranges the docs show as valid failed: a git ref: of ~1.4 or >=2.0 <3 raised Invalid semver range, and a marketplace version: of ^2.0 matched no tag even with v2.3.1 published. One range parser now reads the OpenAPM v0.1 section 7.3.1 table (partial operands, wildcards, comma AND, || OR, hyphen) for the registry gate, git ref classification, tag selection, the marketplace resolver and require_pinned_constraint; an unreadable marketplace range or bare partial is refused when apm.yml is read.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.local_refusal_before_network",
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "range cells used only three-part versions and no oracle parsed the documented examples through both resolve paths; pinning was judged on the first alternative only; a bare-number pre-listing bypassed the egress guards the pin lookup uses; the range-shape and prerelease checks were judged on the whole expression, not per alternative or per token boundary",
+  "negative_control": "revert src/apm_cli/marketplace/semver.py parse_range to three-part operands -> test_partial_range_reads_as_the_spec_table[^2.0-inside0-outside0] and test_marketplace_caret_two_part_resolves_reporter_tags fail",
+  "regression_tests": [
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_partial_range_reads_as_the_spec_table",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_git_ref_partial_range_routes_to_semver",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_git_ref_caret_two_part_resolves_reporter_tags",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_caret_two_part_resolves_reporter_tags",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_unreadable_range_is_refused_when_the_manifest_is_read",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_bare_partial_version_is_refused_naming_its_ranges",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_no_match_names_the_highest_available_version",
+    "tests/unit/marketplace/test_documented_semver_ranges.py::test_documented_range_parses_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_pinned_constraint_judges_every_alternative",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_partial_bound_never_admits_a_prerelease_it_does_not_name",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_stays_a_literal_ref_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_names_the_literal_and_the_range_forms",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestMarketplaceRegisteredRefPropagation::test_a_bare_number_version_lists_no_remote",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_naming_no_ref_says_it_is_a_literal_ref",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_naming_a_tag_resolves_it",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_keeps_a_clone_failure_message",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_prerelease_opt_in_holds_only_in_the_alternative_that_names_it",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_wildcard_part_is_a_range_only_as_a_whole_token"
+  ]
+}

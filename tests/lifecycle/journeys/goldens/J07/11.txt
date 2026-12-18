@@ -1,0 +1,14 @@
+# apm journey golden v1: J07 step 11
+$ apm install -g
+[exit 0]
+--- stdout
+[i] Installing to user scope (<APM_HOME>/)
+[>] Installing dependencies from apm.yml...
+[!] Plugin 'p-skill' also found in marketplace 'lifecycle-market'. Verify you are installing from the intended source.
+  [+] <user scope> (local)
+  |-- (files unchanged)
+  [+] lifecycle/p-skill #v1.0.0 @<SHA8> (cached)
+  |-- (files unchanged)
+
+[*] Updated apm.lock.yaml in <DUR>.
+--- stderr

@@ -1,0 +1,9 @@
+# apm journey golden v1: J27 step 7
+$ git add -A
+[exit 0]
+--- stdout
+--- stderr
+$ git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: update and uninstall; A: restamped"
+[exit 0]
+--- stdout
+--- stderr

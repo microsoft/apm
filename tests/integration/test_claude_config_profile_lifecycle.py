@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -41,14 +41,7 @@ def _scenario(tmp_path: Path) -> tuple[IsolatedApmEnvironment, Path, ApmLifecycl
         targets=("claude",),
     )
     dump_yaml(load_yaml(package.manifest_path), isolated.config_root / "apm.yml")
-    source = Path(__file__).resolve().parents[2] / "src"
-    runner = ApmLifecycleRunner(
-        (
-            sys.executable,
-            "-c",
-            f"import sys; sys.path.insert(0, {str(source)!r}); from apm_cli.cli import cli; cli()",
-        )
-    )
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     return isolated, package.root, runner
 
 
@@ -432,7 +425,14 @@ class _ProfileSkills:
         )
         return package.root
 
-    def run(self, command: str, root: Path, *packages: Path) -> CommandResult:
+    def run(
+        self,
+        command: str,
+        root: Path,
+        *packages: Path,
+        extra: dict[str, str] | None = None,
+        expect: int = 0,
+    ) -> CommandResult:
         """Run a global install or uninstall with *root* as the selected profile."""
         args = [command, "--global", *(str(package) for package in packages)]
         if command == "install":
@@ -444,9 +444,10 @@ class _ProfileSkills:
             env={
                 **self.isolated.subprocess_env(),
                 "CLAUDE_CONFIG_DIR": "" if root == self.default else str(root),
+                **(extra or {}),
             },
         )
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == expect, result.stdout + result.stderr
         return result
 
     def state(self, root: Path) -> tuple[set[str], set[str]]:
@@ -488,6 +489,30 @@ def test_profile_uninstall_removes_only_the_selected_profile(
     assert env.state(selected) == (set(), set())
     assert env.state(other) == (set(), set())
     assert _declared(env.manifest_path) == []
+
+
+def test_a_profile_uninstall_whose_lock_save_fails_is_incomplete(tmp_path: Path) -> None:
+    """Position 6 (#6970 x #6985): a selected-profile uninstall whose lock save fails
+    exits 1 with "Uninstall incomplete", claims no completion, and leaves the shared
+    user manifest and lockfile byte for byte; the other profile keeps its skill."""
+    env = _ProfileSkills(tmp_path, "home")
+    package = env.package("profile-skills", "demo")
+    env.run("install", env.default, package)
+    env.run("install", env.profile_b, package)
+    manifest = env.manifest_path.read_bytes()
+    lock = env.lock_path.read_bytes()
+
+    result = env.run(
+        "uninstall", env.profile_b, package, extra={"APM_TEST_FAIL_LOCK_REPLACE": "1"}, expect=1
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "Uninstall incomplete: apm.lock.yaml was not updated" in output, output
+    assert "Uninstall complete" not in output, output
+    assert "personal file" not in output, output
+    assert env.manifest_path.read_bytes() == manifest, output
+    assert env.lock_path.read_bytes() == lock, output
+    assert env.state(env.default) == ({"demo"}, {"demo"})
 
 
 def test_profile_uninstall_does_not_redeploy_retained_package(tmp_path: Path) -> None:

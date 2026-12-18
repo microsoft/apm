@@ -28,6 +28,12 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_mcp_registry import LocalMcpRegistryFactory
+from tests.utils.user_scope_remedy import (
+    REGISTRY_SLOT,
+    printed_user_scope_remedies,
+    registry_flag,
+    same_registry,
+)
 
 CursorScenario = tuple[Path, dict[str, str], IsolatedApmEnvironment]
 
@@ -172,12 +178,12 @@ class TestMcpEnvVarHeadersCopilot:
                     "args": [
                         "--token=${env:MY_STDIO_TOKEN}",
                         "--bearer=${MY_STDIO_TOKEN}",
-                        "--legacy=<MY_LEGACY_VAR>",
+                        "--legacy=${MY_LEGACY_VAR}",
                     ],
                     "env": {
                         "PRIMARY_TOKEN": "${MY_STDIO_TOKEN}",
                         "PREFIXED_TOKEN": "${env:MY_STDIO_TOKEN}",
-                        "LEGACY_TOKEN": "<MY_LEGACY_VAR>",
+                        "LEGACY_TOKEN": "${MY_LEGACY_VAR}",
                     },
                 }
             ],
@@ -224,7 +230,7 @@ class TestMcpEnvVarHeadersCopilot:
             f"${{env:VAR}} in stdio env must translate to ${{VAR}}.\nGot: {env_block!r}"
         )
         assert env_block.get("LEGACY_TOKEN") == "${MY_LEGACY_VAR}", (
-            f"Legacy <VAR> in stdio env must translate to ${{VAR}}.\nGot: {env_block!r}"
+            f"A second ${{VAR}} in stdio env must remain ${{VAR}}.\nGot: {env_block!r}"
         )
 
         # args list: all three syntaxes translate to ${VAR}.
@@ -236,7 +242,7 @@ class TestMcpEnvVarHeadersCopilot:
             f"Bare ${{VAR}} in stdio args must remain ${{VAR}}.\nGot: {args!r}"
         )
         assert "--legacy=${MY_LEGACY_VAR}" in args, (
-            f"Legacy <VAR> in stdio args must translate to ${{VAR}}.\nGot: {args!r}"
+            f"A second ${{VAR}} in stdio args must remain ${{VAR}}.\nGot: {args!r}"
         )
 
         # CRITICAL: neither secret may appear as a literal anywhere.
@@ -253,6 +259,7 @@ class TestMcpEnvVarHeadersCopilot:
 # strips them so a run never depends on the host's CI variables (#5822).
 _NON_INTERACTIVE_MARKERS = (
     "APM_E2E_TESTS",
+    "APM_NON_INTERACTIVE",
     "BUILDKITE",
     "CI",
     "GITHUB_ACTIONS",
@@ -297,7 +304,7 @@ class TestMcpEnvVarHeadersCursor:
                     "url": "https://example.com/mcp",
                     "headers": {
                         "Authorization": "Bearer ${MY_BEARER_TOKEN}",
-                        "x-mixed": "a=${env:MY_BEARER_TOKEN};b=<MY_BEARER_TOKEN>",
+                        "x-mixed": "a=${env:MY_BEARER_TOKEN};b=${MY_BEARER_TOKEN}",
                         "x-static": "authored-header",
                     },
                 }
@@ -370,7 +377,7 @@ class TestMcpEnvVarHeadersCursor:
                         "OPTIONAL": None,
                         "REFERENCE": "${CURSOR_TOKEN}",
                         "ENVPREFIX": "${env:CURSOR_TOKEN}",
-                        "ANGLE": "<CURSOR_TOKEN>",
+                        "ANGLE": "${CURSOR_TOKEN}",
                     },
                 }
             ],
@@ -862,7 +869,8 @@ class TestMcpEnvVarHeadersCursor:
     @pytest.mark.parametrize(
         ("scenario", "end_mode", "warned"),
         [
-            pytest.param("runtime-arg", 0o600, True, id="runtime-arg-secret"),
+            # A secret argument value is never written to the project file (#6557).
+            pytest.param("runtime-arg", 0o644, False, id="runtime-arg-secret"),
             pytest.param("escaped", 0o600, True, id="escaped-value"),
             pytest.param("registry-default", 0o644, False, id="registry-default-only"),
             pytest.param("github-default", 0o644, False, id="github-default-only"),
@@ -941,7 +949,19 @@ class TestMcpEnvVarHeadersCursor:
         notices = [line for line in output.splitlines() if "removed group and other" in line]
         assert len(notices) == (1 if warned else 0), output
         if scenario == "runtime-arg":
-            assert "runtime-secret-5822" in text, text
+            assert "runtime-secret-5822" not in text, text
+            flat = " ".join(output.split())
+            assert flat.count(f"Skipping MCP server '{document['name']}' for codex") == 1, flat
+            assert (
+                "to install it at user scope, set API_TOKEN in the environment, then run: "
+            ) in flat, flat
+            [remedy] = printed_user_scope_remedies(output)
+            printed, argv = registry_flag(remedy.command)
+            assert argv == [
+                *("apm", "install", "-g", "--mcp", document["name"]),
+                *("--target", "codex", "--registry", REGISTRY_SLOT),
+            ], remedy.command
+            assert same_registry(printed, registry.url), remedy.command
         elif scenario == "escaped":
             assert 'esc"aped' not in text and "secret-5822" in text, text
         elif scenario == "registry-default":

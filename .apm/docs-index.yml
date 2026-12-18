@@ -266,6 +266,22 @@ pages:
     cli: [apm audit, apm deps, apm deps list, apm install, apm marketplace, apm marketplace add, apm marketplace browse, apm marketplace list, apm marketplace remove, apm marketplace update, apm outdated, apm search, apm update]
     flags: [--frozen, --name, --path, --ref, --refresh, --target]
     schemas: [.codex-plugin/plugin.json, apm.lock.yaml, apm.yml, marketplace.json, plugin.json]
+- path: docs/src/content/docs/consumer/mixed-tool-teams.mdx
+  title: Adopt APM in a mixed-tool team
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm compile, apm install, apm list, apm profile, apm targets, apm targets add, apm targets remove]
+    flags: [--frozen, --local]
+    schemas: [CLAUDE.local.md, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/consumer/personal-setup.mdx
+  title: "Use your own skills alongside the team's"
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm install, apm list, apm policy status, apm profile, apm profile apply, apm profile delete, apm profile reset, apm profile save, apm targets add, apm uninstall, apm update]
+    flags: [--dry-run, --global, --local, --target]
+    schemas: [SKILL.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/consumer/run-in-ci.mdx
   title: Run in CI
   persona: consumer
@@ -335,9 +351,17 @@ pages:
   persona: enterprise
   promise: 3
   documents_symbols:
-    cli: [apm audit, apm experimental, apm experimental enable, apm export-patch, apm install, apm policy, apm policy status]
-    flags: [--check, --ci, --external, --force, --frozen, --no-policy, --policy]
+    cli: [apm audit, apm experimental, apm experimental enable, apm export-patch, apm install, apm outdated, apm policy, apm policy status]
+    flags: [--check, --ci, --external, --force, --format, --frozen, --no-policy, --policy, --policy-add]
     schemas: [apm-policy.yml, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/enterprise/govern-every-machine.mdx
+  title: Enforce policy on every developer machine
+  persona: enterprise
+  promise: 3
+  documents_symbols:
+    cli: [apm audit, apm config, apm config set, apm config unset, apm install, apm policy, apm policy status, apm update]
+    flags: [--check, --ci, --global, --json, --no-policy, --policy, --policy-add, --policy-source]
+    schemas: [apm-policy.yml, apm.yml]
 - path: docs/src/content/docs/enterprise/index.mdx
   title: Govern your organization
   persona: enterprise
@@ -722,6 +746,14 @@ pages:
     cli: [apm compile, apm list, apm preview, apm run]
     flags: [--param, --verbose]
     schemas: [.prompt.md, apm.yml]
+- path: docs/src/content/docs/reference/cli/profile.md
+  title: apm profile
+  persona: cross
+  promise: cross
+  documents_symbols:
+    cli: [apm install, apm list, apm profile, apm profile apply, apm profile delete, apm profile reset, apm profile save]
+    flags: [--dry-run, --verbose]
+    schemas: [SKILL.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/reference/cli/prune.md
   title: apm prune
   persona: cross
@@ -858,6 +890,14 @@ pages:
     cli: []
     flags: []
     schemas: [apm.yml]
+- path: docs/src/content/docs/reference/performance-budget.md
+  title: Performance budget
+  persona: cross
+  promise: cross
+  documents_symbols:
+    cli: [apm install]
+    flags: []
+    schemas: []
 - path: docs/src/content/docs/reference/package-types.md
   title: Package Types
   persona: cross
@@ -908,6 +948,14 @@ pages:
     schemas: [.agent.md, .codex-plugin/plugin.json, .instructions.md, .prompt.md, SKILL.md, apm.lock.yaml, apm.yml, hooks.json, plugin.json]
 - path: docs/src/content/docs/specs/conformance.md
   title: Conformance statement
+  persona: spec
+  promise: meta
+  documents_symbols:
+    cli: []
+    flags: []
+    schemas: []
+- path: docs/src/content/docs/specs/openapm-editors-draft.md
+  title: OpenAPM editor's draft
   persona: spec
   promise: meta
   documents_symbols:
@@ -986,7 +1034,7 @@ symbol_index:
     apm export-patch: [docs/src/content/docs/concepts/how-apm-works.md, docs/src/content/docs/consumer/run-in-ci.mdx, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/enforce-in-ci.mdx, docs/src/content/docs/getting-started/coming-from.md, docs/src/content/docs/producer/test-packages.md, docs/src/content/docs/reference/cli/audit.md, docs/src/content/docs/reference/cli/export-patch.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/troubleshooting/index.md]
     apm find: [docs/src/content/docs/concepts/how-apm-works.md, docs/src/content/docs/consumer/choose-harnesses.mdx, docs/src/content/docs/consumer/install-plugins.md, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/security.md, docs/src/content/docs/reference/cli/find.md, docs/src/content/docs/reference/cli/view.md, docs/src/content/docs/troubleshooting/index.md]
     apm init: [docs/src/content/docs/consumer/choose-harnesses.mdx, docs/src/content/docs/contributing/integration-testing.md, docs/src/content/docs/getting-started/coming-from.md, docs/src/content/docs/index.mdx, docs/src/content/docs/producer/create-a-package.mdx, docs/src/content/docs/quickstart.mdx, docs/src/content/docs/reference/cli/init.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/pack.md, docs/src/content/docs/reference/cli/plugin.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/targets-matrix.md, docs/src/content/docs/troubleshooting/common-errors.md]
-    apm install: [docs/src/content/docs/about/compared.md, docs/src/content/docs/concepts/agent-supply-chain.md, docs/src/content/docs/concepts/glossary.md, docs/src/content/docs/concepts/how-apm-works.md, docs/src/content/docs/consumer/approve-executables.mdx, docs/src/content/docs/consumer/choose-harnesses.mdx, docs/src/content/docs/consumer/install-mcp-servers.md, docs/src/content/docs/consumer/install-packages.md, docs/src/content/docs/consumer/install-plugins.md, docs/src/content/docs/consumer/installing-from-marketplaces.md, docs/src/content/docs/consumer/run-in-ci.mdx, docs/src/content/docs/consumer/update-and-refresh.mdx, docs/src/content/docs/contributing/development-guide.md, docs/src/content/docs/contributing/integration-testing.md, docs/src/content/docs/enterprise/apm-policy.mdx, docs/src/content/docs/enterprise/control-executables.mdx, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/enforce-in-ci.mdx, docs/src/content/docs/enterprise/index.mdx, docs/src/content/docs/enterprise/org-marketplace.mdx, docs/src/content/docs/enterprise/registry-proxy.md, docs/src/content/docs/enterprise/security.md, docs/src/content/docs/getting-started/authentication.md, docs/src/content/docs/getting-started/coming-from.md, docs/src/content/docs/index.mdx, docs/src/content/docs/integrations/canvas.md, docs/src/content/docs/integrations/copilot-app.md, docs/src/content/docs/integrations/copilot-cowork.md, docs/src/content/docs/integrations/external-scanners.md, docs/src/content/docs/integrations/hermes.md, docs/src/content/docs/integrations/openclaw.md, docs/src/content/docs/producer/build-a-plugin.mdx, docs/src/content/docs/producer/create-a-package.mdx, docs/src/content/docs/producer/publish-to-a-marketplace.mdx, docs/src/content/docs/producer/release-a-version.md, docs/src/content/docs/producer/test-packages.md, docs/src/content/docs/producer/write-primitives.md, docs/src/content/docs/quickstart.mdx, docs/src/content/docs/reference/baseline-checks.md, docs/src/content/docs/reference/cli/approve.md, docs/src/content/docs/reference/cli/audit.md, docs/src/content/docs/reference/cli/auth.md, docs/src/content/docs/reference/cli/cache.md, docs/src/content/docs/reference/cli/compile.md, docs/src/content/docs/reference/cli/config.md, docs/src/content/docs/reference/cli/deny.md, docs/src/content/docs/reference/cli/deps.md, docs/src/content/docs/reference/cli/experimental.md, docs/src/content/docs/reference/cli/export-patch.md, docs/src/content/docs/reference/cli/find.md, docs/src/content/docs/reference/cli/init.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/lifecycle.md, docs/src/content/docs/reference/cli/list.md, docs/src/content/docs/reference/cli/lock.md, docs/src/content/docs/reference/cli/marketplace.md, docs/src/content/docs/reference/cli/mcp.md, docs/src/content/docs/reference/cli/outdated.md, docs/src/content/docs/reference/cli/pack.md, docs/src/content/docs/reference/cli/policy.md, docs/src/content/docs/reference/cli/prune.md, docs/src/content/docs/reference/cli/publish.md, docs/src/content/docs/reference/cli/runtime.md, docs/src/content/docs/reference/cli/search.md, docs/src/content/docs/reference/cli/self-update.md, docs/src/content/docs/reference/cli/targets.md, docs/src/content/docs/reference/cli/uninstall.md, docs/src/content/docs/reference/cli/unpack.md, docs/src/content/docs/reference/cli/update.md, docs/src/content/docs/reference/cli/view.md, docs/src/content/docs/reference/environment-variables.md, docs/src/content/docs/reference/lockfile-spec.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/package-types.md, docs/src/content/docs/reference/policy-schema.md, docs/src/content/docs/reference/registries.md, docs/src/content/docs/reference/targets-matrix.md, docs/src/content/docs/specs/openapm-v0.1.md, docs/src/content/docs/troubleshooting/common-errors.md, docs/src/content/docs/troubleshooting/index.md, docs/src/content/docs/troubleshooting/install-failures.md, docs/src/content/docs/troubleshooting/ssl-issues.md]
+    apm install: [docs/src/content/docs/about/compared.md, docs/src/content/docs/concepts/agent-supply-chain.md, docs/src/content/docs/concepts/glossary.md, docs/src/content/docs/concepts/how-apm-works.md, docs/src/content/docs/consumer/approve-executables.mdx, docs/src/content/docs/consumer/choose-harnesses.mdx, docs/src/content/docs/consumer/install-mcp-servers.md, docs/src/content/docs/consumer/install-packages.md, docs/src/content/docs/consumer/install-plugins.md, docs/src/content/docs/consumer/installing-from-marketplaces.md, docs/src/content/docs/consumer/run-in-ci.mdx, docs/src/content/docs/consumer/update-and-refresh.mdx, docs/src/content/docs/contributing/development-guide.md, docs/src/content/docs/contributing/integration-testing.md, docs/src/content/docs/enterprise/apm-policy.mdx, docs/src/content/docs/enterprise/control-executables.mdx, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/enforce-in-ci.mdx, docs/src/content/docs/enterprise/index.mdx, docs/src/content/docs/enterprise/org-marketplace.mdx, docs/src/content/docs/enterprise/registry-proxy.md, docs/src/content/docs/enterprise/security.md, docs/src/content/docs/getting-started/authentication.md, docs/src/content/docs/getting-started/coming-from.md, docs/src/content/docs/index.mdx, docs/src/content/docs/integrations/canvas.md, docs/src/content/docs/integrations/copilot-app.md, docs/src/content/docs/integrations/copilot-cowork.md, docs/src/content/docs/integrations/external-scanners.md, docs/src/content/docs/integrations/hermes.md, docs/src/content/docs/integrations/openclaw.md, docs/src/content/docs/producer/build-a-plugin.mdx, docs/src/content/docs/producer/create-a-package.mdx, docs/src/content/docs/producer/publish-to-a-marketplace.mdx, docs/src/content/docs/producer/release-a-version.md, docs/src/content/docs/producer/test-packages.md, docs/src/content/docs/producer/write-primitives.md, docs/src/content/docs/quickstart.mdx, docs/src/content/docs/reference/baseline-checks.md, docs/src/content/docs/reference/cli/approve.md, docs/src/content/docs/reference/cli/audit.md, docs/src/content/docs/reference/cli/auth.md, docs/src/content/docs/reference/cli/cache.md, docs/src/content/docs/reference/cli/compile.md, docs/src/content/docs/reference/cli/config.md, docs/src/content/docs/reference/cli/deny.md, docs/src/content/docs/reference/cli/deps.md, docs/src/content/docs/reference/cli/experimental.md, docs/src/content/docs/reference/cli/export-patch.md, docs/src/content/docs/reference/cli/find.md, docs/src/content/docs/reference/cli/init.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/lifecycle.md, docs/src/content/docs/reference/cli/list.md, docs/src/content/docs/reference/cli/lock.md, docs/src/content/docs/reference/cli/marketplace.md, docs/src/content/docs/reference/cli/mcp.md, docs/src/content/docs/reference/cli/outdated.md, docs/src/content/docs/reference/cli/pack.md, docs/src/content/docs/reference/cli/policy.md, docs/src/content/docs/reference/cli/prune.md, docs/src/content/docs/reference/cli/publish.md, docs/src/content/docs/reference/cli/runtime.md, docs/src/content/docs/reference/cli/search.md, docs/src/content/docs/reference/cli/self-update.md, docs/src/content/docs/reference/cli/targets.md, docs/src/content/docs/reference/cli/uninstall.md, docs/src/content/docs/reference/cli/unpack.md, docs/src/content/docs/reference/cli/update.md, docs/src/content/docs/reference/cli/view.md, docs/src/content/docs/reference/environment-variables.md, docs/src/content/docs/reference/lockfile-spec.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/package-types.md, docs/src/content/docs/reference/performance-budget.md, docs/src/content/docs/reference/policy-schema.md, docs/src/content/docs/reference/registries.md, docs/src/content/docs/reference/targets-matrix.md, docs/src/content/docs/specs/openapm-v0.1.md, docs/src/content/docs/troubleshooting/common-errors.md, docs/src/content/docs/troubleshooting/index.md, docs/src/content/docs/troubleshooting/install-failures.md, docs/src/content/docs/troubleshooting/ssl-issues.md]
     apm lifecycle: [docs/src/content/docs/enterprise/control-executables.mdx, docs/src/content/docs/reference/cli/lifecycle.md, docs/src/content/docs/reference/environment-variables.md]
     apm lifecycle init: [docs/src/content/docs/reference/cli/lifecycle.md]
     apm lifecycle test: [docs/src/content/docs/reference/cli/lifecycle.md]
@@ -1017,7 +1065,7 @@ symbol_index:
     apm mcp list: [docs/src/content/docs/consumer/install-mcp-servers.md, docs/src/content/docs/reference/cli/config.md, docs/src/content/docs/reference/cli/mcp.md]
     apm mcp search: [docs/src/content/docs/consumer/install-mcp-servers.md, docs/src/content/docs/reference/cli/mcp.md]
     apm mcp show: [docs/src/content/docs/reference/cli/mcp.md]
-    apm outdated: [docs/src/content/docs/consumer/installing-from-marketplaces.md, docs/src/content/docs/consumer/update-and-refresh.mdx, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/registry-proxy.md, docs/src/content/docs/producer/release-a-version.md, docs/src/content/docs/reference/cli/deps.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/lock.md, docs/src/content/docs/reference/cli/outdated.md, docs/src/content/docs/reference/cli/update.md, docs/src/content/docs/reference/cli/view.md, docs/src/content/docs/troubleshooting/install-failures.md]
+    apm outdated: [docs/src/content/docs/consumer/installing-from-marketplaces.md, docs/src/content/docs/consumer/update-and-refresh.mdx, docs/src/content/docs/enterprise/drift-detection.md, docs/src/content/docs/enterprise/enforce-in-ci.mdx, docs/src/content/docs/enterprise/registry-proxy.md, docs/src/content/docs/producer/release-a-version.md, docs/src/content/docs/reference/cli/deps.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/lock.md, docs/src/content/docs/reference/cli/outdated.md, docs/src/content/docs/reference/cli/update.md, docs/src/content/docs/reference/cli/view.md, docs/src/content/docs/troubleshooting/install-failures.md]
     apm pack: [docs/src/content/docs/concepts/glossary.md, docs/src/content/docs/consumer/install-packages.md, docs/src/content/docs/enterprise/org-marketplace.mdx, docs/src/content/docs/enterprise/registry-proxy.md, docs/src/content/docs/enterprise/security.md, docs/src/content/docs/integrations/canvas.md, docs/src/content/docs/producer/build-a-plugin.mdx, docs/src/content/docs/producer/publish-to-a-marketplace.mdx, docs/src/content/docs/producer/release-a-version.md, docs/src/content/docs/producer/test-packages.md, docs/src/content/docs/reference/cli/install.md, docs/src/content/docs/reference/cli/marketplace.md, docs/src/content/docs/reference/cli/pack.md, docs/src/content/docs/reference/cli/plugin.md, docs/src/content/docs/reference/cli/publish.md, docs/src/content/docs/reference/cli/unpack.md, docs/src/content/docs/reference/environment-variables.md, docs/src/content/docs/reference/lockfile-spec.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/package-types.md, docs/src/content/docs/reference/registries.md, docs/src/content/docs/reference/targets-matrix.md, docs/src/content/docs/specs/openapm-v0.1.md, docs/src/content/docs/troubleshooting/install-failures.md]
     apm plugin: [docs/src/content/docs/producer/build-a-plugin.mdx, docs/src/content/docs/reference/cli/init.md, docs/src/content/docs/reference/cli/plugin.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/package-types.md]
     apm plugin init: [docs/src/content/docs/producer/build-a-plugin.mdx, docs/src/content/docs/reference/cli/init.md, docs/src/content/docs/reference/cli/plugin.md, docs/src/content/docs/reference/manifest-schema.md, docs/src/content/docs/reference/package-types.md]

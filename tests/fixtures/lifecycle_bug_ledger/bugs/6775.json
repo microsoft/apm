@@ -1,0 +1,22 @@
+{
+  "issue": 6775,
+  "pr": 6776,
+  "fixed_in": "Unreleased",
+  "summary": "apm auth <host> --export printed export VAR='[REDACTED]' instead of the token, so eval \"$(apm auth <host> --export)\" exported a placeholder on every platform; on a native Windows console it failed with 'Error: Windows error 6' and printed no line, because the line was echoed through a console handle captured at import, which re-pointing fd 1 for the run had closed. One writer, utils/console.emit_intentional_stdout, now writes the real line to the restored fd 1, on a pipe and a native console alike.",
+  "failure_modes": [
+    "outcome",
+    "portability"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_auth_export_native_console.py::test_export_prints_its_line_on_a_native_windows_console",
+    "tests/integration/test_auth_export_native_console.py::test_export_writes_only_the_export_line_to_a_pipe",
+    "tests/integration/test_auth_export_native_console.py::test_export_writes_only_the_export_line_to_a_redirected_file",
+    "tests/integration/test_auth_export_native_console.py::test_export_prints_a_helper_credential_of_no_known_shape",
+    "tests/integration/test_auth_export_native_console.py::test_eval_of_the_export_line_sets_the_exact_credential"
+  ],
+  "why_missed": "no cell consumed the export line through a pipe or eval, and none ran it on a native Windows console",
+  "negative_control": "tests/integration/test_architecture_owner_rule_mutations.py::test_owner_rule_catches_its_guard_mutation[registry-delegation-intentional-stdout]; the console cell's control, plain 'apm auth gitlab.com' on the same console, exits 0 before and after"
+}

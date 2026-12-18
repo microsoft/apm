@@ -128,29 +128,31 @@ def test_a_project_installed_before_the_fix_keeps_its_skill_and_heals_the_lock(
     healed = driver.run(world, ("install",))
     assert healed.returncode == 0, (healed.stdout, healed.stderr)
     assert (world.project / _SKILL).read_bytes() == _PROJECT
-    # No render of the dependency deploys the shadowed skill, so nothing proves
-    # APM wrote the leaked file: it is left in place and named, never deleted.
+    # No receipt names the leaked file and the dependency's locked render runs
+    # without it, so the evidence disproves the claim: the file is left in
+    # place and named once, and its claim leaves the lock (#5865).
     assert notes.exists()
-    assert f"Kept {_NOTES}: no local deployment receipt" in healed.stdout
+    dropped = f"Dropped lock claim for {_NOTES}: APM did not write it; the file is kept."
+    assert healed.stdout.count(dropped) == 1, healed.stdout
+    assert f"Kept {_NOTES}" not in healed.stdout, healed.stdout
     lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
     (dep,) = lock["dependencies"]
-    # The project's path is the project's; the kept file stays claimed until resolved.
+    # The project's path is the project's; the leaked file is no one's.
     assert _SKILL not in (dep.get("deployed_files") or [])
     assert _SKILL not in (dep.get("deployed_file_hashes") or {})
+    assert _NOTES not in (dep.get("deployed_files") or [])
+    assert _NOTES not in (dep.get("deployed_file_hashes") or {})
     assert lock["local_deployed_file_hashes"][_SKILL] == _sha(_PROJECT)
     healed_state = _snapshot(world)
     again = driver.run(world, ("install",))
     assert again.returncode == 0, (again.stdout, again.stderr)
-    # Until the user resolves it, each install names the kept file once.
-    assert again.stdout.count(f"Kept {_NOTES}") == 1
+    # No claim is left to judge: the next install is silent about the file.
+    assert _NOTES not in again.stdout, again.stdout
     assert _snapshot(world) == healed_state
     # The printed hint: delete it if you no longer need it.
     notes.unlink()
     resolved = driver.run(world, ("install",))
     assert resolved.returncode == 0, (resolved.stdout, resolved.stderr)
-    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
-    (dep,) = lock["dependencies"]
-    assert _NOTES not in (dep.get("deployed_files") or [])
     audit = driver.run(world, ("audit", "--ci"))
     assert audit.returncode == 0, (audit.stdout, audit.stderr)
 

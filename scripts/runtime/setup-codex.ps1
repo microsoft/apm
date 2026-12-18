@@ -188,12 +188,7 @@ wire_api = "$wireApi"
 
     # Test installation
     Write-Info "Testing Codex installation..."
-    try {
-        $ver = & $codexBinary --version 2>&1
-        Write-Success "Codex runtime installed successfully! Version: $ver"
-    } catch {
-        Write-WarningText "Codex binary installed but version check failed. It may still work."
-    }
+    Assert-Runnable -Binary $codexBinary -Name "Codex runtime" -Remedy "Reinstall it with 'apm runtime setup codex', or pin a known-good release with 'apm runtime setup codex --version <version>'."
 
     Write-Host ""
     Write-Info "Next steps:"

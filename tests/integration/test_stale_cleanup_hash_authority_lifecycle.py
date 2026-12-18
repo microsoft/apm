@@ -5,7 +5,9 @@ wrote a file. On a fresh clone without receipts, a lockfile that claims a
 user's own skill and instruction must not make install or uninstall delete
 them; both commands route through the same cleanup gate. A matching
 lockfile hash is no authority either: deletion needs a local receipt or the
-locked render (#3701).
+locked render (#3701). Once the locked render runs without them and no receipt
+names them, install drops those claims and keeps the files (#5865), so uninstall
+finishes without touching them.
 """
 
 from __future__ import annotations
@@ -59,13 +61,17 @@ def test_unhashed_lock_claims_never_delete_user_files(tmp_path, apm_binary_path)
     text = output(installed)
     assert installed.returncode == 0, text
     _assert_user_files_kept(clone)
+    lock = (clone / "apm.lock.yaml").read_text(encoding="utf-8")
     for path in (_USER_SKILL, _USER_INSTRUCTION):
-        assert f"Kept {path}" in text and "no local deployment receipt" in text, text
+        assert (
+            text.count(
+                f"Dropped lock claim for {path}: APM did not write it; the file is kept. Delete it if you no longer need it."
+            )
+            == 1
+        ), text
+        assert path not in lock, lock
 
     removed = kit.run("uninstall", "test/kit", cwd=clone)
-    refusal = output(removed)
-    assert removed.returncode != 0, refusal
-    assert "Uninstall refused" in refusal, refusal
-    assert _USER_INSTRUCTION in refusal, refusal
+    assert removed.returncode == 0, output(removed)
     _assert_user_files_kept(clone)
-    assert "test/kit" in str(load_yaml(clone / "apm.yml")["dependencies"]["apm"])
+    assert "test/kit" not in (clone / "apm.yml").read_text(encoding="utf-8")

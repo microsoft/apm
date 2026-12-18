@@ -9,11 +9,13 @@ document is written to stdout per handled outcome, success or failure.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from pathlib import PurePath
 
 import click
@@ -82,7 +84,7 @@ def report(
 
 
 def source_free_message(prefix: str, exc: BaseException) -> str:
-    """*prefix* with the exception class and, when known, file name and line only.
+    """*prefix* with the exception class, a click option name, and file name and line only.
 
     The one way a handled ``--format json`` failure names its exception:
     exception text (a parser excerpt, a URL, a value) is never repeated, since
@@ -98,7 +100,9 @@ def source_free_message(prefix: str, exc: BaseException) -> str:
             name = "apm.yml" if not raw or raw.startswith("<") else PurePath(raw).name
             where = f" at {name}:{mark.line + 1}"
         seen = seen.__cause__ or seen.__context__
-    return f"{prefix} ({type(exc).__name__}{where})"
+    opts = getattr(getattr(exc, "param", None), "opts", None)
+    option = f" for {opts[0]}" if opts and isinstance(opts[0], str) else ""
+    return f"{prefix} ({type(exc).__name__}{option}{where})"
 
 
 def safe_text(value: object, *, known: Iterable[object] = ()) -> str | None:
@@ -124,12 +128,53 @@ def _is_local_absolute(path: str) -> bool:
     return path.startswith("~") or _ABSOLUTE_START_RE.match(path) is not None
 
 
-def local_path_field(path: object) -> str | None:
-    """A path-valued field: an absolute local path is replaced whole."""
+def local_path_field(path: object, *, mode: str = "json") -> str | None:
+    """The one form of a local path APM prints (#6357, #6518).
+
+    ``mode="json"``: a path-valued field; an absolute local path is replaced
+    whole by ``[local-path]``. ``mode="text"``: human-readable output. In CI,
+    where logs are shared, an absolute local path is shown as ``[local-path]``,
+    its folder name and the first six hex digits of the SHA-256 of its
+    project-relative or ``~/``-relative path (:func:`_digest_preimage`), so two
+    local sources stay two lines (even with one folder name) and each stays
+    recognisable; the home folder and its parents are never named.
+    Outside CI, and for any other text, it is shown as written.
+    """
     if path is None:
         return None
     text = str(path)
-    return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
+    if mode == "json":
+        return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
+    if mode != "text":
+        raise ValueError(f"unknown local path mode {mode!r}")
+    from ..lens.ci_scope import is_ci
+
+    if not (_is_local_absolute(text) and is_ci()):
+        return text
+    parts = [part for part in re.split(r"[/\\]", text) if part]
+    name = parts[-1] if parts else ""
+    home = os.path.normcase(os.path.normpath(os.path.expanduser("~")))
+    where = os.path.normcase(os.path.normpath(os.path.expanduser(text)))
+    # The home folder or one of its parents would name the user: label only.
+    if not name or name == "~" or home == where or home.startswith(os.path.join(where, "")):
+        return LOCAL_PATH_PLACEHOLDER
+    # Two folders with one name stay two lines: a short, one-way digest of the path
+    # with no user-specific prefix, so it cannot confirm a guessed user name.
+    digest = hashlib.sha256(_digest_preimage(where, home).encode("utf-8", "surrogateescape"))
+    return f"{LOCAL_PATH_PLACEHOLDER} {name} #{digest.hexdigest()[:6]}"
+
+
+def _digest_preimage(where: str, home: str) -> str:
+    """The text a CI path label digests: project-relative inside the project (the
+    working directory), ``~/<rest>`` under HOME, else the full path; ``/``-separated."""
+    try:
+        project: str | None = os.path.normcase(os.path.normpath(os.getcwd()))
+    except OSError:  # the working directory was removed: no project prefix
+        project = None
+    for base, prefix in ((project, ""), (home, "~/")):
+        if base is not None and where.startswith(os.path.join(base, "")):
+            return prefix + where[len(os.path.join(base, "")) :].replace(os.sep, "/")
+    return where.replace(os.sep, "/")
 
 
 def dependency_key_field(key: object) -> str | None:
@@ -182,12 +227,45 @@ def reserved_stdout() -> Iterator[None]:
     """Send everything written to stdout inside the block to stderr instead.
 
     Wrap report construction so a stray notice can never precede or corrupt
-    the one JSON document written afterwards with :func:`emit`.
+    the one JSON document written afterwards with :func:`emit`. File
+    descriptor 1 is pointed at stderr too, so a child process that inherits
+    stdout cannot write into the document either.
     """
-    with redirect_stdout(sys.stderr):
-        yield
+    from apm_cli.utils.env_prompt import pinned_stdout_terminal
+
+    with pinned_stdout_terminal():
+        saved_fd = _point_stdout_fd_at_stderr()
+        try:
+            with redirect_stdout(sys.stderr):
+                yield
+        finally:
+            if saved_fd is not None:
+                with suppress(OSError):
+                    sys.stderr.flush()
+                os.dup2(saved_fd, 1)
+                os.close(saved_fd)
+
+
+def _point_stdout_fd_at_stderr() -> int | None:
+    try:
+        sys.stdout.flush()
+        saved = os.dup(1)
+    except (AttributeError, OSError, ValueError):
+        return None
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        os.close(saved)
+        return None
+    return saved
 
 
 def emit(doc: dict) -> None:
     """Write *doc* to stdout as one ASCII-only JSON document."""
-    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))
+    from ..utils.credential_rendering import credential_env_values, mask_json_leaves
+
+    # Masked leaf by leaf with the stream's full set (no syntax rewrite), then
+    # written through the masking stream like every other output.
+    known = tuple(credential_env_values(os.environ))
+    text = json.dumps(mask_json_leaves(doc, known), indent=2, ensure_ascii=True)
+    click.echo(text)

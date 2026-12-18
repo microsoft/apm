@@ -405,7 +405,8 @@ class TestWindsurfScopeResolution:
         resolved = windsurf.for_scope(user_scope=True)
         assert "skills" in resolved.primitives
         assert "commands" in resolved.primitives
-        assert "hooks" in resolved.primitives
+        # Windsurf never read the hooks file APM wrote, so no scope carries hooks (#6694).
+        assert "hooks" not in resolved.primitives
         # windsurf intentionally does not expose an 'agents' primitive at
         # any scope: Cascade discovers SKILL.md uniformly under skills/.
         assert "agents" not in resolved.primitives

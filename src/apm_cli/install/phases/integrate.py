@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import builtins
 import copy
-import os
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +36,7 @@ from apm_cli.install.template import (
     prepare_integration_materialization,
     run_integration_template,
 )
-from apm_cli.primitives.context_deprecation import note_planned_context_files
+from apm_cli.integration.same_name_winners import integration_order
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -538,7 +536,8 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     runs the interactive approval flow (or hard-errors in CI) and
     persists approved entries to the personal ``~/.apm/config.json``
     ``executables`` block (lowest authority, never committed to source
-    control) so the next install deploys them (#1873).
+    control) so the next install deploys them (#1873). Like the question at
+    the gate, the grant is staged and saved once the install commits.
     """
     if not ctx.blocked_executables:
         return
@@ -549,7 +548,9 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     recommend = tuple(getattr(getattr(policy, "executables", None), "recommend", None) or ())
     user_scope = is_user_scope(getattr(ctx, "scope", None))
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI") or not sys.stdin.isatty():
+    from apm_cli.install.trust_question import asks_trust, not_yet_asked
+
+    if not asks_trust(ctx):  # never a prompt in CI, a pipe or a --frozen replay
         first = ctx.blocked_executables[0].package_name
         msg = (
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
@@ -566,35 +567,32 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             logger.warning(msg, symbol="warning")
             logger.info(remedy, symbol="info")
         return
-
-    from apm_cli.security.executables import (
-        load_user_executables,
-        prompt_executable_approval,
-        save_user_executables,
-    )
+    from apm_cli.install.trust_question import record_user_trust
+    from apm_cli.security.executables import load_user_executables, prompt_executable_approval
 
     # Seed the prompt with existing personal consent (not project entries,
     # which are read-only from the install pipeline's perspective).
     allow_exec, deny_exec = load_user_executables()
 
     updated = prompt_executable_approval(
-        ctx.blocked_executables,
+        not_yet_asked(ctx),
         allow_executables=allow_exec,
         recommend=recommend,
     )
 
-    # Persist new approvals to the personal config if the user approved
-    # anything new.
+    # New approvals join the map the question at the gate staged, saved once on commit.
     if updated and updated != allow_exec:
-        save_user_executables(updated, deny_exec)
+        staged = record_user_trust(updated, deny_exec, ctx=ctx, baseline=allow_exec)
         if ctx.logger:
             from apm_cli import config
             from apm_cli.core.remediation import EXECUTABLES_APPROVED
 
-            ctx.logger.info(
-                f"Updated {config.CONFIG_FILE}. {EXECUTABLES_APPROVED.sentence()}",
-                symbol="info",
+            done = (
+                f"Approval staged; it is saved to {config.CONFIG_FILE} once this install commits."
+                if staged
+                else f"Updated {config.CONFIG_FILE}."
             )
+            ctx.logger.info(f"{done} {EXECUTABLES_APPROVED.sentence()}", symbol="info")
 
     # Any package the user declined stays parked -- always surface a remedy
     # so the present-but-parked path is actionable on the decline branch too.
@@ -707,7 +705,7 @@ def _write_plan(ctx: InstallContext, materialized, deployment_plans, local_plan)
         )
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         plan.append((local, local_plan, managed))
-    return note_planned_context_files(plan)  # one deprecation warning per run (#6035)
+    return plan
 
 
 def _kept_skill_values(ctx: InstallContext) -> frozenset[str]:
@@ -735,7 +733,7 @@ def run(ctx: InstallContext) -> None:
     # in-place mutations by helpers are visible through ctx.  Int
     # counters are accumulated into locals and written back at the end.
     # ------------------------------------------------------------------
-    deps_to_install = ctx.deps_to_install
+    deps_to_install = integration_order(ctx, ctx.deps_to_install)  # #6610
     apm_modules_dir = ctx.apm_modules_dir
     if apm_modules_dir is None:
         raise RuntimeError("Resolution must set apm_modules_dir before integration")

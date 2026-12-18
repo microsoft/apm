@@ -1,0 +1,9 @@
+{
+  "id": "team-t10",
+  "summary": "Two clones of the same team state reach different lockfiles when one developer's machine selects differently.",
+  "properties": [
+    "team.same_state_from_any_clone"
+  ],
+  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t10_every_clone_reaches_the_same_team_state",
+  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T10 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
+}

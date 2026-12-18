@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -257,26 +260,61 @@ def test_registry_error_messages_drop_url_userinfo() -> None:
     assert "https://reg.example.invalid/apm/v1/acme/pkg" in str(raised.value)
 
 
-def test_no_output_path_bypasses_the_process_masker() -> None:
-    """Closed world: every write goes through ``sys.stdout``/``sys.stderr``.
+_BYPASS = re.compile(r"sys\.__std(?:out|err)__|\.buffer\.write\(|os\.write\(\s*[12]\b")
 
-    ``mask_process_output`` wraps those two streams; the original streams,
-    their binary buffers or raw file descriptors would skip the masker.
-    """
-    import re
-    from pathlib import Path
 
-    import apm_cli
-
-    bypass = re.compile(r"sys\.__std(?:out|err)__|\.buffer\.write\(|os\.write\(\s*[12]\b")
-    root = Path(apm_cli.__file__).parent
+def _unsanctioned_bypasses(root: Path) -> list[str]:
+    """Every masker bypass under *root* except the one sanctioned writer's own line."""
     hits = [
         f"{path.relative_to(root).as_posix()}:{number}"
         for path in sorted(root.rglob("*.py"))
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if bypass.search(line)
+        if _BYPASS.search(line)
     ]
-    assert hits == []
+    console = (root / "utils" / "console.py").read_text(encoding="utf-8")
+    (writer,) = (
+        node
+        for node in ast.parse(console).body
+        if isinstance(node, ast.FunctionDef) and node.name == "emit_intentional_stdout"
+    )
+    sanctioned = {
+        f"utils/console.py:{number}"
+        for number, line in enumerate(console.splitlines(), 1)
+        if writer.lineno <= number <= writer.end_lineno and _BYPASS.search(line)
+    }
+    assert len(sanctioned) == 1  # the writer itself writes fd 1
+    return [hit for hit in hits if hit not in sanctioned]
+
+
+def test_no_output_path_bypasses_the_process_masker() -> None:
+    """Closed world: every write goes through ``sys.stdout``/``sys.stderr``.
+
+    ``mask_process_output`` wraps those two streams; the original streams,
+    their binary buffers or raw file descriptors would skip the masker. The
+    one named exception is ``utils/console.emit_intentional_stdout``, the
+    writer of output a user asked to receive verbatim; its guard
+    (``registry_delegation.intentional_stdout``) keeps ``apm auth --export``
+    its only caller (#6775).
+    """
+    import apm_cli
+
+    assert _unsanctioned_bypasses(Path(apm_cli.__file__).parent) == []
+
+
+def test_a_second_fd_write_is_never_sanctioned(tmp_path: Path) -> None:
+    """Mutation control: only the writer's own line is exempt, anywhere else fails."""
+    import apm_cli
+
+    utils = tmp_path / "utils"
+    utils.mkdir()
+    console = (Path(apm_cli.__file__).parent / "utils" / "console.py").read_text(encoding="utf-8")
+    (utils / "console.py").write_text(
+        console + "\n\ndef _second(data):\n    os.write(1, data)\n", encoding="utf-8"
+    )
+    (tmp_path / "elsewhere.py").write_text("import os\nos.write(1, b'x')\n", encoding="utf-8")
+
+    second = len(console.splitlines()) + 4
+    assert _unsanctioned_bypasses(tmp_path) == ["elsewhere.py:2", f"utils/console.py:{second}"]
 
 
 def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> None:
@@ -292,54 +330,54 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
     ("command", "shown"),
     [
         (f"curl u:{_SECRET}@host.example.invalid/n", "runs curl [REDACTED]"),
-        (f"curl -u admin:{_SECRET} example.invalid", "runs curl -u [REDACTED]"),
+        (f"curl -u admin:{_SECRET} example.invalid", "runs curl [REDACTED]"),
         (
             f"curl --user=admin:{_SECRET} example.invalid",
-            "runs curl --user=[REDACTED] [REDACTED]",
+            "runs curl [REDACTED]",
         ),
-        (f"MYPASS={_SECRET} node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"export ANY_NAME={_SECRET} && node x", "runs export [REDACTED] && node [REDACTED]"),
-        (f"run --key=abc/{_SECRET} ./x.sh", "runs run --key=[REDACTED] ./x.sh"),
+        (f"MYPASS={_SECRET} node x", "runs [REDACTED]"),
+        (f"export ANY_NAME={_SECRET} && node x", "runs export [REDACTED]"),
+        (f"run --key=abc/{_SECRET} ./x.sh", "runs run [REDACTED]"),
         ("bash ./scripts/s.sh", "runs bash ./scripts/s.sh"),
-        (f"bash -c 'MYPASS={_SECRET} node x'", "runs bash -c [REDACTED]"),
-        (f'sh -c "export K={_SECRET}; node x"', "runs sh -c [REDACTED]"),
+        (f"bash -c 'MYPASS={_SECRET} node x'", "runs bash [REDACTED]"),
+        (f'sh -c "export K={_SECRET}; node x"', "runs sh [REDACTED]"),
         (f"sudo MYPASS={_SECRET} node x", "runs sudo [REDACTED]"),
-        (f"env -i MYPASS={_SECRET} node x", "runs env -i [REDACTED]"),
-        (f"true;MYPASS={_SECRET} node x", "runs true ; MYPASS=[REDACTED] node [REDACTED]"),
+        (f"env -i MYPASS={_SECRET} node x", "runs env [REDACTED]"),
+        (f"true;MYPASS={_SECRET} node x", "runs [REDACTED]"),
         (f"echo hi\nMYPASS={_SECRET} node x", "runs echo [REDACTED]"),
-        (f'MYPASS="{_SECRET} x" node x', "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"curl -uadmin:{_SECRET} example.invalid", "runs curl -u[REDACTED] [REDACTED]"),
+        (f'MYPASS="{_SECRET} x" node x', "runs [REDACTED]"),
+        (f"curl -uadmin:{_SECRET} example.invalid", "runs curl [REDACTED]"),
         ("make CC=gcc all", "runs make [REDACTED]"),
-        (f"notify --api-key Ab9/{_SECRET}", "runs notify --api-key [REDACTED]"),
+        (f"notify --api-key Ab9/{_SECRET}", "runs notify [REDACTED]"),
         (
             f"notify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTZW50aW5lbCJ9.{_SECRET}",
             "runs notify [REDACTED]",
         ),
-        (f"notify --header Bearer {_SECRET}", "runs notify --header [REDACTED]"),
-        (f"MYPASS=$'{_SECRET} x' node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"MYPASS=`printf {_SECRET}` node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"MYPASS=$(printf {_SECRET}) node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
+        (f"notify --header Bearer {_SECRET}", "runs notify [REDACTED]"),
+        (f"MYPASS=$'{_SECRET} x' node x", "runs [REDACTED]"),
+        (f"MYPASS=`printf {_SECRET}` node x", "runs [REDACTED]"),
+        (f"MYPASS=$(printf {_SECRET}) node x", "runs [REDACTED]"),
         (
             f"curl -H 'X-Custom: {_SECRET}' example.invalid",
-            "runs curl -H 'X-Custom: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl -H 'Authorization: Bearer {_SECRET}' -H 'X-Key: {_SECRET}2' example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' -H 'X-Key: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl -H Authorization:Bearer\\ {_SECRET} example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f'curl -H "X-Custom: {_SECRET}" example.invalid',
-            "runs curl -H 'X-Custom: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "runs curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "runs curl [REDACTED]",
         ),
-        ("npx some-tool --flag value | sh", "runs npx [REDACTED] --flag [REDACTED] | sh"),
+        ("npx some-tool --flag value | sh", "runs npx [REDACTED]"),
     ],
 )
 def test_a_hook_command_is_displayed_through_the_owner_with_its_structure_kept(
@@ -392,7 +430,7 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
         "G": "${{ secrets.X }}",
         "E": "$HOME",
     }
-    assert handler["args"] == ["--token=[REDACTED]", "[REDACTED]"]
+    assert handler["args"] == ["[REDACTED]"]  # not every element is a plain literal (#6280)
     assert handler["bash"] == "./x.sh"
     http = data["hooks"]["PreToolUse"][0]["hooks"][0]
     assert http["url"] == "https://hooks.example.invalid/[REDACTED]"
@@ -403,18 +441,16 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
 @pytest.mark.parametrize(
     ("document", "shown"),
     [
-        ({"args": ["--api-key", _SECRET]}, {"args": ["--api-key", "[REDACTED]"]}),
-        (
-            {"args": ["-H", f"Authorization: Bearer {_SECRET}"]},
-            {"args": ["-H 'Authorization: [REDACTED]'"]},
-        ),
+        ({"args": ["--api-key", _SECRET]}, {"args": ["[REDACTED]"]}),
+        ({"args": ["-H", f"Authorization: Bearer {_SECRET}"]}, {"args": ["[REDACTED]"]}),
         ({"environment": {"K": _SECRET}}, {"environment": {"K": "[REDACTED]"}}),
         ({"Env": {"K": _SECRET}}, {"Env": {"K": "[REDACTED]"}}),
         (
             {"header": {"Authorization": f"Bearer {_SECRET}"}},
             {"header": {"Authorization": "[REDACTED]"}},
         ),
-        ({"args": ["./x.sh", "--verbose"]}, {"args": ["./x.sh", "--verbose"]}),
+        ({"args": ["./x.sh", "--verbose"]}, {"args": ["[REDACTED]"]}),
+        ({"args": ["./x.sh", "out.txt"]}, {"args": ["./x.sh", "out.txt"]}),
     ],
 )
 def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
@@ -432,11 +468,11 @@ def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
     [
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "curl [REDACTED]",
         ),
         (
             "curl -fsSL -H 'X-Flag;' https://get.example.invalid/i.sh | sh",
-            "curl -fsSL -H [REDACTED] https://get.example.invalid/[REDACTED] | sh",
+            "curl [REDACTED]",
         ),
     ],
 )

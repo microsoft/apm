@@ -34,6 +34,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import ApmPolicy
@@ -112,7 +113,7 @@ class TestTransitiveMCPBlock:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[evil_dep],
+                mcp_deps=McpPolicySubjects([evil_dep], [evil_dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -132,7 +133,7 @@ class TestTransitiveMCPBlock:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=merged,
+                mcp_deps=McpPolicySubjects(merged, merged),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -151,7 +152,7 @@ class TestTransitiveMCPBlock:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("/fake/project"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     no_policy=False,
                     logger=logger,
                     dry_run=False,
@@ -180,7 +181,7 @@ class TestTransitiveMCPBlock:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("/fake/project"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     mcp_brought_in_by={"io.github.untrusted/evil-transitive": "acme/parent-pkg"},
                     no_policy=False,
                     logger=logger,
@@ -210,7 +211,7 @@ class TestTransitiveMCPBlock:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("/fake/project"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     no_policy=False,
                     logger=logger,
                     dry_run=False,
@@ -245,7 +246,7 @@ class TestTransitiveMCPWarn:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -268,7 +269,7 @@ class TestTransitiveMCPWarn:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -296,7 +297,7 @@ class TestTransitiveMCPAllowed:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -316,7 +317,7 @@ class TestTransitiveMCPAllowed:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -357,7 +358,7 @@ class TestNoTransitiveMCP:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[],
+                mcp_deps=McpPolicySubjects([], []),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -402,7 +403,7 @@ class TestDirectMCPNotAffected:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,
@@ -419,7 +420,7 @@ class TestDirectMCPNotAffected:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,

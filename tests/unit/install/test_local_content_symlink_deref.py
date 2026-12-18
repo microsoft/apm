@@ -517,3 +517,48 @@ def test_a_plugin_destination_holding_a_link_the_name_check_misses_is_refused(
 
     with pytest.raises(PluginIntegrityError, match="symlinked entry"):
         _assert_no_symlink_descendants(target)
+
+
+def test_a_looping_link_in_a_local_package_is_refused_on_every_python(tmp_path: Path) -> None:
+    """A symlink loop inside a local package (#6472) is refused with the existing
+    unresolvable-target message: Python 3.12 raised RuntimeError here, which escaped
+    the OSError-only handler as a crash; 3.13+ raises OSError."""
+    from apm_cli.install.phases.local_content import _copy_tree_dereferencing_validated
+
+    pkg_root = tmp_path / "pkg"
+    pkg_root.mkdir()
+    looping = pkg_root / "loop"
+    try:
+        looping.symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    dst = tmp_path / "dst"
+
+    with pytest.raises(PathTraversalError, match=r"has a broken or unresolvable target"):
+        _copy_tree_dereferencing_validated(pkg_root, dst, pkg_root)
+
+    assert looping.is_symlink()
+    assert not (dst / "loop").exists()
+
+
+def test_a_looping_link_in_an_uninstall_source_is_refused_on_every_python(
+    tmp_path: Path,
+) -> None:
+    """A symlink loop in a local source the uninstall re-anchor hashes (#6472) is refused
+    with the existing unresolvable-symlink message on every Python: 3.12 raised a
+    RuntimeError that escaped the OSError-only handler."""
+    from apm_cli.commands.uninstall.local_reanchor import _unhashed_source_files
+
+    source = tmp_path / "pkg"
+    source.mkdir()
+    (source / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    looping = source / "loop"
+    try:
+        looping.symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    with pytest.raises(PathTraversalError, match=r"^Symlink '.+' is unresolvable: "):
+        _unhashed_source_files(source)
+
+    assert looping.is_symlink()

@@ -1,0 +1,20 @@
+{
+  "issue": 6294,
+  "pr": 6294,
+  "fixed_in": "0.41.0",
+  "summary": "Opening the git cache re-applied owner-only modes and moved the cache roots' ctime, so a recorded no-op run never replayed.",
+  "why_missed": "The idempotency law compares bytes, not the metadata the replay record keys on.",
+  "failure_modes": [
+    "cache"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_repass_record.py::test_a_recording_run_never_moves_the_git_checkout_cache_roots_ctime",
+    "tests/integration/test_local_repass_record.py::test_a_permission_change_before_any_read_still_records_and_replays",
+    "tests/integration/test_local_repass_record.py::test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays",
+    "tests/unit/cache/test_git_cache_private_roots.py::test_opening_the_cache_twice_leaves_its_roots_ctime_unchanged"
+  ],
+  "negative_control": "tests/integration/test_local_repass_record.py::test_a_recording_run_never_moves_the_git_checkout_cache_roots_ctime"
+}

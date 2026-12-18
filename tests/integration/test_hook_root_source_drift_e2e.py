@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_integrator import _HOOK_EVENT_MAP, _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
+
 pytestmark = pytest.mark.e2e
 
 
@@ -34,40 +37,16 @@ def _run(apm_binary_path: Path, cwd: Path, *args: str) -> subprocess.CompletedPr
 # Every merged target keeps ownership outside its native configuration.
 _HARNESS_CASES = [
     pytest.param(
-        "claude",
-        ".claude/settings.json",
-        ".claude/apm-hooks.json",
-        "PreToolUse",
-        id="claude",
-    ),
-    pytest.param(
-        "codex",
-        ".codex/hooks.json",
-        ".codex/apm-hooks.json",
-        "PreToolUse",
-        id="codex",
-    ),
-    pytest.param(
-        "cursor",
-        ".cursor/hooks.json",
-        ".cursor/apm-hooks.json",
-        "preToolUse",
-        id="cursor",
-    ),
-    pytest.param(
-        "gemini",
-        ".gemini/settings.json",
-        ".gemini/apm-hooks.json",
-        "BeforeTool",
-        id="gemini",
-    ),
-    pytest.param(
-        "windsurf",
-        ".windsurf/hooks.json",
-        ".windsurf/apm-hooks.json",
-        "PreToolUse",
-        id="windsurf",
-    ),
+        name,
+        f"{KNOWN_TARGETS[name].root_dir}/{config.config_filename}",
+        f"{KNOWN_TARGETS[name].root_dir}/apm-hooks.json",
+        _HOOK_EVENT_MAP.get(name, {}).get("PreToolUse", "PreToolUse"),
+        id=name,
+    )
+    # Merged hook targets from the registry (Windsurf left in #6694); Antigravity
+    # nests events under a named container, outside this test's flat event lookup.
+    for name, config in sorted(_MERGE_HOOK_TARGETS.items())
+    if "hooks" in KNOWN_TARGETS[name].primitives and not config.named_containers
 ]
 
 

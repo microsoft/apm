@@ -103,10 +103,6 @@ def validate_registry_url(value: str | None) -> str | None:
             f"(e.g. https://mcp.internal.example.com)"
         )
     scheme = parsed.scheme.lower()
-    try:
-        _ = parsed.port
-    except ValueError as exc:
-        raise click.UsageError(f"--registry: Invalid URL '{safe_value}': invalid port") from exc
     if scheme not in _ALLOWED_URL_SCHEMES:
         raise click.UsageError(
             f"--registry: Invalid URL '{safe_value}': scheme '{scheme}' is not "
@@ -115,6 +111,11 @@ def validate_registry_url(value: str | None) -> str | None:
         )
     if parsed.username is not None:
         raise click.UsageError("--registry: embedded credentials are not supported")
+    from ...utils.credential_rendering import authority_problem
+
+    problem = authority_problem("--registry", normalized)
+    if problem is not None:
+        raise click.UsageError(problem)
     if parsed.query or parsed.fragment:
         raise click.UsageError(
             "--registry: base URL must not contain a query or fragment; "

@@ -354,6 +354,17 @@ _UNSET_EXPECTED = {
     ("s14", "gemini"): ["-y", _PACKAGE, "--o14", "A14VAL:"],
     ("s15", "gemini"): ["-y", _PACKAGE, "--o15", "V15VAL:${p}"],
 }
+# At project scope a value read from the environment is written as its reference (#6557).
+_PROJECT_UNSET_EXPECTED = {
+    ("s13", "gemini"): ["-y", _PACKAGE, "--o13", "${a13}:"],
+    ("s14", "gemini"): ["-y", _PACKAGE, "--o14", "${a14}:"],
+    ("s15", "gemini"): ["-y", _PACKAGE, "--o15", "${v15}:${p}"],
+}
+
+
+def _unset_expected(shape: str, target: str, user: bool) -> list[str]:
+    project = {} if user else _PROJECT_UNSET_EXPECTED
+    return project.get((shape, target), _UNSET_EXPECTED[(shape, target)])
 
 
 @pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
@@ -396,7 +407,7 @@ def test_an_unset_launcher_variable_is_written_as_ruled(
         # Its project file skips a server with an environment-sourced value (#5911).
         assert servers == {}, servers
         return
-    assert next(iter(servers.values()))["args"] == _UNSET_EXPECTED[(shape, target)], servers
+    assert next(iter(servers.values()))["args"] == _unset_expected(shape, target, user), servers
     config = scene.config_path(target, user=user).read_text(encoding="utf-8")
     assert _P_SECRET not in config, config
 
@@ -456,7 +467,7 @@ def test_a_plain_variable_beside_an_unset_one_installs_at_a_terminal(
     assert "Traceback" not in output, output
     config = json.loads(scene.config_path("gemini", user=user).read_text(encoding="utf-8"))
     entry = next(iter(config["mcpServers"].values()))
-    assert entry["args"] == _UNSET_EXPECTED[(shape, "gemini")], config
+    assert entry["args"] == _unset_expected(shape, "gemini", user), config
 
 
 # -- A secret marker that is not a boolean (#5938 review, s16-s19): Gemini reads a
@@ -515,6 +526,8 @@ def test_a_non_boolean_secret_marker_is_written_as_ruled(
     scene: HarnessScene, shape: str, target: str, user: bool
 ) -> None:
     rc, written = _MARKER_EXPECTED[(shape, target)]
+    if (shape, target, user) == ("s18", "gemini", False):
+        written = "${k}"  # k is read from the environment: a project file holds its reference
     scene.env["API_TOKEN"] = _CANARY
     scene.env["CI"] = "true"
     scene.env["k"] = _MARKER_VALUE

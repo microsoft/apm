@@ -123,8 +123,9 @@ def locked_withheld_hook_files(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.install.drift import _build_package_info
-    from apm_cli.install.exec_gate import ExecPolicyUnavailable, current_exec_decision
+    from apm_cli.install.exec_gate import ExecPolicyUnavailable
     from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.plan_admission import locked_exec_decision
     from apm_cli.install.target_filter import resolve_effective_package_targets
     from apm_cli.install.withheld_merged_hooks import ENTRY_REASON, withheld_merged_hook_entries
     from apm_cli.security.executables import (
@@ -143,13 +144,14 @@ def locked_withheld_hook_files(
         if key == "." or dep.exec_status == TRUST_ABSENT:
             continue
         dep_ref = dep.to_dependency_ref()
-        install_path = dep_ref.get_install_path(modules_dir)
-        if not install_path.is_dir():
-            continue
         try:
+            # A refused path (a looping apm_modules, #6472) cannot be read either.
+            install_path = dep_ref.get_install_path(modules_dir)
+            if not install_path.is_dir():
+                continue
             _require_readable_hook_dirs(install_path)
             package_info = _build_package_info(dep, install_path)
-            status, allowed = current_exec_decision(trust_ctx, package_info, dep.get_unique_key())
+            status, allowed = locked_exec_decision(trust_ctx, package_info, dep, active)
         except (ExecPolicyUnavailable, OSError, ValueError) as exc:
             subset = effective_dependency_selection(dep_ref).target_subset
             if any(

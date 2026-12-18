@@ -1,0 +1,6 @@
+{
+  "id": "outcome.init_asks_never_guesses",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Onboarding an existing repo asks, never guesses: apm init shows the harness folders it found and asks which are the team's, with none pre-selected; unattended, it records no targets."
+}

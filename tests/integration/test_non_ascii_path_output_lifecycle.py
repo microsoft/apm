@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.json_envelope import local_path_field
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
@@ -45,6 +46,18 @@ def _assert_escaped(result: CommandResult, expected_lines: tuple[str, ...]) -> N
         assert expected in lines, f"missing {expected!r}\n{_evidence(result)}"
 
 
+def _as_child_shows(path: str, env: dict[str, str], cwd: Path) -> str:
+    """The text the path owner prints for *path* under the child's env and cwd."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in set(os.environ) | set(env):
+            if name in env:
+                patch.setenv(name, env[name])
+            else:
+                patch.delenv(name, raising=False)
+        patch.chdir(cwd)
+        return local_path_field(path, mode="text") or ""
+
+
 def test_non_ascii_package_path_is_echoed_escaped(tmp_path: Path, apm_binary_path: Path) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
@@ -57,6 +70,10 @@ def test_non_ascii_package_path_is_echoed_escaped(tmp_path: Path, apm_binary_pat
     packages.add_skill(package, "uber-skill", "---\nname: uber-skill\ndescription: d\n---\nBody\n")
     project = packages.create("consumer", targets=("claude",))
     escaped_path = str(package.root).encode("ascii", "backslashreplace").decode("ascii")
+    # The install's [+] line names a local package as the path owner shows it in text
+    # (a label in CI, #6518), computed in the child's own environment and cwd.
+    shown = _as_child_shows(str(package.root), env, project.root)
+    escaped_shown = shown.encode("ascii", "backslashreplace").decode("ascii")
 
     def apm(*args: str) -> CommandResult:
         return runner.run(args, cwd=project.root, env=env)
@@ -64,7 +81,7 @@ def test_non_ascii_package_path_is_echoed_escaped(tmp_path: Path, apm_binary_pat
     installed = apm("install", str(package.root))
     _assert_escaped(
         installed,
-        (f"[+] {escaped_path}", f"  [+] {escaped_path} (local)"),
+        (f"[+] {escaped_path}", f"  [+] {escaped_shown} (local)"),
     )
     assert (project.root / ".claude" / "skills" / "uber-skill" / "SKILL.md").is_file()
 

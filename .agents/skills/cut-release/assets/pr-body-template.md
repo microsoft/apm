@@ -21,3 +21,5 @@ Tag `{tag}` to trigger the release workflow:
 git tag {tag}
 git push origin {tag}
 ```
+
+- Security: reports routed to the Microsoft Security Response Center through `SECURITY.md` follow MSRC's own response timeline and are not counted by the scorecard's "oldest untriaged repository advisory" line.

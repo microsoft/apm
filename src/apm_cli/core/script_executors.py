@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from ..utils.credential_rendering import mask_known_values, redact_url_userinfo
+from ..utils.credential_rendering import mask_known_values, redact_secrets, redact_url_userinfo
 from ..utils.net import parse_host_address
 
 try:
@@ -126,7 +126,9 @@ def _redact_secrets(text: str) -> str:
     """
     if not text:
         return text
-    return mask_known_values(text, credential_env_values(os.environ))
+    # Then the shared owner: every resolved credential (helper, config, encoded
+    # forms) and every credential-shaped substring, as any other output sink.
+    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))
 
 
 # Logged http event targets drop ``user:password@`` userinfo through the
@@ -413,6 +415,7 @@ def execute_script(
     logger: CommandLogger | None = None,
     verbose: bool = False,
     project_root: str | None = None,
+    ordinal: tuple[int, int] | None = None,
 ) -> threading.Thread | None:
     """Dispatch to the correct executor based on script type.
 
@@ -422,7 +425,14 @@ def execute_script(
     if script.script_type == "http":
         return _execute_http(script, event, logger=logger, verbose=verbose)
     elif script.script_type == "command":
-        _execute_command(script, event, logger=logger, verbose=verbose, project_root=project_root)
+        _execute_command(
+            script,
+            event,
+            logger=logger,
+            verbose=verbose,
+            project_root=project_root,
+            ordinal=ordinal,
+        )
     return None
 
 
@@ -1331,8 +1341,12 @@ def _execute_command(
     logger: CommandLogger | None = None,
     verbose: bool = False,
     project_root: str | None = None,
+    ordinal: tuple[int, int] | None = None,
 ) -> None:
     """Execute a shell command with the event payload on stdin.
+
+    *ordinal* is ``(position, count)`` among the event's command scripts; a
+    failure line names the script by it, never by its command text (I9).
 
     Command scripts run synchronously (bounded by ``timeout``), unlike
     HTTP scripts which fire in a background thread.  The timeout default
@@ -1394,9 +1408,10 @@ def _execute_command(
         if returncode != 0 and not capped and logger is not None:
             warn = getattr(logger, "warning", None) or getattr(logger, "verbose_detail", None)
             if warn is not None:
+                which = f" (script {ordinal[0]} of {ordinal[1]})" if ordinal else ""
                 warn(
                     f"Lifecycle {event.event} command script exited with code "
-                    f"{returncode}; continuing. Output: {_get_scripts_log_path()}"
+                    f"{returncode}; continuing{which}. Output: {_get_scripts_log_path()}"
                 )
         elapsed = time.monotonic() - start
         if elapsed > _SLOW_SCRIPT_THRESHOLD_SEC and logger is not None:
@@ -1636,14 +1651,16 @@ def _build_script_env(script: ScriptEntry) -> dict[str, str]:
     convenience, NOT a security boundary: a command script can read any
     file it has permission to.
     """
+    from apm_cli.install.locking import LIFECYCLE_LOCK_HOLDER_ENV, lifecycle_script_environment
     from apm_cli.utils.git_env import user_script_environment
 
     allowed = frozenset(script.allowed_env_vars or ())
     env = {
         k: v
         for k, v in user_script_environment(dict(os.environ)).items()
-        if not _is_denylisted(k, allowed)
+        if not _is_denylisted(k, allowed) and k != LIFECYCLE_LOCK_HOLDER_ENV
     }
+    env.update(lifecycle_script_environment())
     if script.env:
         # script.env values are merged last and may reintroduce credential-named
         # variables deliberately set by the script author. This is intentional

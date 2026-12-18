@@ -789,9 +789,8 @@ class TestGateProjectScopedRuntimes:
         )
         assert result == ["copilot"]
 
-    def test_no_targets_with_ambiguous_signals_fails_closed(self, tmp_path):
-        # >=2 signals + no flag + no targets: -> AmbiguousHarnessError.
-        # Strict v2 contract: gate writes nothing, surfaces red [x].
+    def test_no_targets_with_several_signals_writes_for_each(self, tmp_path):
+        # >=2 root signals + no flag + no targets: their union (#5955 T3).
         _make_signal_dir(tmp_path, "copilot")
         _make_signal_dir(tmp_path, "claude")
         result = self._gate(
@@ -801,7 +800,7 @@ class TestGateProjectScopedRuntimes:
             apm_config={},
             explicit_target=None,
         )
-        assert result == []
+        assert sorted(result) == ["claude", "copilot"]
 
     # -- explicit_target CLI flag overrides config -------------------------
 
@@ -890,7 +889,7 @@ class TestGateProjectScopedRuntimes:
         assert result == []
 
     def test_empty_targets_list_fails_closed(self, tmp_path):
-        # `targets: []` -> EmptyTargetsListError.
+        # `targets: []` is the empty team (req-mf-030): no MCP runtime, no discovery.
         result = self._gate(
             ["claude", "copilot", "codex"],
             user_scope=False,
@@ -1005,3 +1004,32 @@ class TestGateProjectScopedRuntimes:
         # contributor collapsing to a single space would silently break
         # provenance-line parity with the install phase.
         assert re.search(r"Skipped MCP config for [^(]+  \(active targets:", out)
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_a_repeated_gate_reports_each_skipped_set_once_per_command(
+        self, tmp_path, capsys, user_scope
+    ):
+        """I9: the team pass, the personal pass and LSP all gate the same runtimes.
+
+        One command prints each distinct skip line once; a different active set
+        still prints its own line.
+        """
+        from apm_cli.core.invocation_memo import invocation_scope
+
+        def gate(targets: list[str]) -> None:
+            self._gate(
+                ["copilot", "claude", "codex"],
+                user_scope=user_scope,
+                project_root=tmp_path,
+                apm_config={"targets": targets},
+                explicit_target=None,
+            )
+
+        with invocation_scope():
+            gate(["copilot"])
+            gate(["copilot"])
+            gate(["claude"])
+            gate(["copilot"])
+        lines = [line for line in capsys.readouterr().out.splitlines() if "Skipped MCP" in line]
+        assert len(lines) == 2, lines
+        assert "claude, codex" in lines[0] and "codex, copilot" in lines[1]

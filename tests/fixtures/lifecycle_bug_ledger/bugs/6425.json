@@ -1,0 +1,18 @@
+{
+  "issue": 6425,
+  "pr": 6424,
+  "fixed_in": "Unreleased",
+  "summary": "apm update fired pre-install before its consent gate and out of order with pre-update.",
+  "why_missed": "No scenario recorded script order against the consent prompt.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_pre_scripts_only_after_consent",
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_no_project_script_after_trust_is_revoked"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_pre_scripts_only_after_consent"
+}

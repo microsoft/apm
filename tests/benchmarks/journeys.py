@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end journey benchmarks of the real ``apm`` CLI on the perf fixtures.
 
-Runs the installed CLI as a subprocess (``--apm``, else ``APM_BINARY_PATH``,
-else ``.venv/bin/apm`` or ``.venv/Scripts/apm.exe``, else ``apm`` on PATH)
+Runs the installed CLI as a subprocess (``--apm``, else the shared launcher;
+counts and profiles require a Python console script, never a PATH fallback)
 through critical user journeys on the seeded fixtures of ``tests/fixtures/perf``
 and writes JSON plus
 markdown: wall p50/p90, requests, round trips and connects per command, the
@@ -72,14 +72,20 @@ from tests.fixtures.perf import (  # noqa: E402
     isolated_environment,
     serve_offline,
 )
-from tests.fixtures.perf.counters import read_spawn_log  # noqa: E402
+from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR, read_spawn_log  # noqa: E402
 from tests.fixtures.perf.generator import consumer_manifest, remove_tree, write_lf  # noqa: E402
-from tests.fixtures.perf.offline import POLICY_ORG  # noqa: E402
+from tests.fixtures.perf.offline import POLICY_ORG, carry_system_tls  # noqa: E402
 from tests.fixtures.perf.plugins import (  # noqa: E402
     NEW_FILES,
     NEW_SKILLS,
     PluginWorld,
     build_plugin_world,
+)
+from tests.utils.apm_launcher import (  # noqa: E402
+    LauncherError,
+    apm_command,
+    explicit_console_script,
+    guarded_env,
 )
 
 LOCAL_JOURNEYS = ("compile", "audit", "audit-ci", "pack", "install-bundle")
@@ -117,7 +123,6 @@ _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
 DEFAULT_RTT_JOURNEYS = ("install-cold", "install-warm", "install-frozen", "update")
 _COMMAND_TIMEOUT_S = 1800
-_SPAWN_COUNTER_DIR = Path(__file__).resolve().parent / "spawn_counter"
 
 # The North Star scoreboard: tree-10 at 30 ms RTT, 5 runs, CPU and counts on.
 # Mode -> journey: no-op (all installed), warm (lockfile, no apm_modules, warm
@@ -265,11 +270,30 @@ class _RealWorld:
         self.cache_dir.mkdir(parents=True)
 
 
+def _carry_system_tls(env: dict[str, str]) -> dict[str, str]:
+    """Copy Git for Windows' system TLS settings into the isolated global config.
+
+    Git for Windows keeps its TLS backend and CA bundle in the SYSTEM config,
+    which the isolated world hides (``GIT_CONFIG_NOSYSTEM``). Copying them back
+    preserves the runner's configured trust source (the backend and any CA
+    bundle), so a real-network cell measures what a Windows user with that
+    configuration gets, whichever fetch path ``cache/inprocess_fetch.py`` then
+    picks for it. Returns the copied values, so the record shows which backend
+    was modeled.
+    """
+    if sys.platform != "win32" or not env.get("GIT_CONFIG_GLOBAL"):
+        return {}
+    return carry_system_tls(env["GIT_CONFIG_GLOBAL"])
+
+
 @contextlib.contextmanager
 def open_world(fixture: Fixture, directory: Path) -> Iterator[object]:
     remove_tree(directory / "env")
     if fixture.real:
         isolated, env = isolated_environment(directory / "env")
+        system_tls = _carry_system_tls(env)
+        if system_tls:
+            fixture.stats["git_system_tls"] = system_tls
         with counting_tunnel() as tunnel:
             yield _RealWorld(isolated, env, tunnel)
         return
@@ -637,7 +661,7 @@ class Context:
         return subprocess.run(
             [*self.apm, *argv],
             cwd=cwd,
-            env=self.child_env(),
+            env=guarded_env(self.child_env()),
             capture_output=True,
             text=True,
             timeout=_COMMAND_TIMEOUT_S,
@@ -654,10 +678,14 @@ class Context:
         env = self.child_env()
         if self.spawn_log is not None:
             env["APM_PERF_SPAWN_LOG"] = str(self.spawn_log)
-            env["PYTHONPATH"] = str(_SPAWN_COUNTER_DIR)
+            env["PYTHONPATH"] = os.pathsep.join(
+                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
+            )
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
+        if not isinstance(argv, Exec):
+            env = guarded_env(env)
         with (
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
@@ -869,6 +897,18 @@ _REPLAY_LINE = "[i] verdict record: "
 # Journeys whose setup keeps the installed project between their own samples.
 # install-noop does not: a kept project would replay from sample 2 on.
 _KEEP_INSTALLED = ("install-noop-replay",)
+# The release budget's fresh cells (#6279): with --trace-fresh they carry the
+# verdict-record trace too, so each sample proves the shipped entrypoint ran
+# ("attested": a full install that wrote its record). Off by default.
+FRESH_TRACE_JOURNEYS = ("install-cold", "install-cold-auth")
+
+
+def _journey(name: str, args: argparse.Namespace) -> Journey:
+    """*name*'s journey, with the verdict-record trace on a fresh cell under --trace-fresh."""
+    journey = JOURNEYS[name]
+    if getattr(args, "trace_fresh", False) and name in FRESH_TRACE_JOURNEYS:
+        return replace(journey, env=(*journey.env, *_REPLAY_TRACE))
+    return journey
 
 
 def _setup_replay(ctx: Context) -> None:
@@ -1001,7 +1041,7 @@ def _skills_mapping(ctx: Context) -> tuple[str, str]:
             # another build's code (the same-engine trap). Fail closed instead.
             raise RuntimeError(
                 f"cannot ask the apm build {apm!r} where it deploys OpenCode skills: "
-                "pass an apm from a venv (its python beside it) or 'python -m apm_cli.cli'"
+                "pass an apm installed in a venv (its python beside it)"
             )
         out = subprocess.run(
             [python, "-c", _SKILLS_MAPPING_PROBE],
@@ -1377,10 +1417,11 @@ class Sample:
     traffic: dict
     returncode: int
     cpu_s: float = 0.0
-    spawns: dict = field(default_factory=dict)
-    modules: int = 0
+    # None when the run had no counter hook (no --counts, a frozen binary): N/A, not 0.
+    spawns: dict | None = field(default_factory=dict)
+    modules: int | None = 0
     routes: dict = field(default_factory=dict)
-    git_verbs: dict = field(default_factory=dict)
+    git_verbs: dict | None = field(default_factory=dict)
     fs: dict = field(default_factory=dict)
     # Verified-state record outcome per step (noop journeys): "hit", "miss (...)".
     replay: str = ""
@@ -1422,8 +1463,12 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
+    if ctx.spawn_log is None:
+        sample.spawns = sample.modules = sample.git_verbs = None
     sample.routes = _routes(_observations(ctx.world)[seen:])
-    sample.replay = "; ".join(r for r in replays if r)
+    # Keep an untraced step as an empty outcome: dropping it would hide a step
+    # that bypassed the entrypoint behind its traced neighbours (#6279).
+    sample.replay = "; ".join(replays) if any(replays) else ""
     sample.oracle = oracle
     return sample, output
 
@@ -1447,7 +1492,7 @@ def _profile(ctx: Context, journey: Journey, out: Path) -> str | None:
         result = subprocess.run(
             [python, "-m", "cProfile", "-o", str(target), str(apm), *argv],
             cwd=cwd,
-            env=ctx.world.env,
+            env=guarded_env(ctx.world.env),
             capture_output=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
@@ -1622,16 +1667,32 @@ def _git_sha() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def resolve_apm(explicit: str | None) -> list[str]:
-    venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return [str(Path(candidate).resolve())]
-    found = shutil.which("apm")
-    if found:
-        return [found]
-    raise SystemExit("no apm CLI found: pass --apm or set APM_BINARY_PATH")
+def resolve_apm(explicit: str | None, *, instrumented: bool = False) -> list[str]:
+    """The shipped apm the bench runs: ``--apm`` when given, else the shared launcher.
+
+    A named executable that is missing fails closed; nothing falls back to another
+    build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
+    """
+    # Only None means omitted: an explicit empty --apm "" is an error, never a fallback.
+    if explicit is not None and not explicit.strip():
+        raise SystemExit(f"--apm {explicit!r}: empty path (no fallback to another apm)")
+    try:
+        if explicit is not None:
+            if instrumented:
+                return [str(explicit_console_script(explicit))]
+            return list(apm_command(env={"APM_BINARY_PATH": explicit}))
+        return list(apm_command(instrumented=instrumented))
+    except LauncherError as exc:
+        if explicit is not None:
+            if instrumented and Path(explicit).is_file() and os.access(explicit, os.X_OK):
+                raise SystemExit(
+                    f"--apm {explicit!r} needs an installed console script for instrumentation; no fallback: {exc}"
+                ) from exc
+            raise SystemExit(
+                f"--apm {explicit!r} is not an executable file; pass an installed apm "
+                "(a venv's bin/apm or Scripts/apm.exe, or a packaged binary); no fallback"
+            ) from exc
+        raise SystemExit(f"no shipped apm to bench: {exc}") from exc
 
 
 def _journeys_for(
@@ -1661,11 +1722,17 @@ def _journeys_for(
 
 
 def run(args: argparse.Namespace) -> dict:
-    apm = resolve_apm(args.apm)
+    apm = resolve_apm(args.apm, instrumented=args.counts or args.profile)
     work = Path(args.work).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    version = subprocess.run([*apm, "--version"], capture_output=True, text=True, check=False)
+    version = subprocess.run(
+        [*apm, "--version"],
+        env=guarded_env(os.environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     report: dict = {
         "meta": {
             "sha": _git_sha(),
@@ -1710,7 +1777,7 @@ def run(args: argparse.Namespace) -> dict:
                 first = index == 0 and rtt_index == 0
                 names = _journeys_for(fixture, rtt, first, wanted, args.rtt_journeys)
                 for journey in names:
-                    record = measure(ctx, JOURNEYS[journey], args)
+                    record = measure(ctx, _journey(journey, args), args)
                     report["results"].append(record)
                     _progress(record)
                     _write(report, out)
@@ -1816,7 +1883,7 @@ def _cell(value) -> str:
 def _spawn_cell(spawns: dict | None) -> str:
     """Total spawns plus the per-executable split, e.g. ``42 (git 40, uv 2)``."""
     if not spawns:
-        return "0" if spawns == {} else "-"
+        return "0" if spawns == {} else "N/A"
     split = ", ".join(f"{name} {count}" for name, count in spawns.items())
     return f"{sum(spawns.values())} ({split})"
 
@@ -1871,7 +1938,8 @@ def scoreboard_row(report: dict, previous: tuple[str, dict[str, float]] = ("", {
         cells.append(f"{_cell(r['p50_s'])} / {_cell(cpu)}")
         if mode != "boot":
             requests.append(str(r["traffic"].get("requests", "-")))
-            spawns.append(str(sum((r.get("spawns") or {}).values())))
+            hooked = r.get("spawns")
+            spawns.append("N/A" if hooked is None else str(sum(hooked.values())))
         if mode in _NORTH_STAR:
             if r["p50_s"] is not None:
                 wall_gaps.append(r["p50_s"] - 1.0)
@@ -1991,7 +2059,7 @@ def verify_real(args: argparse.Namespace) -> int:
             result = subprocess.run(
                 [*apm, "install"],
                 cwd=project,
-                env=world.env,
+                env=guarded_env(world.env),
                 capture_output=True,
                 text=True,
                 timeout=600,
@@ -2049,6 +2117,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
         "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
+    )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release budget (#6279): the fresh install journeys also carry the "
+        "verdict-record trace, so every sample proves the shipped entrypoint ran",
     )
     run_parser.add_argument(
         "--preset",

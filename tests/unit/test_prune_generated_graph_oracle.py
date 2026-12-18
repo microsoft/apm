@@ -11,12 +11,11 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.test_prune_generated_local_graphs import (
-    _DRAWN_FIELDS,
     _depth_breaks,
     _depth_only_diff,
-    _drift,
-    _Exempt,
-    _promoted_subtree,
+    _follower_drift,
+    _full_rows,
+    _graph_rows_of,
     _rekey_verdict,
 )
 
@@ -43,41 +42,6 @@ def test_a_metadata_drift_on_an_alias_row_is_not_signed_as_a_rekey(field: str, v
     assert f"'{field}'" in _rekey_verdict(1, settled, drifted, {"f"})
     assert "install re-keyed" in _rekey_verdict(1, settled, renamed, {"f"})
     assert _rekey_verdict(1, settled, settled, {"f"}) == "converged"
-
-
-def test_promoted_subtree_mask_never_hides_a_row_outside_it() -> None:
-    """Negative control (#6421): only rows beneath a promoted parent-kept survivor are masked."""
-
-    def row(url: str, depth: int | None, parent: str | None) -> dict:
-        return {"repo_url": url, "depth": depth, "resolved_by": parent, "declaring_parent": parent}
-
-    settled = {
-        "p0": row("_local/p0", None, None),
-        "p3": row("_local/p3", 2, "_local/p0"),
-        "p4": row("_local/p4", 3, "_local/p3"),
-        "p5": row("_local/p5", 2, "_local/p0"),
-        "p6": row("_local/p6", 3, "_local/p5"),
-    }
-    exempt = _Exempt(
-        rows=frozenset(),
-        rekeyed=frozenset({"p3"}),
-        beneath=frozenset(),
-        parent_kept=frozenset({"p3"}),
-        promoted=frozenset({"p3"}),
-    )
-    after = {**settled, "p4": {**settled["p4"], "depth": 2}, "p6": {**settled["p6"], "depth": 2}}
-
-    subtree = _promoted_subtree(settled, exempt)
-    masked = {name: _DRAWN_FIELDS for name in subtree}
-
-    assert subtree == {"p4"}
-    drift = _drift(settled, after, {"p4", "p6"}, masked)
-    assert [line.split(":", 1)[0] for line in drift] == ["p6"], drift
-    # Without the promotion, nothing is masked and both depth moves are reported.
-    unpromoted = _Exempt(
-        exempt.rows, exempt.rekeyed, exempt.beneath, parent_kept=exempt.parent_kept
-    )
-    assert _promoted_subtree(settled, unpromoted) == set()
 
 
 _MAIN_LOCK = b"""lockfile_version: '1'
@@ -182,3 +146,36 @@ def test_a_unique_legacy_parent_is_checked_and_recomputed() -> None:
 
     assert [row.get("depth") or 1 for row in _lock_rows(lock)] == [1, 2]
     assert _depth_breaks(_lock_rows(lock)) == []
+
+
+def test_a_follower_left_on_its_parents_old_identity_is_drift() -> None:
+    """A re-keyed parent (``_local/p2-link`` -> ``_local/p2``) whose follower still
+    names the old identity is drift, even though the follower's own resolved_by did
+    not change; a follower that moved with its parent, or whose parent kept its
+    identity, is not."""
+    settled = {
+        "p2": {"repo_url": "_local/p2-link"},
+        "p3": {"resolved_by": "_local/p2-link"},
+    }
+    stale = {"p2": {"repo_url": "_local/p2"}, "p3": {"resolved_by": "_local/p2-link"}}
+    moved = {"p2": {"repo_url": "_local/p2"}, "p3": {"resolved_by": "_local/p2"}}
+
+    assert _follower_drift(settled, stale, {"p3": "p2"}) == [
+        "p3: resolved_by _local/p2-link -> _local/p2-link, not p2's _local/p2"
+    ]
+    assert _follower_drift(settled, moved, {"p3": "p2"}) == []
+    assert _follower_drift(settled, settled, {"p3": "p2"}) == []
+
+
+def test_the_unchanged_rows_control_compares_every_field_of_a_row() -> None:
+    """The negative control sees a change in any field of a row, not only the graph
+    metadata; only the edited manifest's content hash is install's to update."""
+    row = {"name": "p4", "repo_url": "_local/p4", "version": "1.0.0", "content_hash": "a"}
+    edited = {"name": "p1", "repo_url": "_local/p1", "content_hash": "old"}
+    before = {"dependencies": [row, edited]}
+    after = {"dependencies": [{**row, "version": "2.0.0"}, {**edited, "content_hash": "new"}]}
+
+    assert _graph_rows_of(after) == _graph_rows_of(before)
+    assert _full_rows(after, "p1") != _full_rows(before, "p1")
+    after["dependencies"][0]["version"] = "1.0.0"
+    assert _full_rows(after, "p1") == _full_rows(before, "p1")

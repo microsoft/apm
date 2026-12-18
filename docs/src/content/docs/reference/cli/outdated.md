@@ -19,7 +19,7 @@ apm outdated [OPTIONS]
 detect staleness. It does not report locally cached refs as current upstream
 state:
 
-- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag.
+- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag. A stable pin compares against the latest stable tag, so pre-release tags such as `v2.0.0-beta.1` are skipped. A pre-release pin (e.g. `v1.0.0-rc.1`) compares against all tags in SemVer order, so `v1.0.0-rc.2` and `v1.0.0` are both newer. Patterned tags follow the same rule, and `--format json` reports the same comparison.
 - **Patterned tag-pinned deps** (e.g. `my-pkg_v1.2.3`, `my-pkg--v1.2.3`, or `my-pkg-v1.2.3`): semver compare against the latest tag matching the package-specific pattern inferred from the locked ref. For virtual subdirectory packages (installed via `path:` in `apm.yml`), `{name}` is derived from the final path segment, so a dep with `path: packages/my-pkg` resolves tags like `my-pkg_v1.2.3`.
 - **Full-SHA revision-pinned deps**: compare the pinned SHA against the commit behind the latest annotated semver tag. Branches and lightweight tags are ignored.
 - **Branch-pinned deps** (e.g. `main`): compare the locked commit SHA against the remote branch tip.
@@ -145,7 +145,7 @@ escapes and only ASCII. It uses the same envelope as `apm list -f json`:
 {
   "schema_version": 1,
   "command": "outdated",
-  "apm_version": "0.41.0",
+  "apm_version": "1.0.0",
   "ok": true,
   "data": {
     "scope": "project",
@@ -192,12 +192,15 @@ and one `errors` entry such as `lockfile-not-found` or `manifest-invalid`.
 Click usage errors (an unknown option) still print plain text to stderr with
 exit code `2`, before a report can be built.
 
-Fail a CI job only on outdated dependencies, while surfacing incomplete checks:
+Report outdated dependencies and incomplete checks in CI without failing the job.
+Tags can be moved or deleted by their publisher, so the result can change for the same
+commit; report it rather than gate on it (see
+[Gate pull requests](../../../enterprise/enforce-in-ci/#report-outdated-dependencies)):
 
 ```bash
-apm outdated -f json > outdated.json
-jq -e '[.data.packages[] | select(.status == "outdated")] | length == 0' outdated.json
-jq -r 'select(.data.coverage.complete | not) | "incomplete check"' outdated.json
+apm outdated -f json > outdated.json || echo "apm outdated exited $?"
+jq -r '(.data.packages // [])[] | select(.status == "outdated") | "outdated: \(.package) \(.current) -> \(.latest)"' outdated.json || true
+jq -r 'select((.data.coverage.complete // false) | not) | "incomplete check"' outdated.json || true
 ```
 
 ## Exit codes

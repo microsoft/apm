@@ -32,6 +32,7 @@ from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import dependency_repository_owner, repository_owner_and_repo
 from ..utils.archive import (
     ArchiveError,
+    link_outside_subtree,
     read_zip_member,
     safe_extract_zip,
     staged_directory,
@@ -108,17 +109,12 @@ def _close_git_file_transports(transports: dict[object, object]) -> None:
 
 
 def _refused_link_hint(member: str, owner: str, repo: str) -> str:
-    """The one action a user can take on a proxy archive's link member (#3110)."""
-    from .artifactory_orchestrator import ArtifactoryRouter
+    """The one action a user can take on a refused proxy archive link (#3110).
 
-    fix = f"Ask the package author to replace '{member}' with a regular file in {owner}/{repo}"
-    if ArtifactoryRouter.is_registry_only():
-        return (
-            f"\n  {fix}. A direct git install is not available because PROXY_REGISTRY_ONLY is set."
-        )
-    return (
-        f"\n  {fix}, or install this dependency without PROXY_REGISTRY_URL if your policy allows."
-    )
+    Git refuses the same escaping, broken or looping link, so only the
+    package author can repair it.
+    """
+    return f"\n  Ask the package author to repair the link '{member}' in {owner}/{repo}."
 
 
 class DownloadDelegate:
@@ -393,11 +389,16 @@ class DownloadDelegate:
         target_path: Path,
         url: str,
         refused_links: list[str] | None = None,
+        subdir: str | None = None,
     ) -> None:
         """Extract an Artifactory VCS archive with shared ZIP safety guards.
 
-        A link member refuses the archive; its package-relative path is named
-        in the error and appended to *refused_links* (#3110).
+        A link member is written as a copy of its in-archive target, resolved
+        as a git install resolves it, and never as a link (#3110). A link that
+        escapes, is broken or loops refuses the archive; its package-relative
+        path is named in the error and appended to *refused_links*. With
+        *subdir*, only links inside that subtree or on its path are resolved;
+        any other link is not part of the selected package and is not written.
         """
 
         def describe_link(member: str) -> str:
@@ -405,10 +406,7 @@ class DownloadDelegate:
             member = printable_ascii_text(member)
             if refused_links is not None:
                 refused_links.append(member)
-            return (
-                f"archive member '{member}' is a symbolic link; "
-                "APM does not install symbolic links from proxy archives"
-            )
+            return f"archive member '{member}' is a symbolic link APM cannot install"
 
         names = zf.namelist()
         if not names:
@@ -434,6 +432,8 @@ class DownloadDelegate:
             error_type=ArchiveError,
             member_name_transform=strip_root,
             describe_link=describe_link,
+            skip_link=link_outside_subtree(subdir) if subdir else None,
+            materialize_links=True,
         )
 
     def download_artifactory_archive(
@@ -447,6 +447,7 @@ class DownloadDelegate:
         scheme: str = "https",
         *,
         fold_case: bool = False,
+        subdir: str | None = None,
     ) -> None:
         """Download and extract a zip archive from Artifactory VCS proxy.
 
@@ -455,7 +456,8 @@ class DownloadDelegate:
         this method strips that prefix on extraction so files land directly
         in *target_path*. The archive is extracted beside *target_path* and
         replaces it only once fully written, so a refused archive leaves
-        *target_path* as it was (#3110).
+        *target_path* as it was (#3110). *subdir* names the subtree a
+        subdirectory dependency selects; links outside it do not refuse.
 
         Raises RuntimeError on failure.
         """
@@ -506,7 +508,7 @@ class DownloadDelegate:
                             zipfile.ZipFile(archive_path) as zf,
                             staged_directory(target_path) as payload,
                         ):
-                            self._extract_artifactory_zip(zf, payload, url, refused_links)
+                            self._extract_artifactory_zip(zf, payload, url, refused_links, subdir)
                     _debug(f"Extracted Artifactory archive to {target_path}")
                     return
                 else:

@@ -1,0 +1,22 @@
+{
+  "issue": 6757,
+  "pr": 6762,
+  "fixed_in": "Unreleased",
+  "summary": "apm auth gitlab.com --check called a working GitLab token rejected (exit 1, or a replace prompt) when it could not read GET /user: a fine-grained PAT without User: Read (403 insufficient_granular_scope) or a classic read_repository PAT (403 insufficient_scope). Such a 403 now reads as could-not-validate: the credential is kept and --check exits 0; a 401 or any other 403 stays rejected.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_auth_command.py::TestCheckToken::test_gitlab_token_that_cannot_read_user_is_indeterminate",
+    "tests/unit/test_auth_command.py::TestAuthFlow::test_gitlab_check_keeps_a_token_that_cannot_read_user",
+    "tests/integration/test_commands_auth_flow.py::TestGitlabCheckScopeLifecycle::test_a_token_that_cannot_read_user_passes_with_one_kept_line",
+    "tests/integration/test_commands_auth_flow.py::TestGitlabCheckScopeLifecycle::test_an_unauthorized_token_is_still_rejected",
+    "tests/integration/test_auth_check_gitlab_scope_lifecycle.py::test_a_repository_scoped_gitlab_token_is_kept_by_the_shipped_command",
+    "tests/integration/test_auth_check_gitlab_scope_lifecycle.py::test_an_unauthorized_gitlab_token_is_rejected_by_the_shipped_command"
+  ],
+  "why_missed": "auth --check treated every 403 on /user as a rejected token; no cell covered scoped tokens",
+  "negative_control": "tests/unit/test_auth_command.py::TestCheckToken::test_gitlab_plain_403_and_401_are_still_rejected"
+}

@@ -32,6 +32,7 @@ from test_static_facts import (
     drives_installed_cli,
     module_markers,
     owner_patches,
+    read_credit,
     uses_cli_runner,
 )
 
@@ -166,8 +167,9 @@ def _scan_module(
         return
     markers = module_markers(tree)
     if markers & {"component", "e2e"}:
+        credit = read_credit(tree, relative)
         for function in iter_test_functions(tree, relative):
-            if not asserts_observable_outcome(function.node):
+            if not asserts_observable_outcome(function.node, credit):
                 observed[RULE_AQ003][relative].append(function.node.lineno)
     for line, _target in owner_patches(root, tree, owner_cache, defined_only=True):
         observed[RULE_AQ004][relative].append(line)

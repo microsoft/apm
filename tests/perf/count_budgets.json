@@ -9,22 +9,22 @@
         "pr": "#5847"
       },
       "fs.hash_objects": {
-        "budget": 1950,
-        "measured": 1857,
-        "reason": "re-measured: the counter hook now also counts hashlib.new (checkout verification, file_digest); tree-10, offline mirror, rtt 0; CI run 45398516932 at cc381335",
-        "pr": "#5340"
+        "budget": 2810,
+        "measured": 2676,
+        "reason": "1857 -> 2676: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.hashed_bytes": {
-        "budget": 3381038,
-        "measured": 3220036,
-        "reason": "re-measured: the counter hook now also counts hashlib.new (checkout verification, file_digest); tree-10, offline mirror, rtt 0; CI run 45398516932 at cc381335",
-        "pr": "#5340"
+        "budget": 4028532,
+        "measured": 3836697,
+        "reason": "3220036 -> 3836697: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lockfile_reads": {
-        "budget": 11,
-        "measured": 10,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 16,
+        "measured": 15,
+        "reason": "10 -> 15: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 6848,
@@ -107,10 +107,10 @@
         "pr": "#5340"
       },
       "fs.lockfile_reads": {
-        "budget": 11,
-        "measured": 10,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 13,
+        "measured": 12,
+        "reason": "10 -> 12: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 7749,
@@ -181,58 +181,58 @@
     },
     "install-noop": {
       "fs.files_written": {
-        "budget": 9,
-        "measured": 8,
-        "reason": "26 -> 8: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 11,
+        "measured": 10,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 13 -> 10; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.hash_objects": {
-        "budget": 335,
-        "measured": 319,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 1183,
+        "measured": 1126,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 1951 -> 1126; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.hashed_bytes": {
-        "budget": 533224,
-        "measured": 507832,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 1398089,
+        "measured": 1331513,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 1564151 -> 1331513; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.lockfile_reads": {
-        "budget": 18,
-        "measured": 17,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 21,
+        "measured": 20,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 24 -> 20; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.lstat_calls": {
-        "budget": 3106,
-        "measured": 2958,
-        "reason": "23099 -> 3106: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 1701,
+        "measured": 1620,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 2958 -> 1620; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.open_reads": {
-        "budget": 668,
-        "measured": 636,
-        "reason": "636 -> 636 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 974,
+        "measured": 927,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 753 -> 927; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.realpath_calls": {
-        "budget": 440,
-        "measured": 419,
-        "reason": "2762 -> 440: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 174,
+        "measured": 165,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 419 -> 165; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.scandir_calls": {
-        "budget": 364,
-        "measured": 346,
-        "reason": "346 -> 346 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 493,
+        "measured": 469,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 500 -> 469; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.stat_calls": {
-        "budget": 4672,
-        "measured": 4449,
-        "reason": "6999 -> 4672: #5372/#5385/#5368 (train 1124l) and #5382 cut stat calls; earlier #5367 (#5370 adds ~60 TLS probe stats, within this); night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 776,
+        "measured": 739,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 4449 -> 739; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "git.remote": {
         "budget": 3,
@@ -255,10 +255,10 @@
         "pr": "#5345"
       },
       "fs.hashed_bytes": {
-        "budget": 429,
-        "measured": 408,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 971,
+        "measured": 924,
+        "reason": "measured with world git maintenance off, deterministic: every hashed byte of apm outdated is the world's GIT_CONFIG_GLOBAL file, read whole by git_config_memo._file_id (12 sha256 per run: the memo-hit check plus the miss's before/after fingerprints); #7036's create() adds [maintenance] auto = false and [gc] auto = 0, so the file is 77 B, not 34 B (12 x 34 = 408 -> 12 x 77 = 924); with gc.auto and maintenance.auto back on the run measures 408 again. cost: +43 B per fingerprint, +516 B per run, fixture bytes only, no new open, stat, hash or spawn; no product change",
+        "pr": "#7036"
       },
       "fs.lockfile_reads": {
         "budget": 2,
@@ -267,10 +267,10 @@
         "pr": "#5345"
       },
       "fs.lstat_calls": {
-        "budget": 132,
-        "measured": 125,
-        "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 125, Lifecycle Full Suite run 45409372587 observed 109; the job-environment spread is not yet isolated (tracked under #5339)",
-        "pr": "#5345"
+        "budget": 181,
+        "measured": 172,
+        "reason": "125 -> 172: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.open_reads": {
         "budget": 42,
@@ -279,10 +279,10 @@
         "pr": "#6238"
       },
       "fs.realpath_calls": {
-        "budget": 33,
-        "measured": 31,
-        "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 31, Lifecycle Full Suite run 45409372587 observed 28; the job-environment spread is not yet isolated (tracked under #5339)",
-        "pr": "#5345"
+        "budget": 38,
+        "measured": 36,
+        "reason": "31 -> 36: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 6,
@@ -420,6 +420,18 @@
       }
     },
     "install-cold-auth": {
+      "calls.secret_mask_calls": {
+        "budget": 229,
+        "measured": 218,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token); composed tree main 6820d1cc + #6770, wheel install, linux",
+        "pr": "#6770"
+      },
+      "calls.secret_mask_scans": {
+        "budget": 916,
+        "measured": 872,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token); composed tree main 6820d1cc + #6770, wheel install, linux",
+        "pr": "#6770"
+      },
       "fs.files_written": {
         "budget": 1174,
         "measured": 1120,
@@ -439,10 +451,10 @@
         "pr": "#5345"
       },
       "fs.lockfile_reads": {
-        "budget": 11,
-        "measured": 10,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 13,
+        "measured": 12,
+        "reason": "10 -> 12: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 6929,
@@ -506,6 +518,18 @@
       }
     },
     "install-warm-auth": {
+      "calls.secret_mask_calls": {
+        "budget": 200,
+        "measured": 200,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token). Cost: +12 mask-by-value calls x 4 forms = +48 in-memory substring scans per warm-auth install (~us) against the 6820d1cc measurement, the price of masking resolved credentials by value; composed tree main a574bc13 + #6770 b2df6dde, wheel install, linux",
+        "pr": "#6770"
+      },
+      "calls.secret_mask_scans": {
+        "budget": 800,
+        "measured": 800,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token). Cost: +12 mask-by-value calls x 4 forms = +48 in-memory substring scans per warm-auth install (~us) against the 6820d1cc measurement, the price of masking resolved credentials by value; composed tree main a574bc13 + #6770 b2df6dde, wheel install, linux",
+        "pr": "#6770"
+      },
       "fs.files_written": {
         "budget": 438,
         "measured": 419,
@@ -525,10 +549,10 @@
         "pr": "#5345"
       },
       "fs.lockfile_reads": {
-        "budget": 11,
-        "measured": 10,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 13,
+        "measured": 12,
+        "reason": "10 -> 12: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 7755,
@@ -617,10 +641,10 @@
         "pr": "#5704"
       },
       "fs.lockfile_reads": {
-        "budget": 9,
-        "measured": 8,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "budget": 12,
+        "measured": 11,
+        "reason": "8 -> 11: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 4752,
@@ -809,10 +833,10 @@
     },
     "uninstall-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "27 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -821,10 +845,10 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8064,
-        "measured": 7680,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 50311,
+        "measured": 47916,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
         "budget": 12,
@@ -883,10 +907,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -895,16 +919,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 49944,
+        "measured": 47566,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 7218,
@@ -913,10 +937,10 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 345,
-        "measured": 328,
-        "reason": "328 -> 328 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 363,
+        "measured": 346,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.realpath_calls": {
         "budget": 959,
@@ -951,10 +975,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -963,16 +987,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 51473,
+        "measured": 49022,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 13880,
@@ -1024,11 +1048,17 @@
         "reason": "#5838 slice 3d: the install hint lists apm_modules and its owner level only; every package root reads its instruction record and the staging tree is not entered (base #5858 scandirs 764 on macOS); counted by the calls table, platform-independent",
         "pr": "#5866"
       },
+      "calls.copyfile": {
+        "budget": 167,
+        "measured": 167,
+        "reason": "#5838 (#6828): every shutil.copyfile, exact: 152 skill files each copied once from source to the deploy root, 14 plugin.json copies (one staged manifest per plugin) and 1 journal backup; a second skill copy fails this row; counted by the calls table, platform-independent",
+        "pr": "#6828"
+      },
       "calls.copytree": {
-        "budget": 15,
-        "measured": 14,
-        "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 28; counted per thread by the calls table, platform-independent",
-        "pr": "#5839"
+        "budget": 1,
+        "measured": 0,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 14",
+        "pr": "#6828"
       },
       "calls.discover_primitives": {
         "budget": 15,
@@ -1067,58 +1097,58 @@
         "pr": "#5842"
       },
       "fs.files_written": {
-        "budget": 864,
-        "measured": 822,
-        "reason": "779 -> 822: #5838 slice 3d stages and commits one instruction hint record per integrated package; measured on the composed train-10 tip 69f51bcc plus #5866 (Linux PR CI Lifecycle Smoke, scratch #5867)",
-        "pr": "#5866"
+        "budget": 707,
+        "measured": 673,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 822",
+        "pr": "#6828"
       },
       "fs.hash_objects": {
-        "budget": 1766,
-        "measured": 1681,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 1662,
+        "measured": 1582,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 1681",
+        "pr": "#6828"
       },
       "fs.hashed_bytes": {
-        "budget": 13176848,
-        "measured": 12549379,
-        "reason": "re-measured with #5849: the build identity is computed once per process and the stamp never reads the APM tree; 97d47825 on the same tree measured 183956207, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 11786605,
+        "measured": 11225338,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 12549379",
+        "pr": "#6828"
       },
       "fs.lockfile_reads": {
-        "budget": 20,
-        "measured": 19,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 23,
+        "measured": 21,
+        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 21; was 19 under python -m apm_cli.cli; one more lockfile read on the shipped path",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
-        "budget": 16657,
-        "measured": 15863,
-        "reason": "14189 -> 15863: the re-pass build stamp fingerprints a source or editable apm_cli tree by one lstat per file, once per process, instead of reading it (~12 MB); frozen and wheel installs stat once; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 13049,
+        "measured": 12427,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 15863",
+        "pr": "#6828"
       },
       "fs.open_reads": {
-        "budget": 3079,
-        "measured": 2932,
-        "reason": "re-measured with #5849: the build identity is computed once per process and the stamp never reads the APM tree; 97d47825 on the same tree measured 24100, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 2637,
+        "measured": 2511,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 2932",
+        "pr": "#6828"
       },
       "fs.realpath_calls": {
-        "budget": 1201,
-        "measured": 1143,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 1069,
+        "measured": 1018,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 1143",
+        "pr": "#6828"
       },
       "fs.scandir_calls": {
-        "budget": 3030,
-        "measured": 2885,
-        "reason": "3279 -> 2885: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876 folds the bytecode prune into the copy walk (one fewer listing per deployed skill)",
-        "pr": "#5876"
+        "budget": 2205,
+        "measured": 2100,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 2885",
+        "pr": "#6828"
       },
       "fs.stat_calls": {
-        "budget": 29251,
-        "measured": 27858,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; one copy and one normalization per local plugin (main stats about 14% more)",
-        "pr": "#5839"
+        "budget": 24040,
+        "measured": 22895,
+        "reason": "#5838 one copy (#6828): normalization maps each skill to its source and writes no .apm/skills scratch tree; the deploy copies each file once. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 27858",
+        "pr": "#6828"
       }
     },
     "install-g-23-plugins-repass": {
@@ -1177,52 +1207,52 @@
         "pr": "#5849"
       },
       "fs.hash_objects": {
-        "budget": 1896,
-        "measured": 1805,
-        "reason": "2065 -> 1805: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 1600,
+        "measured": 1523,
+        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 1805",
+        "pr": "#6828"
       },
       "fs.hashed_bytes": {
-        "budget": 12410478,
-        "measured": 11819502,
-        "reason": "13758926 -> 11819502: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 11040941,
+        "measured": 10515181,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
+        "pr": "#6828"
       },
       "fs.lockfile_reads": {
         "budget": 25,
-        "measured": 23,
-        "reason": "24 -> 23: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
-        "pr": "#5870"
+        "measured": 25,
+        "reason": "measured 25, recorded as 23 until now: main a574bc13 and the failing CI merge tree both read apm.lock.yaml 25 times, three runs each; the budget stays 25. An overage now names each apm_cli reader. Earlier: 24 -> 23, a verified unchanged local plugin replays its deploy (#5838 8b, #5870)",
+        "pr": "#6952"
       },
       "fs.lstat_calls": {
-        "budget": 8271,
-        "measured": 7877,
-        "reason": "15233 -> 7877: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
-        "pr": "#5870"
+        "budget": 14865,
+        "measured": 14157,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
+        "pr": "#6828"
       },
       "fs.open_reads": {
-        "budget": 2222,
-        "measured": 2116,
-        "reason": "2398 -> 2116: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
-        "pr": "#5877"
+        "budget": 1964,
+        "measured": 1870,
+        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 2116",
+        "pr": "#6828"
       },
       "fs.realpath_calls": {
-        "budget": 731,
-        "measured": 696,
-        "reason": "1204 -> 696: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
-        "pr": "#5870"
+        "budget": 712,
+        "measured": 678,
+        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 733",
+        "pr": "#6828"
       },
       "fs.scandir_calls": {
-        "budget": 1234,
-        "measured": 1175,
-        "reason": "2691 -> 1175: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
-        "pr": "#5877"
+        "budget": 1520,
+        "measured": 1447,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
+        "pr": "#6828"
       },
       "fs.stat_calls": {
-        "budget": 13052,
-        "measured": 12430,
-        "reason": "16345 -> 12430: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
-        "pr": "#5877"
+        "budget": 12256,
+        "measured": 11672,
+        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 12430",
+        "pr": "#6828"
       }
     },
     "list-50-skills-2-targets": {
@@ -1263,10 +1293,10 @@
         "pr": "#5916"
       },
       "fs.realpath_calls": {
-        "budget": 109,
-        "measured": 103,
-        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
-        "pr": "#5916"
+        "budget": 116,
+        "measured": 110,
+        "reason": "103 -> 110: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 213,
@@ -1301,16 +1331,16 @@
         "pr": "#6263"
       },
       "fs.lockfile_reads": {
-        "budget": 28,
-        "measured": 26,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 32,
+        "measured": 30,
+        "reason": "26 -> 30: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
-        "budget": 2653,
-        "measured": 2526,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 2795,
+        "measured": 2661,
+        "reason": "2526 -> 2661: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.open_reads": {
         "budget": 1195,
@@ -1319,10 +1349,10 @@
         "pr": "#6263"
       },
       "fs.realpath_calls": {
-        "budget": 228,
-        "measured": 217,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 247,
+        "measured": 235,
+        "reason": "217 -> 235: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 775,
@@ -1363,10 +1393,10 @@
         "pr": "#6263"
       },
       "fs.lockfile_reads": {
-        "budget": 30,
-        "measured": 28,
-        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 34,
+        "measured": 32,
+        "reason": "28 -> 32: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
         "budget": 2879,
@@ -1381,10 +1411,10 @@
         "pr": "#6263"
       },
       "fs.realpath_calls": {
-        "budget": 263,
-        "measured": 250,
-        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 282,
+        "measured": 268,
+        "reason": "250 -> 268: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 791,
@@ -1407,58 +1437,64 @@
     },
     "install-local-claude-dropped": {
       "fs.files_written": {
-        "budget": 20,
-        "measured": 19,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
-      },
-      "fs.hash_objects": {
-        "budget": 310,
-        "measured": 295,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
-      },
-      "fs.hashed_bytes": {
-        "budget": 18165,
-        "measured": 17300,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
-      },
-      "fs.lockfile_reads": {
         "budget": 26,
         "measured": 24,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "reason": "19 -> 24: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
+      },
+      "fs.hash_objects": {
+        "budget": 1162,
+        "measured": 1106,
+        "reason": "295 -> 1106: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
+      },
+      "fs.hashed_bytes": {
+        "budget": 313150,
+        "measured": 298238,
+        "reason": "17300 -> 298238: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
+      },
+      "fs.lockfile_reads": {
+        "budget": 32,
+        "measured": 30,
+        "reason": "24 -> 30: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.lstat_calls": {
-        "budget": 5433,
-        "measured": 5174,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 5904,
+        "measured": 5622,
+        "reason": "5174 -> 5622: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.open_reads": {
-        "budget": 507,
-        "measured": 482,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 566,
+        "measured": 539,
+        "reason": "482 -> 539: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.realpath_calls": {
-        "budget": 649,
-        "measured": 618,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 692,
+        "measured": 659,
+        "reason": "618 -> 659: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
-        "budget": 9,
-        "measured": 5,
-        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 86,
+        "measured": 81,
+        "reason": "5 -> 81: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
+        "pr": "#6346"
       },
       "fs.stat_calls": {
         "budget": 2826,
         "measured": 2691,
         "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
+      },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
       },
       "git.remote": {
         "budget": 3,
@@ -1469,10 +1505,10 @@
     },
     "install-local-claude-dropped-full": {
       "fs.files_written": {
-        "budget": 18,
-        "measured": 17,
-        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 19,
+        "measured": 19,
+        "reason": "17 -> 19: a mutating install writes its crash marker apm_modules/.apm-install-unfinished (#6383 promise) and its deploy store's journal.owner, the #6383 reader liveness contract, one per mutating install, never on a no-op (QL ruling B, #6649); exact (CI Lifecycle Smoke Shard 4 job 153314652207, #6649@4c2d72c5 merged with main c5221ee6)",
+        "pr": "#6649"
       },
       "fs.hash_objects": {
         "budget": 310,
@@ -1522,11 +1558,739 @@
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
+      },
       "git.remote": {
         "budget": 3,
         "measured": 2,
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
+      }
+    },
+    "install-local-first-journaled": {
+      "calls.journal_writes": {
+        "budget": 218,
+        "measured": 217,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 216 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 283,
+        "measured": 283,
+        "reason": "282 -> 283: a mutating install writes its crash marker apm_modules/.apm-install-unfinished (#6383 promise: a kill after mark keeps readers stopped until install replays) and its deploy store's journal.owner, the #6383 reader liveness contract, one per mutating install, never on a no-op (QL ruling B, #6649); call-site attribution against main shows those two files, the row nets +1; exact (CI Lifecycle Smoke Shard 4 job 153314652207, #6649@4c2d72c5 merged with main c5221ee6)",
+        "pr": "#6649"
+      },
+      "fs.hash_objects": {
+        "budget": 451,
+        "measured": 429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hashed_bytes": {
+        "budget": 208238,
+        "measured": 198321,
+        "reason": "re-seeded from measurement: observed 198321 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 245965, budget 258264, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.lockfile_reads": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "7 -> 10: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 26 -> 30 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
+      },
+      "fs.lstat_calls": {
+        "budget": 2148,
+        "measured": 2045,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.open_reads": {
+        "budget": 766,
+        "measured": 729,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.realpath_calls": {
+        "budget": 167,
+        "measured": 159,
+        "reason": "re-seeded from measurement: observed 159 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 175, budget 184, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.scandir_calls": {
+        "budget": 687,
+        "measured": 654,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8851,
+        "measured": 8429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
+    },
+    "install-local-add-journaled": {
+      "calls.journal_writes": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 2 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 121,
+        "measured": 121,
+        "reason": "success path writes main's files plus the install record's owner lock (manifest-*.json.owner, APM home) for reader liveness, named by the CI written-path trace (Linux)",
+        "pr": "#6467"
+      },
+      "fs.hash_objects": {
+        "budget": 236,
+        "measured": 224,
+        "reason": "re-seeded from measurement: observed 224 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 423, budget 445, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.hashed_bytes": {
+        "budget": 65894,
+        "measured": 62756,
+        "reason": "re-seeded from measurement: observed 62756 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 118155, budget 124063, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.lockfile_reads": {
+        "budget": 19,
+        "measured": 18,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lstat_calls": {
+        "budget": 2003,
+        "measured": 1907,
+        "reason": "re-seeded from measurement: observed 1907 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 2419, budget 2540, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.open_reads": {
+        "budget": 642,
+        "measured": 611,
+        "reason": "re-seeded from measurement: observed 611 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 1014, budget 1065, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.realpath_calls": {
+        "budget": 204,
+        "measured": 194,
+        "reason": "re-seeded from measurement: observed 194 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 209, budget 220, seeded before the J2 and G2 folds",
+        "pr": "#6649"
+      },
+      "fs.scandir_calls": {
+        "budget": 720,
+        "measured": 685,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8802,
+        "measured": 8382,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
+    },
+    "list-50-skills-retained-journal": {
+      "fs.files_written": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hash_objects": {
+        "budget": 212,
+        "measured": 201,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hashed_bytes": {
+        "budget": 10206,
+        "measured": 9720,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lstat_calls": {
+        "budget": 1752,
+        "measured": 1668,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.open_reads": {
+        "budget": 532,
+        "measured": 506,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.realpath_calls": {
+        "budget": 117,
+        "measured": 111,
+        "reason": "103 -> 111: harnesses enter apm_cli.entrypoint.main through the shipped console (#6346), so the count includes the entrypoint's verified-state record and replay (apm_cli/entrypoint.py verdict_record.replay/recording); this row landed in parallel with #6346 and was measured without it; non-editable Linux PR CI Lifecycle Smoke Shard 2 job 152683226280 at main 48fbefd16",
+        "pr": "#6346"
+      },
+      "fs.scandir_calls": {
+        "budget": 213,
+        "measured": 202,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux); #6383 head lists the journal directory once (203): retained-* copies are not a journal, so the reader reads nothing else",
+        "pr": "#6398"
+      },
+      "fs.stat_calls": {
+        "budget": 1434,
+        "measured": 1365,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      }
+    },
+    "install-noop-loose-plugin": {
+      "fs.files_written": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 779,
+        "measured": 741,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 216275,
+        "measured": 205976,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 823,
+        "measured": 783,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 177,
+        "measured": 168,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 115,
+        "measured": 109,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 74,
+        "measured": 70,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 350,
+        "measured": 333,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: a converged opencode project with one Claude-format git plugin (no native target, deployed loose), installed again, takes the no-op replay (#6332; main declines it as 'plugin package'); the same run with APM_INSTALL_FAST_PATH=0 counts 2; composed tree on main 1e5107b38, Linux",
+        "pr": "#6370"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: a converged opencode project with one Claude-format git plugin (no native target, deployed loose), installed again, takes the no-op replay (#6332; main declines it as 'plugin package'); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree on main 1e5107b38, Linux",
+        "pr": "#6370"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: a converged opencode project with one Claude-format git plugin (no native target, deployed loose), installed again, takes the no-op replay (#6332; main declines it as 'plugin package'); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree on main 1e5107b38, Linux",
+        "pr": "#6370"
+      }
+    },
+    "install-noop-loose-plugin-replay": {
+      "fs.files_written": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 1537,
+        "measured": 1463,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 320845,
+        "measured": 305566,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lockfile_reads": {
+        "budget": 20,
+        "measured": 19,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 974,
+        "measured": 927,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 245,
+        "measured": 233,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 130,
+        "measured": 123,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 99,
+        "measured": 94,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 605,
+        "measured": 576,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      }
+    },
+    "install-noop-native-plugin": {
+      "fs.files_written": {
+        "budget": 3,
+        "measured": 3,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.hash_objects": {
+        "budget": 17,
+        "measured": 17,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.hashed_bytes": {
+        "budget": 31865,
+        "measured": 30347,
+        "reason": "re-pinned down from 113013 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 30347 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 111791 -> 112949 (+1158; budget 111855 -> 113013 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 112856 (+1065 vs #6761 x S' aaa43e6d: the build-identity hash over the installed wheel RECORD gaining the lines of 9 apm_cli modules the train adds); the freeze tip f842432f adds +93 B on the CI-calibrated host (F1b, zero jitter; deltas matched CI within 18 B): the RECORD line of S' 702c177c's new module install/overlay_cross_read.py. Measured = 112856 + 93. cost: no new input, open, stat or spawn; one sha256 pass over RECORD, O(files); the faster design stays #6856 item 2.",
+        "pr": "#7011"
+      },
+      "fs.lockfile_reads": {
+        "budget": 1,
+        "measured": 1,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.lstat_calls": {
+        "budget": 242,
+        "measured": 242,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.open_reads": {
+        "budget": 75,
+        "measured": 75,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.realpath_calls": {
+        "budget": 25,
+        "measured": 25,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.scandir_calls": {
+        "budget": 48,
+        "measured": 48,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.stat_calls": {
+        "budget": 62,
+        "measured": 59,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724) Re-measured on the composed pre-tag tree (wip 2bb63dbe + #6824 + #6761, N3 non-root, 2 identical runs): 59 (CI 58 at 4d067508); #6940's native-admission cost lands on the record-write row, not on this hit; budget = measured + 5% (QL 20:17 rule b).",
+        "pr": "#6824"
+      },
+      "git.remote": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.connects": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.requests": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      }
+    },
+    "install-noop-native-plugin-record-write": {
+      "fs.files_written": {
+        "budget": 10,
+        "measured": 10,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.hash_objects": {
+        "budget": 822,
+        "measured": 821,
+        "reason": "809 -> 821 (+12; budget 809 -> 822 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs #6761 x S' aaa43e6d, attributed by a per-call-site diff over hashlib.new, the sha factories and update (totals equal the counters). cost: +12 objects, all from #6616 R_D2 step fab80d5f (0fd07919, the replay key carries the index stat token and HEAD's commit) adds the verdict input team-git (verdict_record._inputs: digest.put('team-git', team_git_inputs(root))); on a record write the tagged digest also builds each input's keyed diagnostic hmac (inner, outer, copy), so every _inputs pass pays it; a hit still pays one MAC (#6578 design). faster design keeping the invariant (owner L3207, with card PERF-HOME-PROBE): build the per-input diagnostic hmacs lazily, only when a miss is explained, never on every record write; #6342 step R's anchored walk and the verdict_policy move are hash-neutral, and #6940's exec typing hashes nothing. Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "fs.hashed_bytes": {
+        "budget": 112682,
+        "measured": 107316,
+        "reason": "re-pinned down from 189985 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 107316 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 187705 -> 189921 (+2216; budget 187769 -> 189985 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 189830 (+2125 vs #6761 x S' aaa43e6d: about +1065 B wheel RECORD lines of the 9 apm_cli modules the train adds, and about +1060 B from the #6616 R_D2 step fab80d5f (0fd07919) verdict input team-git under the record write's tagged digest, keyed diagnostic hmac per _inputs pass); the freeze tip f842432f adds +91 B on the CI-calibrated host (F1b, zero jitter; its hashed_bytes deltas matched CI within 18 B): S' 702c177c adds the wheel RECORD line of the new module install/overlay_cross_read.py and longer verdict-input text, no new hashing site (B2 R'''' and R_6934: -29 B, shorter verdict inputs). Measured = 189830 + 91. cost: one sha256 pass over RECORD, O(files), plus the team-git input's MAC; faster design: build the per-input diagnostic hmacs lazily, only when a miss is explained (owner L3207, with card PERF-HOME-PROBE); the RECORD pass stays #6856 item 2.",
+        "pr": "#7011"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 18,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.lstat_calls": {
+        "budget": 704,
+        "measured": 701,
+        "reason": "636 -> 742 (+106; budget 636 -> 746 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (650). cost: #6940 2e40f545 exec typing re-walked per locked-decision consumer (scan_package_executables > _skill_dirs_any_route +38, _publisher_skill_bins > plugin_parser +30: +68; card PERF-EXEC-TYPE-MEMO, C2: one walk per plugin root and seal per invocation); #6342 step R 799f7259 _members_signature, one lstat per listed member, run for both the native hash and the pin (+24; card PERF-MEMBERS-SIGNATURE, L3207: take member stats from the anchored walk or share one signature for hash and pin). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 742 -> 701 (-41) on the frozen pretag tip 382fc453; CI-observed 701 on #6995 19c97939 (pretag tip + fix), Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 3 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
+      },
+      "fs.open_reads": {
+        "budget": 190,
+        "measured": 187,
+        "reason": "181 -> 191 (+10; budget 181 -> 195 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 183 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing reading plugin and skill manifests per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation removes the repeats). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 191 -> 187 (-4) on the frozen pretag tip 382fc453; CI-observed 187 on #6995 19c97939, Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 3 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
+      },
+      "fs.realpath_calls": {
+        "budget": 95,
+        "measured": 94,
+        "reason": "89 -> 99 (+10; budget 89 -> 100 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 91 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing resolving each plugin root per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 99 -> 94 (-5) on the frozen pretag tip 382fc453; CI-observed 94 on #6995 19c97939, Lifecycle Smoke Shard 4 job 154738862716. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 1 (exact counter, +1). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
+      },
+      "fs.scandir_calls": {
+        "budget": 108,
+        "measured": 108,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.stat_calls": {
+        "budget": 644,
+        "measured": 639,
+        "reason": "661 -> 691 (+30; budget 661 -> 697 = measured + 6, AA_JITTER 5 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214; the freeze tip adds no src), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (613; stack lines equal the counters). cost: #6940 2e40f545 exec typing on the seal, re-run per locked-decision consumer (trust.native_plugin_exec_types: about +70; faster design card PERF-EXEC-TYPE-MEMO, C2, tag-hold if capacity else 1.0.x: memo per plugin root and seal per invocation); #6616 R_D2 home probe (native_personal_declines > personal_choice > targets.user_root_exists, one stat per home harness root: +12; card PERF-HOME-PROBE, L3207: skip the probe when a choice is saved, or memo personal_choice per command); #6342 step R _members_signature (-4). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter). PERF-EXEC-TYPE-MEMO (#6995; tag-hold, QL 23:04, security ack 23:48): the baseline audit checks run as one read-only pass (security.trust_fingerprint.read_only_plugin_pass on policy.ci_checks.run_baseline_checks), so their two locked-decision consumers (exec_gate.stale_exec_decisions, withheld_hooks.locked_withheld_hook_files) share ONE security.trust.native_plugin_exec_types walk per plugin root, folder identity, seal and pass (was one per consumer, #6940): 691 -> 639 (-52) on the frozen pretag tip 382fc453; S6 691 minus the measured -52 (non-editable install, base d317a1e9 698 -> fix 646, two identical runs); CI Shard 4 job 154738862716 showed the fix within the old 661. cost: one stat of the plugin root per consumer call inside the pass, one walk per plugin per pass; install admission paths still walk every call. budget = measured + 5 (AA jitter). Held on the RC2 head a86c921e: Lifecycle Smoke Shard 4 job 154826764631 (run 50202285961) passed with no tighten note (QL accept, no probe).",
+        "pr": "#6995"
+      },
+      "git.remote": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.connects": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.requests": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      }
+    },
+    "install-noop-loose-plugin-entrypoint-record": {
+      "fs.files_written": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 785,
+        "measured": 747,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 227329,
+        "measured": 216503,
+        "reason": "the verified-state record hashes the wheel RECORD as code identity: +449 B of RECORD lines for five modules t4b adds (apm_cli/adopt/lock_pin.py, apm_cli/deps/lockfile_pins.py, apm_cli/install/ci_frozen.py, apm_cli/install/helpers/gitattributes_claims.py, apm_cli/policy/lock_mirror_check.py); no open/read/lstat growth; built wheel console script, loose-plugin world (opencode), measured by CI job 154142335737 on train-t4b 6510506d, Linux",
+        "pr": "#6898"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 800,
+        "measured": 761,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 177,
+        "measured": 168,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 114,
+        "measured": 108,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 74,
+        "measured": 70,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 366,
+        "measured": 348,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      }
+    },
+    "install-noop-loose-plugin-entrypoint-hit": {
+      "fs.files_written": {
+        "budget": 4,
+        "measured": 3,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 19,
+        "measured": 18,
+        "reason": "at or under the full path's 33 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 116502,
+        "measured": 110954,
+        "reason": "MACs lock + governed dirs + home config + every harness home root's kind (#6608 C3d: a harness installed after the record must miss it; 10 roots, +774 B) + the wheel RECORD as code identity (+1079 B for #6608's 12 new modules); metadata trust excluded by scope; the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), measured by CI job 154019893711 on the composed stack-1 tree 7fca6269 (train-s1, main ae70dd5a + t3c2 + #6608 1835087b), Linux",
+        "pr": "#6608"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "at or under the full path's 24 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 267,
+        "measured": 254,
+        "reason": "at or under the full path's 480 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 64,
+        "measured": 60,
+        "reason": "at or under the full path's 150 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 40,
+        "measured": 38,
+        "reason": "34 -> 38: measured on Linux PR CI (Integration Shard 1, run 49564720074); the runner's interpreter layout adds path calls a local venv does not make; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 41,
+        "measured": 37,
+        "reason": "at or under the full path's 55 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 103,
+        "measured": 97,
+        "reason": "88 -> 97: measured on Linux PR CI (Integration Shard 1, run 49564720074); the runner's interpreter layout adds path calls a local venv does not make; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      }
+    },
+    "install-noop-personal-overlay": {
+      "fs.files_written": {
+        "budget": 17,
+        "measured": 16,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hash_objects": {
+        "budget": 1531,
+        "measured": 1458,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hashed_bytes": {
+        "budget": 1814731,
+        "measured": 1728315,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lockfile_reads": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lstat_calls": {
+        "budget": 3578,
+        "measured": 3407,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.open_reads": {
+        "budget": 1065,
+        "measured": 1014,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.realpath_calls": {
+        "budget": 411,
+        "measured": 391,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.scandir_calls": {
+        "budget": 450,
+        "measured": 428,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.stat_calls": {
+        "budget": 5192,
+        "measured": 4944,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.rev-parse": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "source: main's #6836 FWc55 exclude check, measured on the composed tree: a personal replay checks its exclude block is current (exclude_target: one --git-common-dir and --show-toplevel pair); Linux PR CI Lifecycle Smoke Shard 4 job 154283466173 (run 50046814501) at fe02f068",
+        "pr": "#6616"
       }
     }
   },
@@ -1535,10 +2299,10 @@
       "budget": 104,
       "measured": 104,
       "measured_by_platform": {
-        "linux": 104,
-        "darwin": 104
+        "linux": 101,
+        "darwin": 101
       },
-      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 104, darwin 104 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 101 (#6346: the harness enters through the shipped console), darwin 101 (local, re-measured on #6608). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
       "pr": "#5817; filelock 4.3.3 bump; #6357"
     }
   }

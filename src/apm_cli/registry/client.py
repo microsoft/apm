@@ -120,19 +120,17 @@ _REGISTRY_URL_HINTS = {
 
 
 def redact_mcp_registry_url(url: str) -> str:
-    """Return a registry URL safe for terminal and log output."""
+    """Return a registry URL safe for terminal and log output, through the shared redactor."""
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    redacted = (redact_url_userinfo(url, drop_query=True) or "").partition("#")[0]
     try:
-        parsed = urlparse(url)
+        parsed = urlparse(redacted)
         if not parsed.scheme or not parsed.netloc or not parsed.hostname:
             return "<invalid registry URL>"
-        host = parsed.hostname or ""
-        if ":" in host:
-            host = f"[{host}]"
-        if parsed.port is not None:
-            host = f"{host}:{parsed.port}"
-        return urlunparse(parsed._replace(netloc=host, query="", fragment=""))
     except (TypeError, ValueError):
         return "<invalid registry URL>"
+    return redacted
 
 
 def is_default_mcp_registry_url(url: object) -> bool:
@@ -430,10 +428,13 @@ class SimpleRegistryClient:
 
         if not is_refused(EgressSurface.MCP_REGISTRY, operator_mirror=self._is_operator_mirror()):
             return
+        from apm_cli.core.remediation import MCP_REGISTRY_URL_SET
+
+        # A runnable remedy with its value slot, never a bare key (#6745).
         raise RegistryEgressRefusedError(
             f"PROXY_REGISTRY_ONLY is set: refusing direct MCP registry lookup at "
-            f"{self.registry_url}. Point MCP_REGISTRY_URL (or 'apm config set "
-            "mcp-registry-url') at your proxied registry."
+            f"{self.registry_url}. Point MCP_REGISTRY_URL at your proxied registry, or "
+            f"{MCP_REGISTRY_URL_SET.clause()}."
         )
 
     def _is_operator_mirror(self) -> bool:

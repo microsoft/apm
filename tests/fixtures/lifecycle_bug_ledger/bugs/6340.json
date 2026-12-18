@@ -1,0 +1,20 @@
+{
+  "issue": 6340,
+  "pr": 6348,
+  "fixed_in": "0.41.0",
+  "summary": "Git diagnostics printed userinfo from scp-style remotes and from URL userinfo containing a space.",
+  "why_missed": "The redaction corpus held only scheme URLs with unspaced userinfo.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_redacts_scp_and_spaced_userinfo",
+    "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_keeps_remotes_without_secrets_readable",
+    "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_redaction_stays_linear_on_one_long_token",
+    "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_redacts_wrapped_scp_userinfo"
+  ],
+  "negative_control": "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_redacts_scp_and_spaced_userinfo"
+}

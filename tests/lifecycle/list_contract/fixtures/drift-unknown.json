@@ -22,11 +22,13 @@
     "copies": {
       "total": 5,
       "locked": 0,
+      "personal": 0,
       "modified": 2,
       "missing": 1,
       "orphaned": 0,
       "edits_not_tracked": 1,
       "untracked": 0,
+      "kept": 0,
       "not_checked": 1,
       "project_scope": 5,
       "user_scope": 0

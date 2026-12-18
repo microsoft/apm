@@ -6,11 +6,13 @@ the transport APM writes, including registry servers that declare no
 config or manifest write, and ``apm audit --ci`` reaches the same verdict.
 
 The installed CLI runs against a local MCP Registry v0.1 endpoint and an org
-policy seeded into the policy cache from a local file; no network is used.
+policy served at its repository's remote meaning by a scripted HTTPS proxy;
+no network is used.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -22,6 +24,7 @@ from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_mcp_registry import LocalMcpRegistry, LocalMcpRegistryFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.integration,
@@ -54,6 +57,18 @@ def _server(name: str, transport: str, host: str) -> dict[str, object]:
     }
 
 
+_REMOTE_SEEDS: list[contextlib.ExitStack] = []
+
+
+@pytest.fixture(autouse=True)
+def _remote_policy_lifetime():
+    """Keep each project's remote policy served until its test ends."""
+    with contextlib.ExitStack() as stack:
+        _REMOTE_SEEDS.append(stack)
+        yield
+        _REMOTE_SEEDS.pop()
+
+
 class _Project:
     """One governed consumer project driven by the installed CLI."""
 
@@ -78,11 +93,14 @@ class _Project:
             )
         # A leaf that extends a parent makes discovery persist the merged
         # policy in the cache, which the auto-discovering install then reads.
+        # The leaf is R's remote, never a local file at R (#6475).
         (self.root / "org").mkdir()
         dump_yaml(dict(_POLICY), self.root / "org" / "apm-policy.yml")
-        leaf = self.root.joinpath(*_POLICY_SOURCE.split("/"))
-        leaf.parent.mkdir(parents=True)
+        leaf = self.isolated.work_root / "remote-policy-leaf.yml"
         dump_yaml({"name": "transport-leaf", "extends": "org/apm-policy.yml"}, leaf)
+        self.env, self.proxy = _REMOTE_SEEDS[-1].enter_context(
+            remote_policy_leaf(_POLICY_SOURCE, leaf, root / "remote-tls", self.env)
+        )
 
     def write_manifest(self, mcp: list[str | dict[str, str]] | None = None) -> bytes:
         manifest: dict[str, object] = {

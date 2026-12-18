@@ -4,7 +4,9 @@ Every edge the resolver discovers must be recorded for the selection merge
 before any dedup can drop it, and the merge itself has exactly one owner.
 The exact per-edge skills x targets pairing (OpenAPM req-rs-018) flows from
 that owner through the lockfile, deploy, audit, uninstall and frozen replay;
-no deploy call may drop it and fall back to the cross-product.
+no deploy call may drop it and fall back to the cross-product. Personal skill
+selection (#6490) records every declaring edge before its dedup and decides
+through the same merge and the same ``paired_name_filter`` team deployment uses.
 """
 
 from __future__ import annotations
@@ -90,6 +92,7 @@ def check_selection_merge(provider: FactsProvider) -> tuple[Violation, ...]:
     required = {
         _OWNER: (
             "pairing=merge_edge_pairings(",
+            "def paired_name_filter(",
             "if canonical_target_name(name) in valid_set:",
             "return tuple(canonical_target_subset(names)) or None",
         ),
@@ -119,6 +122,15 @@ def check_selection_merge(provider: FactsProvider) -> tuple[Violation, ...]:
         ),
         "src/apm_cli/install/frozen_selection.py": ("recorded = locked.selection()",),
         "src/apm_cli/install/phases/integrate.py": ("InstallService.enforce_frozen_selections(",),
+        # Team skill deployment and personal selection share one paired filter (#6490).
+        "src/apm_cli/integration/skill_integrator.py": (
+            "return paired_name_filter(name_filter, skill_pairing, target_names)",
+        ),
+        "src/apm_cli/personal/plan.py": (
+            "seen[key].edges.append(edge)",
+            "pairing = merge_edge_selections(pkg.edges).pairing",
+            "names = paired_name_filter(None, pairing, sharing[rel])",
+        ),
     }
     for path, fragments in required.items():
         facts, missing = _facts_for(provider, path, GUARD_SELECTION_MERGE)
@@ -163,7 +175,7 @@ def check_selection_merge(provider: FactsProvider) -> tuple[Violation, ...]:
             prefix="src/apm_cli/",
             pattern=re.compile(
                 r"^def (merge_edge_selections|merge_edge_pairings|union_selection_names|"
-                r"canonical_target_subset|canonical_target_name)\("
+                r"canonical_target_subset|canonical_target_name|paired_name_filter)\("
             ),
             owner=_OWNER,
             message="Dependency selection merging has one owner",

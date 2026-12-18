@@ -18,7 +18,6 @@ import stat
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
-from shutil import rmtree
 from typing import Any
 
 # ``APM_AUDIT_RECORDS=0`` replays every package live.
@@ -286,6 +285,8 @@ def _source_is_live(root: Path, package: Any) -> bool:
             )
         ):
             return True
+    from apm_cli.utils.sealed_probe import read_package_bytes
+
     for directory, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d != ".git"]
         if _LIVE_DIRS.intersection(dirs) or _LIVE_FILES.intersection(names):
@@ -300,7 +301,7 @@ def _source_is_live(root: Path, package: Any) -> bool:
                 return True
             # Live primitive discovery parses every markdown file, deployed or
             # not, and warns about one a text read cannot take as-is.
-            if name.lower().endswith(".md") and not _plain_text(path.read_bytes()):
+            if name.lower().endswith(".md") and not _plain_text(read_package_bytes(path)):
                 return True
     return False
 
@@ -308,6 +309,7 @@ def _source_is_live(root: Path, package: Any) -> bool:
 def _plain_bytes(source: Path, root: Path) -> bytes | None:
     """Bytes of a regular, non-executable file inside *root*, else ``None``."""
     from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.sealed_probe import read_package_bytes
 
     try:
         source.relative_to(root)
@@ -318,7 +320,21 @@ def _plain_bytes(source: Path, root: Path) -> bytes | None:
     info = os.lstat(source)
     if not stat.S_ISREG(info.st_mode) or info.st_mode & _EXEC_BITS:
         return None
-    return source.read_bytes()
+    return read_package_bytes(source)
+
+
+class ServedDestinationChangedError(RuntimeError):
+    """A record-served destination no longer holds its served bytes: the replay is refused."""
+
+    def __init__(self, rel: str) -> None:
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        super().__init__(
+            f"{printable_ascii_text(rel)} is no longer a regular file holding its served "
+            "bytes; the drift replay is refused. Rerun audit with APM_AUDIT_RECORDS=0 to "
+            "replay every package live."
+        )
+        self.rel = rel
 
 
 class ReplayRecords:
@@ -437,21 +453,33 @@ class ReplayRecords:
         self.served_packages += 1
         return True
 
-    def finish(self, logger: Any, live: int) -> bool:
-        """Report the replay when every served file is intact; ``False`` means replay live."""
+    def finish(self, logger: Any, live: int) -> None:
+        """Report the replay; refuse it when a served destination changed (fail closed).
+
+        Nothing a consistent lock can drive writes onto a served destination: the
+        lock's recorded owner keeps every claim in replay (#6693). A change there
+        is refused by name, never trusted and never restarted live.
+        """
         global _LAST_SUMMARY
-        if not self.intact():
-            return False
+        if changed := self.changed():
+            raise ServedDestinationChangedError(changed)
         _LAST_SUMMARY = (self.served_packages, live)
         logger.replay_complete(live + self.served_packages)
-        return True
+
+    def changed(self) -> str | None:
+        """The first served destination that no longer holds its served bytes, if any."""
+        return next(
+            (
+                rel
+                for rel, digest in self._served.items()
+                if _regular_file_digest(self._scratch_root / rel) != digest
+            ),
+            None,
+        )
 
     def intact(self) -> bool:
         """Every served destination is still a regular file holding the bytes served to it."""
-        return all(
-            _regular_file_digest(self._scratch_root / rel) == digest
-            for rel, digest in self._served.items()
-        )
+        return self.changed() is None
 
 
 # A FIFO at a served destination must read as not intact, not block the replay.
@@ -549,36 +577,3 @@ class _MappingContext:
         self.targets = targets
         self.integrators = integrators
         self.project_root = root
-
-
-def replay_all_live(
-    config: Any, logger: Any, scratch_root: Path, run_replay: Callable[[Any, Any], Path]
-) -> Path:
-    """Rerun *config*'s replay all live in *scratch_root* (F3b restart, #4940)."""
-    keep = config.modules_root.resolve() if config.modules_root is not None else None
-    # Without a caller's scratch root the restart takes a fresh one; the first
-    # is removed at exit like any replay scratch.
-    if config.scratch_root is not None:
-        for child in scratch_root.iterdir():
-            if child.resolve() != keep:
-                if child.is_dir() and not child.is_symlink():
-                    rmtree(child, ignore_errors=True)
-                else:
-                    child.unlink(missing_ok=True)
-    return run_replay(config, _Restarted(logger))
-
-
-class _Restarted:
-    """The replay's logger for an all-live restart: the start lines already printed."""
-
-    def __init__(self, logger: Any) -> None:
-        self._logger = logger
-
-    def replay_start(self) -> None:
-        return None
-
-    def scratch_root(self, _path: Path) -> None:
-        return None
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._logger, name)

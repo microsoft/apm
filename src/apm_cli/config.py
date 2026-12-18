@@ -260,12 +260,42 @@ def _unset_config_key(key: str) -> None:
     _invalidate_config_cache()
 
 
+def get_policy_source() -> str | None:
+    """Return the user-scope policy source (``apm config set policy-source``), or None."""
+    value = get_config_if_exists().get("policy_source")
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def set_policy_source(ref: str) -> str:
+    """Store the policy source ``-g`` commands enforce; return the stored ref (#3703).
+
+    Accepts what ``APM_POLICY_SOURCE`` accepts: an ``https://`` URL or a local
+    policy file, stored as an absolute path so it never depends on the cwd.
+
+    Raises:
+        ValueError: If *ref* is neither form.
+    """
+    from apm_cli.policy.selected_source import user_source_ref
+
+    stored = user_source_ref(ref)
+    update_config({"policy_source": stored})
+    return stored
+
+
+def unset_policy_source() -> None:
+    """Remove the user-scope policy source; ``-g`` then loads no org policy, as before."""
+    _unset_config_key("policy_source")
+
+
 def unset_temp_dir() -> None:
     """Remove the ``temp_dir`` key from the config file.
 
     No-op if the key is not present.
     """
     _unset_config_key("temp_dir")
+
+
+_SET_TARGET_COMMAND = "apm config set target {target}"
 
 
 def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
@@ -277,9 +307,14 @@ def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
     Returns:
         Parsed target value from config, or ``None`` when unset/invalid.
     """
-    from apm_cli.core.target_detection import parse_target_field
+    from apm_cli.core.target_detection import (
+        parse_target_field,
+        refuse_removed_flag_target_alias,
+    )
 
     value = get_config(create=create_config).get(_INSTALL_TARGET_KEY)
+    # A default saved before v1.0.0 names its fix rather than silently going away.
+    refuse_removed_flag_target_alias(value, flag=_SET_TARGET_COMMAND)
     try:
         return parse_target_field(value)
     except ValueError:
@@ -296,11 +331,27 @@ def set_install_target(target: str) -> str | list[str]:
         Parsed/normalized target value that was persisted.
 
     Raises:
+        UnknownTargetError: If *target* names an alias removed in v1.0.0.
         ValueError: If *target* is not a valid target expression.
     """
-    from apm_cli.core.target_detection import parse_target_field
+    from apm_cli.core.target_catalog import target_error_values
+    from apm_cli.core.target_detection import (
+        UnknownTargetValueError,
+        parse_target_field,
+        refuse_removed_flag_target_alias,
+    )
 
-    parsed = parse_target_field(target)
+    refuse_removed_flag_target_alias(target, flag=_SET_TARGET_COMMAND)
+    try:
+        parsed = parse_target_field(target)
+    except UnknownTargetValueError as exc:
+        # The CLI vocabulary (no removed alias), not the manifest's: every value
+        # listed is one this command accepts.
+        choices = ", ".join(target_error_values("config"))
+        raise UnknownTargetValueError(
+            exc.token,
+            f"Invalid target: '{exc.token}' is not a valid target. Choose from: {choices}",
+        ) from exc
     if parsed is None:
         raise ValueError("Invalid target: target value must not be empty")
     update_config({_INSTALL_TARGET_KEY: parsed})
@@ -981,6 +1032,10 @@ def get_scanner_options(name: str) -> "tuple[bool | None, tuple[str, ...] | None
 _MCP_REGISTRY_URL_KEY = "mcp_registry_url"
 _MCP_REGISTRY_ALLOWED_SCHEMES = frozenset({"http", "https"})
 _MCP_REGISTRY_URL_MAX_LENGTH = 2048
+_MCP_REGISTRY_RESET_HINT = (
+    "set it again with 'apm config set mcp-registry-url <url>' "
+    "or remove it with 'apm config unset mcp-registry-url'"
+)
 
 
 def _validate_mcp_registry_url(url: str) -> str:
@@ -1018,10 +1073,15 @@ def _validate_mcp_registry_url(url: str) -> str:
         )
     if parsed.username is not None:
         raise ValueError("mcp-registry-url: embedded credentials are not supported")
+    from apm_cli.utils.credential_rendering import authority_problem
+
+    problem = authority_problem("mcp-registry-url", normalized)
+    if problem is not None:
+        raise ValueError(problem)
     try:
         _ = parsed.port
-    except ValueError as exc:
-        raise ValueError("mcp-registry-url: URL has an invalid port") from exc
+    except ValueError:
+        raise ValueError("mcp-registry-url: URL has an invalid port") from None
     if not parsed.hostname:
         raise ValueError(
             f"mcp-registry-url: Invalid URL '{safe_url}': expected scheme://host "
@@ -1048,7 +1108,14 @@ def get_mcp_registry_url(*, create_config: bool = False) -> str | None:
     cache = _get_cache_dict()
     if config_file not in cache and not create_config and not os.path.exists(config_file):
         return None
-    return get_config(create=create_config).get(_MCP_REGISTRY_URL_KEY)
+    value = get_config(create=create_config).get(_MCP_REGISTRY_URL_KEY)
+    if isinstance(value, str):
+        from apm_cli.utils.credential_rendering import authority_problem
+
+        problem = authority_problem("mcp-registry-url", value)
+        if problem is not None:
+            raise ValueError(f"{problem}; {_MCP_REGISTRY_RESET_HINT}")
+    return value
 
 
 def set_mcp_registry_url(url: str) -> None:

@@ -11,7 +11,13 @@ pytestmark = pytest.mark.component
 
 SRC_ROOT = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 INSTALL_ROOT = SRC_ROOT / "install"
-ALLOWED_EXIT_MAPPERS = {"commands/install.py", "install/summary.py"}
+ALLOWED_EXIT_MAPPERS = {
+    "commands/install.py",
+    "install/summary.py",
+    # The `apm update --format json` command boundary (json_failure_boundary): it
+    # exits with the code the text flow already decided, after writing the document.
+    "commands/_update_json.py",
+}
 INSTALL_HELPER_EXIT_MAPPERS = {"install/summary.py"}
 
 

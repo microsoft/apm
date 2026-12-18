@@ -21,6 +21,7 @@ import pytest
 
 from apm_cli.cli import cli
 from tests.lifecycle import list_oracle
+from tests.utils.apm_launcher import guarded_env
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -63,7 +64,7 @@ class _World:
         installed = subprocess.run(
             [*engine, "install", "--no-policy"],
             cwd=self.project,
-            env=self.env.subprocess_env(),
+            env=guarded_env(self.env.subprocess_env()),
             capture_output=True,
             text=True,
             check=False,

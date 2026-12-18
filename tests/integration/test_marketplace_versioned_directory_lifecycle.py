@@ -9,31 +9,17 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_launcher import guarded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_marketplace import local_catalog_env
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.lifecycle_smoke, pytest.mark.e2e]
 
 _REMOTE = "https://github.com/apm-fixtures/versioned-marketplace"
 _SKILL = "---\nname: versioned-skill\ndescription: Versioned package fixture\n---\n# Skill\n"
-
-
-def _runner(apm_engine_command: tuple[str, ...]) -> ApmLifecycleRunner:
-    # Substitute only catalog transport: the GitHub Contents API reads the same
-    # committed manifest through local Git. Registration, source classification,
-    # package download, validation, deployment, and lock replay remain real.
-    return ApmLifecycleRunner(
-        (
-            apm_engine_command[0],
-            "-c",
-            "from apm_cli.marketplace import client\n"
-            "client._FETCHERS['github'] = client._fetch_git\n"
-            "from apm_cli.cli import cli\n"
-            "cli()\n",
-        )
-    )
 
 
 @pytest.mark.parametrize(
@@ -48,7 +34,7 @@ def test_pack_bundle_installs_from_versioned_marketplace_directory(
     """A pack-generated dotted directory survives Git resolution and lock replay."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
-    runner = _runner(apm_engine_command)
+    runner = ApmLifecycleRunner(apm_engine_command)
     packages = LocalPackageFactory(isolated.package_root)
     producer = packages.create("my-plugin", version=version, targets=("claude",))
     packages.add_skill(producer, "versioned-skill", _SKILL)
@@ -64,7 +50,7 @@ def test_pack_bundle_installs_from_versioned_marketplace_directory(
         expected_returncodes=(0, 0),
         scenario_id="versioned-marketplace-producer",
         cwd=producer.root,
-        env=environment,
+        env=guarded_env(environment),
     )
     virtual_path = f"plugins/my-plugin-{version}"
     bundle = marketplace / virtual_path
@@ -83,7 +69,9 @@ def test_pack_bundle_installs_from_versioned_marketplace_directory(
     repositories = LocalGitRepositoryFactory(isolated.repository_root, env=environment)
     repository = repositories.create("versioned-marketplace", source_tree=marketplace)
     commit = repositories.commit(repository, message="seed packed versioned marketplace")
-    environment = repositories.url_rewrite_subprocess_env(repository, _REMOTE)
+    environment = local_catalog_env(
+        repositories.url_rewrite_subprocess_env(repository, _REMOTE), tmp_path / "catalog"
+    )
     consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("claude",))
     runner.run_sequence(
         (
@@ -156,7 +144,7 @@ def test_git_marketplace_rejects_unknown_files_and_invalid_versioned_packages(
     """Explicit paths cannot turn arbitrary files or invalid content into packages."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
-    runner = _runner(apm_engine_command)
+    runner = ApmLifecycleRunner(apm_engine_command)
     repositories = LocalGitRepositoryFactory(isolated.repository_root, env=environment)
     repository = repositories.create("invalid-marketplace")
     plugins = repository.worktree / "plugins"
@@ -187,7 +175,9 @@ def test_git_marketplace_rejects_unknown_files_and_invalid_versioned_packages(
         encoding="utf-8",
     )
     commit = repositories.commit(repository, message="seed invalid marketplace packages")
-    environment = repositories.url_rewrite_subprocess_env(repository, _REMOTE)
+    environment = local_catalog_env(
+        repositories.url_rewrite_subprocess_env(repository, _REMOTE), tmp_path / "catalog"
+    )
     consumers = LocalPackageFactory(isolated.work_root)
     consumer = consumers.create(f"consumer-{name}", targets=("claude",))
     before_manifest = consumer.manifest_path.read_bytes()

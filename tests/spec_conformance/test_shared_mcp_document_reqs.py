@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests.spec_conformance._helpers import assert_spec_contains
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -27,7 +27,7 @@ class _Project:
         self.root = isolated.work_root
         (self.root / ".claude").mkdir(parents=True, exist_ok=True)
         self.env = {**isolated.subprocess_env(), "APM_NON_INTERACTIVE": "1", "COLUMNS": "400"}
-        self.runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+        self.runner = ApmLifecycleRunner(apm_command(instrumented=True))
 
     def manifest(self, targets: list[str], *, servers: bool = True) -> None:
         manifest = {"name": "shared-mcp", "version": "1.0.0", "targets": targets}
@@ -115,6 +115,11 @@ def test_inherited_entry_keeps_the_recorded_write_checks(tmp_path: Path) -> None
     result = project.run("install", "--no-policy")
 
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode != 0, output
-    assert "Preserved MCP connection(s) echo" in output
+    # Reported and kept; its recorded hash proves the edit, so it is released and the
+    # install converged (#4864 M1, QL ruling (1)).
+    assert result.returncode == 0, output
+    assert "Kept your edited MCP server 'echo'" in output, output
+    assert project.servers() == {"mine": USER_ENTRY, "echo": edited}
+    converged = project.run("install", "--no-policy")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
     assert project.servers() == {"mine": USER_ENTRY, "echo": edited}

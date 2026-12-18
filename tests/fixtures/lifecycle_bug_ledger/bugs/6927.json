@@ -1,0 +1,25 @@
+{
+  "issue": 6927,
+  "pr": 6927,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g --dry-run of a local bundle whose hooks are approved left each hook script out of the preview (Would deploy 0 file(s)) while the real install deploys it under the harness hooks folder: the user-scope preview planned hook configs read-only and never filled the scripts. It now plans the scripts through the scratch hook run for roots inside HOME that the planner says the writer reaches, without copying HOME.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_lists_an_approved_hook_script",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_plans_what_the_install_writes_per_shape",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_previews_a_nested_claude_config_dir",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_sees_through_a_linked_hooks_dir",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_skips_a_script_a_user_file_occupies",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script",
+    "tests/unit/install/test_hook_root_rule.py::test_a_planned_script_is_kept_by_root_ancestry",
+    "tests/unit/install/test_hook_root_rule.py::test_a_user_preview_never_stands_a_scratch_in_for_a_root_outside_home",
+    "tests/unit/install/test_hook_root_rule.py::test_the_preview_and_the_writers_share_one_collision_verdict"
+  ],
+  "why_missed": "Every user-scope dry-run cell shipped an inline command hook with no script file, so the preview only had configs to plan and the empty scripts list was never compared with what the real install deploys; #4956's scratch preview, which plans scripts, ran at project scope only. The first user-scope plan judged each script alone against an empty scratch dir, so it never saw the writers' own adopt (a byte-identical unclaimed script) or descriptor skip (a user file on a Copilot hook descriptor drops its scripts), and an empty normalized root (CLAUDE_CONFIG_DIR=/) passed the in-HOME check; the scratch is now seeded with HOME's destinations so the writers decide, and only a link (never seeded) is refused by the shared collision verdict. Property held: the -g dry-run preview equals the real install's outcome (outcome.status_matches_state). No cell previewed a nested user root (CLAUDE_CONFIG_DIR=$HOME/.config/claude), whose scratch parent was never created, or a hooks directory reached through a user's dotfiles link, which the seeding skipped as a link although the writers write through it; a differing script behind it was counted while the install skips it.",
+  "negative_control": "The listing cell fails on main 8ed0aa2b (red commit 86edfae1): the preview plans 0 files while the real install in a copy of HOME deploys 1 (.claude/hooks/.../run.sh). The control passes before and after: an unapproved hook is named as Skipped 2 bundle hook file(s) and nothing is planned under .claude/hooks/."
+}

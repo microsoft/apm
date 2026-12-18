@@ -12,7 +12,6 @@ separate decisions owned elsewhere.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -22,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import click
 import yaml
 
-from ..core.apm_yml import parse_targets_field
+from ..core.apm_yml import declares_empty_team, parse_targets_field
 from ..core.deprecations import deprecation_message
 from ..core.target_catalog import (
     DEPRECATED_TARGET_ALIASES,
@@ -33,7 +32,6 @@ from ..core.target_catalog import (
     normalize_target_name,
 )
 from ..core.target_detection import (
-    AgentsTargetDeprecationWarning,
     EffectiveTargetDecision,
     parse_target_field,
 )
@@ -300,6 +298,8 @@ class ManifestTargetDeclaration:
         if "targets" in data:
             # Also rejects a manifest that declares both keys.
             parsed = parse_targets_field(data)
+            if declares_empty_team(data):
+                return [], []
             return (list(parsed) or None), list(parsed)
         value = parse_target_field(data.get("target"), source_path=self.source_path)
         values = value if isinstance(value, list) else [value] if isinstance(value, str) else []
@@ -324,7 +324,8 @@ class ManifestTargetDeclaration:
         """Validated selection handed to target decisions (spelling-preserving).
 
         Singular ``target: all`` stays ``"all"`` (expanded by the decision);
-        plural ``targets: [all]`` folds to ``None`` (unrestricted).
+        plural ``targets: [all]`` folds to ``None`` (unrestricted), and
+        ``targets: []`` stays ``[]`` (the team commits no harness files).
         """
         return self._validated[0]
 
@@ -341,9 +342,14 @@ class ManifestTargetDeclaration:
         )
 
     @property
+    def empty_team(self) -> bool:
+        """``targets: []``: a declared team that commits no harness files (req-mf-030)."""
+        return declares_empty_team(dict(self.fields))
+
+    @property
     def explicit(self) -> bool:
-        """A valid, nonempty declaration that does not rely on legacy ``all``."""
-        return bool(self.selection) and not self.legacy_all
+        """A valid declaration (nonempty, or the empty team) without legacy ``all``."""
+        return (bool(self.selection) or self.empty_team) and not self.legacy_all
 
     def restriction(self, *, strict: bool = False) -> list[str] | None:
         """Declared names that restrict deployment, with legacy ``all`` folded.
@@ -370,6 +376,8 @@ class ManifestTargetDeclaration:
         names, _vendor = _split_vendor_targets(
             parse_targets_field(data, allow_empty_singular=not strict)
         )
+        if self.empty_team:
+            return []
         return names or None
 
     def _raise_invalid_selection(self) -> None:
@@ -392,8 +400,13 @@ class ManifestTargetDeclaration:
             return []
         return [name.strip() for name in str(value).split(",") if name.strip()]
 
-    def targets_replacement(self, *, user_scope: bool = False) -> tuple[str, ...] | None:
+    def targets_replacement(
+        self, *, user_scope: bool = False, adding: tuple[str, ...] = ()
+    ) -> tuple[str, ...] | None:
         """The ``targets:`` list the deprecated ``target:`` warning suggests.
+
+        *adding* appends targets the list must also select (the ``apm compile -g``
+        hint after an install with another ``--target``, #6572), each once.
 
         A thin view over :func:`rewrite_target_names` (the one target rewrite
         mapping, shared with ``apm init`` re-init), so the suggestion always
@@ -412,9 +425,12 @@ class ManifestTargetDeclaration:
         if user_scope and self.legacy_all:
             return None
         try:
-            return rewrite_target_names(self) or ()
+            if not adding:
+                return rewrite_target_names(self) or ()
+            names = rewrite_target_names(self) or ()
         except (ValueError, TypeError, click.UsageError):
             return None
+        return tuple(dict.fromkeys([*names, *adding]))
 
     def validate_for_install(self) -> None:
         """Reject declared targets ``apm install`` cannot deploy.
@@ -486,12 +502,11 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         rewritten = {**dict(declaration.fields), "targets": names}
         _ = ManifestTargetDeclaration.from_mapping(rewritten, declaration.source_path).selection
         return tuple(names)
-    with warnings.catch_warnings():
-        # Rewriting away from the alias is the fix this warning asks for.
-        warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
-        selection = declaration.selection
+    selection = declaration.selection
+    vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
-        return None
+        # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.
+        return tuple(dict.fromkeys(vendor)) or None
     # The decision owner expands ``all`` and keeps each runtime spelling.
     legacy = EffectiveTargetDecision(selection, "apm.yml")
     targets = tuple(legacy.runtime_targets or ())
@@ -509,7 +524,9 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
             f"'targets: [{', '.join(targets)}]' would change what APM deploys. "
             "Replace 'target:' with a 'targets:' list by hand."
         )
-    return targets
+    # x-<vendor> entries deploy nothing (no handler), so the decision drops them;
+    # the rewrite keeps each one the user declared (#6588 review).
+    return tuple(dict.fromkeys([*targets, *vendor]))
 
 
 # IDEs are clients of a target, not targets: none can be recorded under

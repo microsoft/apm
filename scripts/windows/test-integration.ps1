@@ -135,8 +135,20 @@ function Initialize-BinaryForTesting {
 function Initialize-Runtimes {
     Write-Info "=== Setting up runtimes for integration tests ==="
 
-    Write-Info "Setting up GitHub Copilot CLI runtime..."
-    & apm runtime setup copilot
+    # CI pins the Copilot CLI (.github/scripts/ci/copilot-cli-version): npm
+    # "latest" can ship without a usable platform package. Auto-update stays off
+    # and cached builds are cleared, or the CLI re-execs the newest build cached
+    # under ~/.copilot/pkg instead of the pin (github/copilot-cli#4534).
+    $copilotPinFile = Join-Path $PSScriptRoot "..\..\.github\scripts\ci\copilot-cli-version"
+    $copilotPin = (Get-Content -Raw $copilotPinFile).Trim()
+    $env:COPILOT_AUTO_UPDATE = "false"
+    if ($env:CI) {
+        $copilotPkgCache = Join-Path (Join-Path $env:USERPROFILE ".copilot") "pkg"
+        if (Test-Path $copilotPkgCache) { Remove-Item -Recurse -Force $copilotPkgCache }
+    }
+
+    Write-Info "Setting up GitHub Copilot CLI runtime $copilotPin..."
+    & apm runtime setup copilot --version $copilotPin
     if ($LASTEXITCODE -ne 0) { Write-ErrorText "Failed to set up Copilot runtime"; exit 1 }
 
     Write-Info "Setting up Codex runtime..."
@@ -150,6 +162,14 @@ function Initialize-Runtimes {
     # Add runtime paths to session
     $runtimeDir = Join-Path (Join-Path $env:USERPROFILE ".apm") "runtimes"
     $env:PATH = "$runtimeDir;$env:PATH"
+
+    $copilotVersion = (& copilot --version 2>&1 | Out-String).Trim()
+    $pinPattern = "(^|\s)v?" + [regex]::Escape($copilotPin) + "[.]?(\s|$)"
+    if ($LASTEXITCODE -ne 0 -or $copilotVersion -match 'no platform package' -or $copilotVersion -notmatch $pinPattern) {
+        Write-ErrorText "GitHub Copilot CLI is unusable or not the pinned ${copilotPin}: $copilotVersion"
+        exit 1
+    }
+    Write-Success "GitHub Copilot CLI ready: $copilotVersion"
 
     Write-Success "All runtimes configured (Copilot, Codex, LLM)"
 }

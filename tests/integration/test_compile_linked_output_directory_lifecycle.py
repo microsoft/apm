@@ -95,8 +95,9 @@ def test_compile_refuses_distributed_output_through_linked_directory(
     assert snapshot(linked_dir) == before
     assert not (linked_dir / "AGENTS.md").exists()
     if link_scope == "inside":
-        assert "Refusing deployment through a symlinked path component: docs/AGENTS.md" in (
-            output(result)
+        assert (
+            f"Refusing deployment through a symlinked path component: docs -> {linked_dir}. "
+            in output(result)
         )
 
 

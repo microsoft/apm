@@ -458,10 +458,24 @@ _MANIFEST_SCHEMA_OWNERS = (
     "src/apm_cli/agent_plugins/loader.py",
     "src/apm_cli/agent_plugins/validation.py",
     "src/apm_cli/install/primitive_classification.py",
+    # The org policy contract pin (#6626): apm-policy.yml's own schema boundary.
+    "src/apm_cli/policy/parser.py",
 )
 
 
 _MANIFEST_SCHEMA_PATTERN = r'get\(["\']\$schema["\']\)'
+
+
+_OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
+_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER,)
+_OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
+
+# A link verdict memo is opened only by its one fill owner, which re-checks
+# the link's identity before keeping or sharing a verdict (#5838).
+_LINK_VERDICT_OWNER = "src/apm_cli/utils/path_security.py"
+_LINK_VERDICT_MEMO_PATTERN = (
+    r"invocation_memo\(\s*[\"']path-security-(?:user-owned-link|followed-user-link|apm-source)"
+)
 
 
 _LIFECYCLE_DOC = "docs/src/content/docs/concepts/how-apm-works.md"
@@ -837,6 +851,66 @@ def _raw_user_config_parses(
                 )
 
 
+_RETIRED_RENDERS_OWNER = "src/apm_cli/install/retired_renders.py"
+# Every stale-render consumer routes through install/retired_renders.py (#6382).
+_RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/integration/hook_integrator.py",
+        "HookIntegrator.integrate_package_hooks",
+        (
+            "note_render_inputs('copilot', 'hooks', target_path, payload=dict(rewritten), "
+            "hooks=hooks, event_map=event_map)",
+        ),
+    ),
+    (_DRIFT_OWNER, "run_replay", ("begin_capture(scratch_root)",)),
+    (
+        "src/apm_cli/integration/cleanup.py",
+        "DeploymentEvidence.render_verdict",
+        ("same = same or retired_render_owned(rendered, physical, self._locked, claim)",),
+    ),
+    (
+        "src/apm_cli/policy/ci_checks.py",
+        "_check_drift",
+        (
+            "findings = _group_vcs_findings(mark_stale(_without_pre037_renders(findings, "
+            "lockfile, deployment_root), scratch, deployment_root, lockfile, resolved_targets))",
+            "drift, _stale = split_stale(findings)",
+        ),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_ci_gate",
+        (
+            "drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings, "
+            "is_user_workspace(cfg.project_root))",
+        ),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_content_scan",
+        (
+            "drift_findings = stale_renders.warn_stale_files(drift_findings, "
+            "is_user_workspace(project_root))",
+        ),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_report_passed",
+        ("stale, warned = stale_renders.split_warned(ci_result.checks)",),
+    ),
+)
+
+
+def _check_retired_render_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """Stale-render capture, proof and reporting route through the one owner (#6382)."""
+    rule_id = "install-deployment-retired-render-stale"
+    paths = (_RETIRED_RENDERS_OWNER, *{path for path, _, _ in _RETIRED_RENDER_CONTRACTS})
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _RETIRED_RENDER_CONTRACTS))
+
+
 def _check_drift_unmanaged_classification(provider: FactsProvider) -> Iterable[Violation]:
     """Unclaimed differing files are unmanaged conflicts, never managed edits (#3682)."""
     rule_id = "install-deployment-drift-claim-classification"
@@ -1066,8 +1140,9 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
 
     The legacy shell expression was accidentally over-escaped and could not
     match a real ``.get("$schema")`` call.  The semantic rule applies the
-    intended expression while allowing the manifest-contract owner and the two
-    Agent Plugin contract readers that own their distinct schema boundary.
+    intended expression while allowing the manifest-contract owner, the Agent
+    Plugin contract readers and the policy parser, each owning a distinct
+    schema boundary.
     """
     rule_id = "registry_delegation.manifest_schema_negotiation"
     return line_pattern_violations(
@@ -1076,6 +1151,118 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
         paths=_python_paths(provider, under=_SRC, exclude=_MANIFEST_SCHEMA_OWNERS),
         pattern=_MANIFEST_SCHEMA_PATTERN,
         message="manifest schema negotiation belongs in models/manifest_contract.py",
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
+def _check_openapm_schema_id_grammar(provider: FactsProvider) -> Iterable[Violation]:
+    """The OpenAPM schema ``$id`` grammar belongs in ``models/openapm_schema_id.py``.
+
+    A module that spells the published schema base URL builds or parses
+    ``$id`` versions itself instead of calling the shared grammar (#6625).
+    """
+    rule_id = "registry_delegation.openapm_schema_id_grammar"
+    return line_pattern_violations(
+        provider,
+        rule_id=rule_id,
+        paths=_python_paths(provider, under=_SRC, exclude=_OPENAPM_SCHEMA_ID_EXEMPT),
+        pattern=_OPENAPM_SCHEMA_BASE_PATTERN,
+        message="the OpenAPM schema $id grammar belongs in models/openapm_schema_id.py",
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
+# Every marketplace catalog read judges marketplace.allow first (G-MARKETPLACE-DENY-FETCH):
+# these functions read a catalog (network, cache or registration probe) and must call the
+# one owner, marketplace/catalog_policy.refuse_denied_catalog, before anything else.
+_CATALOG_POLICY_READERS = (
+    ("src/apm_cli/marketplace/client.py", "fetch_marketplace"),
+    ("src/apm_cli/marketplace/client.py", "_cached_catalog"),
+    ("src/apm_cli/marketplace/registration.py", "probe_registration"),
+)
+# A module outside the client reaching a private catalog reader skips those entries.
+_CATALOG_PRIVATE_READ_PATTERN = (
+    r"\bclient\._(?:fetch_|auto_detect_path|manifest_from_cache|cached_catalog|"
+    r"read_cache|read_stale_cache|http_get|try_proxy)\w*\("
+)
+_CATALOG_PRIVATE_READ_ALLOWED = ("src/apm_cli/marketplace/registration.py",)
+
+
+def _calls_named(function: ast.AST, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == name)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == name)
+        )
+        for node in ast.walk(function)
+    )
+
+
+def _check_marketplace_catalog_policy(provider: FactsProvider) -> Iterable[Violation]:
+    """Marketplace catalog reads judge ``marketplace.allow`` through one owner first.
+
+    Each catalog reader in ``_CATALOG_POLICY_READERS`` calls
+    ``refuse_denied_catalog``; no module other than the registration probe
+    reaches a private catalog reader of the client around those entries.
+    """
+    rule_id = "registry_delegation.marketplace_catalog_policy"
+    findings: list[Violation] = []
+    for path, name in _CATALOG_POLICY_READERS:
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        tree = ast.parse(source_text(facts))
+        functions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+        ]
+        if len(functions) != 1 or not _calls_named(functions[0], "refuse_denied_catalog"):
+            findings.append(
+                violation(
+                    rule_id,
+                    path,
+                    f"{name} reads a marketplace catalog and must call "
+                    "marketplace/catalog_policy.refuse_denied_catalog before it",
+                )
+            )
+    findings.extend(
+        line_pattern_violations(
+            provider,
+            rule_id=rule_id,
+            paths=_python_paths(
+                provider,
+                under=_SRC,
+                exclude=("src/apm_cli/marketplace/client.py", *_CATALOG_PRIVATE_READ_ALLOWED),
+            ),
+            pattern=_CATALOG_PRIVATE_READ_PATTERN,
+            message=(
+                "a private marketplace catalog reader skips the marketplace.allow owner; "
+                "read catalogs through fetch_marketplace or cached_catalog"
+            ),
+            exempt_marker=EXEMPT_MARKER,
+        )
+    )
+    return findings
+
+
+def _check_link_verdict_fill_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """Link verdict memos are filled only through ``path_security._link_verdict``.
+
+    Opening one of those memos directly reads or keeps a verdict without the
+    identity re-check that the one fill owner makes before reuse (#5838).
+    """
+    return line_pattern_violations(
+        provider,
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        paths=_python_paths(provider, under=_SRC),
+        pattern=_LINK_VERDICT_MEMO_PATTERN,
+        message=(
+            "a link verdict memo is filled only through "
+            f"{_LINK_VERDICT_OWNER}::_link_verdict, which re-checks the link before reuse"
+        ),
         exempt_marker=EXEMPT_MARKER,
     )
 
@@ -1217,6 +1404,13 @@ RULES: tuple[Rule, ...] = (
         check=_check_drift_unmanaged_classification,
     ),
     Rule(
+        id="install-deployment-retired-render-stale",
+        group=GROUP,
+        guard_ids=("install-deployment-retired-render-stale",),
+        description="A stale render is proven and reported only through install/retired_renders.py.",
+        check=_check_retired_render_routing,
+    ),
+    Rule(
         id="hooks-integrations-native-instruction-projection",
         group=GROUP,
         guard_ids=("hooks-integrations-native-instruction-projection",),
@@ -1264,6 +1458,27 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(),
         description="Manifest schema negotiation belongs in models/manifest_contract.py.",
         check=_check_manifest_schema_negotiation,
+    ),
+    Rule(
+        id="registry_delegation.openapm_schema_id_grammar",
+        group=GROUP,
+        guard_ids=("registry-delegation-openapm-schema-id-grammar",),
+        description="The OpenAPM schema $id grammar belongs in models/openapm_schema_id.py.",
+        check=_check_openapm_schema_id_grammar,
+    ),
+    Rule(
+        id="registry_delegation.marketplace_catalog_policy",
+        group=GROUP,
+        guard_ids=("registry-delegation-marketplace-catalog-policy",),
+        description="Marketplace catalog reads judge marketplace.allow through one owner first.",
+        check=_check_marketplace_catalog_policy,
+    ),
+    Rule(
+        id="registry_delegation.link_verdict_fill_owner",
+        group=GROUP,
+        guard_ids=("registry-delegation-link-verdict-fill-owner",),
+        description="Link verdict memos are filled only through path_security._link_verdict.",
+        check=_check_link_verdict_fill_owner,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",

@@ -22,6 +22,7 @@ from apm_cli.install.commit_gate import (
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects, pin_roots
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
 
@@ -101,9 +102,30 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return called
 
 
+def test_root_declarations_are_judged_when_no_server_is_written_here(
+    preflight: Mock, tmp_path: Path
+) -> None:
+    """Every server here loads natively, so APM writes none of them, yet an unpinned
+    root declaration still meets the pin rule rather than skipping policy (#6590)."""
+    native, root = _server("n", {"claude"}), SimpleNamespace(name="r", version="latest")
+    enforce_mcp_policy(
+        McpPolicySubjects([native], [root]),
+        require_deps=lambda: [],
+        brought_in_by=None,
+        runtime="claude",
+        target_decision=None,
+        user_scope=False,
+        project_root=tmp_path,
+        no_policy=False,
+        logger=None,
+    )
+    judged = preflight.call_args.kwargs["mcp_deps"]
+    assert (list(judged), judged.roots) == ([], [root])
+
+
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
-        [_server("n", {"claude"})],
+        McpPolicySubjects([_server("n", {"claude"})], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
@@ -123,7 +145,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
-        [server],
+        McpPolicySubjects([server], [server]),
         require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
@@ -153,7 +175,7 @@ def test_a_target_projection_is_judged_even_without_servers(
     preflight: Mock, tmp_path: Path
 ) -> None:
     enforce_mcp_policy(
-        [],
+        McpPolicySubjects([], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
@@ -243,6 +265,7 @@ def _ctx(**fields: object) -> SimpleNamespace:
         "install_mcp": False,
         "lockfile_only": False,
         "apm_package": None,
+        "overwrite_preflight_refused": False,
     }
     values.update(fields)
     return SimpleNamespace(**values)
@@ -584,7 +607,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
-        [native, plain],
+        McpPolicySubjects([native, plain], [native, plain]),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
@@ -801,6 +824,51 @@ def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
     first, second = (c.kwargs for c in prepared.call_args_list)
     assert second["prospective_lock"] is first["prospective_lock"]
     assert second["claude_native_keys"] == frozenset({"acme/native"})
+
+
+@pytest.mark.parametrize(
+    ("entry", "roots"),
+    [(None, ["m1", "m2"]), ("m1", ["m1"])],
+    ids=["every-root-declaration", "mcp-entry-m1"],
+)
+def test_the_merged_mcp_check_pins_the_root_declarations_this_install_judges(
+    prepared: Mock, preflight: Mock, entry: str | None, roots: list[str]
+) -> None:
+    """The pin rule meets the root declarations, not only the merged set (#6590);
+    ``apm install --mcp NAME`` judges only the root entry it writes (#5555)."""
+    ctx = _mcp_ctx(
+        apm_package=_mcp_package(_server("m1"), _server("m2")),
+        mcp_entry=None if entry is None else SimpleNamespace(dependency=_server(entry)),
+    )
+
+    commit_gate._check_merged_mcp_policy(ctx, _lockfile())
+
+    judged = preflight.call_args.kwargs["mcp_deps"]
+    assert [server.name for server in pin_roots(judged)] == roots
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["judged", "overwrite-refusal-wins"])
+def test_frozen_leftovers_are_judged_unless_the_overwrite_preflight_refused(
+    hashes: dict[str, Mock], acquired: list, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """A frozen install over receipted leftovers refuses on them after every preflight
+    (#3188), unless the overwrite preflight already refused: that more specific
+    refusal is the one integrate stops on."""
+    seen: list[object] = []
+    leftovers = RuntimeError("--frozen: leftovers")
+    monkeypatch.setattr(
+        "apm_cli.install.local_edits.frozen_leftover_refusal",
+        lambda ctx: seen.append(ctx) or leftovers,
+    )
+    ctx = _ctx(overwrite_preflight_refused=refused)
+
+    if refused:
+        check_before_deploy(ctx)
+    else:
+        with pytest.raises(RuntimeError) as raised:
+            check_before_deploy(ctx)
+        assert raised.value is leftovers
+    assert seen == ([] if refused else [ctx])
 
 
 @pytest.mark.parametrize(

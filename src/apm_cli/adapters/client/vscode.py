@@ -6,13 +6,13 @@ https://code.visualstudio.com/docs/copilot/chat/mcp-servers
 """
 
 import hashlib
-import re
 from pathlib import Path
 from typing import ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.docker_args import DockerArgsProcessor
 from ...core.remediation import MCP_CONTAINER_OPTION_UNRESOLVED
+from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -20,15 +20,10 @@ from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsuppor
 from .base import (
     _ENV_VAR_RE,
     _INPUT_VAR_RE,
+    _REGISTRY_ANGLE_PLACEHOLDER_RE,
     _RUNTIME_TEMPLATE_VARIABLE_RE,
     MCPClientAdapter,
-    registry_field_is_required,
 )
-
-# Legacy ``<VAR>`` placeholder (Copilot CLI / Codex only). VS Code does not
-# resolve angle-bracket placeholders, so emitting them produces literal
-# ``<VAR>`` text in headers / env values -- silently breaking auth at runtime.
-_LEGACY_ANGLE_VAR_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
 
 
 class VSCodeClientAdapter(MCPClientAdapter):
@@ -740,7 +735,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
         offenders = []
         for value in mapping.values():
             if isinstance(value, str):
-                offenders.extend(_LEGACY_ANGLE_VAR_RE.findall(value))
+                offenders.extend(_REGISTRY_ANGLE_PLACEHOLDER_RE.findall(value))
         if offenders:
             unique = sorted(set(offenders))
             library_logger().warning(
@@ -824,9 +819,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
                     )
                 if value:
                     extracted.append(value)
-            elif argument.get("value_hint") and (
-                argument.get("is_required", False) or "is_required" not in argument
-            ):
+            elif argument.get("value_hint") and registry_field_is_required(argument):
                 extracted.append(argument["value_hint"])
         return extracted
 
@@ -965,8 +958,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
             # v0.1 marks optional entries with ``isRequired``; only package-level
             # keys get camelCase-normalized, so accept either spelling here. An
             # explicit null means "unspecified", not "optional".
-            required = arg.get("is_required", arg.get("isRequired"))
-            required = True if required is None else bool(required)
+            required = registry_field_is_required(arg)
             if not required and "variables" not in arg:
                 continue
 

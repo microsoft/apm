@@ -63,9 +63,12 @@ def verdict_link_routing(
             inv,
             rule_id,
             "src/apm_cli/integration/hook_ownership.py",
-            (("sub", "if owned_link_target(json_path) is None:", 2, "eq"),),
+            (
+                ("sub", "if owned_link_target(json_path) is None:", 2, "eq"),
+                ("sub", "hold_link_site(json_path, followed=False)", 2, "eq"),
+            ),
             "Hook config merge and cleanup must refuse a link -g does not follow through "
-            "owned_link_target",
+            "owned_link_target (under -g: its held site, atomic_io.hold_link_site)",
         ),
         *_forbid_scan(
             provider,

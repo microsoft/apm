@@ -18,7 +18,6 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +28,7 @@ from tests.lifecycle import harness_contract, list_oracle
 from tests.lifecycle.machines._list_observation import plant, recorded_paths
 from tests.lifecycle.scenarios._kit import Scenario
 from tests.lifecycle.world import World
+from tests.utils.apm_launcher import apm_command, startup_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -99,6 +99,7 @@ def _apm_copies(scenario: Scenario) -> set[str]:
     return {p for p in paths if not any(p.startswith(f"{o}/") for o in paths)}
 
 
+@pytest.mark.home_harnesses  # list detection reads the developer's harness homes
 def test_list_reflects_the_lifecycle_state(scenario: Scenario) -> None:
     planted = plant(scenario.world.home)
     (untracked,) = (os.path.realpath(path.parent) for path in planted)
@@ -126,7 +127,7 @@ def test_list_reflects_the_lifecycle_state(scenario: Scenario) -> None:
 
 
 _READ_PROBE = """
-import os, sys
+import atexit, os, sys
 reads = set()
 def hook(event, args):
     if event == "open":
@@ -139,15 +140,11 @@ def hook(event, args):
         if isinstance(args[0], (str, bytes, os.PathLike)):
             reads.add(os.path.realpath(os.fsdecode(args[0])))
 sys.addaudithook(hook)
-from apm_cli.cli import cli
-try:
-    cli.main(sys.argv[1:], prog_name="apm", standalone_mode=False)
-except SystemExit:
-    pass
-sys.stdout.flush()
-roots = tuple(os.path.realpath(root) for root in os.environ["LIST_READ_ROOTS"].split(os.pathsep))
-seen = sorted(path for path in reads if path.startswith(roots))
-os.write(2, ("\\nREADS=" + repr(seen) + "\\n").encode())
+@atexit.register
+def report_reads():
+    roots = tuple(os.path.realpath(root) for root in os.environ["LIST_READ_ROOTS"].split(os.pathsep))
+    seen = sorted(path for path in reads if path.startswith(roots))
+    os.write(2, ("\\nREADS=" + repr(seen) + "\\n").encode())
 """
 
 
@@ -155,14 +152,15 @@ def _reads(scenario: Scenario, *args: str) -> set[str]:
     world = scenario.world
     roots = os.pathsep.join((str(world.project), str(world.home)))
     child = subprocess.run(
-        [sys.executable, "-c", _READ_PROBE, "list", *args],
+        [*apm_command(instrumented=True), "list", *args],
         cwd=world.project,
-        env={**os.environ, **world.env, "LIST_READ_ROOTS": roots},
+        env=startup_env({**world.env, "LIST_READ_ROOTS": roots}, _READ_PROBE, world.root / "reads"),
         capture_output=True,
         text=True,
         check=False,
         timeout=300,
     )
+    assert child.returncode == 0, child.stderr
     found = [line for line in child.stderr.splitlines() if line.startswith("READS=")]
     assert len(found) == 1, child.stderr[-2000:]
     return set(ast.literal_eval(found[0].partition("=")[2]))
@@ -207,6 +205,7 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + os.sep)
 
 
+@pytest.mark.home_harnesses  # list detection reads the developer's harness homes
 def test_target_is_a_filter_over_the_unfiltered_list(scenario: Scenario) -> None:
     plant(scenario.world.home)
     target = _target()

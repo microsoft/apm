@@ -1,7 +1,9 @@
 {
   "issue": 5435,
+  "pr": 6133,
   "fixed_in": "Unreleased",
   "summary": "When apm prune removed a survivor's recorded parent and the survivor was now declared by apm.yml itself, spelled through a symlink alias, or keyed by a legacy absolute identity, prune kept the removed parent chain, so apm install --frozen refused the lock or a following install rewrote it; prune now re-keys the survivor to the identity install records, moving its copy, ledger owners and receipts with it.",
+  "why_missed": "No generated-graph cell dropped a recorded parent whose survivor was re-declared, alias-spelled or legacy-keyed, so I2 never saw install re-key a row after prune",
   "failure_modes": [
     "cleanup",
     "idempotency"
@@ -15,5 +17,6 @@
     "tests/integration/test_prune_transitive_local_orphan_lifecycle.py::test_prune_promotes_a_survivor_apm_yml_now_declares",
     "tests/integration/test_prune_transitive_local_orphan_lifecycle.py::test_prune_rekeys_a_legacy_keyed_survivor_apm_yml_now_declares",
     "tests/integration/test_prune_generated_local_graphs.py::test_prune_converges_on_graphs_install_rekeys"
-  ]
+  ],
+  "negative_control": "tests/integration/test_prune_transitive_local_orphan_lifecycle.py::test_prune_rekeys_a_survivor_its_remaining_parent_declares_through_an_alias"
 }

@@ -98,6 +98,8 @@ def build_attributed_instructions(
     base_dir: Path,
     *,
     section_heading_prefix: str = "##",
+    link_resolver=None,
+    output: Path | None = None,
 ) -> list[str]:
     """Render an instructions block with optional source-attribution comments.
 
@@ -114,6 +116,9 @@ def build_attributed_instructions(
         base_dir: Directory used as anchor for stable sort keys.
         section_heading_prefix: Markdown heading prefix used for instruction
             groups.
+        link_resolver: When given with *output*, each instruction's context
+            links resolve from that instruction's own file (#6035).
+        output: The generated file the block is written into.
 
     Returns:
         Lines ready to be joined or extended into a parent ``sections`` list.
@@ -125,7 +130,12 @@ def build_attributed_instructions(
             source = source_attribution.get(str(instruction.file_path), "local")
             rel_path = portable_relpath(instruction.file_path, base_dir)
             lines.append(f"<!-- Source: {source} {rel_path} -->")
-        lines.append(instruction.content.strip())
+        content = instruction.content.strip()
+        if link_resolver is not None and output is not None:
+            content = link_resolver.resolve_instruction_links(
+                content, instruction.file_path, output
+            )
+        lines.append(content)
         lines.append("")
         return lines
 
@@ -140,6 +150,8 @@ def build_attributed_instructions(
 def build_conditional_sections(
     instructions: list[Instruction],
     source_dir: Path | None = None,
+    *,
+    resolve_links: Callable[[str, Path], str] | None = None,
 ) -> str:
     """Build sections grouped by applyTo patterns.
 
@@ -150,6 +162,8 @@ def build_conditional_sections(
             callers using ``apm compile --root`` should pass the source
             root so attribution paths render relative to the user's
             working directory rather than the deploy target.
+        resolve_links: When given, resolves each instruction's links from
+            that instruction's own file (#6035).
 
     Returns:
         str: Formatted conditional sections content.
@@ -172,9 +186,12 @@ def build_conditional_sections(
         except (ValueError, OSError):
             relative_path = instruction.file_path.as_posix()
 
+        content = instruction.content.strip()
+        if resolve_links is not None:
+            content = resolve_links(content, instruction.file_path)
         return [
             f"<!-- Source: {relative_path} -->",
-            instruction.content.strip(),
+            content,
             f"<!-- End source: {relative_path} -->",
             "",
         ]

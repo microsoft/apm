@@ -549,3 +549,16 @@ class TestExcludeReadsLikeTarget:
         assert filter_excluded_mcp_runtimes(["claude"], "bogus") == ["claude"]
         captured = capsys.readouterr()
         assert "names no target" not in captured.out + captured.err
+
+
+def test_a_relative_project_root_names_the_cursor_config_once(tmp_path, monkeypatch) -> None:
+    """#6756 thread: a relative root names .cursor/mcp.json, never the root twice."""
+    from pathlib import Path
+
+    from apm_cli.integration.mcp_integrator_install import _project_config_display
+
+    (tmp_path / "consumer").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    assert _project_config_display("cursor", Path("consumer")) == ".cursor/mcp.json"
+    assert _project_config_display("cursor", tmp_path / "consumer") == ".cursor/mcp.json"

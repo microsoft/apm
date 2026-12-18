@@ -1,0 +1,8 @@
+# apm journey golden v1: J07 step 8
+$ apm marketplace add lifecycle/marketplace --ref v1.0.0 --name lifecycle-mirror
+[exit 0]
+--- stdout
+[*] Registering marketplace 'lifecycle-mirror'...
+[!] Marketplace 'lifecycle-mirror' points at the same catalog as 'lifecycle-market' (https://github.com/lifecycle/marketplace). Both names resolve the same plugins; if this was unintended, run 'apm marketplace remove lifecycle-mirror' to drop the duplicate alias.
+[+] Marketplace 'lifecycle-mirror' registered (6 plugins)
+--- stderr

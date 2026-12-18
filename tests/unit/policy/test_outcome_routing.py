@@ -419,7 +419,7 @@ def test_classify_project_policy_discovers_when_no_result_is_given(
 
 def test_no_policy_skips_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(DISCOVERY, Mock(side_effect=AssertionError))
-    assert resolve_trust_policy(tmp_path, no_policy=True) is None
+    assert resolve_trust_policy(tmp_path, consult_policy=False) is None
 
 
 def test_a_trust_reader_does_not_reannounce_and_reports_the_miss_after_routing(
@@ -751,3 +751,142 @@ def test_a_result_without_an_explicit_flag_announces_a_discovered_policy() -> No
 
     assert route_discovery_outcome(fetch, logger=logger, fetch_failure_default="warn") is policy
     assert logger.policy_resolved.call_args.kwargs["explicit"] is False
+
+
+# -- schema notices for a loaded policy (#6626, #6638) -------------------------------
+
+_NEWER = "policy uses schema 0.3, newer than this APM supports (0.1); enforcement may be partial."
+_UNKNOWN_KEY = "Unknown policy key: 'mcp.bogus' (ignored)"
+
+
+def _notice_logger() -> Mock:
+    return Mock(
+        spec=["policy_resolved", "policy_discovery_miss", "warning", "policy_schema_notice"]
+    )
+
+
+def test_a_loaded_policy_announces_its_schema_notices() -> None:
+    """A policy that pins a newer schema minor, or names a key this APM does not read,
+    says so: enforcement may be partial (#6626, #6638)."""
+    logger = _notice_logger()
+    result = _result("found", policy=ApmPolicy(), warnings=[_NEWER, _UNKNOWN_KEY])
+
+    route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
+
+    announced = [call.args for call in logger.policy_schema_notice.call_args_list]
+    assert announced == [(_NEWER,), (_UNKNOWN_KEY,)]
+
+
+def test_a_result_without_a_policy_announces_no_schema_notice() -> None:
+    logger = _notice_logger()
+
+    route_discovery_outcome(
+        _result("absent", warnings=[_NEWER, _UNKNOWN_KEY]),
+        logger=logger,
+        fetch_failure_default="warn",
+    )
+
+    logger.policy_schema_notice.assert_not_called()
+    assert logger.policy_discovery_miss.call_args.kwargs["outcome"] == "absent"
+
+
+def test_a_duck_typed_result_without_a_policy_field_routes_without_a_notice() -> None:
+    from types import SimpleNamespace
+
+    logger = _notice_logger()
+    result = SimpleNamespace(
+        outcome="absent",
+        source=SRC,
+        error=None,
+        fetch_error=None,
+        discovery_hint=None,
+        warnings=[_NEWER],
+    )
+
+    assert route_discovery_outcome(result, logger=logger, fetch_failure_default="warn") is None
+    logger.policy_schema_notice.assert_not_called()
+    assert logger.policy_discovery_miss.call_args.kwargs["outcome"] == "absent"
+
+
+# -- #6724 H1: a refused APM_POLICY_DISABLE=1 under a required admin file -----------
+
+
+def _required_admin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """A real admin file holding ``required: true`` through the test seam; returns
+    the label its refusal names. Nothing is patched."""
+    from apm_cli.policy import admin_source
+
+    folder = tmp_path / "admin"
+    folder.mkdir()
+    seam = folder / "policy.yml"
+    seam.write_text("required: true\n", encoding="utf-8")
+    seam.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+    return f"test seam: {seam}"
+
+
+@pytest.mark.parametrize("raise_blocking_errors", [True, False], ids=["enforcing", "preview"])
+def test_a_trust_reader_refuses_a_disabled_policy_under_a_required_admin_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raise_blocking_errors: bool
+) -> None:
+    """Mutation pilot (t4b) resolve_trust_policy 5 and 9: the refusal raises in a dry-run
+    preview too, and names the switch and the admin file."""
+    label = _required_admin(monkeypatch, tmp_path)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    with pytest.raises(PolicyViolationError) as refused:
+        resolve_trust_policy(_project(tmp_path, None), raise_blocking_errors=raise_blocking_errors)
+
+    assert "APM_POLICY_DISABLE=1 is refused" in str(refused.value)
+    assert label in str(refused.value)
+
+
+def test_the_discovery_chain_alone_still_blocks_a_refused_disable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Defense in depth for the same refusal: without the trust reader's own check, the
+    chain's admin layer still returns an always-blocking result for the switch."""
+    _required_admin(monkeypatch, tmp_path)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    fetched = outcome_routing.discover_trust_policy(_project(tmp_path, None))
+
+    with pytest.raises(PolicyViolationError):
+        route_discovery_outcome(
+            fetched,
+            logger=None,
+            fetch_failure_default="warn",
+            blocked_label="Blocked by org policy",
+        )
+
+
+def test_a_required_admin_file_alone_never_refuses_a_trust_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mutation pilot (t4b) resolve_trust_policy 7: with the switch unset, a required
+    admin file refuses nothing; the reader returns the discovered policy."""
+    _required_admin(monkeypatch, tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    policy = ApmPolicy()
+
+    resolved = resolve_trust_policy(
+        _project(tmp_path, None), fetch_result=_result("found", policy=policy)
+    )
+
+    assert resolved is policy
+
+
+def test_a_policy_miss_is_reported_once_per_command(monkeypatch) -> None:
+    """I9 (e3d50ba6's uninstall cell): uninstall resolves trust policy twice (at entry
+    and for the survivor rebuild), and each reported the same miss. One miss is
+    reported once per command; a new command reports it again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    said: list[str] = []
+    monkeypatch.setattr(WARNING, lambda message, **_kw: said.append(message))
+    with invocation_scope():
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+    with invocation_scope():
+        outcome_routing._report_miss_neutrally(object(), outcome="malformed", source="org/.github")
+
+    assert said == ["Org policy not applied (outcome=malformed, source=org/.github)"] * 2

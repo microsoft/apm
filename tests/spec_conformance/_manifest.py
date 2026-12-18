@@ -17,6 +17,8 @@ from jsonschema import Draft202012Validator
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPEC_DIR = REPO_ROOT / "docs" / "src" / "content" / "docs" / "specs"
 SPEC_PATH = SPEC_DIR / "openapm-v0.1.md"
+# Proposed amendments live here; openapm-v0.1.md keeps its bytes (#6299).
+EDITORS_DRAFT_PATH = SPEC_DIR / "openapm-editors-draft.md"
 # Schemas and the requirements manifest are served as static assets so
 # the schema $id URLs resolve on the published site. They live under
 # docs/public/specs/, not under the Starlight content collection.

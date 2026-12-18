@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     OUTSIDE_CONSTRAINT_RELEASE,
 )
 
+from ..core.json_envelope import local_path_field
 from ..deps.lockfile import LockedDependency
 from ..deps.outdated_row import OutdatedRow
 from ..deps.revision_pins import (
@@ -176,6 +177,7 @@ def _check_marketplace_ref(dep, verbose):
             MarketplaceAuthError,
             MarketplaceError,
             MarketplaceOriginConflictError,
+            MarketplacePolicyRefusedError,
         )
         from ..marketplace.registry import get_marketplace_by_name
     except ImportError:
@@ -209,8 +211,9 @@ def _check_marketplace_ref(dep, verbose):
 
     try:
         manifest = fetch_or_cache(source_obj)
-    except MarketplaceAuthError as denied:
-        # Denied catalog access is never replaced by a Git-derived answer.
+    except (MarketplaceAuthError, MarketplacePolicyRefusedError) as denied:
+        # Denied catalog access (credentials or org policy) is never replaced by
+        # a Git-derived answer.
         return OutdatedRow(
             package=f"{dep.marketplace_plugin_name}@{dep.discovered_via}",
             current=_short_ref(dep.resolved_ref or dep.resolved_commit or "(none)"),
@@ -318,6 +321,17 @@ def _source_basis(source: str) -> str:
     return next((basis for prefix, basis in _SOURCE_BASIS if source.startswith(prefix)), "")
 
 
+_REPLACEMENT_SOURCE = "replacement: "
+
+
+def _text_source(source: str) -> str:
+    """A row's source as the text table shows it: a local replacement path labelled."""
+    if not source.startswith(_REPLACEMENT_SOURCE):
+        return source
+    path = source[len(_REPLACEMENT_SOURCE) :]
+    return f"{_REPLACEMENT_SOURCE}{local_path_field(path, mode='text')}"
+
+
 def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_transports=None):
     """Compare selected bytes while keeping original ownership in the result."""
     if dep.replacement is not None and dep.is_local_source:
@@ -326,7 +340,8 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_tran
             current="local",
             latest="-",
             status="not-comparable",
-            source=f"replacement: {dep.to_dependency_ref().local_path}",
+            # The raw path: the JSON report and the text table each label it (#6518).
+            source=f"{_REPLACEMENT_SOURCE}{dep.to_dependency_ref().local_path}",
             basis="local",
         )
     row = _check_selected_dep(
@@ -413,9 +428,17 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git tags",
             )
 
+        from ..marketplace.semver import compared_with_pin, parse_semver
         from ..marketplace.tag_pattern import parse_tag_version
 
+        current_ver = parse_tag_version(
+            current_ref, tag_pattern, name=package_basename
+        ) or _strip_v(current_ref)
+        current_semver = parse_semver(current_ver)
         candidates = _semver_tag_candidates(tag_refs, tag_pattern, package_basename)
+        # A stable pin compares against stable tags only; a pre-release pin
+        # compares against every tag in SemVer order (#6646).
+        candidates = [c for c in candidates if compared_with_pin(c[0], current_semver)]
         if not candidates:
             return OutdatedRow(
                 package=package_name,
@@ -425,15 +448,16 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git tags",
             )
 
-        _, latest_tag = candidates[0]
-        current_ver = parse_tag_version(
-            current_ref, tag_pattern, name=package_basename
-        ) or _strip_v(current_ref)
-        latest_ver = parse_tag_version(latest_tag, tag_pattern, name=package_basename) or _strip_v(
-            latest_tag
-        )
+        latest_semver, latest_tag = candidates[0]
+        if current_semver is not None:
+            is_outdated = latest_semver > current_semver
+        else:
+            latest_ver = parse_tag_version(
+                latest_tag, tag_pattern, name=package_basename
+            ) or _strip_v(latest_tag)
+            is_outdated = is_newer_version(current_ver, latest_ver)
 
-        if is_newer_version(current_ver, latest_ver):
+        if is_outdated:
             extra = [name for _, name in candidates[:10]] if verbose else []
             return OutdatedRow(
                 package=package_name,
@@ -777,7 +801,7 @@ def _render_text(rows, checkable, verbose, logger) -> None:
         if dep.replacement is not None:
             logger.verbose_detail(
                 f"Replacement: {dep.get_unique_key()} "
-                f"-> {dependency_ref_from_locked(dep).to_display_reference()}"
+                f"-> {local_path_field(dependency_ref_from_locked(dep).to_display_reference(), mode='text')}"
             )
     if not has_outdated and not has_unknown and not has_outside_constraint and not has_replacements:
         logger.success("All dependencies are up-to-date")
@@ -785,11 +809,15 @@ def _render_text(rows, checkable, verbose, logger) -> None:
 
     show_wanted = any(row.wanted is not None for row in rows)
     sources = [
-        f"{row.source} (outside constraint)" if row.outside_constraint else row.source
+        f"{_text_source(row.source)} (outside constraint)"
+        if row.outside_constraint
+        else _text_source(row.source)
         for row in rows
     ]
     # Render the table
     try:
+        from rich.markup import escape
+
         from apm_cli.utils.console import new_table
 
         from ._helpers import _get_console
@@ -837,7 +865,8 @@ def _render_text(rows, checkable, verbose, logger) -> None:
                 *([row.wanted or "-"] if show_wanted else []),
                 row.latest,
                 f"[{style}]{row.status}[/{style}]",
-                source,
+                # Plain text, never markup: "[local-path]" would read as a style tag.
+                escape(source),
             )
 
             if verbose and row.extra_tags:

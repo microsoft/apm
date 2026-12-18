@@ -100,8 +100,8 @@ dropping a required package; otherwise the line says to ask your org admin. SARI
 results carry the same sentence.
 
 Under `enforcement: warn` the same row reads `[!] ... (enforcement: warn)` and the job
-passes; in `-f json` output the check carries `"warned": true` and `summary.warned`
-counts it. Until you switch to block, a green check does not mean the policy holds.
+passes; in `-f sarif` output it is a result at level `warning`, and in `-f json`
+output the check carries `"warned": true` and `summary.warned` counts it. Until you switch to block, a green check does not mean the policy holds.
 
 **A policy that cannot be loaded.** An explicit source that fails to load fails closed:
 
@@ -118,6 +118,8 @@ With `--policy org`, a fetch failure fails the audit when the repository's
 `apm.yml` sets `policy.fetch_failure_default: block`; without it, the audit warns and
 skips policy checks. If the policy file is deleted, `--policy org` runs no policy checks at all. That
 is why the workflow runs `apm policy status --check` before the audit: it exits 1 in both cases.
+When `--policy org` replaces a set `APM_POLICY_SOURCE` and resolves no org policy, the audit
+fails closed (exit 1) whatever `fetch_failure_default` says.
 
 ## Require the check with GitHub rulesets
 
@@ -169,6 +171,70 @@ apm:
 
 In GitLab, set the merge check **Pipelines must succeed**. The CI token needs read
 access to every `apm-policy` project in the group path.
+
+## Block one critical dependency
+
+`enforcement` applies to the whole policy. To fail on one critical dependency while the
+org policy only warns, run a second, standalone policy in the same job:
+
+```yaml title="critical-policy.yml"
+name: critical-dependencies
+version: "1"
+enforcement: block
+dependencies:
+  require:
+    - contoso/security-baseline
+mcp:
+  trust_transitive: true   # leave MCP servers to the org policy
+```
+
+```yaml
+- run: apm audit --ci --policy org                    # org policy, enforcement: warn
+- run: apm audit --ci --policy ./critical-policy.yml  # enforcement: block
+```
+
+A `--policy` file replaces discovery, so the two audits stay separate. The standalone
+policy runs every policy check with its defaults, not only your rules. An unset
+`mcp.trust_transitive` rejects every transitive MCP server (one declared by a dependency of a
+dependency) that `mcp.allow` does not list, so set it to `true` as above unless this policy should judge MCP servers.
+Keep the file standalone: `extends:` or `--policy-add` merges it with the org policy into one policy
+with one `enforcement` level. Only rules that name dependencies (`require`, `deny`) can
+single out a package; a rule that covers every dependency, such as
+`require_pinned_constraint`, cannot. A project that pins `policy.hash` in `apm.yml`
+cannot use this pattern, because the pin is checked against the `--policy` file too.
+
+## Report outdated dependencies
+
+Policy has no freshness rule, and freshness should not fail a build: it comes from each
+source's current tags, which their publisher can move or delete, so the same commit could
+pass today and fail tomorrow. Report it instead, as warnings on the pull request:
+
+```yaml
+- run: apm outdated --format json > outdated.json || echo "::warning::apm outdated exited $?; see outdated.json"
+- run: |
+    jq -r '(.data.packages // [])[] | select(.status == "outdated") | "::warning::\(.package) is outdated: \(.current) -> \(.latest)"' outdated.json || true
+    jq -r 'select((.data.coverage.complete // false) | not) | "::warning::some dependencies could not be checked"' outdated.json || true
+```
+
+A dependency whose source cannot be reached is reported as `unknown`, not outdated, and
+sets `.data.coverage.complete` to `false`. Keep `outdated.json` as a build artifact if
+you want the full report. Outdated or unknown dependencies never make `apm outdated`
+exit 1; a missing lockfile, an unparsable `apm.yml` or a refused marketplace check do (see
+[exit codes](../../reference/cli/outdated/#exit-codes)), which is why the first step above
+only warns.
+
+## Parse the report in your own tooling
+
+For dashboards or custom annotations, write the audit as JSON instead of SARIF:
+
+```yaml
+- run: apm audit --ci --policy org -f json -o apm-audit.json
+- if: failure()
+  run: jq -r '.checks[] | select(.passed == false) | "::error::\(.name): \(.message)"' apm-audit.json
+```
+
+The report validates against `audit-ci-output-v1`, which stays stable for all
+of APM 1.x: see [`apm audit` JSON output](../../reference/cli/audit/) for the schema URL and an example report.
 
 ## When the check fails
 

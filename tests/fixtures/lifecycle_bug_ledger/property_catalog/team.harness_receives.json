@@ -1,0 +1,6 @@
+{
+  "id": "team.harness_receives",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "Each developer's own harness can read every team skill after one install."
+}

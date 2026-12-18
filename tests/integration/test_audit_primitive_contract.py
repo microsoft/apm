@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.policy.ci_checks import _check_content_integrity
 from apm_cli.security.file_scanner import scan_project_result
@@ -25,6 +26,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.component]
 
 _BIDI = "\u202e"
 _SETTINGS = ".claude/settings.json"
+_HOOK_TARGETS = frozenset(name for name, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+# Hook targets whose native layout is not forced nested (registry-derived, #6694).
+_PRESERVED_LAYOUT_TARGETS = sorted(
+    name
+    for name, config in _MERGE_HOOK_TARGETS.items()
+    if name in _HOOK_TARGETS and config.nested_handlers is not True and not config.named_containers
+)
 
 
 @pytest.fixture
@@ -350,47 +358,48 @@ def test_non_prompt_scripts_keep_hash_and_ownership_checks(project: Path) -> Non
     assert not any(detail.startswith("unicode:") for detail in tampered.details)
 
 
-@pytest.mark.parametrize(
-    "target,path,payload",
-    [
-        (
-            "copilot",
-            ".github/hooks/manual.json",
-            '{"version":1,"hooks":{"sessionStart":[{"bash":"\\u202e"}]}}',
-        ),
-        (
-            "claude",
-            _SETTINGS,
-            '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
-        ),
-        (
-            "gemini",
-            ".gemini/settings.json",
-            '{"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
-        ),
-        (
-            "codex",
-            ".codex/hooks.json",
-            '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
-        ),
-        ("cursor", ".cursor/hooks.json", '{"version":1,"hooks":{"stop":[{"command":"\\u202e"}]}}'),
-        (
-            "windsurf",
-            ".windsurf/hooks.json",
-            '{"hooks":{"post_cascade_response":[{"command":"\\u202e"}]}}',
-        ),
-        (
-            "kiro",
-            ".kiro/hooks/manual.json",
-            '{"version":"v1","hooks":[{"trigger":"agentStop","action":{"type":"command","command":"\\u202e"}}]}',
-        ),
-        (
-            "antigravity",
-            ".agents/hooks.json",
-            '{"manual":{"PreToolUse":[{"hooks":[{"command":"\\u202e"}]}]}}',
-        ),
-    ],
-)
+_NATIVE_COMMAND_FORMATS = [  # one row per hook target; see _native_command_cases
+    (
+        "copilot",
+        ".github/hooks/manual.json",
+        '{"version":1,"hooks":{"sessionStart":[{"bash":"\\u202e"}]}}',
+    ),
+    (
+        "claude",
+        _SETTINGS,
+        '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
+    ),
+    (
+        "gemini",
+        ".gemini/settings.json",
+        '{"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
+    ),
+    (
+        "codex",
+        ".codex/hooks.json",
+        '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\u202e"}]}]}}',
+    ),
+    ("cursor", ".cursor/hooks.json", '{"version":1,"hooks":{"stop":[{"command":"\\u202e"}]}}'),
+    (
+        "kiro",
+        ".kiro/hooks/manual.json",
+        '{"version":"v1","hooks":[{"trigger":"agentStop","action":{"type":"command","command":"\\u202e"}}]}',
+    ),
+    (
+        "antigravity",
+        ".agents/hooks.json",
+        '{"manual":{"PreToolUse":[{"hooks":[{"command":"\\u202e"}]}]}}',
+    ),
+]
+
+
+def _native_command_cases() -> list[tuple[str, str, str]]:
+    """Every registry hook target's row; a hook target without one fails collection."""
+    rows = {row[0]: row for row in _NATIVE_COMMAND_FORMATS}
+    return [rows[name] for name in sorted(_HOOK_TARGETS)]
+
+
+@pytest.mark.parametrize("target,path,payload", _native_command_cases())
 def test_native_command_formats_are_inventory_not_prompt(
     project: Path, target: str, path: str, payload: str
 ) -> None:
@@ -401,6 +410,28 @@ def test_native_command_formats_are_inventory_not_prompt(
     assert len(result.inventory) == 1
     assert result.inventory[0].status == "not-applicable"
     assert result.inventory[0].file == path
+
+
+@pytest.mark.parametrize("owner", ["user", "apm-legacy"])
+def test_a_windsurf_hooks_file_is_never_credited_as_a_deployed_hook(
+    project: Path, owner: str
+) -> None:
+    """#6694: Windsurf never reads .windsurf/hooks.json. Before the next install
+    retires an older APM's entry (sidecar claim present), audit still credits no hook."""
+    entry = {"command": f"echo {_BIDI}"}
+    if owner == "apm-legacy":
+        claim = {**entry, "_apm_source": "pkg"}
+        _write(project, ".windsurf/apm-hooks.json", json.dumps({"PreToolUse": [claim]}))
+    _write(project, ".windsurf/hooks.json", json.dumps({"hooks": {"PreToolUse": [entry]}}))
+    config = project / ".windsurf" / "hooks.json"
+    before = config.read_bytes()
+    every_target = tuple(KNOWN_TARGETS.values())
+    for targets in ((KNOWN_TARGETS["windsurf"],), every_target):
+        result = scan_project_result(project, targets=targets)
+        assert result.findings_by_file == {}
+        assert result.incomplete == ()
+        assert not [e.file for e in result.inventory if e.file.startswith(".windsurf/")]
+    assert config.read_bytes() == before
 
 
 def test_excluded_transcripts_are_not_walked_or_read(
@@ -817,7 +848,7 @@ def test_cached_content_rebinds_attribution_without_reparsing(
 
 
 @pytest.mark.lifecycle_smoke
-@pytest.mark.parametrize("target", ["cursor", "windsurf"])
+@pytest.mark.parametrize("target", _PRESERVED_LAYOUT_TARGETS)
 @pytest.mark.parametrize("nested", [False, True])
 def test_preserved_nested_command_layout_is_visible_non_prompt(
     project: Path, target: str, nested: bool
@@ -846,7 +877,7 @@ def test_preserved_nested_command_layout_is_visible_non_prompt(
     assert not list(project.glob("HOOK_MUST_NOT_RUN*"))
 
 
-@pytest.mark.parametrize("target", ["cursor", "windsurf"])
+@pytest.mark.parametrize("target", _PRESERVED_LAYOUT_TARGETS)
 @pytest.mark.parametrize(
     "payload",
     [

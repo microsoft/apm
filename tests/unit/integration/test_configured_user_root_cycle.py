@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.targets import _resolve_configured_root
-from apm_cli.utils.path_security import SymlinkedDeployError
+from apm_cli.utils.path_security import SymlinkedDeployError, strip_extended_prefix_text
 
 pytestmark = [
     pytest.mark.component,
@@ -38,7 +38,7 @@ def test_a_looping_configured_root_is_refused_by_name(
         _resolve_configured_root(root)
 
     assert str(refused.value) == (
-        f"Refusing deployment through a symlinked path component: .codex. {_LOOP}"
+        f"Refusing deployment through a symlinked path component: .codex -> {strip_extended_prefix_text(os.readlink(root))}. {_LOOP}"
     )
 
 

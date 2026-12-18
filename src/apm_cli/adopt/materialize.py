@@ -5,10 +5,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install.locking import lifecycle_operation
 
 from .discovery import discover
+from .lock_pin import pin_in_place
 from .manifest_edit import read_manifest, write_manifest
+
+
+def _record(report: dict[str, Any], root: Path, manifest: Path) -> dict[str, Any]:
+    """Pin the consented skills in place at project scope, then declare the additions."""
+    data, _, original = read_manifest(manifest, root)
+    current = discover(root, manifest, user_scope=report["scope"] == "global")
+    if current != report:
+        raise ValueError("Discovery changed since the preview. Review the new report and retry.")
+    if current["additions"] and current["scope"] == "project":
+        # The pin commits first (see pin_in_place), so an interrupted apply converges.
+        pin_in_place(manifest.parent, root, current["additions"], data)
+    current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
+    return current
 
 
 def apply_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -22,11 +37,5 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
     root = Path(report["root"])
     manifest = Path(report["manifest"])
     with lifecycle_operation():
-        data, _, original = read_manifest(manifest, root)
-        current = discover(root, manifest, user_scope=report["scope"] == "global")
-        if current != report:
-            raise ValueError(
-                "Discovery changed since the preview. Review the new report and retry."
-            )
-        current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
-    return current
+        # The lockfile commits when the INIT writer scope ends, inside the lifecycle lock.
+        return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)

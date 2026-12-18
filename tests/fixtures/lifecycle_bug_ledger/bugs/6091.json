@@ -1,0 +1,18 @@
+{
+  "issue": 6091,
+  "pr": 6091,
+  "fixed_in": "0.40.3",
+  "summary": "install --frozen and audit --ci gave different verdicts on a kept MCP entry.",
+  "why_missed": "Oracle I3 compared them only for package files, not kept service entries.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry",
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_the_kept_entry_remedy_converges_with_the_receipt_untouched"
+  ],
+  "negative_control": "tests/integration/test_native_mcp_collision_lifecycle.py::test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry"
+}

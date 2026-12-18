@@ -37,7 +37,7 @@ exporting one is sufficient -- no git configuration change is required.
 
 | Host | Resolution order | Scopes |
 |---|---|---|
-| GitLab | `GITLAB_APM_PAT`, `GITLAB_TOKEN`, git credential helper | `read_repository,read_api` |
+| GitLab | `GITLAB_APM_PAT`, `GITLAB_TOKEN`, git credential helper | classic: `read_repository,read_api`; fine-grained: Code: Download, Repository: Read, Commit: Read (User: Read only for `--check`) |
 | GitHub / GHES | `GITHUB_APM_PAT`, `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token`, git credential helper | `repo` |
 
 Azure DevOps and generic git hosts resolve differently and have no token page
@@ -56,8 +56,9 @@ eval "$(apm auth gitlab.com --export)"
 ```
 
 With `--export`, **stdout carries only the `export` line** and all narration
-goes to stderr, which is what makes that `eval` safe. The token value is
-shell-quoted.
+goes to stderr, which is what makes that `eval` safe. The line carries the
+real token value, shell-quoted and LF-terminated on every platform, on a pipe
+and on a native Windows console; narration on stderr never shows it.
 
 :::caution
 `--export` prints your token to the terminal, so it can land in scrollback
@@ -93,13 +94,17 @@ means you need a new token:
 | API refused it (`401`, or `403` on a normal PAT) | rejected -- create a new token | `1` |
 | API unreachable, `5xx`, or rate-limited | could not validate; credential kept | `0` |
 | GitHub App installation token (`ghs_`) | could not validate; credential kept | `0` |
+| GitLab token that cannot read `/user` (`403 insufficient_scope` or `insufficient_granular_scope`) | could not validate; credential kept | `0` |
 
 The last two matter in CI. A captive portal or a transient `502` is not
 evidence your token is bad, so `apm auth --check` will not fail a build over
 one. GitHub Actions' own `GITHUB_TOKEN` is an installation token: it has no
 user context, so the identity endpoint answers `403` even though the token
 reads repository contents perfectly well. APM cannot validate such a token
-here and says so rather than rejecting a credential that works.
+here and says so rather than rejecting a credential that works. The same holds for a GitLab
+token scoped to repositories only (a fine-grained token without User: Read, or
+a classic `read_repository` token): `--check` says the token cannot read
+`/user` and that repository access is not checked, and exits `0`.
 
 ## Options
 

@@ -261,8 +261,8 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     producer, bundle, key = _packed_bundle(world, tmp_path)
 
     # Copilot keeps one hook file per package; the bundle's matches a source install's.
-    # Copilot entries take no matcher (#6061), so the 'Bash' group is not written for
-    # Copilot by either path, and the bundle install names it once.
+    # Copilot keeps the 'Bash' guard as a flat entry with Copilot's tool names
+    # (#6530), by either path, and nothing is skipped.
     source = world.consumer("copilot-source", targets=("copilot",))
     world.apm(source, "install", str(producer), "--no-policy")
     world.apm(source, "approve", str(producer))
@@ -275,12 +275,11 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     def copilot_hooks(project: Path) -> dict[str, list[str]]:
         (hook_file,) = (project / ".github" / "hooks").glob("*.json")
         data = json.loads(hook_file.read_text())
-        return {event: [e["command"] for e in entries] for event, entries in data["hooks"].items()}
+        return {event: [e["matcher"] for e in entries] for event, entries in data["hooks"].items()}
 
-    assert copilot_hooks(consumer) == copilot_hooks(source) == {}
+    assert copilot_hooks(consumer) == copilot_hooks(source) == {"preToolUse": ["bash|powershell"]}
     output = " ".join((first.stdout + first.stderr).split())
-    assert output.count("Hook group skipped for Copilot only") == 1, output
-    assert "matcher 'Bash' has no Copilot equivalent" in output, output
+    assert "Hook group skipped for Copilot only" not in output, output
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # User scope registers once, with a cwd-independent command.
@@ -1206,8 +1205,6 @@ import json
 import os
 from pathlib import Path
 
-from apm_cli.cli import cli
-
 _RECORD = ".local-bundle-pending.json"
 _write_text, _unlink, _replace = Path.write_text, Path.unlink, os.replace
 _SLUG = os.environ.get("APM_TEST_LOCK_PENDING_RECORD")
@@ -1246,25 +1243,20 @@ def replace(src, dst, *args, **kwargs):
 Path.write_text = write_text
 Path.unlink = unlink
 os.replace = replace
-cli()
 """
 
 
 def _source_apm(world: MarketplacePackWorld, cwd: Path, *args: str, expect: int, locked: str = "1"):
-    """Run the source CLI with the pending record locked (an OS boundary fault).
+    """Run the engine with the pending record locked (an OS boundary fault).
 
     *locked* names the bundle whose hooks-entry update fails ("1": any bundle).
     """
-    import sys
-
+    from tests.utils.apm_launcher import apm_command, preloaded_env
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
-    env = dict(world.env)
+    env = preloaded_env(world.env, _LOCKED_PENDING_RECORD, world.isolated.root / "pending-fault")
     env["APM_TEST_LOCK_PENDING_RECORD"] = locked
-    env["PYTHONPATH"] = os.pathsep.join(
-        [p for p in (env.get("PYTHONPATH"), *(str(Path(x).resolve()) for x in sys.path if x)) if p]
-    )
-    runner = ApmLifecycleRunner((sys.executable, "-c", _LOCKED_PENDING_RECORD))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     result = runner.run(args, scenario_id="locked-pending", cwd=cwd, env=env)
     assert result.returncode == expect, (result.stdout, result.stderr)
     return result

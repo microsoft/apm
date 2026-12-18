@@ -25,6 +25,7 @@ from apm_cli.utils.content_hash import content_hash_of_bytes
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    read_regular_file,
     refuse_foreign_user_link,
     user_link_policy_active,
 )
@@ -115,21 +116,71 @@ def _target_root_for_hook_source(
     return target_root
 
 
-def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
-    """Return the Node module type that governs a source hooks root."""
+def governing_package_json(package_path: Path, hook_source_root: Path) -> Path | None:
+    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first.
+
+    A sealed ``package.json`` deleted or left dangling after its seal is refused,
+    never skipped: skipping it would silently make the hooks commonjs.
+    """
+    return module_type_lookup(package_path, hook_source_root)[0]
+
+
+def module_type_lookup(
+    package_path: Path, hook_source_root: Path
+) -> tuple[Path | None, list[Path]]:
+    """The governing ``package.json`` and every level the lookup passed as absent.
+
+    One probe per level answers both (#6825 review): a seal binds the file and
+    records the passed levels from the same snapshot, so a ``package.json``
+    created between two walks can never be left neither bound nor absent.
+    """
+    from apm_cli.utils.sealed_probe import sealed_absent, sealed_member_present
+
+    passed: list[Path] = []
+    for package_json in package_json_chain(package_path, hook_source_root):
+        if sealed_absent(package_json):
+            passed.append(package_json)
+            continue  # judged absent when the hook was sealed (#6802)
+        if package_json.exists() or sealed_member_present(package_json):
+            return package_json, passed
+        passed.append(package_json)
+    return None, passed
+
+
+def package_json_chain(package_path: Path, hook_source_root: Path) -> list[Path]:
+    """Every ``package.json`` the module-type lookup may consult, nearest first."""
+    chain = []
     current = hook_source_root
     while True:
-        package_json = current / "package.json"
-        if package_json.exists():
-            try:
-                data = json.loads(package_json.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                return node_module_type(None)
-            package_type = data.get("type") if isinstance(data, dict) else None
-            return node_module_type(package_type)
+        chain.append(current / "package.json")
         if current in (package_path, current.parent):
-            return node_module_type(None)
+            return chain
         current = current.parent
+
+
+def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
+    """Return the Node module type that governs a source hooks root.
+
+    The metadata is contained, not link-refused: a link resolving inside the
+    package reads its target, while one resolving outside it or a non-regular
+    file (a FIFO is opened non-blocking and refused) counts as absent.
+    """
+    package_json = governing_package_json(package_path, hook_source_root)
+    if package_json is None:
+        return node_module_type(None)
+    try:
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        # The seal is asked for the path itself (#6704), before resolving it: a
+        # sealed package.json swapped for a link is refused, never read through it.
+        raw = verified_bytes(package_json)
+        if raw is None:
+            raw = read_regular_file(ensure_path_within(package_json, package_path))
+        data = json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
+        return node_module_type(None)
+    package_type = data.get("type") if isinstance(data, dict) else None
+    return node_module_type(package_type)
 
 
 def _same_text(path: Path, content: str, root: Path, *, user_scope: bool = False) -> bool:

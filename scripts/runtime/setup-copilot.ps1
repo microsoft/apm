@@ -2,6 +2,7 @@
 # Installs @github/copilot with MCP configuration support
 
 param(
+    [string]$Version,
     [switch]$Vanilla
 )
 
@@ -12,6 +13,17 @@ $ErrorActionPreference = "Stop"
 
 # Configuration
 $CopilotPackage = "@github/copilot"
+if ($Version) {
+    # A version is a semver or a dist-tag. Anything else (npm:, file:, git+,
+    # URLs, paths) would install a different package under the copilot name.
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' -and $Version -notmatch '^[A-Za-z][A-Za-z0-9-]*$') {
+        Write-ErrorText "Invalid Copilot CLI version '$Version': use a version such as 1.0.122 or a dist-tag such as latest"
+        exit 1
+    }
+    $CopilotPackage = "$CopilotPackage@$Version"
+}
+# An exact version must be what the installed CLI reports; a dist-tag cannot be checked.
+$ExpectedVersion = if ($Version -match '^[0-9]+\.[0-9]+\.[0-9]+') { $Version } else { "" }
 $NodeMinVersion = 22
 $NpmMinVersion = 10
 
@@ -64,6 +76,8 @@ function Install-CopilotCli {
 
     try {
         npm install -g $CopilotPackage
+        # A native nonzero exit never throws: judge npm by its exit code.
+        if ($LASTEXITCODE -ne 0) { throw "npm exited with code $LASTEXITCODE" }
         Write-Success "Successfully installed $CopilotPackage"
     } catch {
         Write-ErrorText "Failed to install $CopilotPackage"
@@ -127,12 +141,7 @@ function Test-CopilotInstallation {
 
     $copilot = Get-Command copilot -ErrorAction SilentlyContinue
     if ($copilot) {
-        try {
-            $version = copilot --version
-            Write-Success "Copilot CLI installed successfully! Version: $version"
-        } catch {
-            Write-WarningText "Copilot CLI binary found but version check failed"
-        }
+        Assert-Runnable -Binary $copilot.Source -Name "Copilot CLI" -Expected $ExpectedVersion -Remedy "Set up a Copilot CLI release that runs on this machine: apm runtime setup copilot --version <version>"
     } else {
         Write-ErrorText "Copilot CLI not found in PATH after installation"
         Write-Info "You may need to restart your terminal or check your npm global installation path"

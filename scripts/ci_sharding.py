@@ -89,6 +89,26 @@ def load_durations(path: str | Path | None) -> dict[str, float]:
     }
 
 
+def merge_time_durations(
+    nightly: Mapping[str, float], measured: Mapping[str, float]
+) -> dict[str, float]:
+    """The weights the merge-time integration plan balances (#6505).
+
+    *nightly* is measured without coverage; *measured* comes from real
+    merge-time shards (--cov, -n 4). A module the measured file covers takes
+    its measured seconds only. Any other module keeps its nightly seconds,
+    tripled for the in-process architecture suites that coverage slows about 3x.
+    """
+    covered = {node.partition("::")[0] for node in measured}
+    weights = {
+        node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
+        for node, seconds in nightly.items()
+        if node.partition("::")[0] not in covered
+    }
+    weights.update(measured)
+    return weights
+
+
 def _group_key(item: pytest.Item) -> str | None:
     names = {
         str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
@@ -530,6 +550,33 @@ def _unit_poles(
     return poles
 
 
+# An xdist group that runs the whole architecture linter in a subprocess with its
+# own timeout never shares a shard with another architecture suite: their CPU
+# load stretches that subprocess past its timeout (#6505).
+_SOLO_GROUPS = frozenset({"architecture_linter_full_run"})
+_ARCHITECTURE_SUITES = "tests/integration/test_architecture"
+
+
+def _solo(entries: Sequence[str], sources: Mapping[str, str]) -> bool:
+    return any(
+        _SOLO_GROUPS & set(_GROUP_NAME.findall(sources.get(entry.partition("::")[0], "")))
+        for entry in entries
+    )
+
+
+def _architecture(entries: Sequence[str], sources: Mapping[str, str]) -> bool:
+    return any(
+        entry.startswith(_ARCHITECTURE_SUITES) and not _solo((entry,), sources) for entry in entries
+    )
+
+
+def _apart(unit: Sequence[str], shard: Sequence[str], sources: Mapping[str, str]) -> bool:
+    """Whether *unit* must not join *shard* (a solo group beside an architecture suite)."""
+    return (_solo(unit, sources) and _architecture(shard, sources)) or (
+        _architecture(unit, sources) and _solo(shard, sources)
+    )
+
+
 def partition_modules(
     sources: Mapping[str, str],
     shard_count: int,
@@ -562,9 +609,12 @@ def partition_modules(
         wall = projected_wall(loads[shard] + unit_seconds[unit], pole, workers)
         return wall, loads[shard], shard
 
+    # A solo group is placed first, onto an empty shard, so later architecture
+    # suites can always avoid it.
     ordered = sorted(
         units,
         key=lambda unit: (
+            not _solo(unit, sources),
             -projected_wall(unit_seconds[unit], unit_poles[unit], workers),
             -unit_seconds[unit],
             unit,
@@ -574,7 +624,8 @@ def partition_modules(
         # Every shard must end nonempty: fill the empty ones first.
         empty = [shard for shard in range(shard_count) if not shards[shard]]
         candidates = empty if len(empty) >= len(units) - placed_count else range(shard_count)
-        index = min(candidates, key=lambda shard: placed(shard, unit))
+        allowed = [shard for shard in candidates if not _apart(unit, shards[shard], sources)]
+        index = min(allowed or candidates, key=lambda shard: placed(shard, unit))
         shards[index].extend(unit)
         loads[index] += unit_seconds[unit]
         poles[index] = max(poles[index], unit_poles[unit])

@@ -1,0 +1,18 @@
+{
+  "issue": 6473,
+  "pr": 6526,
+  "fixed_in": "Unreleased",
+  "summary": "A passing apm audit --ci run whose only warning came from the always-warn shared-mcp-entries check told the user it 'reports violations under enforcement: warn and fail once the policy switches to block', which no policy can make true. shared-mcp-entries is now an advisory check (main's advisory field): its warning gets the advisory line, and a run with both a policy and an advisory warning names both, once each.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_an_advisory_shared_warning_is_never_told_it_fails_under_block",
+    "tests/unit/test_audit_ci_command.py::test_the_footer_words_advisory_and_policy_warnings_apart"
+  ],
+  "why_missed": "The footer was asserted only for a policy warning, and no cell read the passing-run footer of a run whose only warning came from an always-warn check.",
+  "negative_control": "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_an_advisory_shared_warning_is_never_told_it_fails_under_block"
+}

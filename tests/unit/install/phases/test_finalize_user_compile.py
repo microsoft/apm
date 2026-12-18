@@ -456,3 +456,106 @@ class TestHintProjectCompileNeeded:
 
         mock_project_hint.assert_called_once_with(ctx)
         mock_global_hint.assert_not_called()
+
+
+class TestHintNamesTheDeclarationCompileNeeds:
+    """#6572: 'apm compile -g' writes only declared targets, so the hint says so."""
+
+    @pytest.fixture(autouse=True)
+    def _apm_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("APM_HOME", str(tmp_path))
+
+    @staticmethod
+    def _hint(tmp_path, manifest: str | None, *names: str) -> list[str]:
+        from apm_cli.core.scope import InstallScope
+        from apm_cli.install.phases.finalize import _hint_global_root_context
+
+        if manifest is not None:
+            (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
+        targets = [_make_target(name, "agents" if name == "codex" else "claude") for name in names]
+        ctx = _make_install_context(scope=InstallScope.USER, targets=targets)
+        with patch(
+            "apm_cli.compilation.user_root_context.global_instruction_presence",
+            return_value=(True, True),
+        ):
+            _hint_global_root_context(ctx)
+        return [call.args[0] for call in ctx.logger.info.call_args_list]
+
+    def test_an_undeclared_target_is_declared_before_compiling(self, tmp_path):
+        lines = self._hint(tmp_path, "name: u\ntargets: [copilot]\n", "codex")
+        manifest = tmp_path / "apm.yml"
+        assert lines == [
+            "Applicable instructions are available. Add codex to targets: in "
+            f"{manifest}, then run 'apm compile -g' to update root context files for codex."
+        ]
+
+    def test_declared_and_undeclared_targets_get_one_hint_each(self, tmp_path):
+        lines = self._hint(tmp_path, "name: u\ntargets: [claude]\n", "claude", "codex")
+        assert lines == [
+            "Applicable instructions are available. "
+            "Run 'apm compile -g' to update root context files for claude.",
+            "Applicable instructions are available. Add codex to targets: in "
+            f"{tmp_path / 'apm.yml'}, then run 'apm compile -g' to update root context "
+            "files for codex.",
+        ]
+
+    def test_a_respelled_singular_target_keeps_its_vendor_entries(self, tmp_path):
+        """#6588 review: the respelled list keeps an x- vendor entry the user declared."""
+        lines = self._hint(tmp_path, "name: u\ntarget: [copilot, x-acme-agent]\n", "codex")
+        assert lines == [
+            "Applicable instructions are available. Replace target: with targets: "
+            f"[copilot, x-acme-agent, codex] in {tmp_path / 'apm.yml'}, then run "
+            "'apm compile -g' to update root context files for codex."
+        ]
+
+    def test_a_singular_target_is_respelled_before_compiling(self, tmp_path):
+        """#6588 review: target: and targets: cannot both be declared, so the hint respells."""
+        lines = self._hint(tmp_path, "name: u\ntarget: copilot\n", "codex")
+        assert lines == [
+            "Applicable instructions are available. Replace target: with targets: "
+            f"[copilot, codex] in {tmp_path / 'apm.yml'}, then run 'apm compile -g' to "
+            "update root context files for codex."
+        ]
+
+    @pytest.mark.parametrize(
+        "manifest",
+        ["name: u\ntargets: [copilot]\n", "name: u\ntarget: copilot\n"],
+        ids=["plural", "singular"],
+    )
+    def test_following_the_printed_hint_lets_compile_write_the_target(self, tmp_path, manifest):
+        """The printed step, applied as written, yields a manifest compile -g writes codex for."""
+        import re
+
+        import yaml
+
+        from apm_cli.commands.compile.cli import _global_compile_targets
+
+        (line,) = self._hint(tmp_path, manifest, "codex")
+        step = re.match(r"Applicable instructions are available\. (.+?) in (\S+), then run", line)
+        assert step and step.group(2) == str(tmp_path / "apm.yml"), line
+        path = tmp_path / "apm.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        add = re.fullmatch(r"Add (\w+) to targets:", step.group(1))
+        respell = re.fullmatch(r"Replace target: with targets: \[(.+)\]", step.group(1))
+        if add:
+            data["targets"].append(add.group(1))
+        else:
+            assert respell, step.group(1)
+            del data["target"]
+            data["targets"] = respell.group(1).split(", ")
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+        profiles, declared = _global_compile_targets(tmp_path)
+        assert declared == ["copilot", "codex"]
+        assert "codex" in {profile.name for profile in profiles}
+
+    @pytest.mark.parametrize(
+        "manifest",
+        [None, "name: u\n", "name: u\ntargets: [codex]\n"],
+        ids=["absent", "none", "declared"],
+    )
+    def test_the_hint_is_unchanged_when_compile_writes_the_target(self, tmp_path, manifest):
+        assert self._hint(tmp_path, manifest, "codex") == [
+            "Applicable instructions are available. "
+            "Run 'apm compile -g' to update root context files for codex."
+        ]

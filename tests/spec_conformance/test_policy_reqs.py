@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = pytest.mark.component
 
@@ -25,7 +27,6 @@ audit_project = audit_contract.project
 @pytest.mark.parametrize("tracked", [False, True])
 def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tracked):
     import subprocess
-    import sys
     from pathlib import Path
 
     from apm_cli.deps.lockfile import LockFile
@@ -47,8 +48,9 @@ def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tr
     paths = [prompt, workspace / "apm.yml", workspace / "apm.lock.yaml"]
     before = {path: path.read_bytes() for path in paths}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "audit", "--strip"],
+        [*apm_command(instrumented=True), "audit", "--strip"],
         cwd=workspace,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=60,
@@ -416,6 +418,31 @@ def test_policy_host_qualified_patterns_match_effective_host(monkeypatch):
 
     monkeypatch.setenv("GITHUB_HOST", "ghes.other.example")
     assert not allowed("example-org/repo")
+
+
+@pytest.mark.req("req-pl-018")
+def test_a_deny_naming_a_repository_denies_its_virtual_path_packages(monkeypatch):
+    """Clause (a): a deny pattern also matches a package at a virtual path by its
+    repository coordinate alone; an allow pattern matches the full package path only."""
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.policy.policy_checks import (
+        _check_dependency_allowlist,
+        _check_dependency_denylist,
+    )
+    from apm_cli.policy.schema import DependencyPolicy
+
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+    package = [DependencyReference.parse("example-org/kit/skills/lint")]
+
+    for deny in ("example-org/kit", "github.com/example-org/kit", "example-org/*"):
+        assert not _check_dependency_denylist(package, DependencyPolicy(deny=(deny,))).passed
+    assert _check_dependency_denylist(package, DependencyPolicy(deny=("example-org/other",))).passed
+    assert not _check_dependency_allowlist(
+        package, DependencyPolicy(allow=("example-org/kit",))
+    ).passed
+    assert _check_dependency_allowlist(
+        package, DependencyPolicy(allow=("example-org/kit/**",))
+    ).passed
 
 
 @pytest.mark.req("req-pl-018")
@@ -983,6 +1010,32 @@ def test_unmanaged_files_surfacing_completeness(tmp_path):
         "inferred primitive type",
         "MUST NOT be surfaced",
     )
+
+
+@pytest.mark.req("req-pl-015")
+def test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding(tmp_path):
+    """req-pl-015 (c), amendment 0.1.108 (#7084): every layer of a policy chain is
+    also evaluated under its own effective rule. A parent that does not exclude a
+    file still surfaces it when the child excludes it, with the most severe
+    action among the layers that surface it; a single layer is unchanged."""
+    from apm_cli.policy.inheritance import merge_policies
+    from apm_cli.policy.policy_checks import _check_unmanaged_files
+    from apm_cli.policy.schema import ApmPolicy, UnmanagedFilesPolicy
+
+    rule = tmp_path / ".cursor" / "rules" / "x.mdc"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("x", encoding="utf-8")
+    parent = ApmPolicy(
+        unmanaged_files=UnmanagedFilesPolicy(action="deny", directories=(".cursor",))
+    )
+    child = ApmPolicy(unmanaged_files=UnmanagedFilesPolicy(exclude=(".cursor/rules/x.mdc",)))
+
+    chained = _check_unmanaged_files(tmp_path, None, merge_policies(parent, child).unmanaged_files)
+    alone = _check_unmanaged_files(tmp_path, None, parent.unmanaged_files)
+
+    assert chained.passed is False
+    assert ".cursor/rules/x.mdc" in "\n".join(chained.details)
+    assert (chained.passed, chained.details) == (alone.passed, alone.details)
 
 
 @pytest.mark.req("req-pl-016")

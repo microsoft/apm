@@ -206,6 +206,15 @@ def test_sanitize_token_url_in_message():
     assert f"***@{host}" in sanitized
 
 
+def test_sanitize_token_url_in_message_masks_a_whole_user_info_part():
+    """A user-info part holding '@' or a space is masked whole, on any host."""
+    msg = "fetch https://u:Pa0q@Ss0q Tl0q@reg.example/x failed; mirror u:Pb0q@m.example:org/x"
+    sanitized = github_host.sanitize_token_url_in_message(msg, host="reg.example")
+    assert "reg.example/x" in sanitized and "m.example:org/x" in sanitized
+    for part in ("Pa0q", "Ss0q", "Tl0q", "Pb0q"):
+        assert part not in sanitized, sanitized
+
+
 _CREDENTIAL_PARAM_MARKERS = ("token", "credential", "password", "secret")
 
 

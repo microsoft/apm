@@ -51,6 +51,7 @@ _READ_ROUTES = (
     (_LOCKFILE, "LockFile._read_document", _TEXT),
     ("src/apm_cli/deps/lockfile_generator.py", "_read", _TEXT),
     ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_text", _TEXT),
+    ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_bytes", _BYTES),
     ("src/apm_cli/install/transaction.py", "_committed_lockfile", _TEXT),
     ("src/apm_cli/install/manifest_journal.py", "_lock_identity", _TEXT),
     (

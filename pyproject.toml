@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
-version = "0.41.0"
+version = "1.0.0"
 description = "MCP configuration tool"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ dependencies = [
     "llm>=0.28",
     "llm-github-models>=0.18.0",
     "toml>=0.10.2",
-    "tomlkit>=0.13",
+    "tomlkit>=0.15.3",
     "rich>=13.0.0",
     "rich-click>=1.7.0",
     "watchdog>=3.0.0",
@@ -221,6 +221,8 @@ markers = [
     "integration: marks tests as integration tests that may require network access",
     "live: marks tests that hit real GitHub repos (requires network + optional GITHUB_TOKEN)",
     "slow: marks tests as slow running tests",
+    "home_harnesses: the lifecycle world keeps its harness home folders (~/.claude, ~/.codex, ~/.copilot) for a project-scope cell; otherwise they appear with a user-scope Scenario or the first user-scope command",
+    "bare_home: the lifecycle world never gets harness home folders, even at user scope, so a harness home the product creates shows in the changed set",
     "benchmark: marks performance benchmark tests (deselected by default, run with -m benchmark)",
     "windows_compat: load-bearing cross-platform regression contract family (CRLF-safe atomic writes, portable path formatting, git-executable resolution, socket/thread shutdown); runs on every OS and is additionally selected by the PR-time Windows Compatibility Gate -- NOT a requires_windows skip-gate, do not use requires_windows for this",
     "trusted_executable: native trusted git/gh discovery and real consumer regressions; additionally selected on Windows Python 3.11",
@@ -243,5 +245,6 @@ markers = [
     "lifecycle_merge_group: unique lifecycle contracts retained in the full merge-group integration suite",
     "architecture_contract: platform-agnostic architecture-linter contract over repository source (applied to tests/integration/test_architecture_*); runs once on Linux, deselected on macOS, Windows and Linux arm64 release lanes",
     "platform_sensitive: integration behavior that varies by OS, filesystem or shell (symlinks, case folding, permissions, shells); also runs on the macOS release lanes",
+    "upgrade_cell: an upgrade-lane cell that installs pinned previous-release wheels; runs only with APM_UPGRADE_LANE=1 (.github/workflows/upgrade-lane.yml, #5515)",
     "xdist_group(name): assigns HOME-mutating tests to one pytest-xdist loadgroup for process-level serialization",
 ]

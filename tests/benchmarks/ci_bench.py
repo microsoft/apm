@@ -46,17 +46,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests.benchmarks import journeys  # noqa: E402
+from tests.benchmarks import journeys, release_engagement  # noqa: E402
 
 SIDES = ("base", "new")
 
 
-def abab(args: argparse.Namespace) -> int:
+def abab(args: argparse.Namespace, run=None) -> int:
+    run = run or journeys.main
     out = Path(args.out).resolve()
     apms = {"base": args.base_apm, "new": args.new_apm}
+    # Release cells (#6279): the fresh journeys carry the verdict-record trace too.
+    trace = ["--trace-fresh"] if getattr(args, "trace_fresh", False) else []
     failed = 0
     if args.profile:
-        failed |= journeys.main(
+        failed |= run(
             [
                 "run",
                 "--apm",
@@ -82,11 +85,13 @@ def abab(args: argparse.Namespace) -> int:
                 str(out / "profile"),
             ]
         )
+    # A frozen binary never loads the counter hook: its spawn counts are N/A, not 0.
+    counts = [] if getattr(args, "population", "sha") == "binary" else ["--counts"]
     for pair in range(args.pairs):
         order = SIDES if pair % 2 == 0 else tuple(reversed(SIDES))
         for side in order:
             print(f"[>] pair {pair + 1}/{args.pairs} side {side}", flush=True)
-            failed |= journeys.main(
+            failed |= run(
                 [
                     "run",
                     "--apm",
@@ -101,7 +106,7 @@ def abab(args: argparse.Namespace) -> int:
                     args.journeys,
                     "--runs",
                     "1",
-                    "--counts",
+                    *counts,
                     "--max-load",
                     "1000000",
                     "--load-wait-min",
@@ -110,10 +115,12 @@ def abab(args: argparse.Namespace) -> int:
                     str(out / "work" / side),
                     "--out",
                     str(out / "runs" / f"{side}-{pair:02d}"),
+                    *trace,
                 ]
             )
-    if getattr(args, "work_counts", False):
-        failed |= _count_work(args, apms, out)
+    # A frozen binary never loads the counter hook: its counts are N/A, not zero.
+    if getattr(args, "work_counts", False) and getattr(args, "population", "sha") != "binary":
+        failed |= _count_work(args, apms, out, run, trace)
     return 1 if failed else 0
 
 
@@ -121,7 +128,9 @@ def abab(args: argparse.Namespace) -> int:
 COUNTS_RUN = "counts-"
 
 
-def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
+def _count_work(
+    args: argparse.Namespace, apms: dict, out: Path, run=None, trace: list[str] | None = None
+) -> int:
     """One untimed run per side with every file-system counter on (S91).
 
     The resolve runs sequentially: the parallel resolve's workers race on a few
@@ -137,7 +146,7 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
     for side in SIDES:
         print(f"[>] work counts side {side}", flush=True)
         shutil.rmtree(work, ignore_errors=True)
-        failed |= journeys.main(
+        failed |= (run or journeys.main)(
             [
                 "run",
                 "--apm",
@@ -163,17 +172,14 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
                 str(work),
                 "--out",
                 str(out / "runs" / f"{COUNTS_RUN}{side}"),
+                *(trace or []),
             ]
         )
     shutil.rmtree(work, ignore_errors=True)
     return failed
 
 
-def _shard_of(path: Path, root: Path) -> str:
-    """The shard directory a run JSON sits under (artifact layouts nest ``runs/``)."""
-    parts = path.relative_to(root).parts
-    shard = next((p for p in parts if p.startswith(("perf-bench-shard-", "shard-"))), None)
-    return shard if shard is not None else path.parent.parent.name
+_shard_of = release_engagement.shard_of
 
 
 def _load(root: Path) -> dict:
@@ -221,11 +227,15 @@ def _median(values: list[float]) -> float | None:
 
 def _ratios(sides: dict, metric) -> list[float]:
     """The per-pair new/base ratios of *metric*, pairs keyed by (runner shard, pair)."""
+    # A label seen twice on one side is ambiguous: no pair at all (the cell is VOID).
+    if release_engagement.duplicate_labels(sides):
+        return []
     base_by_pair = {p: metric(r) for p, r in sides.get("base", [])}
+    new_by_pair = {p: metric(r) for p, r in sides.get("new", [])}
     return [
         new / base_by_pair[p]
-        for p, r in sides.get("new", [])
-        if (new := metric(r)) is not None and base_by_pair.get(p)
+        for p, new in new_by_pair.items()
+        if new is not None and base_by_pair.get(p)
     ]
 
 
@@ -347,6 +357,11 @@ def _paired_cell(p50: float | None, band_: tuple[float, float] | None, n: int) -
     return f"{p50:.3f} [{band_[0]:.3f}, {band_[1]:.3f}]"
 
 
+def _counted(before, after) -> str:
+    """``base->new`` hook counts; N/A when neither side ran the counter hook."""
+    return "N/A" if before is None and after is None else f"{before}->{after}"
+
+
 def render(rows: list[dict], meta: dict) -> str:
     lines = [
         "## Perf bench: base vs new (CPU user+sys incl. children; counts)",
@@ -386,7 +401,8 @@ def render(rows: list[dict], meta: dict) -> str:
             f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} | {wall} "
             f"| {b['requests']}->{n['requests']} "
             f"| {_change(b.get('round_trips'), n.get('round_trips'))} "
-            f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
+            f"| {_change(b.get('connects'), n.get('connects'))} "
+            f"| {_counted(b['spawns'], n['spawns'])} "
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
     lines += _render_oracles(rows) + _render_comparators(rows) + _render_engagement(rows)
@@ -655,15 +671,114 @@ def report(args: argparse.Namespace) -> int:
     window_text = getattr(args, "control_window", None) or ",".join(map(str, DEFAULT_WINDOW))
     window = tuple(float(x) for x in window_text.split(","))
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
+    _void_an_incomplete_control(meta["instrument"], rows, args)
     meta["work_counts"] = work_counts(Path(args.root))
     meta["timers"] = timers(Path(args.root))
-    print(render(rows, meta), end="")
+    release_void, settled = False, set()
+    budget_code = 0
+    text = render(rows, meta)
+    if getattr(args, "budget", None) and not getattr(args, "release", False):
+        print("[x] --budget judges release cells: add --release", file=sys.stderr)
+        return 2
+    if getattr(args, "release", False):
+        population = getattr(args, "population", "sha")
+        expected = (
+            int(args.shards) * int(args.pairs)
+            if str(args.shards).isdigit() and str(args.pairs).isdigit()
+            else None
+        )
+        cells = release_engagement.evaluate(
+            _load(Path(args.root)), Path(args.root), population, expected
+        )
+        _void_incomplete_cells(cells, rows, args)
+        meta["release"] = {"population": population, "cells": cells}
+        text += "\n".join(release_engagement.render(cells, population)) + "\n"
+        if getattr(args, "budget", None):
+            try:
+                meta["budget"] = _judge_budget(args, rows, cells, meta, population)
+            except (release_engagement.BudgetError, OSError, ValueError, KeyError) as exc:
+                print(f"[x] budget: {exc}", file=sys.stderr)
+                return 2
+            text += "\n".join(release_engagement.render_budget(meta["budget"])) + "\n"
+            budget_code = release_engagement.budget_exit(meta["budget"])
+        # A rerun never re-checks a cell settled in attempt 1: its verdict is carried.
+        settled = release_engagement.carried(meta.get("budget"))
+        release_void = not cells or any(
+            c["verdict"] == "VOID" and _cell(c) not in settled for c in cells
+        )
+    print(text, end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
-    void = meta["instrument"]["verdict"] == "VOID"
-    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else 0
+    void = meta["instrument"]["verdict"] == "VOID" or release_void
+    live = [r for r in rows if _cell(r) not in settled]
+    return 1 if void or not rows or any(_incomplete(r, args) for r in live) else budget_code
+
+
+def _judge_budget(
+    args: argparse.Namespace, rows: list[dict], cells: list[dict], meta: dict, population: str
+) -> dict:
+    """The #6279 budget verdicts; ``--prior`` makes this report attempt 1's one rerun."""
+    budget = release_engagement.load_budget(Path(args.budget))
+    prior = None
+    if getattr(args, "prior", None):
+        prior = json.loads(Path(args.prior).read_text(encoding="utf-8"))["meta"].get("budget")
+        if prior is None:
+            raise release_engagement.BudgetError(f"{args.prior} carries no budget verdicts")
+    comparison = {"base": meta["base"], "new": meta["new"], "population": population}
+    release_engagement.check_rerun(prior, budget, comparison)
+    return release_engagement.judge(
+        rows, cells, budget, meta["instrument"]["verdict"], population, prior, comparison
+    )
+
+
+def _void_an_incomplete_control(result: dict, rows: list[dict], args: argparse.Namespace) -> None:
+    """A control with a failed sample, unequal outputs or missing pairs proves nothing.
+
+    Checked before rendering and judging, so no cell of such a run is PASS or
+    rerunnable and no later rerun can carry one.
+    """
+    control = result.get("control")
+    if result.get("verdict") != "VALID" or not control:
+        return
+    control_rows = [r for r in rows if r["journey"] == control]
+    if any(_incomplete(r, args) for r in control_rows):
+        result["verdict"] = "VOID"
+        result["reason"] = (
+            f"control journey {control!r} is incomplete (a failed sample, unequal outputs "
+            "or fewer samples than runners x pairs)"
+        )
+    elif str(args.shards).isdigit() and str(args.pairs).isdigit():
+        expected = int(args.shards) * int(args.pairs)
+        paired = min((r.get("paired_n", 0) for r in control_rows), default=0)
+        if paired < expected:  # samples a side can match while pairs do not (ci_bench:744)
+            result["verdict"] = "VOID"
+            result["reason"] = (
+                f"control journey {control!r} has {paired} matched pairs, "
+                f"fewer matched pairs than runners x pairs ({expected})"
+            )
+
+
+def _void_incomplete_cells(cells: list[dict], rows: list[dict], args: argparse.Namespace) -> None:
+    """A cell with a failed sample, unequal outputs or missing samples is VOID.
+
+    Checked before judging and saving, so an invalid measurement is never a PASS a
+    rerun could carry (Copilot ci_bench:694).
+    """
+    incomplete = {_cell(r) for r in rows if _incomplete(r, args)}
+    for cell in cells:
+        key = release_engagement.cell_key(cell["fixture"], cell["journey"], cell["rtt_ms"])
+        if key in incomplete and cell["verdict"] != "VOID":
+            cell["verdict"] = "VOID"
+            cell["reasons"] = [
+                *cell.get("reasons", []),
+                "incomplete measurement (a failed sample, unequal outputs or missing samples)",
+            ]
+
+
+def _cell(row: dict) -> str:
+    return release_engagement.cell_key(row["fixture"], row["journey"], row["rtt_ms"])
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:
@@ -701,6 +816,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="skip the untimed file-system work-count run per side",
     )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release cells (#6279): the fresh journeys carry the verdict-record trace",
+    )
+    run_parser.add_argument(
+        "--population",
+        choices=release_engagement.POPULATIONS,
+        default="sha",
+        help="how base/new were installed; binary skips the counted run (counts N/A)",
+    )
     rep = sub.add_parser("report", help="merge shard JSON into a markdown table")
     rep.add_argument("root")
     rep.add_argument("--json", default=None)
@@ -715,6 +841,22 @@ def main(argv: list[str] | None = None) -> int:
         "--control-window",
         default=",".join(str(x) for x in DEFAULT_WINDOW),
         help="lo,hi: the control's paired p50 outside it makes the run VOID",
+    )
+    rep.add_argument(
+        "--release",
+        action="store_true",
+        help="judge the release cells' entrypoint proof (#6279); a VOID cell fails the report",
+    )
+    rep.add_argument("--population", choices=release_engagement.POPULATIONS, default="sha")
+    rep.add_argument(
+        "--budget",
+        default=None,
+        help="T file: judge each release cell PASS/FAIL/INCONCLUSIVE (#6279); exit 3 = rerun once",
+    )
+    rep.add_argument(
+        "--prior",
+        default=None,
+        help="the INCONCLUSIVE attempt-1 report JSON: this report is its one rerun",
     )
     args = parser.parse_args(argv)
     return abab(args) if args.command == "abab" else report(args)

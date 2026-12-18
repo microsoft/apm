@@ -33,7 +33,6 @@ _ADO_PATH_SEGMENT_RE = r"^[a-zA-Z0-9._\- ]+$"
 _NON_ADO_PATH_SEGMENT_RE = r"^[a-zA-Z0-9._~-]+$"
 _PERCENT_ENCODED_NON_ADO_PATH_SEGMENT_RE = r"^(?:[a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2})+$"
 
-_RANGE_PREFIX_RE = re.compile(r"^(>=|<=|>|<|\^|~|=)")
 _POLICY_HOST_PORT_RE = re.compile(r":[0-9]{1,5}$")
 # The host segment of a dependency key as an older lockfile or receipt spelled it.
 # A single-label host is recognised only by its trailing dot: an owner never ends in one.
@@ -68,6 +67,99 @@ def _split_shorthand_host_port(host_segment: str) -> tuple[str, int | None]:
     if not 1 <= port <= 65535:
         raise ValueError(error)
     return host, None if port == _DEFAULT_SCHEME_PORTS["https"] else port
+
+
+class LegacyAzureDevOpsOrganizationMismatchError(ValueError):
+    """A ``*.visualstudio.com`` shorthand names an organization its host does not serve."""
+
+    def __init__(self, host: str, named: str, organization: str) -> None:
+        self.host = host
+        super().__init__(
+            f"'{host}' serves the Azure DevOps organization '{organization}', but the "
+            f"package path names '{named}'. Write it as "
+            f"'{host}/{organization}/<project>/<repo>[/<path>]' or "
+            f"'{host}/<project>/_git/<repo>[/<path>]'."
+        )
+
+
+class LegacyAzureDevOpsProjectError(ValueError):
+    """A ``*.visualstudio.com`` path names no single project before ``_git``."""
+
+    def __init__(self, host: str) -> None:
+        self.host = host
+        super().__init__(
+            f"'{host}' paths name one Azure DevOps project before '_git'. Write it as "
+            f"'{host}/<project>/_git/<repo>[/<path>]'."
+        )
+
+
+def legacy_visualstudio_path(
+    host: str, segments: list[str], *, git_index: int | None
+) -> tuple[list[str], bool]:
+    """The Azure DevOps path segments of a legacy ``*.visualstudio.com`` package path.
+
+    *segments* are the path without its ``_git`` marker; *git_index* is the
+    marker's position (``None`` without one), so the repository is always the
+    segment after it. Returns ``(segments, org_in_path)``. The host names the
+    organization: a leading ``DefaultCollection`` (any case) is the legacy
+    collection segment and is skipped, leaving ``project/repo[/path]``. Before
+    ``_git`` the path names exactly one project, after an optional
+    ``DefaultCollection`` or organization segment; anything else is refused,
+    never re-read as another project and repository. A path without ``_git``
+    and with three or more segments carries the organization first, and it
+    must be the host's: another one would identify a repository the clone never
+    reads. Other hosts pass through with ``org_in_path`` True.
+    """
+    from ...utils.github_host import is_visualstudio_legacy_hostname
+
+    if not is_visualstudio_legacy_hostname(host):
+        return segments, True
+    organization = host.split(":", 1)[0].split(".", 1)[0]
+    leading = segments[0].lower() if segments else ""
+    if git_index is not None:
+        if git_index == 1 and leading != "defaultcollection":
+            return segments, False
+        if git_index != 2 or len(segments) < 3:
+            raise LegacyAzureDevOpsProjectError(host)
+        if leading == "defaultcollection":
+            return segments[1:], False
+        if leading != organization.lower():
+            raise LegacyAzureDevOpsOrganizationMismatchError(host, segments[0], organization)
+        return segments, True
+    if leading == "defaultcollection":
+        return segments[1:], False
+    if len(segments) <= 2:
+        return segments, False
+    if leading != organization.lower():
+        raise LegacyAzureDevOpsOrganizationMismatchError(host, segments[0], organization)
+    return segments, True
+
+
+class UnderivableLegacyIdentity(ValueError):
+    """A legacy-host identity whose cloned repository cannot be named."""
+
+
+def legacy_clone_identities(host: str | None, subjects: tuple[str, ...]) -> tuple[str, ...]:
+    """The identities a legacy ``*.visualstudio.com`` row clones, where its path disagrees.
+
+    A lock row written before parsing checked the organization may name another
+    one than its host serves (or a ``DefaultCollection`` segment); the clone reads
+    the host's organization, so a deny is judged against that repository too.
+    Raises :class:`UnderivableLegacyIdentity` for a row too short to name one.
+    """
+    from ...utils.github_host import is_visualstudio_legacy_hostname
+
+    if not host or not is_visualstudio_legacy_hostname(host):
+        return ()
+    organization = host.split(":", 1)[0].split(".", 1)[0]
+    derived = []
+    for subject in subjects:
+        segments = subject.split("/")
+        if len(segments) < 3:
+            raise UnderivableLegacyIdentity(subject)
+        if segments[0].lower() != organization.lower():
+            derived.append("/".join([organization, *segments[1:]]))
+    return tuple(derived)
 
 
 def normalize_package_repo_url(
@@ -456,8 +548,10 @@ class InvalidSemverRangeError(ValueError):
 
 
 def _looks_like_invalid_semver_range(spec: str) -> bool:
-    """Return whether *spec* starts like a semver range but is invalid."""
-    return bool(_RANGE_PREFIX_RE.match(spec.strip()))
+    """Return whether *spec* is written as a semver range (it failed to parse as one)."""
+    from ...marketplace.semver import looks_like_range
+
+    return looks_like_range(spec)
 
 
 _BACKSLASH_LOCAL_PREFIXES = (".\\", "..\\", "~\\")

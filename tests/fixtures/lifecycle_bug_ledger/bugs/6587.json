@@ -1,0 +1,19 @@
+{
+  "issue": 6587,
+  "pr": 6942,
+  "fixed_in": "Unreleased",
+  "summary": "An apm install that installs only MCP servers under enforcement: warn printed no policy warning; only apm audit --ci reported it. With no APM dependencies no package pipeline runs, so the post-install summary got no collector, while the MCP policy gate recorded its warn findings on the command logger's collector. install/summary.render_post_install_summary now renders that collector (the one the pipeline uses) when no pipeline ran. The unmanaged-files gate no longer renders that collector early on such installs, so the summary owner renders every finding exactly once (output oracle I9).",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_policy_warn_lifecycle.py::test_an_mcp_only_install_under_warn_names_the_denied_server_and_rule",
+    "tests/integration/test_mcp_policy_warn_lifecycle.py::test_an_mcp_only_install_under_warn_shows_the_audit_ci_warning_set"
+  ],
+  "why_missed": "every warn-mode install cell brought an APM dependency, so the pipeline's collector (the logger's own) was always rendered; MCP policy cells ran only under block, which refuses inline, never warn on an MCP-only install (red-first at b9c435fe)",
+  "negative_control": "tests/integration/test_mcp_policy_warn_lifecycle.py::test_an_mcp_only_install_under_block_still_refuses_the_denied_server (block unchanged); tests/integration/test_mcp_policy_warn_lifecycle.py::test_an_mcp_only_install_under_warn_is_quiet_for_an_allowed_server (no finding, no warning); tests/integration/test_mcp_policy_warn_lifecycle.py::test_an_mcp_only_install_under_block_refuses_the_same_findings_by_value (block refuses each (server, rule) pair by value, writes nothing, no warning set to compare)",
+  "notes": "#6587, Daniel scope 17 Dec (1.0.0). cost: none; the summary renders a collector that already exists, no extra policy read or I/O."
+}

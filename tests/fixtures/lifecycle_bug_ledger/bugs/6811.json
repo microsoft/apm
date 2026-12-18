@@ -1,0 +1,18 @@
+{
+  "issue": 6811,
+  "pr": 6811,
+  "fixed_in": "Unreleased",
+  "summary": "Since v0.40.3, an interactive apm install that answered a prompt exited 1 with a Python traceback after completing, under the shipped entrypoint: Click probes a stream with write(b\"\") before a prompt, the install output recorder (install/verdict_core.py Tee) recorded that bytes object, and the record's join raised a TypeError. Tee.write now forwards every write unchanged and records only text. Refs #6802.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_prompt_answer_exit_lifecycle.py::test_answering_the_trust_question_exits_0_without_a_traceback",
+    "tests/unit/install/test_verdict_core.py::test_the_output_tee_records_text_and_forwards_every_write"
+  ],
+  "why_missed": "no cell answers a Click prompt under the shipped entrypoint while the verdict Tee records stdout",
+  "negative_control": "tests/unit/install/test_verdict_core.py::test_the_output_tee_records_text_and_forwards_every_write"
+}

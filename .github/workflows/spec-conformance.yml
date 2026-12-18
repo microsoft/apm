@@ -54,6 +54,13 @@ jobs:
           GH_PR_BODY: ${{ github.event.pull_request.body }}
         run: bash tests/spec_conformance/mode_b_detector.sh
 
+      # Published schema bytes never change (#6299): every entry of the
+      # schema ledger at the merge base must survive unchanged.
+      - name: Published schema ledger is append-only
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref || 'main' }}
+        run: uv run --frozen --extra dev python -m tests.spec_conformance.published_schemas --base-ref "$BASE_REF"
+
       # Use only this checkout's complete, successful collection as input to
       # the generator. An execution shard's coverage map is not authoritative.
       - name: Collect full marker coverage

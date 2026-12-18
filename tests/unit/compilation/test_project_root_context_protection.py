@@ -186,8 +186,10 @@ def test_watch_recompile_retains_hand_authored_root_context(
 
     assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == _MANUAL_AGENTS
     warning_text = " ".join(call.args[0] for call in logger.warning.call_args_list)
-    assert "Protected AGENTS.md" in warning_text
     progress_text = " ".join(call.args[0] for call in logger.progress.call_args_list)
+    # A hand-written AGENTS.md is information, not a warning (#6981).
+    assert "Protected AGENTS.md" in progress_text
+    assert "Protected AGENTS.md" not in warning_text
     assert "retained" in progress_text
     assert "generated 2 other output files" in progress_text
 
@@ -853,3 +855,35 @@ def test_nested_git_skip_precedes_hand_authored_protection(tmp_path: Path) -> No
     assert prepared is None
     assert compiler._protected_root_context_paths == set()
     assert any("nested Git repository" in warning for warning in compiler.warnings)
+
+
+def test_a_hand_written_agents_md_is_kept_with_one_info_line_naming_the_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6981 / J34 step 4: under (A) a Claude team's compile plans AGENTS.md, so a
+    hand-written one is protected on every compile. The notice is information, not a
+    warning, and it never tells the team to delete its own file (Law A): it names the
+    managed-section opt-in. A second compile prints the same and changes nothing."""
+    (tmp_path / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    instruction = tmp_path / ".apm" / "instructions" / "style.instructions.md"
+    instruction.parent.mkdir(parents=True)
+    instruction.write_text("---\napplyTo: '**'\n---\nBe terse.\n", encoding="utf-8")
+    hand_written = "# Team agents\n\nOn-call: ping #platform.\n"
+    (tmp_path / "AGENTS.md").write_text(hand_written, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    runs = [CliRunner().invoke(cli, ["compile"], catch_exceptions=False) for _ in range(2)]
+
+    for result in runs:
+        output = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == hand_written
+        assert (
+            output.count("[i] Protected AGENTS.md: hand-authored file will not be overwritten.")
+            == 1
+        )
+        assert "compilation.agents_md.mode: managed_section" in output
+        assert "Delete or rename" not in output
+        assert "[!] Protected AGENTS.md" not in output

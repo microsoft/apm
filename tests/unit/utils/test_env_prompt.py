@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import io
+import sys
+from contextlib import redirect_stdout
 
 import pytest
 
 from apm_cli.adapters.client.base import MCPClientAdapter
-from apm_cli.utils.env_prompt import CI_ENV_MARKERS, env_prompts_allowed
+from apm_cli.utils.env_prompt import (
+    CI_ENV_MARKERS,
+    env_prompts_allowed,
+    pinned_stdout_terminal,
+    stdout_is_interactive,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-env-prompt")]
 
@@ -61,3 +68,38 @@ def test_adapter_skips_prompts_for_ci_marker_on_a_terminal(monkeypatch, marker) 
     assert MCPClientAdapter._should_skip_env_prompts({}) is False
     monkeypatch.setenv(marker, "true")
     assert MCPClientAdapter._should_skip_env_prompts({}) is True
+
+
+def test_non_interactive_run_refuses_prompts_even_on_a_terminal() -> None:
+    """#2070: APM_NON_INTERACTIVE refuses the prompt but is not treated as CI."""
+
+    class _Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    allowed = env_prompts_allowed(
+        require_stdout_tty=True,
+        environ={"APM_NON_INTERACTIVE": "1"},
+        stdin=_Tty(),
+        stdout=_Tty(),
+    )
+    assert allowed is False
+    assert env_prompts_allowed(environ={}, stdin=_Tty(), stdout=_Tty()) is True
+
+
+@pytest.mark.parametrize(("original", "redirected"), [(PIPE, TTY), (TTY, PIPE)])
+def test_stdout_verdict_is_the_run_own_stdout_not_a_redirect(
+    monkeypatch, original, redirected
+) -> None:
+    """JSON output points stdout at stderr; admission must still see the original."""
+    monkeypatch.setattr(sys, "stdout", original)
+    with pinned_stdout_terminal(), redirect_stdout(redirected):
+        assert stdout_is_interactive(environ={}) is original.isatty()
+    assert stdout_is_interactive(environ={}) is original.isatty()
+
+
+def test_non_interactive_run_never_has_an_interactive_stdout(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdout", TTY)
+    assert stdout_is_interactive(environ={"APM_NON_INTERACTIVE": "1"}) is False
+    with pinned_stdout_terminal():
+        assert stdout_is_interactive(environ={"APM_NON_INTERACTIVE": "1"}) is False

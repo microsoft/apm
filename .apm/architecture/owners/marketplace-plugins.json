@@ -196,9 +196,11 @@
     {
       "id": "legacy-plugin-skill-membership",
       "decision": "Legacy plugin declared-skill membership and plugin-root placeholder expansion",
-      "owner": "deps/plugin_parser.py (_map_plugin_artifacts, normalized_plugin_skill_sources, resolve_plugin_root_placeholders)",
+      "owner": "deps/plugin_parser.py (_map_plugin_artifacts, normalized_plugin_skill_sources, resolve_plugin_root_placeholders; one_copy_skill_layout: a raw-hashed local install copies no .apm/skills tree, entered for the resolver by deps/resolved_package_validation.py, #5838)",
       "selectors": [
         "src/apm_cli/deps/plugin_parser.py",
+        "src/apm_cli/deps/resolved_package_validation.py",
+        "src/apm_cli/deps/plugin_manifest_synthesis.py",
         "src/apm_cli/integration/skill_integrator.py",
         "src/apm_cli/integration/skill_bundle_routes.py"
       ],
@@ -290,6 +292,22 @@
         "src/apm_cli/marketplace/version_pins.py"
       ],
       "guards": ["marketplace-integrations-ref-pin-commit"]
+    },
+    {
+      "id": "pack-catalog-lock-commit-check",
+      "decision": "Whether each remote Git commit apm pack writes to a marketplace catalog is the one apm.lock.yaml records for the same host, repository and subdirectory, and which entries --strict-lock refuses (#5763)",
+      "owner": "marketplace/lock_check.py (check_catalog_against_lock, LockCheckReport); core/build_orchestrator.py MarketplaceProducer.prepare is the single caller and validate_strict_lock the single refusal, before any pack output is written",
+      "selectors": [
+        "src/apm_cli/marketplace/lock_check.py"
+      ],
+      "guards": ["marketplace-integrations-pack-lock-check"]
+    },
+    {
+      "id": "marketplace-catalog-policy",
+      "decision": "Deny before fetch: whether org policy marketplace.allow admits a marketplace catalog's origin, judged before any catalog request, cache read or cache write by every catalog reader (install resolution, marketplace add/update/browse, search, view, outdated, update)",
+      "owner": "marketplace/catalog_policy.py (refuse_denied_catalog, declare_catalog_policy); called by marketplace/client.py fetch_marketplace and _cached_catalog and marketplace/registration.py probe_registration; install/commit_gate.py declares the install scope root and --no-policy",
+      "selectors": ["src/apm_cli/marketplace/catalog_policy.py"],
+      "guards": ["registry-delegation-marketplace-catalog-policy"]
     }
   ]
 }

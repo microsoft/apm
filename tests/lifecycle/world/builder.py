@@ -25,15 +25,16 @@ Shared per worker, never cloned (``shared-<base name>`` beside ``base``)::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import yaml
 
+from tests.lifecycle.driver import driver_command, driver_env
 from tests.lifecycle.world import registry
 from tests.lifecycle.world.clone import remove_tree
 from tests.lifecycle.world.contract import PackageRef, World
@@ -53,6 +54,8 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 TAG = "v1.0.0"
+# Every world command's console width; the I9 oracle undoes wraps at it.
+WORLD_COLUMNS = 400
 _NATIVE = frozenset(
     {"p-native-claude", "p-native-codex", "p-native-claude-bin", "p-native-claude-exec"}
 )
@@ -118,9 +121,9 @@ def _publish(shared: Path, env: dict[str, str], packages) -> dict[str, Path]:
 
 def _engine(args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        (sys.executable, "-m", "apm_cli.cli", *args),
+        (*driver_command("engine"), *args),
         cwd=cwd,
-        env=env,
+        env=driver_env(env, "engine"),
         capture_output=True,
         text=True,
         timeout=120,
@@ -234,11 +237,13 @@ def build_template(base: Path) -> World:
         env.pop(host_flag, None)
     env["APM_NON_INTERACTIVE"] = "1"
     # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.
-    env["COLUMNS"] = "400"
+    env["COLUMNS"] = str(WORLD_COLUMNS)
     env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
     env["CODEX_HOME"] = str(isolated.home / ".codex")
     env[registry.TOKEN_ENV] = registry.TOKEN
-    azure_config = isolated.home / ".azure"
+    # The hermetic az stub's config and call log live beside HOME, never in it: the log
+    # is the test double's, not the user's, so no law that watches HOME may see it.
+    azure_config = base / "azure-cli"
     env = shim_environment(env, base, azure_config, install_shims(base, azure_config))
     env = services.child_environment(env)
     if os.name == "nt":
@@ -248,8 +253,7 @@ def build_template(base: Path) -> World:
         # http.sslBackend from the global config (#2545), so openssl applies.
         with Path(env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as config:
             config.write("[http]\n\tsslBackend = openssl\n")
-    for user_root in (".copilot", ".claude", ".codex"):
-        (isolated.home / user_root).mkdir()
+    seed_home_harnesses(isolated.home)
 
     project = isolated.work_root / "project"
     _write_manifest(project / "apm.yml", "lifecycle-consumer")
@@ -325,3 +329,45 @@ def build_template(base: Path) -> World:
         cache_root=isolated.cache_root,
         user_cwd=user_cwd,
     )
+
+
+# Harness home folders the world's user-scope cells deploy into.
+HOME_HARNESSES = (".copilot", ".claude", ".codex")
+
+
+_SEEDED_HOMES: set[str] = set()  # worlds whose harness homes were seeded once
+_BARE_HOMES: set[str] = set()  # worlds of a bare_home cell: no harness home, ever
+
+
+def seed_home_harnesses(home: Path) -> None:
+    """Create the harness home folders (a developer who has these harnesses)."""
+    for user_root in HOME_HARNESSES:
+        (home / user_root).mkdir(exist_ok=True)
+    _SEEDED_HOMES.add(os.fspath(home))
+
+
+def seed_home_harnesses_once(home: Path) -> None:
+    """Seed a world's harness homes at most once: a home APM later removed (an
+    emptied harness root it pruned) is never recreated behind the cell's back. A
+    bare home (``bare_home`` mark) is never seeded, so a harness home the product
+    creates there shows in the cell's changed set."""
+    key = os.fspath(home)
+    if key not in _SEEDED_HOMES and key not in _BARE_HOMES:
+        seed_home_harnesses(home)
+
+
+def keep_home_bare(home: Path, bare: bool) -> None:
+    """Record whether *home* belongs to a ``bare_home`` cell (no harness home seeded)."""
+    if bare:
+        _BARE_HOMES.add(os.fspath(home))
+    else:
+        _BARE_HOMES.discard(os.fspath(home))
+
+
+def unseed_home_harnesses(home: Path) -> None:
+    """Remove the still-empty harness home folders: a project-scope cell models a
+    developer with no harness at home unless it opts in (``home_harnesses`` mark)."""
+    for user_root in HOME_HARNESSES:
+        with contextlib.suppress(OSError):
+            (home / user_root).rmdir()
+    _SEEDED_HOMES.discard(os.fspath(home))

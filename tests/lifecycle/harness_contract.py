@@ -183,6 +183,19 @@ def any_command_primitive(profile: Any, scope: str) -> Result:
     return _na("primitives lacks commands and prompts")
 
 
+_COMMAND_INPUT_FORMS = frozenset({"named", "positional", ""})
+
+
+@predicate(*_PRIMITIVE_FIELDS, "capability.command_inputs")
+def native_command_format(profile: Any, scope: str) -> Result:
+    """Commands deploy natively, ``${input:name}`` in the placeholder form the
+    target expands, or kept with one warning (#6935)."""
+    form = profile.capability.command_inputs
+    if form not in _COMMAND_INPUT_FORMS:
+        return (Verdict.UNKNOWN, f"capability.command_inputs {form!r} is no placeholder form")
+    return any_command_primitive(profile, scope)
+
+
 @predicate("detect_by_dir", "auto_create", "capability.detection")
 def detected_by_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
@@ -210,6 +223,15 @@ def compiles(profile: Any, scope: str) -> Result:
         return _na("capability.compile_family is None")
     if scope == USER and not profile.user_supported:
         return _na("user_supported is False")
+    return _OK
+
+
+@predicate("personal_instruction_file")
+def personal_instructions(profile: Any, scope: str) -> Result:
+    if scope != PROJECT:
+        return _na("personal instructions are project-scope")
+    if not profile.personal_instruction_file:
+        return _na("no personal_instruction_file")
     return _OK
 
 
@@ -471,7 +493,7 @@ PROMISES: tuple[Promise, ...] = (
         "HC-DEPLOY-01.commands",
         "install",
         "Each command or prompt deploys in the target's native format and path.",
-        any_command_primitive,
+        native_command_format,
         f"{_CLI}/install.md",
         "file path and frontmatter; lock row",
     ),
@@ -562,6 +584,17 @@ PROMISES: tuple[Promise, ...] = (
         compiles,
         f"{_CLI}/compile.md; P01, J09",
         "context file with compiled sections",
+    ),
+    Promise(
+        "HC-COMPILE-02",
+        "compile",
+        "For a developer whose team does not declare the target, compile writes the team's instructions into an APM-marked section of the target's personal instruction file, kept out of git, and never into a team file.",
+        personal_instructions,
+        "docs/src/content/docs/consumer/choose-harnesses.mdx; #6672",
+        "the section in the personal file; its exclude line; team files byte-identical",
+        status=PENDING_WITNESS,
+        scopes=(PROJECT,),
+        scope_source="#6672: personal instructions belong to one checkout",
     ),
     Promise(
         "HC-USER-01",
@@ -1134,11 +1167,10 @@ LIST_PROMISES: tuple[Promise, ...] = (
     Promise(
         "HC-LIST-12",
         "list",
-        "Items a personal profile deployed are listed as personal:<name> from the per-checkout receipts, and profiles.yml is never opened by list.",
-        has_primitive("skills"),
-        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12",
-        "json_equal source profile; audit hook records no open of profiles.yml",
-        status=PENDING_WITNESS,
+        "Items a personal profile deployed in this checkout are listed as personal:<name> from the checkout's record, and list never opens a saved profile definition under <APM_HOME>/profiles/<NAME>.yml.",
+        project_only(file_located(has_primitive("skills"))),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12; #6389",
+        "json_equal @items with source personal:<name>; open probe records no open under <APM_HOME>/profiles with the definition present, deleted or unreadable",
     ),
     Promise(
         "HC-LIST-13",

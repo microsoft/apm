@@ -1,0 +1,18 @@
+{
+  "issue": 6484,
+  "pr": 6551,
+  "fixed_in": "Unreleased",
+  "summary": "apm prune recomputed dependency depths recursively, one call per level, so a lock chain deeper than Python's recursion limit raised RecursionError after prune had already deleted package directories, leaving apm.lock.yaml naming removed packages. The recompute is now an iterative, memoized walk with one parent lookup per row and the same depths.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_prune_recorded_depths.py::test_a_chain_deeper_than_the_recursion_limit_gets_its_depths",
+    "tests/unit/commands/test_prune_recorded_depths.py::test_the_recompute_looks_up_each_rows_parent_once"
+  ],
+  "why_missed": "transaction.failed_command_preserves_state was never exercised on a lock graph deeper than the recursion limit, because every generated and lifecycle graph stays under ten levels.",
+  "negative_control": "tests/unit/commands/test_prune_recorded_depths.py::test_a_wide_graph_keeps_exactly_the_recursive_depths"
+}

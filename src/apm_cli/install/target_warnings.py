@@ -82,6 +82,21 @@ UNSUPPORTED_PRIMITIVES_WARNING = (
 )
 
 
+# One line per install for a target APM once wrote hooks for but no longer does
+# (Windsurf, #6694), naming every package whose hooks it skips.
+RETIRED_HOOKS_WARNING = (
+    "{target} target never reads the hooks file APM wrote for it, so APM writes none; "
+    "hooks from {packages} are not deployed"
+)
+
+
+def _retired_hook_target(name: str) -> bool:
+    # Imported on use: install's import budget (test_cli_lazy_dispatch).
+    from apm_cli.integration.hook_native_formats import retired_hook_target
+
+    return retired_hook_target(name)
+
+
 def _kind_finders(
     diagnostics: DiagnosticCollector, agent_package: str
 ) -> dict[str, Callable[[Path], list[Path]]]:
@@ -129,17 +144,31 @@ def warn_unsupported_primitives(
         warned = set()
         ctx.unsupported_warned_targets = warned
     package_label = package_name or getattr(package_info, "name", "unknown")
+    from apm_cli.install.harness_overlay import note_withheld_hooks, withheld_kinds
+
+    package_path = Path(package_info.install_path)
+    package = getattr(package_info, "package", None)
+    finders = _kind_finders(diagnostics, getattr(package, "name", None) or package_label)
+    # A personal harness's withheld kinds are the overlay's to name, not a gap (S4).
+    for target in targets:
+        if "hooks" in withheld_kinds(ctx, target.name):
+            note_withheld_hooks(
+                ctx, target.name, package_label, len(finders["hooks"](package_path))
+            )
     gaps = [
         (target, kinds)
         for target in targets
         if (target.name, package_label) not in warned
-        and (kinds := uncarried_primitives(target, PRIMITIVE_CARRIERS))
+        and (
+            kinds := tuple(
+                kind
+                for kind in uncarried_primitives(target, PRIMITIVE_CARRIERS)
+                if kind not in withheld_kinds(ctx, target.name)
+            )
+        )
     ]
     if not gaps:
         return
-    package_path = Path(package_info.install_path)
-    package = getattr(package_info, "package", None)
-    finders = _kind_finders(diagnostics, getattr(package, "name", None) or package_label)
     shipped: dict[str, bool] = {}
 
     def ships(kind: str) -> bool:
@@ -150,7 +179,17 @@ def warn_unsupported_primitives(
 
     for target, kinds in gaps:
         found = [kind for kind in kinds if ships(kind)]
+        if "hooks" in found and _retired_hook_target(target.name):
+            found.remove("hooks")
+            diagnostics.warn_grouped(
+                f"retired-hooks:{target.name}",
+                package_label,
+                lambda packages, name=target.name: RETIRED_HOOKS_WARNING.format(
+                    target=name, packages=", ".join(packages)
+                ),
+            )
         if not found:
+            warned.add((target.name, package_label))
             continue
         diagnostics.warn(
             UNSUPPORTED_PRIMITIVES_WARNING.format(
