@@ -212,8 +212,10 @@ and release decisions remain human-owned.
 | Role | How to contribute | Additional responsibility |
 | --- | --- | --- |
 | Contributor | Report or reproduce problems; improve docs or code; review and help others. | No appointment is needed to participate. |
-| Triager / reviewer | Consistently classify issues, give useful reviews, and help contributors navigate the process. | A trusted triager may manage issue metadata under the agreed policy, without merge access or automatic scope-approval authority. |
+| Triager / reviewer | Consistently reproduce, classify and sharpen issues, and help contributors navigate the process; steering an agent to a merged change counts as contributing code. | A trusted triager may manage issue metadata under the agreed policy, without merge access or automatic scope-approval authority. |
 | Maintainer | Demonstrate sound judgment, collaboration, follow-through, and stewardship of an area or the whole project. | Approve scope within the recorded remit, support review, and maintain accepted changes. Merge authority depends on separately granted access. |
+
+Triagers do not apply `status/accepted` or post scope records.
 
 These are paths to responsibility, not a compulsory sequence or a contest
 for the most commits. Documentation, review, triage, and contributor support
