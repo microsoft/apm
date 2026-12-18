@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-OWN-compiled-output-writes")]
+pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-LAW-compile.placement_is_lca_of_matches")]
 
 _RULE = "Keep every skill under ten lines."
 _TARGETS = ("codex", "claude", "copilot")

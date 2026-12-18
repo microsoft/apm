@@ -1,0 +1,19 @@
+{
+  "issue": 7039,
+  "pr": 7041,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile placed a path-scoped instruction too broadly when the lowest common ancestor of its matches held only subdirectories (applyTo apps/skills/** with only apps/skills/{alpha,beta}/SKILL.md landed in apps/AGENTS.md, rel 0%): the placement optimizer caches only directories with a direct non-dot file and skipped every candidate missing from that cache. A candidate missing from the cache is now scored from its cached descendants (never cached), so the instruction lands at apps/skills/AGENTS.md; directories with direct files score as before. Released since at least 0.36.1; codex, claude (placement table) and copilot.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "compile.placement_is_lca_of_matches"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_placement_lca.py::test_a_scoped_instruction_lands_at_the_common_ancestor_of_its_matches[subdir-only-apps/skills/**-files0-apps/skills/AGENTS.md-codex]",
+    "tests/integration/test_compile_placement_lca.py::test_a_scoped_instruction_lands_at_the_common_ancestor_of_its_matches[subdir-only-apps/skills/**-files0-apps/skills/AGENTS.md-copilot]",
+    "tests/integration/test_compile_placement_lca.py::test_a_scoped_instruction_lands_at_the_common_ancestor_of_its_matches[subdir-only-apps/skills/**-files0-apps/skills/AGENTS.md-claude]"
+  ],
+  "why_missed": "placement cells only used trees where every ancestor held files; the tree axis (tests/integration/test_compile_placement_lca.py) now crosses files-at-lca, subdir-only, sibling-tie and no-match. The claude target already wrote apps/skills/AGENTS.md at 5e6d6241 while its placement table said apps/AGENTS.md rel 0%, so a claude-only check of written files would have stayed green",
+  "negative_control": "tests/integration/test_compile_placement_lca.py::test_a_scoped_instruction_lands_at_the_common_ancestor_of_its_matches[files-at-lca-apps/skills/**-files1-None-codex] (an ancestor with a direct file places there before and after the fix)"
+}
