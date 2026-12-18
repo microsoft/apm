@@ -146,7 +146,21 @@ def test_multi_target_edit_compile_audit_narrow_uninstall_chain(
     audit = scenario.run("audit", "--ci", "--no-policy", cwd=project)
     assert ".cursor/rules/py.mdc" not in output(audit)
 
-    # 7. uninstall removes only APM files; the released user edit and user files survive.
+    # 7. uninstall fails closed on a byte-edited file a remaining team target still claims
+    #    (copilot's agent; the claude rule was retired in step 5) and names it; the edit,
+    #    the released cursor edit and the user files survive.
+    claimed = project / ".github/agents/rev.agent.md"
+    assert ".github/agents/rev.agent.md" in remaining
+    claimed_bytes = claimed.read_bytes()
+    claimed.write_bytes(claimed_bytes + b"EDIT\n")
+    failed = scenario.run("uninstall", "../pkg", cwd=project, expect=1)
+    assert ".github/agents/rev.agent.md" in output(failed)
+    assert claimed.read_bytes() == claimed_bytes + b"EDIT\n"
+    assert edited_cursor.read_text("ascii").endswith("EDIT\n")
+    _assert_user_files(project)
+
+    # 8. once the user restores it, uninstall completes and removes only APM files.
+    claimed.write_bytes(claimed_bytes)
     scenario.run("uninstall", "../pkg", cwd=project)
     assert edited_cursor.read_text("ascii").endswith("EDIT\n")
     for path in (".github/agents/rev.agent.md", ".claude/rules/global.md"):
