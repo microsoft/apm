@@ -407,7 +407,8 @@ class World:
 def build(root: Path, scenario: str) -> World:
     """The world and command that reach every phase registered for *scenario*."""
     sel = SkillSelectionWorld.create(root, ("apm",))
-    published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
+    hooks = {"guard": _GUARD_HOOK} if scenario == "approve" else None
+    published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"], hooks=hooks)
     second = sel.publish("pkg2", skills=["gamma"])
     if scenario in _COMMAND_SCENARIOS:
         return _command_world(sel, published, scenario)
@@ -476,6 +477,43 @@ def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
     targets, setup, command = _COMMAND_SCENARIOS[scenario]
     dependency: object = published.slug
     project = sel.project("app", dependencies=[dependency], targets=targets)
+    subprocess.run(("git", "init", "-q"), cwd=project, check=True)
+    upstream = None
+    if scenario == "update-with-overlay":  # upstream moves after the install: update deploys it
+
+        def upstream() -> None:
+            sel.republish(published, skills=["alpha", "beta"], revision="2")
+
+    return World(sel, project, command, setup=setup, after_setup=upstream)
+
+
+_GUARD_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo g"}]}]}}
+_OVERLAY = ("targets", "add", "--local", "cursor")
+# G8: scenario -> (team targets, setup, command); a personal overlay needs a checkout.
+_COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = {
+    "targets-remove-last": (("claude",), (("install",),), ("targets", "remove", "claude")),
+    "uninstall-with-overlay": (
+        ("claude", "copilot"),
+        (("install",), _OVERLAY),
+        ("uninstall", "fixture-org/pkg"),
+    ),
+    "update-with-overlay": (("claude", "copilot"), (("install",), _OVERLAY), ("update", "--yes")),
+    "approve": (("claude", "copilot"), (("install",),), ("approve", "fixture-org/pkg")),
+    "targets-add-local": (("claude", "copilot"), (("install",),), _OVERLAY),
+}
+
+
+def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
+    """A G8 world: a git checkout, the team targets, and (update) a newer upstream."""
+    import subprocess
+
+    targets, setup, command = _COMMAND_SCENARIOS[scenario]
+    dependency: object = published.slug
+    project = sel.project("app", dependencies=[dependency], targets=targets)
+    if scenario == "approve":
+        data = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+        data["executables"] = {"allow": {}}
+        (project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
     subprocess.run(("git", "init", "-q"), cwd=project, check=True)
     upstream = None
     if scenario == "update-with-overlay":  # upstream moves after the install: update deploys it
