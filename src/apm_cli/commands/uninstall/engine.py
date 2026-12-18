@@ -1118,9 +1118,10 @@ def _unchanged_survivor(locked, selection) -> bool:
     if locked.skill_exclude is not None:
         return False  # the surviving declarations dropped the exclusion
     try:
-        return locked.selection() == selection.lock_selection()
+        unchanged = locked.selection() == selection.lock_selection()
     except ValueError:
-        return False  # invalid recorded pairing: rewrite it from the survivors
+        unchanged = False  # invalid recorded pairing: rewrite it from the survivors
+    return unchanged
 
 
 def _project_transitive_orphans(
