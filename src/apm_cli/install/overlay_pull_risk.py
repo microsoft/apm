@@ -317,23 +317,3 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
         with contextlib.suppress(LockUnreadableError):  # unreadable: keep (fail closed)
             claimed -= lock_claimed(project_root, claimed, strict=True)
     return tracked_or_all(project_root, claimed) if claimed else frozenset()
-
-
-def skipped_by_run(ctx, names) -> frozenset[str]:
-    """The receipted personal *names* this run skipped as existing local files, or that sit
-    in a skipped folder: never retired as no longer produced, since the run did not try
-    to replace them (#6978)."""
-    from apm_cli.utils.diagnostics import CATEGORY_COLLISION
-
-    diagnostics = getattr(ctx, "diagnostics", None)
-    if diagnostics is None:
-        return frozenset()
-    skipped = {
-        item.message.replace("\\", "/").rstrip("/")
-        for item in diagnostics.by_category().get(CATEGORY_COLLISION, ())
-    }
-    return frozenset(
-        name
-        for name in names
-        if name in skipped or any(name.startswith(f"{folder}/") for folder in skipped)
-    )
