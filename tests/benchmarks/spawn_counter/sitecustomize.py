@@ -30,6 +30,10 @@ Always (with the log): each in-process ref listing or fetch that falls back to
 git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
 git counter names its cause.
 
+``APM_PERF_COUNT_MASKS=1`` counts the output masking of resolved credential values
+(#6768): ``secret_mask_calls`` (texts rendered while a value is registered) and
+``secret_mask_scans`` (one substring scan per registered form per text), in ``calls``.
+
 ``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
 record hashes ``repr()`` of its timestamps, whose width follows the clock's last
 digits, so hashed_bytes moves by two bytes per character. With the pin every
@@ -415,6 +419,41 @@ if _LOG:
                 return spec
 
         sys.meta_path.insert(0, _JournalCounter())
+
+    if os.environ.get("APM_PERF_COUNT_MASKS") == "1":
+        import importlib.abc
+        import importlib.machinery
+
+        _REGISTRY = "apm_cli.utils.secret_registry"
+
+        class _MaskCounter(importlib.abc.MetaPathFinder):
+            """Count ``mask_registered`` calls and form scans once the registry loads."""
+
+            def find_spec(self, name, path, target=None):
+                if name != _REGISTRY:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real_mask = module.mask_registered
+
+                    def mask_registered(text, mask):
+                        forms = len(module._longest_first)
+                        if forms and text:
+                            _bump(_calls, "secret_mask_calls")
+                            _bump(_calls, "secret_mask_scans", forms)
+                        return real_mask(text, mask)
+
+                    module.mask_registered = mask_registered
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _MaskCounter())
 
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib

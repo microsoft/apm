@@ -787,10 +787,10 @@ def get(key):
             from ..policy.selected_source import display_policy_source
 
             value = get_policy_source()
-            if value is None:
-                click.echo("policy-source: Not set (user-scope -g commands load no org policy)")
-            else:
-                _echo_setting("policy-source", display_policy_source(value))
+            _echo_setting(
+                "policy-source",
+                _POLICY_SOURCE_UNSET if value is None else display_policy_source(value),
+            )
             return
 
         if key == "mcp-registry-url":
