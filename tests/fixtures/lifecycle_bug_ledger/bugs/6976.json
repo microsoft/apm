@@ -40,7 +40,6 @@
     "tests/lifecycle/scenarios/test_team_empty.py::test_the_migration_retires_its_gitattributes_marking_for_every_teammate",
     "tests/unit/install/phases/test_finalize_claude_compile_hint.py::test_a_hand_written_agents_md_names_claude_while_compile_would_write_its_claude_md",
     "tests/unit/install/phases/test_finalize_claude_compile_hint.py::test_a_later_install_names_claude_while_a_routed_instruction_awaits_compile",
-    "tests/integration/test_compile_remedy_runs.py::test_a_compile_remedy_under_an_empty_team_names_the_harness_and_runs",
     "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one",
     "tests/lifecycle/scenarios/test_team_targets_cli.py::test_a_teammates_prune_keeps_the_tracked_empty_lockfile"
   ],
