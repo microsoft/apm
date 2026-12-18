@@ -216,10 +216,12 @@ steps:
     run: [apm audit --ci]
     exit: 0
     env: {CI: "true"}
-    forbidden_lines: [unintegrated, AGENTS.md]
+    key_lines: ["APM-owned AGENTS.md content is current"]
+    forbidden_lines: [unintegrated, "AGENTS.md is out of date", "Cannot check AGENTS.md"]
     note: >-
       catalog step 10 with (iii): the stale check flags only APM-owned content, never the
       hand-written AGENTS.md (the managed-block variant is in the TeamWorld companion);
+      #7001's agents-md-current check passes on it, and never names it stale;
       today's exit 1 is the S2 drift cell (#6968); a policy that requires
       explicit targets accepts targets [], so nothing else fails
   - n: 22
@@ -385,8 +387,12 @@ steps:
     exit: 0
     note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
-  # S9
   # S11: prune deletes the tracked empty team lockfile that uninstall kept
+  - id: teammate-prune-deletes-the-team-lockfile
+    law: O9
+    tracking: "#6976"
+    step: 33
+    match: 'apm\.lock\.yaml'
   # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
   - id: audit-ci-passes-a-stale-managed-agents-md-block
     law: O5
@@ -398,4 +404,3 @@ known_cells:
     tracking: "#6981"
     step: 38
     match: 'agents-md-current|out of date'
-  # #6981 part 2 (#7001): plain compile under targets [] writes only the team AGENTS.md
