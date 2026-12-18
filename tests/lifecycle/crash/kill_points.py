@@ -88,6 +88,43 @@ COMMAND_KILL_POINTS: dict[str, KillPoint | CommitPoint] = {
         CommitPoint("apm_cli.install.overlay_state_file", "_write_state", "targets-add-local"),
     )
 }
+# The G8 command cells that break the law on another group's filed bug (QL ruling,
+# 18 Dec 01:2x): exactly these six, strict, never credited. Each fix PR flips its
+# cells (strict xfail fails on XPASS) and removes them; the table only shrinks.
+# Kept apart from KNOWN_RED so the journal grid's raise-once ratchet stays intact.
+_UPDATE = "update-with-overlay"
+# Besides its own clause, each cell also reports what follows from it: the next
+# install's output, and the overlay record's per-world stamps until the law compares
+# that record semantically (H1, #7000). Every violation line must match.
+_OVERLAY_STAMPS = (
+    r"|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
+    r"|the next install leaves other bytes than the control's: "
+    r"\['differs: project/\.git/apm/harness-overlay\.json'\]"
+    r"|the next install's stdout differs from the control's"
+)
+_EMPTY_DIRS_6403 = KnownFailure(
+    "#6403",
+    "empty target directories left after the kill (fix: #7004)",
+    r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
+    + _OVERLAY_STAMPS,
+)
+_COMMIT_6982 = KnownFailure(
+    "#6982",
+    "deployed files without their lockfile at the commit mark (fix: #6980)",
+    r"neither the pre-state nor the converged state \(vs pre: files or removals, "
+    + _OVERLAY_STAMPS,
+)
+COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
+    (f"{_UPDATE}/{_DEPLOY}:DeployJournal.{phase}", side): (known, "2027-03-31")
+    for phase, known in (
+        ("mark_commit", _COMMIT_6982),
+        ("record", _EMPTY_DIRS_6403),
+        ("after_write", _EMPTY_DIRS_6403),
+    )
+    for side in ("before", "after")
+}
+COMMAND_KNOWN_RED_CEILING = 6
+
 # The PR-smoke subset (lifecycle_smoke): one cell per journal or commit kind; the
 # nightly runs every cell.
 COMMAND_SMOKE = frozenset(
