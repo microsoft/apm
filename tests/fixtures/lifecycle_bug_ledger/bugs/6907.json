@@ -1,0 +1,24 @@
+{
+  "issue": 6907,
+  "pr": 6907,
+  "fixed_in": "Unreleased",
+  "summary": "With team targets [copilot] and an LSP dependency, apm install --target claude --runtime claude projected the services onto copilot (claude is this clone's personal harness) but kept claude as the runtime filter, so no LSP target was left: a false refusal whose remedy named the --target the user had passed. The projection owner now sets aside a --runtime naming a harness the team projection removed, for the service stage and both LSP preflights, and names why in one [i] line. Cost: none (one set difference of two target tuples per run).",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the service-projection oracle never ran with --target and --runtime together; no cell ran a lone --runtime naming a personal harness, which install.py:1197 maps to the same requested target, so its MCP and LSP false refusals went unseen (#6607 FdAex). #6910 FeBXi's claim that such a run writes Cursor MCP into the team lock did not reproduce; its cell is a characterization guard, not a fix; the services-only unmanaged-files preflight and the dry-run preview judged the raw --runtime, not the service write's own filter (Copilot service_integration:104), and team_service_runtime compared a service-only runtime (intellij) by name instead of its primitive profile (copilot) (Copilot overlay_services:185); with package work present the pipeline's MCP projection and collision preflight still read the raw --runtime, so they reported the dual-flag write skipped twice instead of judging where it lands (Copilot config_writes:224, service_integration:104)",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alone",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_lone_personal_runtime_installs_the_team_lsp_like_the_target",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_lone_personal_runtime_writes_no_mcp_into_the_team_lock",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_service_only_runtime_installs_the_team_lsp_like_the_target",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_pipeline_personal_runtime_meets_the_unmanaged_files_policy"
+  ],
+  "negative_control": "[target] (--target claude alone), [team-runtime] (--runtime copilot, a team harness) and [other-runtime] (--target claude --runtime cursor still refuses) are unchanged and pass at 6510506d src; [target-and-runtime] refused with rc 1 there"
+}

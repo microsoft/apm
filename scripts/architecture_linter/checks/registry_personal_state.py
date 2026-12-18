@@ -43,7 +43,9 @@ _PERSONAL_READERS = frozenset(
 _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
 # Modules that keep their own per-clone state file through the store's accessor,
 # and the only store names they may import (never the personal skill record).
-_STATE_FILE_USERS = frozenset({"src/apm_cli/install/overlay_state.py"})
+_STATE_FILE_USERS = frozenset(
+    {"src/apm_cli/install/overlay_state.py", "src/apm_cli/core/team_inputs.py"}
+)
 _STATE_FILE_NAMES = frozenset({"ProfileError", "checkout_state_file", "find_checkout"})
 _STATE_RULE_ID = "registry_delegation.checkout_state_owner"
 # Closed world: core/git_checkout.py's checkout_state_file is the one builder of a

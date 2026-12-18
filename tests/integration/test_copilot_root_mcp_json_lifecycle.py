@@ -316,7 +316,7 @@ def test_target_warning_suggests_a_value_that_deploys_identically(
             flat = _flat(output)
             assert "uses the deprecated 'target:' key" in flat
             assert (
-                "'target:' will be removed in v0.43.0 or later (not before 2027-02-17) "
+                "'target:' will be removed in v2.0.0 or later (not before 2027-02-17) "
                 "in favor of 'targets:'"
             ) in flat
             assert _suggested_targets(output) == suggestion

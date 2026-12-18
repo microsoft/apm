@@ -1,0 +1,7 @@
+{
+  "id": "team.same_state_from_any_clone",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Any developer's clone + install reaches the same lockfile and team files as the author's.",
+  "forward": "#5955"
+}

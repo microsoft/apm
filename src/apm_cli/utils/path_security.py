@@ -1581,17 +1581,24 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
         raise
 
 
-def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
+def read_regular_file(path: Path, *, follow_links: bool = False, limit: int | None = None) -> bytes:
     """The bytes :func:`open_regular_file` would read, refused the same way.
 
     Read on the judged descriptor itself: one open, as ``Path.read_bytes``
-    makes, with no second file object over it.
+    makes, with no second file object over it. Past *limit* bytes the file is
+    refused (``EFBIG``) and read no further.
     """
     descriptor, size = _open_regular_descriptor(path, follow_links=follow_links)
     try:
-        chunks = []
-        while chunk := os.read(descriptor, max(size + 1, 1 << 16)):
+        if limit is not None and size > limit:
+            raise OSError(errno.EFBIG, f"larger than {limit} bytes", str(path))
+        chunks, total = [], 0
+        step = max(size + 1, 1 << 16) if limit is None else min(max(size + 1, 1 << 16), limit + 1)
+        while chunk := os.read(descriptor, step):
             chunks.append(chunk)
+            total += len(chunk)
+            if limit is not None and total > limit:  # it grew after the size was read
+                raise OSError(errno.EFBIG, f"larger than {limit} bytes", str(path))
         return b"".join(chunks)
     finally:
         os.close(descriptor)

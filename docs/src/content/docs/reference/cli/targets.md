@@ -74,6 +74,16 @@ harness named with `--target` deploys for you, `apm.yml` and
 `apm.lock.yaml` stay unchanged, and the next install without that
 `--target` removes its files.
 
+Without `targets:`, a git checkout's team set is inferred: the harnesses
+`apm.lock.yaml` records (the committed lock; until one is committed, the
+one in your clone) plus harness folders git tracks, such as `.claude/` or
+`CLAUDE.md`. Every other harness you use is personal, so a checkout with
+neither installs only your personal harnesses. In a new project (no
+`apm.lock.yaml` yet), a harness folder you have not committed stays yours,
+and one `[i]` line says how to share it. If the lock or git cannot be
+read, one `[!]` line says so and no personal file is written. Declare the
+team with `apm targets add <harness>`.
+
 ### Personal harnesses (`--local`)
 
 A harness you use but the team does not is a personal harness. `--local`
@@ -90,7 +100,20 @@ apm targets remove cursor --local   # removes its deployed files
   recorded in `apm.lock.yaml`.
 - With no saved choice, install picks a personal harness from your
   `apm config` target, the harness you run in, a harness installed in your
-  home folder, or an untracked harness folder in the project.
+  home folder, or an untracked harness folder in the project. A harness it
+  finds is saved for this clone; your `apm config` target is not, so
+  changing it re-targets the next install.
+- `--local` accepts an experimental harness once `apm experimental enable
+  <flag>` has turned it on, and a saved one stays removable after the flag is
+  off. `x-<vendor>-<name>` team entries cannot be personal targets, and a
+  user-scope-only harness (`copilot-cowork`) is refused: install it with
+  `apm install --target copilot-cowork --global --only=apm` (your user
+  manifest's packages) or `apm install <package> --target copilot-cowork
+  --global --only=apm`. A harness that deploys
+  outside the project tree (`copilot-app`) is refused too: declare it in
+  `apm.yml` `targets:` as a team harness.
+- With no saved choice, a `--local` edit saves only the eligible harnesses of
+  your configured default target; one it leaves out is named once.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
 - Git treats excluded files as expendable: a teammate commit at the same
@@ -104,11 +127,62 @@ apm targets remove cursor --local   # removes its deployed files
   harness is not deployed and one `[!]` line names the path and
   `apm targets add <harness>`. Under `unmanaged_files: deny` the install
   fails instead; the team file is never changed.
+- A detected or saved personal harness that a blocking org policy
+  `compilation.target` rule does not allow is not deployed: one `[!]` line
+  names it and the rule, its files from earlier installs are kept, and the
+  team install proceeds. A harness you name with `--target` or `--runtime`
+  is judged with the team set, so the same policy refuses the install.
+- A team harness may also read another harness's folder (a team copilot or
+  cursor reads `.claude/skills`). A personal skill there is written only when
+  org policy allows it for every team harness that reads the folder; one `[i]`
+  line names the skill and those harnesses, and the file stays out of git and
+  `apm.lock.yaml`. If policy refuses it, one `[!]` names the folder, the rule
+  and the remedy; under `enforcement: warn` the skill is written and a `[!]`
+  names the rule. Other personal content in such a folder (agents, commands,
+  instructions) is withheld with one `[!]` naming the reading harness. A
+  personal MCP server is never written where a team harness reads it.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
 - If this clone's record (`<git-dir>/apm/harness-overlay.json`) cannot be
   read, one `[!]` line names it, no personal file is written and the team
   install runs; move it aside with the `mv` command that line prints, then rerun.
+
+### Personal instructions
+
+`apm compile` also gives a personal harness the team's instructions, but
+only in a file that harness documents as personal and uncommitted. Compile
+decides which harnesses are the team's exactly as install does (declared
+`targets:`, or the inferred team set above). For now that file is Claude
+Code's `CLAUDE.local.md`:
+
+- APM writes between its own markers; your lines outside them are kept. A
+  `CLAUDE.local.md` without APM's markers is never overwritten: it is kept
+  and named.
+- The path is kept out of git by the same `.git/info/exclude` block, and
+  the file is written only once that block is in place. If the exclude
+  file cannot be found or updated, a repository `.gitignore` un-ignores
+  the file, or git cannot report what it tracks, nothing is written and
+  one warning says why.
+  `apm.lock.yaml` and every team file stay byte-identical.
+- The section is rendered as the team compile renders it: pre-compile
+  scripts run first, links resolve from each instruction's own file, and
+  `--no-links`, `compilation.resolve_links`, `local_only` and `exclude`
+  apply, and the constitution leads the section unless `--no-constitution`.
+  When nothing is left to render, the section is taken out.
+- The record follows the project, not its path: after you move the project
+  folder, the next compile excludes the file at its new path and drops the
+  old line.
+- It is not written when git tracks `CLAUDE.local.md`, or when the
+  repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
+  stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
+  says why.
+- Any other personal harness has no such file. Compile prints one `[i]`
+  line and writes nothing. CI, `--dry-run` and a folder outside git write
+  nothing; there, every `--target` compiles as a team target.
+- `--watch` with a `--target` outside the team's `targets:` is refused.
+- `apm targets remove claude --local` removes only APM's section. A section
+  you edited, or a file that is no longer UTF-8, is kept and named. A file
+  that still holds your own lines stays excluded from git.
 
 ## Options
 
@@ -166,7 +240,10 @@ apm targets --json --all
 ## Detection signals
 
 Auto-detection walks the project root for these markers. The first
-match per target is enough to activate it.
+match per target is enough to activate it. When markers for several targets
+are present, APM deploys to each of them and names the markers it found, for
+example `Targets: claude, cursor  (source: auto-detect from claude (.claude/), cursor (.cursor/))`.
+Harnesses installed only in your home directory never add a team target.
 
 | Target | Signal(s) APM looks for | Deploy directory |
 |--------|-------------------------|------------------|

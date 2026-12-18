@@ -449,6 +449,22 @@ class TestBuildUpdatePlan:
         assert all(e.action == "add" for e in plan.entries)
         assert plan.has_changes is True
 
+    def test_the_plan_carries_its_verified_sources_and_selected_keys(self):
+        """update.py reads both off the plan: the no-change policy pass reads the
+        verified sources, the cache restore reads the selected keys."""
+        deps = [
+            _resolved_dep("https://github.com/a/r", "main", "1" * 40),
+            _resolved_dep("https://github.com/b/r", "main", "2" * 40),
+        ]
+        verified = {("acme-market", "r"): deps[0]}
+
+        plan = build_update_plan(None, deps, verified_sources=verified)
+
+        assert plan.verified_sources == verified
+        assert plan.verified_sources is not verified
+        assert plan.selected_keys == frozenset(e.dep_key for e in plan.entries)
+        assert len(plan.selected_keys) == 2
+
     def test_self_entry_ignored(self):
         """The lockfile self-entry must not appear as a remove."""
         lock = _new_lockfile()

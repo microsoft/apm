@@ -1,0 +1,7 @@
+{
+  "id": "team.personal_files_kept_out_of_staging",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Personal harness files are kept out of ordinary git staging, and APM verifies that after every install.",
+  "forward": "#5955"
+}

@@ -47,6 +47,8 @@ class RenderOptions:
     harness_homes: tuple[str, ...] = ()
     # ``apm list FOLDER``: the absolute folder asked for.
     folder: str | None = None
+    # NAME / FOLDER text: native plugin roots compared with the lock (lens.plugin_roots).
+    plugin_roots: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -393,6 +395,11 @@ NOT_VISIBLE = "[i] Some agent config is not visible to APM: microsoft.github.io/
 HARNESS_LOADS = "[i] Which copy a harness loads is up to that harness: see its docs"
 SAME_AS_NOTE = "[i] same as: identical bytes to that package's copy; not proof of origin"
 MODIFIED_NOTE = "[i] modified: apm install will not overwrite your edit; it keeps it and says so"
+PLUGIN_ROOTS_HEADER = "Native plugin roots, compared with apm.lock.yaml (not counted above):"
+PLUGIN_ROOTS_NOTE = (
+    "matches or modified: a plugin root's files against the fingerprint apm.lock.yaml"
+    " records; it does not say which copy a harness loads"
+)
 
 KIND_WORDS = {
     "skill": "skill",
@@ -1022,6 +1029,20 @@ def target_view(inv: Inventory, opts: RenderOptions) -> list[str]:
     return [*out, NOT_VISIBLE]
 
 
+def plugin_root_lines(checks: Sequence, places: Places) -> list[str]:
+    """The separate note on native plugin roots: one line per root, then its path."""
+    if not checks:
+        return []
+    out = ["", PLUGIN_ROOTS_HEADER]
+    for check in checks:
+        who = f"{check.harness} cache" if check.cache else check.harness
+        line = f"{check.plugin} ({who}, {check.scope} scope): {check.content}"
+        out += wrap("  ", clean(f"{line}: {check.reason}" if check.reason else line), 6)
+        if check.path:
+            out.append("    " + clean(show(check.path, places)))
+    return [*out, *wrap("[i] ", PLUGIN_ROOTS_NOTE)]
+
+
 def _origin_line(cp, places) -> str:
     if not cp.apm:
         return "    who put it there is unknown"
@@ -1094,6 +1115,7 @@ def name_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list[str
         out += ([""] if out else []) + _name_block(kind_cps, suffix, places)
     if not cps:
         out.append(f"{clean(match.items[0].name)}: no copies in {', '.join(targets)}'s folders")
+    out += plugin_root_lines(opts.plugin_roots, places)
     out.append("")
     if any(cp.files.startswith("same as ") for cp in cps):
         out.append(SAME_AS_NOTE)
@@ -1122,10 +1144,11 @@ def _package_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list
     out = [f"{head}: {n} {'copy' if n == 1 else 'copies'}"]
     out += folder_tables(cps, _files_line if opts.verbose else None)
     out += summary_block(cps)
+    out += plugin_root_lines(opts.plugin_roots, _places(inv, opts))
     return [*out, NOT_VISIBLE]
 
 
-def not_found_view(inv: Inventory, name: str) -> list[str]:
+def not_found_view(inv: Inventory, name: str, opts: RenderOptions | None = None) -> list[str]:
     scopes = ", ".join(s for s in (_ctx(inv).get("scopes") or []) if s != "system") or "none"
     out = [f"{clean(name)}: not found"]
     out += _table(
@@ -1141,6 +1164,8 @@ def not_found_view(inv: Inventory, name: str) -> list[str]:
         out.append("[i] ./apm.yml does not declare a package with it")
     if harnesses:
         out.append(f"[>] Everything in one harness, e.g.: apm list -t {harnesses[0]}")
+    if opts is not None:
+        out += plugin_root_lines(opts.plugin_roots, _places(inv, opts))
     return [*out, NOT_VISIBLE]
 
 
@@ -1161,7 +1186,8 @@ def folder_view(inv: Inventory, opts: RenderOptions) -> list[str]:
     exact, cps, every = folder_copies(inv, opts)
     shown = clean(show(os.path.abspath(opts.folder or ""), places))
     if not cps:
-        return [f"[x] No agent config found in {shown}", NOT_VISIBLE]
+        note = plugin_root_lines(opts.plugin_roots, places)
+        return [f"[x] No agent config found in {shown}", *note, NOT_VISIBLE]
     scopes = " and ".join(sorted({cp.scope for cp in cps}, key=lambda s: s != "project"))
 
     def others(cp) -> list[str]:
@@ -1183,6 +1209,7 @@ def folder_view(inv: Inventory, opts: RenderOptions) -> list[str]:
     out = [head]
     out += folder_tables(cps, others if exact else (_files_line if opts.verbose else None))
     out += _with_unreadable(summary_block(cps), inv, opts)
+    out += plugin_root_lines(opts.plugin_roots, places)
     return [*out, NOT_VISIBLE]
 
 
@@ -1197,7 +1224,7 @@ def lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
     if opts.name:
         match = match_name(inv, opts.name)
         if not match.found:
-            return _as_lines(not_found_view(inv, opts.name))
+            return _as_lines(not_found_view(inv, opts.name, opts))
         return _as_lines(name_view(match, inv, opts))
     if opts.target_folders:
         return _as_lines(target_view(inv, opts))

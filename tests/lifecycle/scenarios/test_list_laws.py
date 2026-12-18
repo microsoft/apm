@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -23,6 +24,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver, harness_contract, list_oracle
+from tests.lifecycle.machines._list_observation import _shared_user_skills_root
 from tests.lifecycle.scenarios._list_kit import Scene, _installed, _tree
 from tests.lifecycle.world import World
 from tests.utils.apm_launcher import apm_command, startup_env
@@ -114,9 +116,20 @@ _VIEWS = [
 ]
 
 
+# Where the update check stamps its last run, under HOME (utils/version_checker.py).
+_UPDATE_STAMPS = (
+    Path(".cache/apm/last_version_check"),
+    Path("AppData/Local/apm/cache/last_version_check"),
+)
+
+
 @pytest.mark.parametrize("flags", _VIEWS, ids=lambda f: "-".join(f) or "default")
 def test_list_writes_nothing_and_never_creates_the_apm_home(scene: Scene, flags) -> None:
     scene.world.env["APM_HOME"] = str(scene.world.root / "no-apm-home")
+    # The install stamped the daily update check; without the stamp a check is due,
+    # so a list that ran it would write the stamp again (#6315).
+    for stamp in _UPDATE_STAMPS:
+        (scene.world.home / stamp).unlink(missing_ok=True)
     before = _tree(scene.snapshot())
     result = scene.apm("list", *flags, expect=None)
     # The scene installs at project scope, so ~ (outside the project) holds no copy.
@@ -472,6 +485,10 @@ def test_every_outcome_is_one_schema_valid_document(scene: Scene, flags, code: i
 
 
 def test_the_text_view_agrees_with_the_json(scene: Scene) -> None:
+    # A same-name untracked copy, so collapsing copies by name would change the counts.
+    source = _folder(scene)
+    if source is not None:
+        shutil.copytree(source, scene.world.home / _shared_user_skills_root()[2:] / source.name)
     text = scene.apm("list")
     assert text.stdout.isascii() and text.returncode == 0
     doc = list_oracle.document(scene.apm("list", "-f", "json"))
@@ -506,14 +523,17 @@ _READER_PHRASES = ("read by", "who reads", "its readers", "load order")
 
 def test_no_list_output_uses_a_banned_word(scene: Scene) -> None:
     file = _skill_file(scene)
-    file.write_bytes(file.read_bytes() + b"\nedit\n")
-    name = list_oracle.rows(scene.apm("list"))[0][1]
-    for flags in ((), ("-v",), ("-g",), ("-t", _target()), (name,), ("~",)):
-        result = scene.apm("list", *flags, expect=None)
-        for stream in (result.stdout, result.stderr):
-            assert _words(stream) & BANNED == set(), flags
-            for phrase in _READER_PHRASES:
-                assert phrase not in stream.lower(), (flags, phrase)
+    # Unvalidated: the oracles below must be the first to see a banned word.
+    name = json.loads(scene.apm("list", "-f", "json").stdout)["items"][0]["name"]
+    # Every state word shows: locked before the edit, modified after it.
+    for edit in (b"", b"\nedit\n"):
+        file.write_bytes(file.read_bytes() + edit)
+        for flags in ((), ("-v",), ("-g",), ("-t", _target()), (name,), ("~",)):
+            result = scene.apm("list", *flags, expect=None)
+            for stream in (result.stdout, result.stderr):
+                assert _words(stream) & BANNED == set(), flags
+                for phrase in _READER_PHRASES:
+                    assert phrase not in stream.lower(), (flags, phrase)
     doc = list_oracle.document(scene.apm("list", "-f", "json"))
     # The one negated disclaimer, pinned verbatim (it says what list is NOT).
     assert doc.pop("scope_note") == "local files only; not the effective org-managed policy"

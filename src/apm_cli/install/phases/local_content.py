@@ -657,6 +657,20 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
 
 
+def record_fetched_selector(ctx, dep_ref, install_path) -> None:
+    """Record the request a remote fetch serves, before it runs (Copilot local_content:626).
+
+    A restart pass that reaches the same selector and pick then reuses this run's copy
+    (:func:`keeps_local_image`) instead of staging it again; a changed selector or pick
+    still re-fetches, and :func:`retire_failed_pass` drops the record if the fetch fails.
+    """
+    if dep_ref.is_local and dep_ref.local_path:
+        return
+    request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+    staged = ctx.__dict__.setdefault("_staged_selectors", {})
+    staged.setdefault(install_path, (request, dep_ref.get_unique_key()))
+
+
 def retire_failed_pass(ctx, transitive_failures: list, callback_failures: set) -> None:
     """A restart discards the pass that recorded these failures (#6797 class B).
 

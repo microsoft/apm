@@ -1,0 +1,17 @@
+{
+  "issue": 6929,
+  "pr": 6929,
+  "fixed_in": "Unreleased",
+  "summary": "apm policy status -g dropped the user key layer when a configured policy-source failed to load (the failure is projected to outcome absent), so status listed no user policy while -g installs failed closed on it. The layer now shows the source and its routed failure; with no key it still shows 'user key: none'. cost: none, one attribute check on the rows status already builds, no new I/O.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_admin_policy_layers.py::test_policy_status_shows_a_configured_user_key_that_fails_to_load"
+  ],
+  "why_missed": "the layer cells covered a user key that loads and no key at all, never a configured key whose source fails, and the row filter read outcome != absent without knowing that a failed named source is projected to absent",
+  "negative_control": "tests/lifecycle/security/test_admin_policy_layers.py::test_policy_status_without_a_user_key_still_names_none (no key still lists 'user key: none')"
+}

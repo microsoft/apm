@@ -1,0 +1,18 @@
+{
+  "issue": 6449,
+  "pr": 6640,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci at user scope with COPILOT_HOME outside HOME reports an untouched Copilot hook file an older APM rendered (one locked hash matches and bytes equal a retired render of the same locked inputs) as a warned stale-render check naming 'apm install -g', not failing drift; an edited file stays drift.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_a_retired_copilot_hook_render_is_stale_at_user_scope_with_copilot_home_outside_home",
+    "tests/unit/install/test_retired_renders.py::test_an_external_copilot_home_retired_render_is_stale_only_when_untouched"
+  ],
+  "why_missed": "the #6382 stale cells covered project scope only; no cell put a Copilot target root outside the audit deployment root, where the drift finding names an absolute live path, the render capture sits under the external replay projection and the ledger record is target-relative; the stale notice was pinned only at project scope, so its user-scope remedy named 'apm install' instead of 'apm install -g' and no cell ran the printed hint",
+  "negative_control": "mutation: src/apm_cli/install/retired_renders.py:169 hashes.setdefault(str(live), []).append(record.content_hash) -> .extend((record.content_hash, 'sha256:x')) (two locked hashes) -> tests/unit/install/test_retired_renders.py::test_an_external_copilot_home_retired_render_is_stale_only_when_untouched[untouched] red: ('.../copilot-home/hooks/kit-events.json', 'modified') != (..., 'stale')"
+}

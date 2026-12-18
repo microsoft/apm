@@ -166,6 +166,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "list-missing-items": "advised by 'apm list', which only observes; "
     "tests/unit/lens/test_render.py asserts the printed sentence, and its 'apm install' "
     "is the executed dependencies-not-installed command",
+    "dependencies-not-installed-frozen": "executed end to end under CI by J15 steps 18-19 "
+    "(tests/lifecycle/journeys/test_journeys.py::test_journey[J15], #6930)",
     "frozen-update-conflict": "usage refusal; the reported state is the flag combination, "
     "not project state",
     "bundle-repack-plugin": "runs in the publisher's source project, not the consumer that "

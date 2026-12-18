@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_choice import read_saved_choice as read_saved_choice  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
 from apm_cli.install.overlay_exclude import (
@@ -33,6 +34,7 @@ from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
     _write_state,
+    load_state,
     name_unreadable,
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
@@ -186,16 +188,23 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
         from apm_cli.core.git_checkout import checkout_state_file as state_file
 
         path = state_file(checkout.git_dir, _STATE_NAME, refuse_links=False)
-        linked = next((p for p in (path.parent, path) if p.is_symlink()), path)
-        raise OverlayStateUnreadable(linked, "a link, which APM never follows") from error
+        raise _unusable_path(path) from error
 
 
-def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
-    """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
-    harnesses = _read_state(project_root).get("choice")
-    if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
-        return None
-    return tuple(dict.fromkeys(harnesses))
+def _unusable_path(path: Path) -> OverlayStateUnreadable:
+    """Why the state file's path was refused: a link on it, or a folder that cannot be
+    examined (EACCES), which disables only the personal layer, never the install."""
+    import stat
+
+    for candidate in (path.parent, path):
+        try:
+            if stat.S_ISLNK(os.lstat(candidate).st_mode):
+                return OverlayStateUnreadable(candidate, "a link, which APM never follows")
+        except FileNotFoundError:
+            continue
+        except OSError as denied:
+            return OverlayStateUnreadable(path, denied.strerror or str(denied))
+    return OverlayStateUnreadable(path, "a link, which APM never follows")
 
 
 def _checkout(project_root: Path):
@@ -338,6 +347,7 @@ class RetireResult:
     kept_unknown: tuple[str, ...] = ()  # kept: git cannot say what it tracks, or the
     unknown: str = ""  # exclude block cannot be saved; *unknown* is the reason (FXQej)
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
+    kept_denied: tuple[str, ...] = ()  # the OS refused the delete (FU-6865a)
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
     def unknown_lines(self) -> list[str]:
@@ -345,9 +355,19 @@ class RetireResult:
         from apm_cli.core.remediation import kept_note
 
         moved = "its folder changed while APM checked it"
-        return [kept_note(path, self.unknown) for path in self.kept_unknown] + [
-            kept_note(path, moved) for path in self.kept_moved
-        ]
+        return (
+            [kept_note(path, self.unknown) for path in self.kept_unknown]
+            + [kept_note(path, moved) for path in self.kept_moved]
+            + [
+                kept_note(
+                    path,  # a permission, a read-only filesystem or a held handle (Windows)
+                    "the OS refused to delete it",
+                    "Close any program that holds it open, or make it and its folder "
+                    "writable, then run the install again.",
+                )
+                for path in self.kept_denied
+            ]
+        )
 
 
 def _root_identity(project_root: Path) -> list:
@@ -458,44 +478,9 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         and contained_file(project_root, name)
         and _bytes_held(project_root / name, entry)
     )
+    from apm_cli.install.overlay_ignore import _effectively_ignored
+
     return _effectively_ignored(project_root, candidates)
-
-
-def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
-    """The *candidates* git itself ignores (#6608 _heD): an exclude line is not proof, as
-    a ``.gitignore`` negation or a force-added (tracked) path keeps it while git stages
-    the file. Any failure counts none."""
-    rules = ignore_rules(project_root, candidates) or {}
-    return frozenset(name for name in candidates if not stageable_rule(rules.get(name)))
-
-
-def stageable_rule(rule: tuple[str, str, str] | None) -> bool:
-    """Whether git would stage a path whose last matching ignore *rule* this is."""
-    return rule is None or not rule[2] or rule[2].startswith("!")
-
-
-def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
-    """Git's last matching ignore rule ``(source, line, pattern)`` for each candidate,
-    empty fields when none matches or git tracks it; ``None`` when git cannot say.
-    One batched ``check-ignore`` per invocation and candidate set (#6608 _heD, C3d)."""
-    if not candidates:
-        return {}
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo("overlay-check-ignore")
-    key = (os.fspath(project_root), tuple(candidates))
-    if memo is not None and key in memo:
-        return memo[key]
-    # The paths go through stdin, NUL-separated: no command-line limit (Windows argv).
-    stdin = b"".join(name.encode("utf-8") + b"\0" for name in candidates)
-    done = git_run(project_root, "check-ignore", "--stdin", "-z", "-v", "-n", stdin=stdin)
-    found: dict | None = None  # unknown: the checks report the files
-    if done is not None and done.returncode in (0, 1):
-        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
-        found = {fields[i + 3]: tuple(fields[i : i + 3]) for i in range(0, len(fields) - 3, 4)}
-    if memo is not None:
-        memo[key] = found
-    return found
 
 
 def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
@@ -597,12 +582,15 @@ def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -
     }
 
 
-def load_receipt(project_root: Path, *, state: dict | None = None) -> dict[str, ReceiptEntry]:
+def load_receipt(
+    project_root: Path, *, state: dict | None = None, strict: bool = False
+) -> dict[str, ReceiptEntry]:
     """The personal files APM wrote in this project, by project-relative path (from
     *state*, the sections already read, when given).
 
     A receipt recorded for another directory (a new project at a moved
     clone's old path) is ignored, so it can never delete that project's files.
+    *strict*: a malformed row raises, never reads as none.
     """
     data = (_read_state(project_root) if state is None else state).get("receipt")
     if not isinstance(data, dict):
@@ -626,7 +614,9 @@ def load_receipt(project_root: Path, *, state: dict | None = None) -> dict[str, 
             )
             for path, entry in owned_rows(data, identity, recorded).items()
         }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        if strict:
+            raise OverlayStateUnreadable(project_root, "a receipt row is malformed") from error
         return {}
 
 
@@ -775,7 +765,10 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     """Record the personal files and keep the exclude block in step with them."""
     offset = _offset(project_root)
     prefix = "" if offset == "." else offset + "/"
-    data = _read_state(project_root).get("receipt")
+    # Strict: a record named unreadable earlier in this command reads as no state, and
+    # acting on that would rewrite the exclude block before the state write refuses (#6938).
+    path = state_path(project_root)
+    data = (load_state(path)[0] if path is not None else {}).get("receipt")
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
@@ -831,6 +824,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    denied: list[str] = []
     from apm_cli.install.overlay_rehome import keep_orphaned
 
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
@@ -852,13 +846,15 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
         if outcome == "missing":
             continue
         if outcome != "deleted":
-            (edited if outcome == "edited" else moved).append(name)
+            {"edited": edited, "denied": denied}.get(outcome, moved).append(name)
             remaining[name] = entry
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
     save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited), kept_moved=tuple(moved))
+    return RetireResult(
+        tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
+    )
 
 
 def live_owners(lockfile) -> set[str]:
