@@ -184,22 +184,25 @@ def test_a_rejected_invocation_memo_result_is_still_retried_by_the_waiter() -> N
 
 
 def test_a_nested_invocation_memo_fill_on_the_same_key_completes() -> None:
-    """A fill that asks its own key again from inside the fill does not deadlock."""
+    """A fill that asks its own key again from inside the fill does not deadlock, and its
+    intermediate answer stays local: a worker arriving while the outer fill is still
+    running waits for the leader's answer instead of receiving the nested one."""
+    hold = _Hold()
     depth = {"n": 0}
 
     @memoized_per_invocation("test-nested-fill", keep=lambda _r: True)
     def lookup(name: str) -> str:
         depth["n"] += 1
         if depth["n"] == 1:
-            return "outer:" + lookup(name)
+            answer = "outer:" + lookup(name)
+            hold.enter()  # the outer fill pauses after its nested lookup
+            return answer
         return "inner"
 
-    results: dict = {}
     with invocation_scope():
-        worker = _run(lambda: lookup("a"), results, "nested")
-        worker.join(_BOUND)
-        assert not worker.is_alive(), "a nested fill on the same key deadlocked"
-    assert results["nested"] == "outer:inner"
+        results = _held_pair(hold, lambda: lookup("a"), lambda: lookup("a"))
+    assert results == {"first": "outer:inner", "second": "outer:inner"}
+    assert depth["n"] == 2
 
 
 # -- the apm.yml parse cache (APMPackage.from_apm_yml) --------------------------

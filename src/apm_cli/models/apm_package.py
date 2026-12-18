@@ -1073,8 +1073,9 @@ class APMPackage:
                 create_config=create_config,
             )
             with _apm_yml_cache_lock:
+                # A nested same-key parse inside its own fill stays local.
                 stored = _apm_yml_cache_generation == generation_snapshot
-                if stored:
+                if stored and claim.role != "nested":
                     _apm_yml_cache[cache_key] = result
         finally:
             if not stored:  # an error or a stale generation: waiters parse again

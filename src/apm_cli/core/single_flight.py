@@ -126,16 +126,26 @@ class SingleFlight:
                 del self._flights[claim.key]
         flight.done.set()
 
-    def fill(self, key: Hashable, produce: Callable[[], tuple[Any, bool]]) -> Any:
+    def fill(
+        self,
+        key: Hashable,
+        produce: Callable[[], tuple[Any, bool]],
+        nested: Callable[[], Any] | None = None,
+    ) -> Any:
         """Return ``produce()``'s answer for *key*, computing it once among concurrent callers.
 
         *produce* returns ``(answer, share)``: it checks the cache, computes on
         a miss and publishes what it may keep. A shared answer is handed to
-        every worker that waited on this fill; see :meth:`claim`.
+        every worker that waited on this fill; see :meth:`claim`. A nested fill
+        of the same key on the leading worker runs *nested* (compute without
+        publishing): its intermediate answer stays local, and only the leader's
+        answer is published.
         """
         claim = self.claim(key)
         if claim.shared:
             return claim.answer
+        if claim.role == "nested" and nested is not None:
+            return nested()
         answer, share = None, False
         try:
             answer, share = produce()

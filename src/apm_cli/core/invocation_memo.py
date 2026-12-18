@@ -190,7 +190,11 @@ def fill_per_invocation(
                 return result, True
         return result, False
 
-    return _memo_fills().fill((name, generation, key), produce)
+    def nested() -> Any:
+        # A same-key fill inside its own fill: computed, never published.
+        return _confirmed(compute(), confirm)[0]
+
+    return _memo_fills().fill((name, generation, key), produce, nested)
 
 
 def _memo_fills() -> Any:
