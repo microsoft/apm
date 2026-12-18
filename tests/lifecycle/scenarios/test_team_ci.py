@@ -296,7 +296,9 @@ def test_ci_frozen_passes_once_ana_follows_the_printed_share_remedy(tmp_path: Pa
     hints = [line for line in first.stdout.splitlines() if "stays yours" in line]
     assert first.returncode == 0 and len(hints) == 1, _args(ana, first)
     commands = oracles.quoted_apm_commands(hints[0])
-    assert commands, hints
+    # 358d0287's remedy, never 'commit the folder' (which left CI frozen red).
+    assert commands == ["apm targets add claude", "apm install"], hints
+    assert "commit apm.yml and apm.lock.yaml" in hints[0], hints
     for command in commands:  # every command the hint prints, as printed
         ran = ana.apm(*command.split()[1:])
         assert ran.returncode == 0, (hints, _args(ana, ran))
