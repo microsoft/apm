@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -217,11 +216,6 @@ def test_agents_md_is_byte_identical_whoever_compiles(tmp_path: Path, variant: s
     assert not drifted, f"AGENTS.md bytes depend on who compiles: {drifted}"
 
 
-_STALE_BLOCK = KnownFailure(
-    "#6981",
-    "audit --ci does not run the compile check, so a stale managed AGENTS.md block passes",
-    r"stale managed AGENTS.md block passed audit --ci",
-)
 _REMEDY = "apm compile"
 
 
@@ -235,7 +229,6 @@ def _codex_team_with_managed_block(world: TeamWorld, ledger: _Ledger) -> tuple[D
     return ana, ci
 
 
-@_STALE_BLOCK.mark()
 def test_a_stale_managed_block_fails_audit_ci_and_its_remedy_converges(tmp_path: Path) -> None:
     """#6981 (a): the kit moves to 2.0.0 and nobody recompiles, so the APM-owned block
     is stale. ``apm audit --ci`` fails, names AGENTS.md and prints the compile remedy;
