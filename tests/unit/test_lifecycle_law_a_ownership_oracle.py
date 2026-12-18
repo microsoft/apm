@@ -659,24 +659,45 @@ def _finishes(action, seconds: float = 5.0):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
 def test_a_fifo_is_observed_by_its_type_and_never_read(tmp_path) -> None:
-    """A FIFO in a watched tree (the [sidecar-fifo] tamper) is never read: reading one with
-    no writer blocks the run forever. Both oracles print its type, so a regular file that
-    becomes a FIFO still shows as changed."""
-    from tests.utils.artifact_snapshot import ArtifactSnapshot
+    """A FIFO in a watched tree (the [sidecar-fifo] and FIFO-config tampers) is never
+    opened: opening one with no writer blocks the run forever. Every oracle reader goes
+    through world_bytes, which prints its type, so a FIFO is PRESENT (never read as
+    absent) and a regular file that becomes a FIFO still shows as changed."""
+    from tests.lifecycle import law_c
+    from tests.utils.artifact_snapshot import ArtifactSnapshot, world_bytes
 
-    (tmp_path / "a.json").write_text("{}\n", encoding="utf-8")
+    fifo = tmp_path / "a.json"
+    info = tmp_path / ".git" / "info"
+    info.mkdir(parents=True)
+    absent = ArtifactSnapshot.capture(tmp_path)
+    fifo.write_text("{}\n", encoding="utf-8")
     regular = ArtifactSnapshot.capture(tmp_path)
     walked_regular = law_a._walk(tmp_path)
-    (tmp_path / "a.json").unlink()
-    os.mkfifo(tmp_path / "a.json")
+    fifo.unlink()
+    os.mkfifo(fifo)
+    os.mkfifo(info / "exclude")
 
-    done, fifo = _finishes(lambda: ArtifactSnapshot.capture(tmp_path))
-    walked, files = _finishes(lambda: law_a._walk(tmp_path))
-    if not (done and walked):  # release the blocked reader so the run can end
-        with open(tmp_path / "a.json", "w", encoding="utf-8"):
-            pass
+    reads = {
+        "world_bytes": lambda: world_bytes(fifo),
+        "capture": lambda: ArtifactSnapshot.capture(tmp_path),
+        "walk": lambda: law_a._walk(tmp_path),
+        "read": lambda: law_a._read(fifo),
+        "mcp_entries": lambda: law_a._mcp_entries(fifo),
+        "exclude_text": lambda: law_c.exclude_text({"git-info": info}),
+    }
+    results = {name: _finishes(read) for name, read in reads.items()}
+    for path in (fifo, info / "exclude"):  # release any blocked reader so the run can end
+        if any(not done for done, _ in results.values()):
+            with open(path, "w", encoding="utf-8"):
+                pass
 
-    assert done, "the Law C capture blocked on a FIFO"
-    assert walked, "the Law A walk blocked on a FIFO"
-    assert regular.diff(fifo).changed == {"a.json"}
-    assert files["a.json"].startswith(b"special:") and files != walked_regular
+    blocked = sorted(name for name, (done, _) in results.items() if not done)
+    assert blocked == [], f"blocked on a FIFO: {blocked}"
+    value = {name: result for name, (_, result) in results.items()}
+    assert value["world_bytes"].startswith(b"special:")
+    assert absent.diff(value["capture"]).added == {"a.json", ".git/info/exclude"}  # present
+    assert regular.diff(value["capture"]).changed == {"a.json"}
+    assert value["walk"]["a.json"].startswith(b"special:") and value["walk"] != walked_regular
+    assert value["read"] is not None and value["read"].startswith(b"special:")
+    assert value["mcp_entries"] == {}
+    assert value["exclude_text"] is not None and value["exclude_text"].startswith("special:")

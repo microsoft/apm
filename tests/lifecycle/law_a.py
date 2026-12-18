@@ -52,12 +52,13 @@ import json
 import os
 import posixpath
 import re
-import stat
 import subprocess
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from tests.utils.artifact_snapshot import world_bytes
 
 ENV = "APM_LIFECYCLE_LAW_A"
 _SKIPPED_TOP = frozenset({".git", "apm_modules", ".apm-local"})
@@ -187,11 +188,7 @@ def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, by
                 files[rel] = b"symlink:" + os.readlink(path).encode()
                 continue
             try:
-                mode = path.lstat().st_mode
-                # A FIFO, socket or device is never read (a FIFO blocks): its type is the print.
-                files[rel] = (
-                    path.read_bytes() if stat.S_ISREG(mode) else b"special:%o" % stat.S_IFMT(mode)
-                )
+                files[rel] = world_bytes(path)
             except OSError:
                 continue
     return files
@@ -277,7 +274,7 @@ def _applied(project: Path, apm_home: Path | None) -> dict[str, str]:
     found: dict[str, str] = {}
     for receipt in sorted((apm_home / "deployment-receipts").glob("*.json")):
         try:
-            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data = json.loads(world_bytes(receipt).decode("utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict) or data.get("root") not in roots:
@@ -358,7 +355,7 @@ def _profiles(project: Path, files: Mapping[str, bytes]) -> dict[str, str]:
     """
     try:
         state = _git_dirs(project)[0] / "apm" / "personal-skills.json"
-        data = json.loads(state.read_bytes())
+        data = json.loads(world_bytes(state))
     except (OSError, ValueError):
         return {}
     found: dict[str, str] = {}
@@ -380,7 +377,7 @@ def _profiles(project: Path, files: Mapping[str, bytes]) -> dict[str, str]:
 def _personal(project: Path) -> dict[str, str]:
     state = _git_dirs(project)[0] / "apm" / "harness-overlay.json"
     try:
-        data = json.loads(state.read_text(encoding="utf-8"))
+        data = json.loads(world_bytes(state).decode("utf-8"))
     except (OSError, ValueError):
         return {}
     files = (data.get("receipt") or {}).get("files") if isinstance(data, dict) else None
@@ -396,12 +393,12 @@ def _git_dirs(project: Path) -> tuple[Path, Path]:
     if not dot.is_file():
         return dot, dot
     try:
-        pointer = dot.read_text(encoding="utf-8").split(":", 1)[1].strip()
+        pointer = world_bytes(dot).decode("utf-8").split(":", 1)[1].strip()
     except (OSError, IndexError):
         return dot, dot
     git_dir = (project / pointer).resolve()
     try:
-        common = (git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        common = (git_dir / world_bytes(git_dir / "commondir").decode("utf-8").strip()).resolve()
     except OSError:
         common = git_dir
     return git_dir, common
@@ -427,7 +424,7 @@ def _scripts(manifests: list[bytes | None]) -> str:
 
 def _read(path: Path) -> bytes | None:
     try:
-        return path.read_bytes()
+        return world_bytes(path)
     except OSError:
         return None
 
@@ -443,7 +440,7 @@ def _mcp_writes(project: Path, apm_home: Path | None) -> tuple[set[tuple[str, st
         return writes, set()
     for evidence in sorted((apm_home / "deployment-receipts" / "mcp").glob("*.json")):
         try:
-            data = json.loads(evidence.read_text(encoding="utf-8"))
+            data = json.loads(world_bytes(evidence).decode("utf-8"))
         except (OSError, ValueError):
             continue
         for table in ("writes", "adopted"):
@@ -489,7 +486,7 @@ def _mcp_owned(state: Ownership, config: str) -> set[str]:
 
 def _mcp_entries(path: Path) -> dict[str, str]:
     try:
-        raw = path.read_bytes()
+        raw = world_bytes(path)
         data = tomllib.loads(raw.decode()) if path.suffix == ".toml" else json.loads(raw)
     except (OSError, ValueError, UnicodeDecodeError):
         return {}
