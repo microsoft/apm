@@ -600,7 +600,8 @@ def _inactive_skill_roots(
 @memoized_per_invocation("skill-adoption-manifest-targets", keep=lambda _names: True)
 def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
     """The harnesses ``targets:`` names in *manifest_root*'s apm.yml; None when it
-    declares none (auto-detect), so every inactive root is a narrowed run's.
+    declares none (auto-detect), so every inactive root is a narrowed run's. A declared
+    ``targets: []`` (the empty team) is an empty set: every root is a dropped one.
 
     Read once per command and manifest root, and only once a skill has a copy in an
     inactive root: a converged install never parses apm.yml here."""
@@ -614,7 +615,7 @@ def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
         names = declaration.restriction() if declaration is not None else None
     except TargetResolutionError:
         return None
-    return frozenset(map(normalize_target_name, names)) if names else None
+    return None if names is None else frozenset(map(normalize_target_name, names))
 
 
 def report_stale_kept_copies(
