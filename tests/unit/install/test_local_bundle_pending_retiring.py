@@ -141,3 +141,41 @@ def test_skipped_bundle_file_lines_read_the_lock_once_per_version(
     assert len(reads) == 2, reads
     assert lines[0].startswith("Skipped "), lines
     assert all("APM has no record of the bytes" in line for line in lines[1:]), lines
+
+
+def test_a_failed_record_rollback_never_masks_the_publication_error(tmp_path: Path) -> None:
+    """The publication failure is the error shown; a rollback that also fails is a
+    warning naming the record to fix by hand (#6826)."""
+    from apm_cli.install.local_bundle_pending import publish_with_record
+
+    class _Refused(RuntimeError):
+        pass
+
+    class _Plan:
+        name, slug = "pack", "pack"
+
+        @property
+        def declared(self) -> bool:  # the real publication reads it first, then fails
+            raise _Refused("publication failed")
+
+    class _Record:
+        scope_dir, slug = tmp_path, "pack"
+
+        def commit(self) -> None:
+            pass
+
+        def rollback(self) -> None:
+            raise OSError("record is read-only")
+
+    warnings: list[str] = []
+
+    class _Logger:
+        def warning(self, message: str) -> None:
+            warnings.append(message)
+
+    with pytest.raises(_Refused, match="publication failed"):
+        publish_with_record(_Plan(), object(), _Record(), tmp_path, False, _Logger())
+
+    assert len(warnings) == 1
+    assert ".local-bundle-pending.json" in warnings[0]
+    assert "restore its 'pack' entry by hand" in warnings[0]
