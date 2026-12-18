@@ -150,7 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `apm runtime setup` installs the requested `--version`, retries Windows downloads, and names a fix when the runtime cannot run. (#6540, #6580, #6585, #6729, #6888)
 - On Intel Macs, upstream Copilot CLI 1.0.128 crashes; run `apm runtime setup copilot --version 1.0.122`. (#6883)
-- On Windows with long paths disabled, installs copy cache paths past 260 characters, and interrupted-install replay keeps a rewritten lock. (#6739, #7060)
+- On Windows with long paths disabled, installs copy cache paths past 260 characters or name the fix. (#7060)
+- Interrupted-install replay keeps a rewritten lock. (#6739)
 
 ### Security
 
@@ -170,6 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Packed Claude plugin bundles with MCP servers or hooks are not yet installed through the native plugin route; a fix follows in 1.0.1. (#6823)
 - An MCP server APM wrote can stay in a harness config on another machine after its runtime is deselected; a fix follows in 1.0.1. (#4864)
 - In a 3-layer policy chain, a refusal repeated across layers keeps the first layer's action, so an enterprise `warn` can mask an org `deny` for the same path (never weaker than 0.42). Fix in 1.0.1 (#7099).
+- If apm.yml still uses the deprecated `target: agents`, `apm uninstall` of a package that declares MCP servers can leave its server configured and still exit 0. Switch to `targets: [copilot]` and run `apm install` before uninstalling. Fix in 1.0.1 (#7111).
+- Release performance budget (#6279): the 1.0.0 run collected linux and macOS measurements, but budget thresholds are not calibrated yet, so no pass/fail verdict was issued; the pypi lane's replay measurement is invalid (#7114).
 
 ## [0.42.0] - 2026-12-15
 
