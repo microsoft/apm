@@ -58,3 +58,22 @@ def test_a_target_root_selection_ends_with_its_command(tmp_path: Path) -> None:
     with invocation_scope():
         assert not target_root_selected(tmp_path / ".claude")
     assert not target_root_selected(tmp_path / ".claude")
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_a_root_selected_under_one_spelling_is_present_under_another(tmp_path: Path) -> None:
+    """Windows CI selected C:\\Users\\RUNNER~1\\... and asked under the long name; a
+    link spelling is the portable stand-in: one root, two spellings, one selection."""
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    with invocation_scope():
+        make_target_root(alias / ".claude")
+
+        assert target_root_selected(real / ".claude")
+        assert not target_root_selected(real / ".cursor")

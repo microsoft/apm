@@ -157,7 +157,7 @@ def _create_target_dirs(
     transaction's live list), each directory is appended as it is made, so an
     error part way never discards the record a rollback reads.
     """
-    from apm_cli.integration.targets import make_target_root
+    from apm_cli.integration.targets import make_target_root, root_selected_by_install
     from apm_cli.utils.path_security import refuse_foreign_user_link, refuse_unusable_link
 
     targets = [_t for _t in targets if _t.resolved_deploy_root is None]
@@ -168,11 +168,9 @@ def _create_target_dirs(
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
     created = [] if created is None else created
     for _t in targets:
-        if not _t.auto_create and not explicit:
-            continue
-        if _t.skills_only:
-            # The skill integrator creates the root when it writes a skill, so
-            # an install that deploys nothing leaves no empty directory behind.
+        # A skills-only root is made by the skill integrator's first write, so an
+        # install that deploys nothing leaves no empty directory behind.
+        if not root_selected_by_install(_t, user_scope=True, explicit=bool(explicit)):
             continue
         _root = _t.root_dir
         _target_dir = project_root / _root
@@ -709,10 +707,12 @@ def run_targets_phase(ctx) -> None:
         if profile is None:
             continue
 
-        target_dir = project_root / profile.root_dir
-        if not target_dir.exists() and profile.materializes_root:
-            from apm_cli.integration.targets import make_target_root
+        from apm_cli.integration.targets import make_target_root, root_selected_by_install
 
+        target_dir = project_root / profile.root_dir
+        if not target_dir.exists() and root_selected_by_install(
+            profile, user_scope=False, explicit=False
+        ):
             make_target_root(target_dir, ctx.created_target_roots)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.
