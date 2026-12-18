@@ -210,8 +210,8 @@ no normative weight and are descriptive prose.
 Every normative statement in this document carries a stable identifier
 of the form `req-<group>-<NNN>` (for example `req-mf-001`) anchored
 directly above the statement. These identifiers are stable across
-errata; a renumbering requires a minor version bump as defined in
-[Section 9.2](#92-breaking-vs-non-breaking-change-definition).
+errata; a renumbering requires a major version bump as defined in
+[Section 9.1](#91-spec-versioning).
 
 Conformance classes are defined normatively in
 [Section 11.1](#111-conformance-classes-normative); the four roles are
@@ -1962,10 +1962,9 @@ Variable placeholders are compared as literal strings, not expanded.
 An operation whose effect would insert, remove, or modify a manifest
 dependency entry MUST be rejected in frozen mode before that
 modification takes effect. The frozen-install operation is opt-in in
-1.0.0 via `--frozen` (or equivalent); a future minor revision will flip
-the default to "frozen when a lockfile is present" (deferred to v0.x
-minor, see
-[Section 9.2](#92-breaking-vs-non-breaking-change-definition)).
+1.0.0 via `--frozen` (or equivalent). Making "frozen when a lockfile is
+present" the default changes a specified evaluation, so it requires a
+major version ([Section 9.1](#91-spec-versioning)).
 
 <a id="req-lk-018"></a>
 **[req-lk-018]** A conforming **consumer** implementation SHOULD
@@ -1973,8 +1972,8 @@ default to frozen-install behaviour when the `CI` environment
 variable is truthy (defined as: present and not the literal strings
 `""`, `"0"`, `"false"`, case-insensitive). The user MAY override
 the SHOULD-default via explicit non-frozen invocation. This
-SHOULD-on-CI rule is a transition step toward the v0.x default
-flip in [req-lk-006](#req-lk-006).
+SHOULD-on-CI rule is a transition step toward a default flip in
+[req-lk-006](#req-lk-006), which requires a major version.
 
 <a id="req-lk-007"></a>
 **[req-lk-007]** A conforming **consumer** implementation SHOULD
@@ -5220,7 +5219,7 @@ A deprecation is announced in a minor; the deprecated form stays valid and
 consumers SHOULD warn. It is removed only in the next major, and no earlier
 than both 90 days after the release that announced it
 ([Section 9.5](#95-migration-windows-for-consumers)) and two shipped
-releases of an implementation that warned.
+minor releases of the APM CLI that warned.
 
 This guarantee covers the specification. An implementation's own
 compatibility policy, including fields it supports beyond this
@@ -5272,10 +5271,12 @@ minor with a migration window):
 ### 9.4 Errata vs. new revision
 
 **Errata** are clarifications that do not change implementation
-behaviour. They are merged inline with an `[Errata YYYY-MM-DD]`
-footnote and summarised at the top of [Appendix D](#appendix-d-revision-history).
-A new revision (minor bump) is required for any change that
-satisfies the breaking-change definition in [Section 9.2](#92-breaking-vs-non-breaking-change-definition).
+behaviour. From 1.0.0 they are published as a later patch version, with
+an `[Errata YYYY-MM-DD]` footnote and an entry at the top of that
+version's [Appendix D](#appendix-d-revision-history); a published
+version's file is never edited. Any change that satisfies the
+breaking-change definition in [Section 9.2](#92-breaking-vs-non-breaking-change-definition)
+requires a new major version ([Section 9.1](#91-spec-versioning)).
 
 ### 9.5 Migration windows for consumers
 
@@ -5344,8 +5345,7 @@ null `$schema` as an unsupported schema.
 A version equivalence a reader states over in-grammar ids (policy
 major 0 reads any id at or below 0.1 as 0.1, published or not) is not
 URL normalization. An absent `$schema` is not a value under
-req-sid-001. This version does not specify whether a manifest reader
-reads a null `$schema` as absent. At major 0, a
+req-sid-001. At major 0, a
 manifest reader matches a published id only exactly (manifest-v0.9 is
 refused), and a policy reader compares MAJOR.MINOR as stated above.
 
