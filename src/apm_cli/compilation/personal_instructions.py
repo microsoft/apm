@@ -489,10 +489,32 @@ def _all_rows(project_root: Path, state: Mapping | None = None) -> dict:
 
 
 def _prefix(project_root: Path) -> str:
-    from apm_cli.install.overlay_state import _offset
+    return _where(project_root)[0]
 
+
+def _where(project_root: Path) -> tuple[str, list | None]:
+    """``(worktree prefix, folder identity or None)`` of *project_root*, resolved once per
+    command: the folder cannot move while one command runs, and each resolve walks the
+    path (realpath). cost: one root resolve and one identity stat per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import _offset, _root_identity
+
+    memo = invocation_memo(_WHERE_MEMO)
+    key = os.path.abspath(project_root)
+    if memo is not None and key in memo:
+        return memo[key]
     offset = _offset(project_root)
-    return "" if offset == "." else offset + "/"
+    try:
+        identity = _root_identity(project_root)
+    except OSError:
+        identity = None
+    where = ("" if offset == "." else offset + "/", identity)
+    if memo is not None:
+        memo[key] = where
+    return where
+
+
+_WHERE_MEMO = "personal-instructions-root"
 
 
 def _rows(project_root: Path) -> dict:
@@ -508,13 +530,7 @@ def _rows(project_root: Path) -> dict:
 
 def _owned_rows(project_root: Path, state: Mapping | None = None) -> dict:
     """``{project path: (worktree key, row)}`` of the rows this project owns."""
-    from apm_cli.install.overlay_state import _root_identity
-
-    prefix = _prefix(project_root)
-    try:
-        identity = _root_identity(project_root)
-    except OSError:
-        identity = None
+    prefix, identity = _where(project_root)
     owned: dict = {}
     for key, row in _all_rows(project_root, state).items():
         if not isinstance(row, dict):
@@ -560,10 +576,11 @@ def _store(project_root: Path, rows: dict) -> None:
     (#6761 review)."""
     from apm_cli.install.overlay_state import _root_identity
 
-    prefix = _prefix(project_root)
+    prefix, identity = _where(project_root)
     owned = _owned_rows(project_root)
     mine = {key for key, _row in owned.values()}
-    identity = _root_identity(project_root)
+    if identity is None:
+        identity = _root_identity(project_root)  # unexaminable: raise as before
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
     written: set[str] = set()
     for name, row in rows.items():
