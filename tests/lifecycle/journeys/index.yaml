@@ -1243,6 +1243,79 @@ journeys:
     oracles:
     - O5
     - O9
+  - n: 9
+    cmd: 'targets: [claude, copilot, cursor]; apm install'
+    kind: edit
+    exit: 0
+    key_lines:
+    - '[i] Targets: claude, copilot, cursor  (source: apm.yml)'
+    forbidden_lines: []
+    files:
+    - .claude/rules/live.md and a local .apm/ team.md deployed and recorded
+    oracles:
+    - O5
+    - O9
+  - n: 10
+    cmd: apm compile
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md and a CLAUDE.md that imports it
+    oracles:
+    - O3
+    - O6
+  - n: 11
+    cmd: apm install --frozen (CI after the committed compile)
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines:
+    - Retired .claude/rules/
+    files: []
+    oracles:
+    - O5
+    - I3
+  - n: 12
+    cmd: apm install (retires the carried rule and its lock row in one write)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Retired .claude/rules/live.md: AGENTS.md now carries it for Claude Code.'
+    - '[i] Retired .claude/rules/team.md: AGENTS.md now carries it for Claude Code.'
+    forbidden_lines: []
+    files:
+    - .claude/rules/live.md and team.md removed; apm.lock.yaml drops them
+    oracles:
+    - O5
+    - O9
+  - n: 13
+    cmd: apm install --frozen (converged)
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - I3
 - id: J10
   persona: consumer
   title: Global (-g) setup
