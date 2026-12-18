@@ -43,6 +43,7 @@ from apm_cli.utils.http_credentials import (
     origin_bounded_request,
 )
 from tests.unit.test_packer import _setup_project
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = [
     pytest.mark.component,
@@ -176,7 +177,9 @@ def test_interactive_approval_is_persisted_per_user_never_in_apm_yml(
     user_config = tmp_path / "home" / ".apm" / "config.json"
     monkeypatch.setattr(executables, "_user_config_file", lambda: user_config)
     monkeypatch.setattr(executables, "_legacy_approvals_path", lambda: tmp_path / "legacy.yml")
-    for name in ("APM_NON_INTERACTIVE", "CI"):
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal.
+    for name in NON_INTERACTIVE_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
