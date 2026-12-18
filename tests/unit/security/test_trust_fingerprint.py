@@ -651,19 +651,38 @@ def test_a_root_manifest_never_shadows_another_manifests_declared_skill_root(
     assert (verdict.allowed, verdict.reason) == (False, "denied")
 
 
-def _count_exec_type_walks(monkeypatch) -> list[Path]:
-    """Every whole-plugin exec-type walk, recorded by the package scan it starts with."""
-    from apm_cli.security import executables
+def _count_exec_type_walks(monkeypatch) -> list[tuple[Path, object | None]]:
+    """Every whole-plugin exec-type walk, with the read-only pass token it ran under.
 
-    walked: list[Path] = []
-    scan = executables.scan_package_executables
+    Recorded at a collaborator the walk calls exactly once, the Agent Plugin
+    detector (the owner under test, security.trust, is never patched).
+    """
+    import importlib
+
+    from apm_cli.security.trust_fingerprint import _READ_ONLY_PASS
+
+    detect = importlib.import_module("apm_cli.agent_plugins.loader").detect_agent_plugin
+    walked: list[tuple[Path, object | None]] = []
 
     def counted(root, *args, **kwargs):
-        walked.append(Path(root))
-        return scan(root, *args, **kwargs)
+        walked.append((Path(root), _READ_ONLY_PASS.get()))
+        return detect(root, *args, **kwargs)
 
-    monkeypatch.setattr(executables, "scan_package_executables", counted)
+    monkeypatch.setattr("apm_cli.agent_plugins.loader.detect_agent_plugin", counted)
     return walked
+
+
+def _in_the_audit_pass(monkeypatch, project: Path, consumers) -> None:
+    """Run *consumers* inside run_baseline_checks, at its first collaborator call."""
+    calls: list[int] = []
+
+    def manifest(root):
+        if not calls:
+            calls.append(1)
+            consumers()
+        return Path(root) / "apm.yml"
+
+    monkeypatch.setattr("apm_cli.policy.ci_checks.manifest_file", manifest)
 
 
 def test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once(
@@ -673,7 +692,6 @@ def test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once(
     their N locked-decision consumers share ONE native exec-type walk (was N)."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.policy import ci_checks
-    from apm_cli.policy.models import CheckResult
     from apm_cli.security.trust import native_plugin_exec_types
 
     plugin = tmp_path / "plugin"
@@ -681,14 +699,13 @@ def test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once(
     (plugin / "hooks").mkdir()
     walked = _count_exec_type_walks(monkeypatch)
     verdicts = []
-
-    def consumers(*_args, **_kwargs):
-        verdicts.extend(native_plugin_exec_types(plugin) for _ in range(3))
-        return CheckResult(name="lockfile-exists", passed=False, message="stop")
-
-    monkeypatch.setattr(ci_checks, "_check_lockfile_exists", consumers)
     project = tmp_path / "project"
     project.mkdir()
+    _in_the_audit_pass(
+        monkeypatch,
+        project,
+        lambda: verdicts.extend(native_plugin_exec_types(plugin) for _ in range(3)),
+    )
     with invocation_scope():
         ci_checks.run_baseline_checks(project)
 
@@ -763,49 +780,38 @@ def test_the_install_admission_path_never_reuses_a_walk_from_an_audit_pass(
 ) -> None:
     """PERF-EXEC-TYPE-MEMO (QL security ack): the walk memo lives only inside
     run_baseline_checks' read-only pass. The install admission path that decides
-    what deploys (current_exec_decision, whole plugin, sealed as install seals it)
-    walks on every call with no pass token, after any number of audit passes, and
-    every audit pass gets a fresh token (no cross-pass reuse)."""
+    what deploys (plan_admission._declared_exec_types, whole plugin, sealed as
+    install seals it) walks on every call with no pass token, after any number of
+    audit passes, and every audit pass gets a fresh token (no cross-pass reuse)."""
     from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.exec_gate import current_exec_decision
+    from apm_cli.install.plan_admission import _declared_exec_types
     from apm_cli.policy import ci_checks
-    from apm_cli.policy.models import CheckResult
-    from apm_cli.security import trust, trust_fingerprint
     from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
 
     plugin = tmp_path / "plugin"
     _sealed_native_plugin(plugin)
     (plugin / "hooks").mkdir()
     walked = _count_exec_type_walks(monkeypatch)
-    tokens: list[object | None] = []
-    walk = trust._walk_native_plugin_exec_types
-
-    def observed(root):
-        tokens.append(trust_fingerprint._READ_ONLY_PASS.get())
-        return walk(root)
-
-    monkeypatch.setattr(trust, "_walk_native_plugin_exec_types", observed)
-    monkeypatch.setattr(trust, "package_exec_decision", lambda *_a, **_k: ("deployed", ()))
-
-    def consumers(*_args, **_kwargs):
-        native_plugin_exec_types(plugin)
-        native_plugin_exec_types(plugin)
-        return CheckResult(name="lockfile-exists", passed=False, message="stop")
-
-    monkeypatch.setattr(ci_checks, "_check_lockfile_exists", consumers)
     project = tmp_path / "project"
     project.mkdir()
     info = SimpleNamespace(install_path=str(plugin), dependency_ref=None, package=None)
     with invocation_scope():
-        trust_fingerprint.seal_native_plugin(plugin)
-        ci_checks.run_baseline_checks(project)
-        ci_checks.run_baseline_checks(project)
+        seal_native_plugin(plugin)
+        for _ in range(2):  # two passes, each with its own run_baseline_checks call
+            _in_the_audit_pass(
+                monkeypatch,
+                project,
+                lambda: [native_plugin_exec_types(plugin) for _ in range(2)],
+            )
+            ci_checks.run_baseline_checks(project)
         assert len(walked) == 2, walked  # one walk per pass, none shared across passes
         for _ in range(2):
-            assert current_exec_decision(lambda: None, info, "kit", whole=True)[0] == "deployed"
+            assert "hooks" in _declared_exec_types(info, "kit", whole=True)[3]
 
     assert len(walked) == 4, walked  # every install admission call walked
+    tokens = [token for _root, token in walked]
     assert tokens[0] is not None and tokens[1] is not None and tokens[0] is not tokens[1]
     assert tokens[2:] == [None, None], tokens
