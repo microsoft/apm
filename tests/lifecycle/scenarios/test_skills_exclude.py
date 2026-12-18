@@ -321,3 +321,92 @@ def test_registry_route_applies_the_exclusion_and_replays_it(lifecycle_world: Wo
     assert not row.get("skill_subset")
     frozen = driver.run(world, ("install", "--frozen"))
     assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
+
+
+def test_upstream_renaming_an_excluded_skill_fails_and_keeps_the_deployment(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _installed(world)
+    before = _snapshot(world)
+    lib = world.project.parent / "lib"
+    (lib / ".apm" / "skills" / "lint").rename(lib / ".apm" / "skills" / "linter")
+    result = driver.run(world, ("install", "--update"))
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert "lint" in result.stdout + result.stderr
+    assert _snapshot(world) == before
+
+
+def test_frozen_refuses_a_manifest_exclusion_that_differs_from_the_lock(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _installed(world)
+    _declare(world, "{exclude: [review]}")
+    before = _snapshot(world)
+    result = driver.run(world, ("install", "--frozen"))
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert _snapshot(world) == before
+    assert _deployed(world) == ["build", "review"]
+
+
+def test_a_diamond_with_an_include_and_an_exclude_edge_fails_clearly(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _declare(world, "{exclude: [lint]}")
+    mid = world.project.parent / "mid"
+    mid.mkdir()
+    (mid / "apm.yml").write_text(
+        "name: mid\nversion: 1.0.0\ndependencies:\n  apm:\n"
+        "    - path: ../lib\n      skills: [review]\n",
+        encoding="ascii",
+    )
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append({"path": "../mid"})
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    before = _snapshot(world)
+    result = driver.run(world, ("install",))
+    text = result.stdout + result.stderr
+    assert result.returncode != 0, text
+    assert "Conflicting skills selections" in text, text
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+
+
+def test_two_identical_exclusion_edges_merge(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _declare(world, "{exclude: [lint]}")
+    mid = world.project.parent / "mid"
+    mid.mkdir()
+    (mid / "apm.yml").write_text(
+        "name: mid\nversion: 1.0.0\ndependencies:\n  apm:\n"
+        "    - path: ../lib\n      skills: {exclude: [lint]}\n",
+        encoding="ascii",
+    )
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append({"path": "../mid"})
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["build", "review"]
+
+
+def test_user_scope_applies_the_exclusion(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    lib = world.project.parent / "lib"
+    lib.mkdir()
+    (lib / "apm.yml").write_text("name: lib\nversion: 1.0.0\n", encoding="ascii")
+    for name in ("build", "lint", "review"):
+        _skill(lib, name)
+    manifest = yaml.safe_load((world.apm_home / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest["dependencies"] = {"apm": [{"path": str(lib), "skills": {"exclude": ["lint"]}}]}
+    (world.apm_home / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+    result = driver.run(world, ("install", "-g"), scope="user")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    deployed = sorted(
+        p.parent.name for p in world.root.rglob("SKILL.md") if ".claude/skills" in p.as_posix()
+    )
+    assert deployed == ["build", "review"], deployed

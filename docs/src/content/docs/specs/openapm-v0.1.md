@@ -2919,6 +2919,16 @@ or `resolved_by` ([req-rs-010](#req-rs-010)). Per-dependency subset
 selection support follows the optional-feature disclosure in
 [Section 11.2](#112-how-to-claim-conformance).
 
+A dependency's `skills:` MAY instead be the object `{exclude: [name, ...]}`
+(candidate): every skill the package ships is selected except the named
+ones. The object has exactly the key `exclude`; unknown keys, other
+shapes and excluded names the package does not ship are errors. `exclude: []`
+selects every skill, and excluding every skill selects none on purpose.
+Declarations of one package that mix an exclusion with a positive list, or
+carry different exclusion lists, MUST fail rather than be merged. A lockfile
+entry records the intent as `skill_exclude` next to the resolved
+`skill_subset`; consumers that do not know the field ignore it.
+
 Example (informative): `acme/a` declares `acme/bundle` with
 `skills: [alpha]` and `targets: [claude]`, and `acme/b` declares it with
 `skills: [gamma]` and `targets: [copilot]`. `alpha` deploys only for

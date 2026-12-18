@@ -86,6 +86,32 @@ APM saves the selection as a `skills:` list on the entry, so a bare
 and run `apm install`. `apm install contoso/review-skills#v2` on that entry
 changes only its `ref`; `skills:`, `targets:` and `alias:` stay.
 
+## Keep a collection except some skills
+
+To take every skill a package ships except a few, name the ones to leave out:
+
+```yaml
+dependencies:
+  apm:
+    - git: https://github.com/contoso/review-skills.git
+      ref: v2
+      skills:
+        exclude: [lint]
+```
+
+Skills the package adds later deploy on the next `apm update`; the ones you
+excluded stay out. An excluded name the package no longer ships fails the
+install and names the available skills, so a rename upstream never goes
+unnoticed. `exclude: []` excludes nothing, and excluding every skill installs
+none of them on purpose.
+
+`skills:` takes either a list of names or an `exclude` object, never both, and
+`exclude` cannot be combined with `targets:` on the same dependency yet.
+`--skill` refuses a dependency declared with `exclude`; change the mode in
+`apm.yml` instead. A package that is one skill or a native plugin bundle cannot
+be filtered, so `exclude` on one fails. Exclusion decides what APM deploys; it
+is not a tool-use boundary, and the package stays downloaded in `apm_modules/`.
+
 ## Install local paths and bundles
 
 A local folder or file installs like any other package. A single file is
