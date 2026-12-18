@@ -334,6 +334,8 @@ _RELEASE_PAD = re.compile(r" {2,}(?=apm-guide ?[#@]<RELEASE>)")
 
 def _release_padless(lines: list[str]) -> list[str]:
     return [_RELEASE_PAD.sub("  ", line) for line in lines]
+
+
 _FENCE = re.compile(
     r"^(?P<indent>[ \t]*)```(?P<info>[^\n]*)\n(?P<body>.*?)^(?P=indent)```[ \t]*$", re.M | re.S
 )
