@@ -274,6 +274,10 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
         # is empty, so nothing deploys and no lock is written; the share hint names .claude.
         assert result.returncode == 0, output
         assert "claude stays yours" in flat, output
+        # Only the informational team line is CI noise; the share hint above is not.
+        assert "Team harnesses inferred" not in flat, output
+        # A CI clone keeps no per-clone state: the hint is printed, never claimed (Law C).
+        assert not (project / ".git" / "apm").exists(), output
         assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
         assert not (project / "apm.lock.yaml").exists(), output
         return
