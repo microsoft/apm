@@ -1590,9 +1590,10 @@ adopted in 1.0.0".
   still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
   - a frozen install does not recompute a local entry's anchor from its
-    `local_path` and its `declaring_parent`, or fail closed, naming the
-    entry, when the anchor cannot be recomputed or differs from the
-    recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    `local_path` and the source directory of its `declaring_parent` (or the
+    root manifest directory when that field is absent), or fail closed,
+    naming the entry, when the anchor cannot be recomputed or differs from
+    the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
     #7048.
 
   Each evidence gap still open at the cut is listed as:
