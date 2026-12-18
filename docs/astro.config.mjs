@@ -113,10 +113,14 @@ export default defineConfig({
 		'/troubleshooting/compile-zero-output-warning': '/apm/troubleshooting/common-errors/',
 		'/troubleshooting/policy-debugging': '/apm/enterprise/apm-policy/',
 		'/troubleshooting/migration': '/apm/getting-started/coming-from/',
-		// Stable OpenAPM shortlinks. Versioned URLs (/spec/v0.1) are immortal
-		// citation targets; /spec and /spec/latest alias the latest ratified version.
-		'/spec': '/apm/specs/openapm-v01/',
-		'/spec/latest': '/apm/specs/openapm-v01/',
+		// Stable OpenAPM shortlinks (#6299). Exact URLs (/spec/v1.0.0, /spec/v0.1) never
+		// move; /spec, /spec/latest, /spec/v1 and /spec/v1.0 are moving aliases of the
+		// newest published version of their range.
+		'/spec': '/apm/specs/openapm-v100/',
+		'/spec/latest': '/apm/specs/openapm-v100/',
+		'/spec/v1': '/apm/specs/openapm-v100/',
+		'/spec/v1.0': '/apm/specs/openapm-v100/',
+		'/spec/v1.0.0': '/apm/specs/openapm-v100/',
 		'/spec/v0.1': '/apm/specs/openapm-v01/',
 	},
 	integrations: [
@@ -308,8 +312,9 @@ export default defineConfig({
 					label: 'Specification',
 					collapsed: true,
 					items: [
-						// Starlight strips dots from slugs: openapm-v0.1.md -> /specs/openapm-v01/.
-						{ label: 'OpenAPM v0.1', slug: 'specs/openapm-v01' },
+						// Starlight strips dots from slugs: openapm-v1.0.0.md -> /specs/openapm-v100/.
+						{ label: 'OpenAPM 1.0.0', slug: 'specs/openapm-v100' },
+						{ label: 'OpenAPM v0.1 (Working Draft)', slug: 'specs/openapm-v01' },
 						{ label: "Editor's draft", slug: 'specs/openapm-editors-draft' },
 						{ label: 'Conformance', slug: 'specs/conformance' },
 					],
