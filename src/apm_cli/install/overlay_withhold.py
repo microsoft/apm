@@ -361,14 +361,14 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
-    line before its bytes are written. A missing file is created; an existing one is
-    never replaced (FSN0B). Why it cannot be established, else ``None``."""
+    line before its bytes are written. A missing file is only probed for (a refused run
+    writes nothing, Law C): the first cover creates it; an existing one is never
+    replaced (FSN0B). Why it cannot be established, else ``None``."""
     from apm_cli.install.overlay_state import (
         EXCLUDE_DISPLAY,
         exclude_target,
         recognized_checkout,
     )
-    from apm_cli.utils.atomic_io import atomic_write_text
 
     located = exclude_target(root)
     if located is None:
@@ -384,10 +384,9 @@ def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
             return linked
         try:
             text = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
-        except FileNotFoundError:
+        except FileNotFoundError:  # created by the first cover, after the policy gate (Law C)
             text = ""
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(exclude, text, normalize_line_endings=False)
+            _probe_writable(next(p for p in exclude.parents if p.is_dir()))
         else:  # unchanged bytes are never replaced (FSN0B): probe the folder instead
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
@@ -484,14 +483,18 @@ def personal_writes_withheld(ctx) -> bool:
 
 
 def _probe_writable(folder: Path) -> None:
-    """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
+    """Raise ``OSError`` unless the publish's staged write can land in *folder*. The
+    probe is created exclusively under a random name (never a user file) and is always
+    removed, so a run that stops after it leaves no state behind (Law C)."""
     import tempfile
 
     from apm_cli.utils.atomic_io import STAGING_PREFIX
 
     handle, staged = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=folder)
-    os.close(handle)
-    os.unlink(staged)
+    try:
+        os.close(handle)
+    finally:
+        os.unlink(staged)
 
 
 def publish_established(ctx) -> None:
