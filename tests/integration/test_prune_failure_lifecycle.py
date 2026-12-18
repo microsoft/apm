@@ -229,7 +229,9 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
     recovered = ArtifactSnapshot.capture(consumer.root)
     recovered_state = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert recovered_state.deployment_records == ()
-    assert recovered_state.lockfile_bytes is None
+    # The tracked lockfile stays, empty, as uninstall keeps it (#6976 G1 S11).
+    assert recovered_state.lockfile_bytes is not None
+    assert b"dependencies: []" in recovered_state.lockfile_bytes
     assert recovered_state.manifest_bytes == state.manifest_bytes
     assert not (consumer.root / "apm_modules/_local").exists()
     assert sentinel.read_bytes() == b"# Unowned instruction\n"
@@ -352,7 +354,8 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     assert "Retained" not in output, output
     assert not blocked.exists(), output
     state = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
-    assert state.lockfile_bytes is None, output
+    assert state.lockfile_bytes is not None, output  # kept, empty (#6976 G1 S11)
+    assert b"dependencies: []" in state.lockfile_bytes, output
     repeated = healthy.run(
         ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-child-failure-repeat"
     )
