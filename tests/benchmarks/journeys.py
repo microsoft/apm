@@ -655,6 +655,13 @@ class Context:
         env = dict(self.world.env)
         if self.serial_resolve:
             env["APM_RESOLVE_PARALLEL"] = "1"
+        if self.spawn_log is not None:
+            # The counter hook on every child's PYTHONPATH, setup and timed alike: a
+            # Python apm's verdict record binds env:PYTHONPATH, so a record an untimed
+            # setup run writes must see the timed run's value. Inert without the log.
+            env["PYTHONPATH"] = os.pathsep.join(
+                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
+            )
         return env
 
     def run(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -678,9 +685,6 @@ class Context:
         env = self.child_env()
         if self.spawn_log is not None:
             env["APM_PERF_SPAWN_LOG"] = str(self.spawn_log)
-            env["PYTHONPATH"] = os.pathsep.join(
-                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
-            )
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
