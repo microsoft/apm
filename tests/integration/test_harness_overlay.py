@@ -2731,11 +2731,10 @@ _STATE_WRITERS = frozenset(
 _THREADED_SPAN = {
     "overlay_withhold.py": (
         "_readable_replay_refusal",
-        "_receipt_refusal",
         "unserved_personal",
         "_noted_served",
     ),
-    "overlay_pull_risk.py": ("warned_pending",),
+    "overlay_pull_risk.py": ("warned_pending", "_receipt_refusal"),
     "overlay_state.py": ("exclude_current", "_receipt_files", "_moved_worktrees"),
     "overlay_exclude.py": ("_rendered_exclude",),
     "overlay_rehome.py": ("orphan_paths",),
