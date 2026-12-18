@@ -1,0 +1,110 @@
+# The CNCF agent-artifacts pilot (cncf/toc#2377), APM as one client.
+#
+# blocking: a local registry (distribution registry:3) seeded with an APS skill
+#   signed by the real cosign and notation CLIs, plus unsigned, withdrawn,
+#   stale and copied-without-referrers fixtures; the five pilot checks run for
+#   two agents and are judged on pilot_code in .apm-local/oci-outcomes.json.
+# ngc-live: the same install against live nvcr.io; informative, never blocks
+#   (it depends on a third-party registry and on NGC's content-only signature).
+#
+# Every leg uploads one JSON file per cell so another client can compare.
+# The scripts work under $RUNNER_TEMP/pilot-kit-work, outside the checkout.
+name: pilot
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pilot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # APM is unreleased for this pilot: built from microsoft/apm PR #6991 until it ships after 1.0.
+  APM_SOURCE: git+https://github.com/microsoft/apm@danielmeppiel-oci-registries-agent-packaging
+  APM_NON_INTERACTIVE: "1"
+
+jobs:
+  blocking:
+    name: pilot checks (${{ matrix.agent }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [copilot, claude]
+    services:
+      registry:
+        image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 5000:5000
+    env:
+      AGENT: ${{ matrix.agent }}
+      REG: localhost:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install APM (unreleased branch)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "$APM_SOURCE"
+          apm --version
+      - name: Install oras, cosign and notation (pinned, checksum-verified)
+        run: scripts/install-tools.sh
+      - name: Wait for the registry
+        run: |
+          for _ in $(seq 1 60); do curl -sf --max-time 2 "http://$REG/v2/" >/dev/null && exit 0; sleep 1; done
+          echo "registry did not start" >&2; exit 1
+      - name: Seed the registry (sign with cosign and notation, copy without referrers)
+        run: scripts/seed.sh
+      - name: Run the five pilot checks (file check per agent, not a load test)
+        run: scripts/checks.sh
+      - name: Upload per-cell JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pilot-apm-${{ matrix.agent }}
+          path: ${{ runner.temp }}/pilot-kit-work/results/${{ matrix.agent }}/
+          if-no-files-found: error
+
+  ngc-live:
+    name: live NGC, content-only profile (${{ matrix.agent }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [copilot, claude]
+    env:
+      AGENT: ${{ matrix.agent }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install APM (unreleased branch)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "$APM_SOURCE"
+      - name: Install from nvcr.io with --frozen (file check per agent)
+        run: scripts/ngc-live.sh
+      - name: Upload per-cell JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pilot-apm-ngc-live-${{ matrix.agent }}
+          path: ${{ runner.temp }}/pilot-kit-work/results/${{ matrix.agent }}/
+          if-no-files-found: warn

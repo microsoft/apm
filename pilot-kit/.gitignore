@@ -1,0 +1,7 @@
+# Written by apm install; never commit them.
+apm_modules/
+.apm-local/
+# The agents' skill folders that apm install fills (the lockfile records them).
+.agents/
+.claude/
+.github/skills/

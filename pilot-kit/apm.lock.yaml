@@ -1,0 +1,303 @@
+lockfile_version: '5'
+apm_version: 0.42.0
+manifest_targets:
+- claude
+- copilot
+dependencies:
+- repo_url: nvidia/skills/openfold3-nim
+  name: openfold3-nim
+  host: nvcr.io
+  resolved_ref: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+  version: unknown
+  package_type: claude_skill
+  deployed_files:
+  - .agents/skills/openfold3-nim
+  - .agents/skills/openfold3-nim/BENCHMARK.md
+  - .agents/skills/openfold3-nim/SKILL.md
+  - .agents/skills/openfold3-nim/config/skillspector-baseline.yml
+  - .agents/skills/openfold3-nim/evals/evals.json
+  - .agents/skills/openfold3-nim/evals/trigger_evals.json
+  - .agents/skills/openfold3-nim/references/api.md
+  - .agents/skills/openfold3-nim/references/examples.md
+  - .agents/skills/openfold3-nim/references/parameters.md
+  - .agents/skills/openfold3-nim/references/science.md
+  - .agents/skills/openfold3-nim/references/validation.md
+  - .agents/skills/openfold3-nim/skill-card.md
+  - .agents/skills/openfold3-nim/skill.oms.sig
+  - .claude/skills/openfold3-nim
+  - .claude/skills/openfold3-nim/BENCHMARK.md
+  - .claude/skills/openfold3-nim/SKILL.md
+  - .claude/skills/openfold3-nim/config/skillspector-baseline.yml
+  - .claude/skills/openfold3-nim/evals/evals.json
+  - .claude/skills/openfold3-nim/evals/trigger_evals.json
+  - .claude/skills/openfold3-nim/references/api.md
+  - .claude/skills/openfold3-nim/references/examples.md
+  - .claude/skills/openfold3-nim/references/parameters.md
+  - .claude/skills/openfold3-nim/references/science.md
+  - .claude/skills/openfold3-nim/references/validation.md
+  - .claude/skills/openfold3-nim/skill-card.md
+  - .claude/skills/openfold3-nim/skill.oms.sig
+  deployed_file_hashes:
+    .agents/skills/openfold3-nim/BENCHMARK.md: sha256:7432c9971bdf0311d40ab048d6ddb55ca34b6cc413d3336e59d33ad739479d58
+    .agents/skills/openfold3-nim/SKILL.md: sha256:a40a840c8542331ed3e9e08d9390bf9b88e6f9d3c46426cc2d07be67a899c2a6
+    .agents/skills/openfold3-nim/config/skillspector-baseline.yml: sha256:4082c9cdf985dd56ca41df7c5117a50ba511941c8c33e94c68429184d8854b99
+    .agents/skills/openfold3-nim/evals/evals.json: sha256:d9af3cb49353c92362e0f7d9f937c132812f02d3a94b1c6ee0552b7e39f045e6
+    .agents/skills/openfold3-nim/evals/trigger_evals.json: sha256:bdbaa62d177ac6d5379b815279732a331d17eeb61d4f2e44fd2ed88839ac30cf
+    .agents/skills/openfold3-nim/references/api.md: sha256:e228e35e745cfcce5587f267ef21810eec849c5aa07cb184c9e16d0ecbba74e4
+    .agents/skills/openfold3-nim/references/examples.md: sha256:a5c5cbbeb0ab8464718b9c05de064102346b4dfcf7530d9b97d3e1180288c04b
+    .agents/skills/openfold3-nim/references/parameters.md: sha256:a564201073c745052b30b503cc51193dca9beb9f6fa9a01ec3b82e523117b91d
+    .agents/skills/openfold3-nim/references/science.md: sha256:d6abed1fc620c1e4afcaf3cbef2fa289a126dfe009380f327181da7f376f8e54
+    .agents/skills/openfold3-nim/references/validation.md: sha256:4353739ef4d883182fc1f0887ed227da1859c76642e0ad4d5568bc5796f37167
+    .agents/skills/openfold3-nim/skill-card.md: sha256:8bca791313b852247c7343067be32e0a5a7902f0ca0fb3d4c4231d10bec82c08
+    .agents/skills/openfold3-nim/skill.oms.sig: sha256:ccab203ac434f8b6192f678da11086ab2e54bac9981f1d4d55741dc668732221
+    .claude/skills/openfold3-nim/BENCHMARK.md: sha256:7432c9971bdf0311d40ab048d6ddb55ca34b6cc413d3336e59d33ad739479d58
+    .claude/skills/openfold3-nim/SKILL.md: sha256:a40a840c8542331ed3e9e08d9390bf9b88e6f9d3c46426cc2d07be67a899c2a6
+    .claude/skills/openfold3-nim/config/skillspector-baseline.yml: sha256:4082c9cdf985dd56ca41df7c5117a50ba511941c8c33e94c68429184d8854b99
+    .claude/skills/openfold3-nim/evals/evals.json: sha256:d9af3cb49353c92362e0f7d9f937c132812f02d3a94b1c6ee0552b7e39f045e6
+    .claude/skills/openfold3-nim/evals/trigger_evals.json: sha256:bdbaa62d177ac6d5379b815279732a331d17eeb61d4f2e44fd2ed88839ac30cf
+    .claude/skills/openfold3-nim/references/api.md: sha256:e228e35e745cfcce5587f267ef21810eec849c5aa07cb184c9e16d0ecbba74e4
+    .claude/skills/openfold3-nim/references/examples.md: sha256:a5c5cbbeb0ab8464718b9c05de064102346b4dfcf7530d9b97d3e1180288c04b
+    .claude/skills/openfold3-nim/references/parameters.md: sha256:a564201073c745052b30b503cc51193dca9beb9f6fa9a01ec3b82e523117b91d
+    .claude/skills/openfold3-nim/references/science.md: sha256:d6abed1fc620c1e4afcaf3cbef2fa289a126dfe009380f327181da7f376f8e54
+    .claude/skills/openfold3-nim/references/validation.md: sha256:4353739ef4d883182fc1f0887ed227da1859c76642e0ad4d5568bc5796f37167
+    .claude/skills/openfold3-nim/skill-card.md: sha256:8bca791313b852247c7343067be32e0a5a7902f0ca0fb3d4c4231d10bec82c08
+    .claude/skills/openfold3-nim/skill.oms.sig: sha256:ccab203ac434f8b6192f678da11086ab2e54bac9981f1d4d55741dc668732221
+  source: oci
+  content_hash: sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504
+  resolved_url: oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+  resolved_hash: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+deployments:
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: null
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/BENCHMARK.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:7432c9971bdf0311d40ab048d6ddb55ca34b6cc413d3336e59d33ad739479d58
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/SKILL.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a40a840c8542331ed3e9e08d9390bf9b88e6f9d3c46426cc2d07be67a899c2a6
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/config/skillspector-baseline.yml
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:4082c9cdf985dd56ca41df7c5117a50ba511941c8c33e94c68429184d8854b99
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/evals/evals.json
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:d9af3cb49353c92362e0f7d9f937c132812f02d3a94b1c6ee0552b7e39f045e6
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/evals/trigger_evals.json
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:bdbaa62d177ac6d5379b815279732a331d17eeb61d4f2e44fd2ed88839ac30cf
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/references/api.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:e228e35e745cfcce5587f267ef21810eec849c5aa07cb184c9e16d0ecbba74e4
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/references/examples.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a5c5cbbeb0ab8464718b9c05de064102346b4dfcf7530d9b97d3e1180288c04b
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/references/parameters.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a564201073c745052b30b503cc51193dca9beb9f6fa9a01ec3b82e523117b91d
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/references/science.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:d6abed1fc620c1e4afcaf3cbef2fa289a126dfe009380f327181da7f376f8e54
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/references/validation.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:4353739ef4d883182fc1f0887ed227da1859c76642e0ad4d5568bc5796f37167
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/skill-card.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:8bca791313b852247c7343067be32e0a5a7902f0ca0fb3d4c4231d10bec82c08
+- kind: project-relative
+  target: claude
+  value: .claude/skills/openfold3-nim/skill.oms.sig
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:ccab203ac434f8b6192f678da11086ab2e54bac9981f1d4d55741dc668732221
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: null
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/BENCHMARK.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:7432c9971bdf0311d40ab048d6ddb55ca34b6cc413d3336e59d33ad739479d58
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/SKILL.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a40a840c8542331ed3e9e08d9390bf9b88e6f9d3c46426cc2d07be67a899c2a6
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/config/skillspector-baseline.yml
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:4082c9cdf985dd56ca41df7c5117a50ba511941c8c33e94c68429184d8854b99
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/evals/evals.json
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:d9af3cb49353c92362e0f7d9f937c132812f02d3a94b1c6ee0552b7e39f045e6
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/evals/trigger_evals.json
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:bdbaa62d177ac6d5379b815279732a331d17eeb61d4f2e44fd2ed88839ac30cf
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/references/api.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:e228e35e745cfcce5587f267ef21810eec849c5aa07cb184c9e16d0ecbba74e4
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/references/examples.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a5c5cbbeb0ab8464718b9c05de064102346b4dfcf7530d9b97d3e1180288c04b
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/references/parameters.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:a564201073c745052b30b503cc51193dca9beb9f6fa9a01ec3b82e523117b91d
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/references/science.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:d6abed1fc620c1e4afcaf3cbef2fa289a126dfe009380f327181da7f376f8e54
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/references/validation.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:4353739ef4d883182fc1f0887ed227da1859c76642e0ad4d5568bc5796f37167
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/skill-card.md
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:8bca791313b852247c7343067be32e0a5a7902f0ca0fb3d4c4231d10bec82c08
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/openfold3-nim/skill.oms.sig
+  runtime: null
+  scope: project
+  owners:
+  - nvcr.io/nvidia/skills/openfold3-nim
+  active_owner: nvcr.io/nvidia/skills/openfold3-nim
+  content_hash: sha256:ccab203ac434f8b6192f678da11086ab2e54bac9981f1d4d55741dc668732221

@@ -1,0 +1,8 @@
+name: cncf-agent-artifacts-pilot
+version: 0.1.0
+targets:
+  - copilot
+  - claude
+dependencies:
+  apm:
+    - oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
