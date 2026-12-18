@@ -2,7 +2,7 @@
   "issue": 7005,
   "pr": 7005,
   "fixed_in": "Unreleased",
-  "summary": "A dependencies.deny entry naming a repository did not apply to a package declared at a virtual path of that repository, direct or transitive, on install, install --frozen and audit --ci: patterns were matched against the full package path only. A deny pattern now also matches such a package by its repository coordinate (OpenAPM req-pl-018 clause (a), amended); allow still matches the full package path only. On a legacy *.visualstudio.com host, a package path whose first segment named another organization than the host's identified a repository the clone never read, so a deny naming the cloned repository missed it; such a path is now refused with the two accepted spellings, and a parked bundle's recorded package keeps its virtual path for the same deny.",
+  "summary": "A dependencies.deny entry naming a repository did not apply to a package declared at a virtual path of that repository, direct or transitive, on install, install --frozen and audit --ci: patterns were matched against the full package path only. A deny pattern now also matches such a package by its repository coordinate (OpenAPM req-pl-018 clause (a), amended); allow still matches the full package path only. On a legacy *.visualstudio.com host, a package path whose first segment named another organization than the host's identified a repository the clone never read, so a deny naming the cloned repository missed it; such a path is now refused with the two accepted spellings, and a parked bundle's recorded package keeps its virtual path for the same deny. The organization check is one helper shared by the shorthand, HTTPS, object git: and .git forms (a leading DefaultCollection is accepted and names the host's organization); a lock row written before the check is judged at check time by the repository it clones, and a legacy-host row too short to name one is denied; a parked bundle record derives its virtual path from its stored repository prefix on every host.",
   "failure_modes": [
     "routing"
   ],
@@ -18,9 +18,13 @@
     "tests/integration/test_policy_repository_identity.py::test_frozen_install_and_audit_ci_refuse_a_locked_package_at_a_denied_repository",
     "tests/unit/policy/test_matcher.py::test_a_legacy_azure_devops_path_naming_another_organization_is_refused",
     "tests/unit/policy/test_matcher.py::test_a_deny_on_a_legacy_azure_devops_repository_matches_every_spelling",
-    "tests/unit/install/test_bundle_policy_subjects.py::test_a_recorded_bundle_package_at_a_virtual_path_is_denied_by_its_repository"
+    "tests/unit/install/test_bundle_policy_subjects.py::test_a_recorded_bundle_package_at_a_virtual_path_is_denied_by_its_repository",
+    "tests/unit/policy/test_matcher.py::test_a_legacy_azure_devops_url_naming_another_organization_is_refused",
+    "tests/unit/policy/test_matcher.py::test_the_legacy_default_collection_segment_names_the_hosts_organization",
+    "tests/unit/policy/test_matcher.py::test_an_old_legacy_lock_row_is_judged_by_the_repository_it_clones",
+    "tests/unit/install/test_bundle_policy_subjects.py::test_an_older_bundle_record_keeps_the_virtual_path_on_any_host"
   ],
   "why_missed": "no cell ever denied a repo that a virtual subpath package came from: every deny cell named a package by its full path or denied a plain repository package, so the repository-coordinate subject of a virtual-path package was never judged.",
   "negative_control": "tests/unit/policy/test_matcher.py::test_a_deny_matches_the_repository_of_a_subpath_package[deny-other-subpath] and [deny-other-repo] stay allowed; [allow-repo-is-exact] keeps allow on the full path; tests/integration/test_policy_repository_identity.py::test_a_repository_allow_does_not_grant_a_package_at_its_subpath.",
-  "notes": "cost: zero I/O; one extra match per deny pattern for virtual-path packages only; the legacy-host check is one string compare at parse time."
+  "notes": "cost: zero I/O; one extra match per deny pattern for virtual-path packages, plus one for a legacy-host row whose path names another organization; one string compare at parse; no parse when reading a bundle record."
 }
