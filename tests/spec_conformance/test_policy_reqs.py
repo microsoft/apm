@@ -987,6 +987,32 @@ def test_unmanaged_files_surfacing_completeness(tmp_path):
     )
 
 
+@pytest.mark.req("req-pl-015")
+def test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding(tmp_path):
+    """req-pl-015 (c), amendment 0.1.108 (#7084): every layer of a policy chain is
+    also evaluated under its own effective rule. A parent that does not exclude a
+    file still surfaces it when the child excludes it, with the most severe
+    action among the layers that surface it; a single layer is unchanged."""
+    from apm_cli.policy.inheritance import merge_policies
+    from apm_cli.policy.policy_checks import _check_unmanaged_files
+    from apm_cli.policy.schema import ApmPolicy, UnmanagedFilesPolicy
+
+    rule = tmp_path / ".cursor" / "rules" / "x.mdc"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("x", encoding="utf-8")
+    parent = ApmPolicy(
+        unmanaged_files=UnmanagedFilesPolicy(action="deny", directories=(".cursor",))
+    )
+    child = ApmPolicy(unmanaged_files=UnmanagedFilesPolicy(exclude=(".cursor/rules/x.mdc",)))
+
+    chained = _check_unmanaged_files(tmp_path, None, merge_policies(parent, child).unmanaged_files)
+    alone = _check_unmanaged_files(tmp_path, None, parent.unmanaged_files)
+
+    assert chained.passed is False
+    assert ".cursor/rules/x.mdc" in "\n".join(chained.details)
+    assert (chained.passed, chained.details) == (alone.passed, alone.details)
+
+
 @pytest.mark.req("req-pl-016")
 def test_deployment_ledger_owner_is_hard_integrity_failure():
     """req-pl-016: a canonical deployment-ledger owner absent from the

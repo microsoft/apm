@@ -60,11 +60,24 @@ def _world(root: Path, env: dict[str, str], *, deploys: bool) -> tuple[Path, dic
     return project, {**env, "APM_POLICY_SOURCE": str(child)}
 
 
+def _argv(command: tuple[str, ...], source: str, env: dict[str, str]) -> tuple[str, ...]:
+    """The child (or, for the control, the org alone) as env source or --policy flag."""
+    policy = env["APM_POLICY_SOURCE"]
+    if source == "single":
+        policy = str(Path(policy).with_name("org.yml"))
+    if source == "env":
+        return command
+    env.pop("APM_POLICY_SOURCE")
+    return (*command, "--policy", policy)
+
+
+# "single" is the control: the org policy alone keeps 0.42.0's verdict.
+@pytest.mark.parametrize("source", ["env", "flag", "single"])
 @pytest.mark.parametrize(
     "command", [("audit", "--ci", "--no-drift"), ("install",)], ids=["audit-ci", "install"]
 )
 def test_a_child_exclude_never_widens_the_org_unmanaged_check(
-    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...], source: str
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     project, env = _world(tmp_path, isolated.subprocess_env(), deploys=command[0] == "install")
@@ -72,7 +85,9 @@ def test_a_child_exclude_never_widens_the_org_unmanaged_check(
         (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
     )
 
-    result = runner.run(command, scenario_id=f"7084-{command[0]}", cwd=project, env=env)
+    argv = _argv(command, source, env)
+
+    result = runner.run(argv, scenario_id=f"7084-{command[0]}-{source}", cwd=project, env=env)
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
