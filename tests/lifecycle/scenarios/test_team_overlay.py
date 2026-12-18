@@ -5907,9 +5907,17 @@ def test_a_detected_choice_is_still_saved_for_the_clone(tmp_path: Path) -> None:
 
 
 def _deployment_records_name(dev, rel: str) -> bool:
-    """Whether APM's deployment records for this clone (APM home) still name *rel*."""
-    receipts = dev.home / ".apm" / "deployment-receipts"
-    return any(rel in path.read_text(encoding="utf-8") for path in receipts.glob("*.json"))
+    """Whether APM's deployment records for this clone (under its APM_HOME) hold a
+    record keyed *rel*."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    receipts = Path(dev.env["APM_HOME"]) / "deployment-receipts"
+    for path in receipts.glob("*.json"):
+        rows = json.loads(path.read_text(encoding="utf-8"))["records"]
+        ledger = DeploymentLedgerCodec.from_rows(rows)
+        if rel in {record.locator.value for record in ledger.records.values()}:
+            return True
+    return False
 
 
 def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
@@ -5949,6 +5957,7 @@ def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later
     args = _args(bob, retired)
     assert retired.returncode == 0, args
     assert not (bob.project / rel).exists(), args
+    assert not _deployment_records_name(bob, rel), ("the retired file kept its record", args)
     assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
     folder = rel.rsplit("/", 1)[0]
     named = [line for line in (retired.stdout + retired.stderr).splitlines() if folder in line]
