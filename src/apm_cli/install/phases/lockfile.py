@@ -810,9 +810,10 @@ class LockfileBuilder:
                 self.ctx.existing_lockfile.mcp_config_provenance
             )
             target_servers = self.ctx.existing_lockfile.mcp_target_servers
-            from apm_cli.install.mcp.retired_destinations import (
-                lock_holds_untranslated_mcp_claims,
-            )
+            from apm_cli.core._deployment_legacy import carry_pending_mcp_retirements
+            from apm_cli.install.mcp.retired_destinations import lock_holds_untranslated_mcp_claims
+
+            carry_pending_mcp_retirements(lockfile, self.ctx.existing_lockfile)
 
             # Until the MCP phase translates them, these claims mean what the
             # recorded version meant; restamping would make the heal skip them.

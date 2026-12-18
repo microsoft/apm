@@ -81,3 +81,34 @@ def test_project_bundle_rows_keep_project_scope(tmp_path: Path, apm_binary_path:
     (row,) = _bundle_rows(world.lock(consumer))
     assert (row["scope"], row["active_owner"]) == ("project", "local-bundle")
     world.apm(consumer, "audit", "--ci", "--no-policy")
+
+
+def test_a_user_bundle_edit_remedy_reinstalls_at_user_scope_and_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """False remedy (#6655 review): an edited file a user-scope bundle deployed fails
+    content-integrity with the bundle reinstall at user scope (``apm install -g
+    <bundle-path>``), never the project command. Run as printed (the bundle path
+    filled in), the next ``audit --ci`` passes."""
+    import re
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    home, apm_home = world.isolated.home, world.isolated.config_root
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    (home / ".claude").mkdir(exist_ok=True)
+    cwd = world.isolated.work_root
+    world.apm(cwd, "install", "-g", str(bundle), "--target", "claude", "--no-policy")
+    deployed = home / _ROW_PATH
+    deployed.write_text(deployed.read_text(encoding="utf-8") + "\nmy note\n", encoding="utf-8")
+
+    audit = world.apm(apm_home, "audit", "--ci", "--no-policy", "--no-fail-fast", expect=1)
+
+    text = " ".join((audit.stdout + audit.stderr).replace("|", " ").split())
+    printed = set(re.findall(r"'(apm install[^']*<bundle-path>[^']*)'", text))
+    assert printed == {"apm install -g <bundle-path>"}, text
+    deployed.rename(deployed.with_name("SKILL.md.aside"))  # the remedy's first step
+    argv = printed.pop().replace("<bundle-path>", str(bundle)).split()[1:]
+    world.apm(cwd, *argv, "--target", "claude", "--no-policy")
+    world.apm(apm_home, "audit", "--ci", "--no-policy")
+    assert "my note" not in deployed.read_text(encoding="utf-8")
