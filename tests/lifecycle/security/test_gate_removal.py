@@ -54,6 +54,7 @@ from tests.lifecycle.oracles import (
     Observation,
     _evidence_problems,
     _strength_problems,
+    apm_home_snapshot,
     check_cross_cutting,
     check_obligation,
     operation_for,
@@ -315,6 +316,7 @@ class GateReplay(RowReplay):
             lock=LockFile.read(workspace / "apm.lock.yaml"),
             managed_paths=frozenset(managed),
             user_scope=user,
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def check_then(self) -> None:

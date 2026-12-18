@@ -569,6 +569,7 @@ def run(ctx: InstallContext) -> None:
         # Before any write: a pull can destroy an edit (#5955), also one a local remove
         # kept after its harness stopped being selected (#6840). With no personal
         # harness and no overlay state file, nothing is read (one stat).
+        ctx.overlay_state_seen = True  # the dead-owner retirement reads only then (G9)
         warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------

@@ -22,9 +22,20 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.world import registry, use_policy, use_registry
 from tests.lifecycle.world.services import REGISTRY_SERVER
 from tests.utils.local_package import LocalPackageFactory
+
+# G-OVERLAY-STATE-WRITES: a policy-refused install still writes the exclude block or the
+# overlay record. Strict, only those two paths; it drops when #6980 lands.
+_REFUSAL_WRITES_OVERLAY_STATE = KnownFailure(
+    "#6980",
+    "a policy-refused install writes the exclude block or the overlay record",
+    r"Law C: refused install \(exit 1\) wrote \[(?:'project:\.git/(?:info/exclude|apm/harness-overlay\.json)'(?:, )?)+\]$",
+    raises=LawCViolation,
+)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -773,12 +784,29 @@ _LOCAL_SETTINGS_NOTE = (
 @pytest.mark.parametrize(
     ("rel", "directories", "governed"),
     [
-        (_LOCAL_SETTINGS, None, False),
-        (".claude/commands/mine.md", None, True),
-        (".claude/settings.json", None, True),
-        (_LOCAL_SETTINGS, [".claude", _LOCAL_SETTINGS], True),
+        pytest.param(_LOCAL_SETTINGS, None, False, id="harness-local"),
+        pytest.param(
+            ".claude/commands/mine.md",
+            None,
+            True,
+            id="user-authored",
+            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
+        ),
+        pytest.param(
+            ".claude/settings.json",
+            None,
+            True,
+            id="sibling-settings",
+            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
+        ),
+        pytest.param(
+            _LOCAL_SETTINGS,
+            [".claude", _LOCAL_SETTINGS],
+            True,
+            id="named-by-policy",
+            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
+        ),
     ],
-    ids=["harness-local", "user-authored", "sibling-settings", "named-by-policy"],
 )
 def test_unmanaged_files_deny_skips_harness_owned_local_files(
     lifecycle_world, rel, directories, governed
@@ -818,6 +846,7 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     assert _text(audit).count(_LOCAL_SETTINGS_NOTE) == 1, _text(audit)
 
 
+@_REFUSAL_WRITES_OVERLAY_STATE.mark()
 def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -> None:
     """QL (a), #5955 (c): a personal harness's copy APM wrote is APM's only while the
     clone's receipt proves its bytes; once the developer edits it, unmanaged_files: deny

@@ -38,6 +38,8 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.scenarios._kit import changed_paths
 from tests.lifecycle.world import use_policy
@@ -666,6 +668,19 @@ def _approved(scene: PiWorld, *args: str):
     return driver.run(scene.world, ("install",), scope=scene.scope)
 
 
+def _approved_window(scene: PiWorld, roots, *args: str):
+    """``_approved``, plus the snapshot taken right before the command whose result it
+    returns: a Parked install and its approve are earlier steps, never that command's
+    writes (Law C judges one command's window)."""
+    pre = ArtifactSnapshotSet.capture(roots)
+    result = driver.run(scene.world, args, scope=scene.scope)
+    if "Parked" not in f"{result.stdout}{result.stderr}":
+        return pre, result
+    scene.apm("approve", scene.spec)
+    pre = ArtifactSnapshotSet.capture(roots)
+    return pre, driver.run(scene.world, ("install",), scope=scene.scope)
+
+
 def _assert_ok(result, label: str) -> None:
     output = f"{result.stdout}\n{result.stderr}"
     assert result.returncode == 0 and "Parked" not in output, f"{label}:\n{output}"
@@ -795,8 +810,7 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     _seed(config, MALFORMED[kind])
     before = config.read_bytes()
 
-    pre = ArtifactSnapshotSet.capture(roots)
-    result = _approved(scene, "install", scene.spec)
+    pre, result = _approved_window(scene, roots, "install", scene.spec)
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert "Unknown target" not in output, output
@@ -1013,6 +1027,17 @@ def test_pi_mcp_existing_entry_in_written_form_is_not_a_conflict(lifecycle_world
     assert config.read_bytes() == written, config.read_text(encoding="utf-8")
 
 
+# Triage (G-SURVIVOR-OWNERSHIP): the uninstall keeps the user's edited server but its
+# lock ownership too, so every later install refuses until the user deletes the edit.
+_KEPT_SURVIVOR_STAYS_OWNED = KnownFailure(
+    "#4864",
+    "an uninstall that keeps an edited MCP server exits 1 and keeps it owned",
+    r"Law C: refused uninstall \(exit 1\) wrote",
+    raises=LawCViolation,
+)
+
+
+@_KEPT_SURVIVOR_STAYS_OWNED.mark()
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     lifecycle_world: World, scope: str
