@@ -33,7 +33,7 @@ from apm_cli.utils import git_config_once as _config_once
 from apm_cli.utils.credential_rendering import (
     FREE_TEXT_USERINFO,
     gitlab_token_pattern,
-    mask_scp_userinfo,
+    mask_diagnostic_userinfo,
 )
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = mask_scp_userinfo(without_url_secrets)
+    without_userinfo = mask_diagnostic_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
