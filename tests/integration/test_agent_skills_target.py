@@ -894,3 +894,51 @@ def test_auto_migration_collision_skips_gracefully(
     out = r2.output or ""
     assert "Skill path migration skipped" in out or "already exist" in out
     assert "--legacy-skill-paths" in out
+
+
+# The bytes main (pre-removal) deployed for each replacement of the removed alias, as
+# sha256 per path, measured with main's CLI on this fixture (L1 record 7837480579).
+_MAIN_DEPLOYED = {
+    "copilot": {
+        ".github/instructions/demo.instructions.md": (
+            "b71be0fa3a477dc9c6a6839c8c47deabceb9af34aa6556d96fe46cc7daadf766"
+        ),
+        ".agents/skills/demo/SKILL.md": (
+            "0995b8c95be3f04b00c89fef0beecd698509acf5e5e39a728758975001ddcc06"
+        ),
+    },
+    "agent-skills": {
+        ".agents/skills/demo/SKILL.md": (
+            "0995b8c95be3f04b00c89fef0beecd698509acf5e5e39a728758975001ddcc06"
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("target", sorted(_MAIN_DEPLOYED))
+def test_each_replacement_deploys_exactly_what_main_deployed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """The refusal names `--target copilot` and `--target agent-skills`; each, run as
+    printed, deploys byte for byte what main deployed for it."""
+    project = _project_with_local_instruction(tmp_path)
+    skill = project / ".apm" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\n# Demo skill\n", encoding="utf-8"
+    )
+    (project / ".apm" / "instructions" / "demo.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\n# Demo\nHello.\n", encoding="utf-8"
+    )
+
+    result = _invoke(project, ["install", "--target", target], monkeypatch)
+
+    assert result.exit_code == 0, result.output
+    deployed = {
+        path.relative_to(project).as_posix(): _sha256(path.read_text(encoding="utf-8"))
+        for root in (".github", ".agents")
+        if (project / root).is_dir()
+        for path in sorted((project / root).rglob("*"))
+        if path.is_file() and path.name != ".keep"
+    }
+    assert deployed == _MAIN_DEPLOYED[target], result.output
