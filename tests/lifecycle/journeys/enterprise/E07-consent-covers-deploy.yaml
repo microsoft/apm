@@ -1,0 +1,70 @@
+# E07 Consent covers deploy (G5, R4); nightly. Schema: test_journeys.py.
+# The world package lifecycle/p-exec (hook, self-defined stdio MCP server, root
+# bin/) gains, upstream on main, a skill with its own bin/ (step 1). Every install
+# step is judged by I11 CONSENT-COVERS-DEPLOY (check_cross_cutting): every
+# executable on disk is disclosed for the package that ships it and approved.
+# Step 7 plants a forged .plugin-skill-sources.json that maps the skill to a
+# folder without bin/ (seed 12): the skill bin stays disclosed and gated.
+schema: 1
+id: E07
+persona: enterprise
+title: Consent covers deploy
+docs: [consumer/approve-executables.mdx, reference/cli/approve.md, reference/cli/deny.md]
+steps:
+  - n: 1
+    edit:
+      - {serve: lifecycle/p-exec, path: .apm/skills/p-exec-kit/SKILL.md, text: "---\nname: p-exec-kit\ndescription: Lifecycle E07 kit skill.\n---\n\nRun bin/kit.\n"}
+      - {serve: lifecycle/p-exec, path: .apm/skills/p-exec-kit/bin/kit, text: "#!/bin/sh\necho p-exec-kit\n"}
+      - {replace: apm.yml, old: "  apm: []\n", new: "  apm:\n  - lifecycle/p-exec#main\n"}
+      - {replace: apm.yml, old: "executables:\n  allow: {}\n", new: "executables: {}\n"}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, .gitignore, apm_modules/, .agents/skills/p-exec-kit/SKILL.md]
+    key_lines:
+      - "[!] 1 package(s) have executable primitives parked pending approval; install completed without deploying them."
+    forbidden_lines: [.agents/skills/p-exec-kit/bin]
+  - n: 2
+    run: [apm approve --pending]
+    exit: 0
+    files: []
+    key_lines:
+      - "1 hook(s), 1 MCP server(s), 2 bin executable(s)"
+  - n: 3
+    run: [apm approve lifecycle/p-exec, apm install --trust-bin]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .github/hooks/p-exec-session.json, .mcp.json, .agents/skills/p-exec-kit/bin/kit]
+    key_lines:
+      - "[+] Approved lifecycle/p-exec at these exact definitions (1 hook file, 1 MCP server, 2 bin items)"
+  - n: 4
+    edit:
+      - {serve: lifecycle/p-exec, path: .apm/hooks/session.json, text: "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo p-exec-v2\"}]}]}}\n"}
+    # A non-interactive update without --trust-bin also retires the skill bin
+    # (compose_trust_bin): nothing executable stays that the step did not admit.
+    run: [apm update --yes]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/, .github/hooks/p-exec-session.json, .agents/skills/p-exec-kit/bin/kit]
+    key_lines:
+      - "Parked hook file '.apm/hooks/session.json' (lifecycle/p-exec): definition changed since approval"
+    forbidden_lines: [p-exec-v2]
+  # Step 5 (seed 12): upstream ships a forged skill-sources receipt that maps the
+  # kit skill to a folder without bin/. The re-approval still lists and pins the
+  # kit bin, and only what was pinned deploys.
+  - n: 5
+    edit:
+      - {serve: lifecycle/p-exec, path: decoy/p-exec-kit/SKILL.md, text: "---\nname: p-exec-kit\ndescription: Lifecycle E07 decoy.\n---\n"}
+      - {serve: lifecycle/p-exec, path: .apm/.plugin-skill-sources.json, text: "{\"version\": 1, \"sources\": {\"p-exec-kit\": \"decoy/p-exec-kit\"}}\n"}
+    run: [apm update --yes, apm approve lifecycle/p-exec, apm install --trust-bin]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .github/hooks/p-exec-session.json, .agents/skills/p-exec-kit/bin/kit]
+    key_lines:
+      - "[+] Approved lifecycle/p-exec at these exact definitions (1 hook file, 1 MCP server, 2 bin items)"
+  - n: 6
+    run: [apm deny lifecycle/p-exec, apm install]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .mcp.json, .github/hooks/p-exec-session.json, .agents/skills/p-exec-kit/bin/kit]
+    key_lines: ["hooks skipped (denied)"]
+  - n: 7
+    run: [apm policy explain lifecycle/p-exec]
+    exit: 0
+    files: []
+    key_lines: ["verdict: blocked", "(layer: project-deny)"]
