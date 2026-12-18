@@ -2,7 +2,7 @@
 
 A project without ``targets:`` decides its AGENTS.md by the team set git shares
 (the committed lock plus git-tracked harness markers, ``core/team_inference``;
-INT record 7821613202). Two clones of one commit with different untracked
+INT record 7831882433). Two clones of one commit with different untracked
 personal harness folders, or a personal ``--target``, compile byte-equal
 AGENTS.md; a committed harness marker changes it the same way on every clone.
 """
