@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 874,
+  "unmapped_ceiling": 873,
   "ceiling_history": [
     {
       "from": 848,
@@ -2629,7 +2629,9 @@
       "placeholders": [],
       "catalog": [
         "root-context-compile"
-      ]
+      ],
+      "step": "J34:39",
+      "outcome": "the managed AGENTS.md block carries the edited instruction and the hand-written text around it is unchanged"
     },
     {
       "id": "src/apm_cli/compilation/claude_agents_md.py::claude_agents_md_blocker_warning | apm install",

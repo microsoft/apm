@@ -50,7 +50,6 @@ steps:
       - git add -A
       - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
     exit: 0
-    hint: {from: 2, advice: apm compile}
     git_clean: true
     key_lines: ["Generated 1 CLAUDE.md file (imports AGENTS.md)"]
     file_lines: {AGENTS.md: [Hand-written by the team.]}
@@ -341,6 +340,7 @@ steps:
     files: [AGENTS.md]
     run: [apm compile, "git -c maintenance.auto=false -c gc.auto=0 commit -qam \"recompile AGENTS.md\""]
     exit: 0
+    hint: {from: 38, advice: apm compile}
     git_clean: true
     file_lines: {AGENTS.md: [Hand-written by the team., Prefer small reviewed commits., Two approvals.]}
     note: >-
@@ -461,14 +461,3 @@ known_cells:
     tracking: "#6976"
     step: 6
     match: 'CLAUDE\.md'
-  # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
-  - id: audit-ci-passes-a-stale-managed-agents-md-block
-    law: O5
-    tracking: "#6981"
-    step: 38
-    match: "'apm audit --ci' exited 0"
-  - id: audit-ci-names-no-stale-agents-md-remedy
-    law: KEY
-    tracking: "#6981"
-    step: 38
-    match: 'agents-md-current|out of date'
