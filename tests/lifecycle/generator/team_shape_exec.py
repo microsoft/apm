@@ -127,8 +127,6 @@ FAULTS: Mapping[str, str | None] = {
     "personal-save": PERSONAL_SAVE_FAULT,
 }
 PERSONAL_FAULTS = ("personal-init", "personal-save")
-# Law C's closed list of injected-fault switches names this preload marker.
-FAULT_MARKER = "APM_TEST_PRELOAD_FAULT"
 _REMOVED = re.compile(r"^\s*(?:\[.\]\s*)?Removed (?P<path>[^\s:]+)", re.MULTILINE)
 _UNCHANGED_CLAIM = "apm.yml unchanged"
 _COMPLETE = re.compile(r"^\s*\[[*+]\] [^\n]*\bcomplete\b", re.MULTILINE | re.IGNORECASE)
@@ -467,12 +465,8 @@ def execute(world: TeamWorld, tmp_path: Path, row: TsRow) -> TsOutcome:
     lock_before = lockfile.read_text(encoding="utf-8") if lockfile.is_file() else None
     outcome.argv = measured_argv(row)
     fault = FAULTS[row.cell["FAULT"]]
-    if fault is not None:  # an injected fault is I7's to judge, not a refusal (Law C)
-        ana.env[FAULT_MARKER] = "1"
-    try:
-        result = driver.run(ana, outcome.argv, preload=fault)
-    finally:
-        ana.env.pop(FAULT_MARKER, None)
+    # An injected fault is I7's to judge, not a refusal: the driver marks it for Law C.
+    result = driver.run(ana, outcome.argv, preload=fault, fault=fault is not None)
     after, yml_after = state(ana), manifest.read_bytes()
     outcome.exit_code = result.returncode
     output = result.stdout + result.stderr

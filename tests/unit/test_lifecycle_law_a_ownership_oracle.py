@@ -7,6 +7,8 @@ in ``tests/lifecycle/driver.py`` (every lifecycle command is judged).
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.lifecycle import law_a
@@ -34,6 +36,7 @@ def _state(files, **fields):
         mcp_names=frozenset(fields.pop("names", ())),
         record=fields.pop("record", None),
         ledger=frozenset(fields.pop("ledger", ())),
+        scripts=fields.pop("scripts", ""),
     )
     assert not fields, fields
     return state
@@ -250,6 +253,34 @@ def _block(*lines: str) -> bytes:
             (),
             "A5 .agents/plugins/.gitattributes",
         ),
+        # Negative control for the lifecycle-script contract: a file the script does
+        # not name stays the user's.
+        (
+            _state({"notes.log": _MINE}, scripts="echo user >> lifecycle-user.log"),
+            _state({"notes.log": b"x\n"}),
+            ("install",),
+            "A1 rewrote user-owned notes.log",
+        ),
+        # Negative control for folder claims: a sibling folder's file is the user's.
+        (
+            _state(
+                {".claude/skills/apm-lspx/x.json": _MINE}, team={".claude/skills/apm-lsp": None}
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned .claude/skills/apm-lspx/x.json",
+        ),
+        # Windows negative control: a CRLF profile copy whose bytes changed after the
+        # raw-digest record is the user's.
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\nmine\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -283,6 +314,9 @@ def _block(*lines: str) -> bytes:
         "strip-deletes-visible-text",
         "plugin-folder-no-record-names",
         "user-gitattributes-under-plugins",
+        "file-the-script-does-not-name",
+        "sibling-of-a-claimed-folder",
+        "crlf-copy-edited-after-raw-record",
         "sidecar-lookalike",
     ],
 )
@@ -390,6 +424,31 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         ),
         # A merged LSP config is judged per entry, never as a file.
         (_state({".github/lsp.json": b"{}"}), _state({}), ()),
+        # Windows: a CRLF profile copy recorded by its raw sha256 (file_digest) is the
+        # profile's; reset may remove it (r9 J28).
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+        ),
+        # The user's declared lifecycle script appends to its log.
+        (
+            _state({"lifecycle-user.log": b"user\n"}, scripts="echo user >> lifecycle-user.log"),
+            _state({"lifecycle-user.log": b"user\nuser\n"}),
+            ("install",),
+        ),
+        # A claim on a skill folder covers its plugin manifest.
+        (
+            _state(
+                {".claude/skills/apm-lsp/.claude-plugin/plugin.json": b"{}"},
+                team={".claude/skills/apm-lsp": None},
+            ),
+            _state({}),
+            (),
+        ),
         # A local-bundle install retires APM's hook sidecar.
         (_state({".github/apm-hooks.json": b"{}"}), _state({}), ()),
         # Uninstall: the lock drops its claim, so the records go with it.
@@ -439,6 +498,9 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "audit-strip",
         "generated-gitattributes",
         "merged-lsp-config",
+        "crlf-copy-raw-record",
+        "declared-lifecycle-script",
+        "claimed-skill-folder",
         "hook-sidecar",
         "uninstall-drops-claim-and-record",
         "personal-retired-with-its-line",
