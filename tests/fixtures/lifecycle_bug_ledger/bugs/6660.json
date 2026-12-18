@@ -2,7 +2,7 @@
   "issue": 6660,
   "pr": 6660,
   "fixed_in": "Unreleased",
-  "summary": "Composed with #6633 on the 1.0 delta, an apm.yml with the deprecated 'target:' key installed without its deprecation line: #6660's quiet <VAR> probe parses the manifest with output muted before the command does, and the manifest-key once-registry recorded the warning as shown, so the command's own parse never printed it. The probe now snapshots and restores both manifest-key registries (deprecated keys and vendor targets) around its muted parse, like the MCP passthrough registry.",
+  "summary": "#6660's quiet <VAR> probe parsed apm.yml through the manifest model, muted, before the command does, and every once-only manifest notice that parse reached was latched as shown, so the command's own parse never printed it: the 'target:' key deprecation (with #6633), the 'targets OpenAPM 1.1.0, newer than' notice (manifest_contract._ANNOUNCED) and the legacy 'targets: [all]' deprecation (core/apm_yml._legacy_all_warned, a bool). Restoring latches one by one could not close it, so the probe is now raw: it walks the YAML's dependencies/devDependencies mcp entries with the same <VAR> rule (models/dependency/mcp.py authored_removed_placeholders) and runs no model or notice code at all.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,9 +10,15 @@
     "outcome.diagnostics_once"
   ],
   "regression_tests": [
+    "tests/unit/install/test_removed_placeholders_probe.py::test_the_probe_changes_no_apm_global",
+    "tests/unit/install/test_removed_placeholders_probe.py::test_the_oracle_sees_a_probe_that_parses_the_model",
+    "tests/unit/install/test_removed_placeholders_probe.py::test_the_raw_probe_finds_exactly_what_the_model_parse_finds",
     "tests/unit/models/test_manifest_deprecation_warning.py::test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_parse",
-    "tests/integration/test_deprecation_warnings_installed_cli.py::test_manifest_target_agents_keeps_main_behaviour"
+    "tests/integration/test_deprecation_warnings_installed_cli.py::test_manifest_target_agents_keeps_main_behaviour",
+    "tests/integration/test_manifest_schema_cli_contract.py::test_install_reads_a_later_minor_manifest_under_the_known_major",
+    "tests/integration/test_drift_check.py::TestSectionBRegressions::test_b5_install_legacy_all_targets_uses_explicit_target",
+    "tests/integration/test_target_declaration_install_lifecycle.py::test_plural_all_still_folds_to_auto_detect_with_warning"
   ],
-  "why_missed": "no cell ran a muted pre-parse before a once-only manifest warning: the probe's own cells checked it printed nothing, and the deprecation cells parsed the manifest once, so a registry write under quiet() was invisible until #6633's installed-binary cell composed with #6660.",
-  "negative_control": "mutation: src/apm_cli/models/manifest_targets.py manifest_key_warnings_unrecorded yields without snapshotting and restoring the registries -> test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_parse fails (warning printed 0 times); red at 2ea66301 for test_manifest_target_agents_keeps_main_behaviour."
+  "why_missed": "no cell ran a muted pre-parse before a once-only manifest warning: the probe's own cells checked it printed nothing, and the deprecation cells parsed the manifest once, so a registry write under quiet() was invisible until #6633's installed-binary cell composed with #6660. The first two fixes restored the latches they knew instead of proving the class, and the class cell found registries by name (sets named warn/announc/emitted), so manifest_contract's newer-OpenAPM set and then core/apm_yml's legacy-all bool stayed latched until the D3 and D4 integration shards ran their cells. The class cell now compares every global of every loaded apm_cli module (any name, any type, ContextVars by value) before and after the probe.",
+  "negative_control": "mutation: route the probe back through a muted APMPackage.from_mapping (the 91cd1c30 shape) -> test_the_oracle_sees_a_probe_that_parses_the_model asserts the oracle reports changed globals for newer-openapm, legacy-all and every-notice, and at 91cd1c30 test_b5_install_legacy_all_targets_uses_explicit_target and test_plural_all_still_folds_to_auto_detect_with_warning[dev|ci|ci-tracked] fail (deprecation printed 0 times); at d071d42a both test_manifest_schema_cli_contract.py OpenAPM 1.1.0 cells fail; red at 2ea66301 for test_manifest_target_agents_keeps_main_behaviour."
 }

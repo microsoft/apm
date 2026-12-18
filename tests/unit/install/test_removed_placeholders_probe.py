@@ -153,3 +153,185 @@ def test_the_narrowed_probe_refuses_every_authored_surface(
     assert "MCP server 's' in apm.yml uses '<K>'" in errors[0]
     assert f" in {field}" in errors[0], errors[0]
     assert "${K}" in errors[0]
+
+
+_SCHEMA_1_1 = "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-1.1.0.schema.json\n"
+_SERVER = "    - name: probed\n      command: echo\n"
+_PASSTHROUGH = "      x-probed-extra: 1\n"
+# Each row makes the command's own manifest parse print a once-only notice.
+_NOTICE_TRIGGERS = {
+    "newer-openapm": (_SCHEMA_1_1, ""),
+    "legacy-all": ("targets: [all]\n", ""),
+    "target-key": ("target: claude\n", ""),
+    "vendor-target": ("targets: [claude, x-acme-tool]\n", ""),
+    "mcp-passthrough": ("", _PASSTHROUGH),
+    "every-notice": (_SCHEMA_1_1 + "targets: [all, x-acme-tool]\n", _PASSTHROUGH),
+}
+
+
+def _fingerprint(value: object, depth: int = 0) -> object:
+    """A comparable, name-free and type-free picture of one module global's state."""
+    from contextvars import ContextVar
+
+    if isinstance(value, (str, bytes, int, float, bool, type(None))):
+        return value
+    if depth > 5:
+        return ("deep", type(value).__name__, id(value))
+    if isinstance(value, ContextVar):
+        return ("contextvar", _fingerprint(value.get(None), depth + 1))
+    if isinstance(value, (set, frozenset)):
+        return ("set", tuple(sorted(repr(_fingerprint(item, depth + 1)) for item in value)))
+    if isinstance(value, dict):
+        return (
+            "dict",
+            tuple(
+                sorted(
+                    (repr(_fingerprint(key, depth + 1)), repr(_fingerprint(item, depth + 1)))
+                    for key, item in list(value.items())
+                )
+            ),
+        )
+    if isinstance(value, (list, tuple)):
+        return (type(value).__name__, tuple(_fingerprint(item, depth + 1) for item in value))
+    state = getattr(value, "__dict__", None)
+    if isinstance(state, dict):
+        return ("object", type(value).__name__, id(value), _fingerprint(state, depth + 1))
+    return ("opaque", type(value).__name__, id(value))
+
+
+def _apm_globals() -> dict[str, object]:
+    """Every non-callable, non-module global of every loaded apm_cli module."""
+    import inspect
+    import sys
+
+    return {
+        f"{module_name}.{name}": _fingerprint(value)
+        for module_name, module in list(sys.modules.items())
+        if module_name.startswith("apm_cli") and module is not None
+        for name, value in list(vars(module).items())
+        if not (callable(value) or inspect.ismodule(value) or name.startswith("__"))
+    }
+
+
+def _changed_globals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str, probe) -> list:
+    """The apm_cli globals *probe* changes while reading a consumer manifest that makes
+    the command's parse print *trigger*'s once-only notice."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.manifest_io import load_manifest
+
+    top, server_extra = _NOTICE_TRIGGERS[trigger]
+    plain = tmp_path / "plain" / "apm.yml"
+    plain.parent.mkdir()
+    plain.write_text(f"name: p\nversion: 1.0.0\ndependencies:\n  mcp:\n{_SERVER}")
+    # Load every module the full manifest parse reaches, so every latch exists.
+    APMPackage.from_mapping(
+        load_manifest(plain), package_path=plain.parent, manifest_path=plain, create_config=False
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        f"{top}name: p\nversion: 1.0.0\ndependencies:\n  mcp:\n{_SERVER}{server_extra}"
+    )
+    monkeypatch.chdir(project)  # the notices fire for the consumer manifest
+    clear_apm_yml_cache()
+    before = _apm_globals()
+    probe(manifest)
+    after = _apm_globals()
+    clear_apm_yml_cache()
+    return sorted(name for name in before if after.get(name) != before[name])
+
+
+@pytest.mark.parametrize("trigger", sorted(_NOTICE_TRIGGERS))
+def test_the_probe_changes_no_apm_global(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    """S79 class (#6660), name-free and type-free: whatever once-only notice the
+    manifest makes the command print (any latch: set, bool, ContextVar, object), the
+    <VAR> probe changes no global of any loaded apm_cli module, so the command's own
+    parse still prints each notice once."""
+    from apm_cli.install.removed_placeholders import _authored_mcp_entries
+
+    assert _changed_globals(tmp_path, monkeypatch, trigger, _authored_mcp_entries) == []
+
+
+@pytest.mark.parametrize("trigger", ["newer-openapm", "legacy-all", "every-notice"])
+def test_the_oracle_sees_a_probe_that_parses_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    """Negative control: the pre-91cd1c30 probe shape, a muted APMPackage.from_mapping,
+    changes a latch the oracle above must see."""
+    from apm_cli.install.fast_output import quiet
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.manifest_io import load_manifest
+
+    def model_probe(manifest: Path) -> None:
+        with quiet():
+            APMPackage.from_mapping(
+                load_manifest(manifest),
+                package_path=manifest.parent,
+                manifest_path=manifest,
+                create_config=False,
+            )
+
+    assert _changed_globals(tmp_path, monkeypatch, trigger, model_probe) != []
+
+
+_PARITY_CORPUS = {
+    "no-mcp": "dependencies:\n  apm: []\n",
+    "string-shorthand": "dependencies:\n  mcp:\n    - io.github.acme/tools\n",
+    "registry-form": (
+        "dependencies:\n  mcp:\n    - name: io.github.acme/tools\n"
+        "      env:\n        TOKEN: '<TOKEN>'\n"
+    ),
+    "env": "dependencies:\n  mcp:\n    - name: s\n      command: x\n      env: {K: '<K>'}\n",
+    "args": "dependencies:\n  mcp:\n    - name: s\n      command: x\n      args: ['-k', '<K>']\n",
+    "headers": (
+        "dependencies:\n  mcp:\n    - name: s\n      transport: http\n"
+        "      url: https://e.example/mcp\n      headers: {Authorization: 'Bearer <K>'}\n"
+    ),
+    "url": (
+        "dependencies:\n  mcp:\n    - name: s\n      transport: http\n"
+        "      url: 'https://e.example/<K>/mcp'\n"
+    ),
+    "dev-only": (
+        "devDependencies:\n  mcp:\n    - name: d\n      command: x\n      env: {K: '<K>'}\n"
+    ),
+    "mixed": (
+        "dependencies:\n  mcp:\n    - io.github.acme/tools\n"
+        "    - name: a\n      command: x\n      args: ['<A>', '${B}']\n      env: {A: '<A>', C: '<C>'}\n"
+        "    - name: b\n      transport: http\n      url: 'https://e.example/<D>'\n"
+        "      headers: {X: '<D>', Y: plain}\n"
+        "devDependencies:\n  mcp:\n    - name: c\n      command: x\n      env: {E: '${E}'}\n"
+    ),
+    "dollar-brace-only": (
+        "dependencies:\n  mcp:\n    - name: s\n      command: x\n      env: {K: '${K}'}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PARITY_CORPUS))
+def test_the_raw_probe_finds_exactly_what_the_model_parse_finds(tmp_path: Path, shape: str) -> None:
+    """Parity: for every authored MCP shape, the raw walk's <VAR> findings equal those of
+    MCPDependency.removed_placeholders on the parsed manifest (the pre-raw detector), so
+    no form the model parse normalizes escapes the refusal."""
+    from apm_cli.install.removed_placeholders import _authored_mcp_entries
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.dependency.mcp import authored_removed_placeholders
+    from apm_cli.models.manifest_io import load_manifest
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(f"name: p\nversion: 1.0.0\n{_PARITY_CORPUS[shape]}", encoding="utf-8")
+    model = APMPackage.from_mapping(
+        load_manifest(manifest), package_path=tmp_path, manifest_path=manifest, create_config=False
+    ).get_all_mcp_dependencies()
+
+    raw = [
+        (entry.get("name"), hits)
+        for entry in _authored_mcp_entries(manifest)
+        if (hits := authored_removed_placeholders(entry))
+    ]
+
+    expected = [(dep.name, dep.removed_placeholders()) for dep in model]
+    clear_apm_yml_cache()
+    assert raw == [(name, hits) for name, hits in expected if hits]

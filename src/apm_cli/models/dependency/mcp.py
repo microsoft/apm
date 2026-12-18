@@ -1,9 +1,7 @@
 """MCP dependency model."""
 
-import contextlib
 import json
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -20,18 +18,6 @@ from .subsets import parse_target_subset
 # parses the same manifest several times, but the user needs one warning per
 # server.
 _PASSTHROUGH_WARNED: set[str] = set()
-
-
-@contextlib.contextmanager
-def passthrough_warnings_unrecorded() -> Iterator[None]:
-    """A silent parse (a probe) records no passthrough warning as shown, so the
-    command's own parse still shows each one once."""
-    shown = set(_PASSTHROUGH_WARNED)
-    try:
-        yield
-    finally:
-        _PASSTHROUGH_WARNED.clear()
-        _PASSTHROUGH_WARNED.update(shown)
 
 
 def _warn_passthrough_once(message: str) -> None:
@@ -183,6 +169,55 @@ class ManifestHeaderValue(str):
 
 def _ascii(value: object) -> str:
     return ascii(str(value))[1:-1]
+
+
+def _removed_placeholder_hits(
+    env: object, headers: object, args: object, url: object
+) -> tuple[tuple[str, str], ...]:
+    values: list[tuple[str, object]] = []
+    for section, mapping in (("env", env), ("headers", headers)):
+        if isinstance(mapping, dict):
+            values.extend((f"{section}.{_ascii(key)}", value) for key, value in mapping.items())
+    if isinstance(args, list):
+        values.extend((f"args[{index}]", value) for index, value in enumerate(args))
+    elif isinstance(args, dict):
+        values.extend((f"args.{_ascii(key)}", value) for key, value in args.items())
+    values.append(("url", url))
+    return tuple(
+        (field_name, variable)
+        for field_name, value in values
+        if isinstance(value, str)
+        for variable in _REMOVED_PLACEHOLDER_RE.findall(value)
+    )
+
+
+def _removed_placeholder_refusal(
+    name: object, hits: tuple[tuple[str, str], ...], where: str
+) -> str | None:
+    found = _describe_removed_placeholders(hits)
+    if found is None:
+        return None
+    uses, fix = found
+    return (
+        f"MCP server '{_ascii(name)}' in {where} uses {uses}; "
+        f"{_PLACEHOLDERS_REMOVED} Write {fix} instead."
+    )
+
+
+def authored_removed_placeholders(entry: object) -> tuple[tuple[str, str], ...]:
+    """:meth:`MCPDependency.removed_placeholders` of one raw apm.yml MCP entry, read
+    without parsing it: a string (registry shorthand) or a non-mapping declares none."""
+    if not isinstance(entry, dict):
+        return ()
+    return _removed_placeholder_hits(
+        entry.get("env"), entry.get("headers"), entry.get("args"), entry.get("url")
+    )
+
+
+def authored_removed_placeholder_refusal(entry: object, where: str) -> str | None:
+    """:meth:`MCPDependency.removed_placeholder_refusal` of one raw apm.yml MCP entry."""
+    hits = authored_removed_placeholders(entry)
+    return _removed_placeholder_refusal(entry.get("name"), hits, where) if hits else None
 
 
 def _describe_removed_placeholders(hits: tuple[tuple[str, str], ...]) -> tuple[str, str] | None:
@@ -346,33 +381,11 @@ class MCPDependency:
         Reads only the authored env, headers, args and url; parsing and lock
         round-trips stay tolerant, so the install entry and the MCP view decide.
         """
-        values: list[tuple[str, object]] = []
-        for section in ("env", "headers"):
-            mapping = getattr(self, section)
-            if isinstance(mapping, dict):
-                values.extend((f"{section}.{_ascii(key)}", value) for key, value in mapping.items())
-        if isinstance(self.args, list):
-            values.extend((f"args[{index}]", value) for index, value in enumerate(self.args))
-        elif isinstance(self.args, dict):
-            values.extend((f"args.{_ascii(key)}", value) for key, value in self.args.items())
-        values.append(("url", self.url))
-        return tuple(
-            (field_name, variable)
-            for field_name, value in values
-            if isinstance(value, str)
-            for variable in _REMOVED_PLACEHOLDER_RE.findall(value)
-        )
+        return _removed_placeholder_hits(self.env, self.headers, self.args, self.url)
 
     def removed_placeholder_refusal(self, where: str) -> str | None:
         """The install refusal for a ``<VAR>`` server authored in *where*, else None."""
-        found = _describe_removed_placeholders(self.removed_placeholders())
-        if found is None:
-            return None
-        uses, fix = found
-        return (
-            f"MCP server '{_ascii(self.name)}' in {where} uses {uses}; "
-            f"{_PLACEHOLDERS_REMOVED} Write {fix} instead."
-        )
+        return _removed_placeholder_refusal(self.name, self.removed_placeholders(), where)
 
     def removed_placeholder_hold_back(self, package: str) -> str | None:
         """The warning for a dependency's ``<VAR>`` server held back from install, else None."""
