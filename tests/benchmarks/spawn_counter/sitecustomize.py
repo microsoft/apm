@@ -67,6 +67,11 @@ if _LOG:
     _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _fallbacks = {}
+    # apm's own dist-info RECORD, which the install build identity hashes
+    # (install/verdict_core.compute_build_identity): reported here, never in
+    # fs.hashed_bytes, so a PR that adds or resizes a src file does not move every
+    # no-op row by its RECORD line (QL, RC2 step).
+    _self = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -162,6 +167,8 @@ if _LOG:
             record["calls"] = _calls
         if _fallbacks:
             record["fallbacks"] = _fallbacks
+        if _self:
+            record["self"] = _self
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
@@ -409,6 +416,18 @@ if _LOG:
         _counted(os, "lstat", "lstat_calls")
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
+        def _hashed(data):
+            # apm's own installed RECORD (its last line names itself): build-identity
+            # work, reported as self_record_bytes; every other byte is hashed_bytes.
+            if (
+                isinstance(data, (bytes, bytearray))
+                and b"apm_cli/__init__.py," in data
+                and b".dist-info/RECORD,," in data
+            ):
+                _bump(_self, "self_record_bytes", len(data))
+            else:
+                _bump(_fs, "hashed_bytes", len(data))
+
         class _Hash:
             __slots__ = ("_h",)
 
@@ -416,7 +435,7 @@ if _LOG:
                 self._h = h
 
             def update(self, data):
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
                 self._h.update(data)
 
             def copy(self):
@@ -430,7 +449,7 @@ if _LOG:
                 _bump(_fs, "hash_objects")
                 data = a[0] if a else k.get("data", k.get("string", b""))
                 if data:
-                    _bump(_fs, "hashed_bytes", len(data))
+                    _hashed(data)
                 return _Hash(real(*a, **k))
 
             return make
@@ -445,7 +464,7 @@ if _LOG:
             _bump(_fs, "hash_objects")
             data = a[0] if a else k.get("data", k.get("string", b""))
             if data:
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
             return _Hash(_real_new(name, *a, **k))
 
         hashlib.new = _new

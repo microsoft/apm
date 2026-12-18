@@ -1031,8 +1031,11 @@ def _assert_within_budget(
     assert locked, f"{journey} left no apm.lock.yaml (or deployed too few skills):\n{output}"
     # Every journey talks to git and deploys from the lockfile it wrote.
     assert observed.get("fs.lockfile_reads", 0) > 0, observed
+    self_record = f"{journey} self_record_bytes: {getattr(observed, 'self_record_bytes', 0)}"
     if _MEASURE:
-        pytest.fail("MEASURED " + json.dumps({journey: observed}, sort_keys=True))
+        pytest.fail(
+            "MEASURED " + json.dumps({journey: observed}, sort_keys=True) + "\n" + self_record
+        )
     over, tighten = compare(
         journey,
         observed,
@@ -1046,7 +1049,7 @@ def _assert_within_budget(
         over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")
     if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
         over = [*over, "files written:", *sorted(written)]
-    assert not over, "count budget exceeded:\n" + "\n".join(over)
+    assert not over, "count budget exceeded:\n" + "\n".join([*over, self_record])
 
 
 def test_the_hash_counters_see_hashlib_new_and_file_digest(tmp_path: Path) -> None:
