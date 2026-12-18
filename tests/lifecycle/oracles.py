@@ -1786,7 +1786,11 @@ def refusal_writes(
         retirement = _i7_x2_retirement(before, after, model, kept)
     captured = dict(_artifacts(after).snapshots)
     images = law_c.unlocked_local_images(captured)
-    allowed = law_c.kept_contract(kept) | law_c.empty_apm_dirs(captured)
+    allowed = (
+        law_c.kept_contract(kept)
+        | law_c.empty_apm_dirs(captured)
+        | law_c.marketplace_index(captured, result)
+    )
     if not law_c.denial(result):
         allowed |= law_c.content_cache(captured)
     return [

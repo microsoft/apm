@@ -449,3 +449,28 @@ def test_every_os_cache_root_is_judged_alike(tmp_path: Path, root: str) -> None:
     assert _unexempt_after(tmp_path / "a", plant, "[x] ref '+main' refused") == []
     stray = _unexempt_after(tmp_path / "b", plant_and_stray, "[x] ref '+main' refused")
     assert f"home:{root.split('/')[0]}/stray" in stray
+
+
+def _market_index(roots) -> None:
+    index = roots["home"] / ".apm" / "cache" / "marketplace"
+    index.mkdir(parents=True)
+    for name in ("lifecycle-market.json", "lifecycle-market.meta.json"):
+        (index / name).write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("output", "red"),
+    [
+        ("[x] lifecycle/p-exec -- denied by pattern: **/p-exec", False),
+        ("[x] marketplace 'lifecycle-market' is blocked by org policy", True),
+    ],
+    ids=["entry-repo-denied", "marketplace-itself-denied"],
+)
+def test_a_marketplace_index_is_judged_by_its_own_source(
+    tmp_path: Path, output: str, red: bool
+) -> None:
+    """QL A2: the index's source is the marketplace. A deny of the entry's repo leaves the
+    allowed marketplace's index exempt; a deny naming the marketplace keeps it a write."""
+    found = _unexempt_after(tmp_path, _market_index, output)
+
+    assert ("home:.apm/cache/marketplace/lifecycle-market.json" in found) is red, found

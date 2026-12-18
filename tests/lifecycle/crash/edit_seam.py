@@ -15,6 +15,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+import yaml
+
 from tests.lifecycle.crash.edit_points import EditPoint, actor_text
 from tests.lifecycle.crash.seam import (
     _FAILURE,
@@ -26,6 +28,12 @@ from tests.lifecycle.crash.seam import (
     differences,
     require_setup,
     snapshot,
+)
+from tests.lifecycle.partial_progress import (
+    RemedyRun,
+    designed_partial_progress,
+    named_remedy,
+    run_remedy,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
 
@@ -60,6 +68,8 @@ class EditCell:
     text: str
     root: str
     writes: list[tuple[str, object]]
+    # A failed command's named remedy, run twice without the fault (QL 21:42).
+    remedy: RemedyRun | None = None
 
 
 def run_edit_cell(tmp: Path, point: EditPoint, side: str, outcome: str) -> EditCell:
@@ -87,11 +97,20 @@ def run_edit_cell(tmp: Path, point: EditPoint, side: str, outcome: str) -> EditC
         }
         result = _run(command, world, world.command, armed)
         after = snapshot(world.roots)
+        remedy = None
+        if result.returncode != 0:
+            remedy = run_remedy(
+                named_remedy(failure_lines(result)),
+                run=lambda argv: _run(command, world, argv, env),
+                snapshot=lambda: snapshot(world.roots),
+            )
     hits = log.read_text(encoding="ascii").splitlines() if log.is_file() else []
     reached = f"edit {point.phase}:{side}" in hits
     wrote = {line.removeprefix("wrote ") for line in hits if line.startswith("wrote ")}
     done = [(path, change) for path, change in writes if path in wrote]
-    return EditCell(point, side, outcome, pre, result, after, reached, text, world.root, done)
+    return EditCell(
+        point, side, outcome, pre, result, after, reached, text, world.root, done, remedy
+    )
 
 
 def edit_law_problems(cell: EditCell) -> list[str]:
@@ -130,6 +149,59 @@ def edit_law_problems(cell: EditCell) -> list[str]:
         }
         rest = [d for d in differences(cell.pre, cell.root, cell.after, cell.root)]
         rest = [d for d in rest if d.split(": ", 1)[1].split("@", 1)[0] not in owned]
-        if rest:
+        if rest and _not_designed_progress(cell, owned):
             problems.append(f"a failed command left paths changed: {rest[:6]}")
     return problems
+
+
+def failure_lines(result: CommandResult) -> str:
+    """The lines that report the failure ([!], [x], Error): a remedy counts only where the
+    failure is named, never an unrelated hint ("[i] ... Run 'apm compile'")."""
+    return "\n".join(
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if line.lstrip().startswith(("[!]", "[x]", "Error"))
+    )
+
+
+def _owned_by_apm(pre: dict[str, bytes]) -> set[str]:
+    """What the command may move: the manifest, the lockfile, apm_modules and every file
+    the lockfile before it records as deployed."""
+    owned = {"project/apm.yml", "project/apm.lock.yaml", "project/apm_modules"}
+    lock = yaml.safe_load(pre.get("project/apm.lock.yaml", b"") or b"{}") or {}
+    for dependency in lock.get("dependencies") or []:
+        for path in (dependency or {}).get("deployed_files") or []:
+            owned.add("project/" + str(path).rstrip("/"))
+    return owned
+
+
+def _keyed(snapshot_: dict[str, bytes]) -> dict[str, bytes]:
+    """Snapshot keys as paths: ``a@dir`` / ``a@mode`` become children of ``a``."""
+    return {key.replace("@", "/@", 1): value for key, value in snapshot_.items()}
+
+
+def _not_designed_progress(cell: EditCell, actor_owned: set[str]) -> bool:
+    """True unless the failed command's moves are designed partial progress (QL 21:42,
+    tests/lifecycle/partial_progress.py): only APM-owned bytes moved, the output names a
+    remedy, and that remedy, run twice, converges."""
+    owned = _owned_by_apm(cell.pre)
+    # A folder above an owned path is judged by the files under it (QL 23:45, #6970):
+    # its own @dir/@mode entries are not a move of their own.
+    above = {str(parent) for path in owned for parent in PurePosixPath(path).parents}
+
+    def judged(key: str) -> bool:
+        path, _, tag = key.partition("/@")
+        return path not in actor_owned and not (tag and path in above)
+
+    before = {k: v for k, v in _keyed(cell.pre).items() if judged(k)}
+    after = {k: v for k, v in _keyed(cell.after).items() if judged(k)}
+    return bool(
+        designed_partial_progress(
+            before,
+            after,
+            own_writes=owned,
+            edited=(),
+            failure_output=failure_lines(cell.result),
+            remedy=cell.remedy,
+        )
+    )

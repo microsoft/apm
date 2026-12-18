@@ -135,3 +135,53 @@ def test_a_profile_reset_owns_only_the_copies_its_record_proves(
     assert bool(found) is red, found
     assert not (project / rel).exists()
     assert rel in (project / ".git" / "apm" / "personal-skills.json").read_text()
+
+
+@pytest.mark.parametrize(
+    ("config", "table"),
+    [(".github/lsp.json", "lspServers"), (".agents/mcp_config.json", "mcpServers")],
+    ids=["lsp", "mcp-config"],
+)
+def test_a_user_entry_in_a_merged_config_is_still_the_users(
+    tmp_path: Path, config: str, table: str
+) -> None:
+    """Negative control for judging lsp.json and mcp_config.json per entry: an entry
+    no lock claim or write record names is the user's; removing it fires A6."""
+    project = tmp_path / "p"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    path = project / config
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({table: {"mine": {"command": "my-server"}}}))
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
+    before = law_a.observe(world)
+    path.write_text(json.dumps({table: {}}))
+
+    found = law_a.judge(before, law_a.observe(world, since=before), ("install",))
+
+    assert any(f.startswith("A6 removed the user's") and "'mine'" in f for f in found), found
+    assert json.loads(path.read_text()) == {table: {}}
+
+
+def test_a_config_whose_write_record_retired_is_still_judged(tmp_path: Path) -> None:
+    """Negative control for reading the before-observation's configs after: APM's
+    write record named custom/mcp.json; the command deletes the config and the
+    record. APM's own entry may go; the user's entry beside it fires A6."""
+    project, apm_home = tmp_path / "p", tmp_path / "apm"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    config = project / "custom" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"apm": {"url": "a"}, "mine": {"url": "b"}}}))
+    record = apm_home / "deployment-receipts" / "mcp" / "x.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"writes": [{"config": "custom/mcp.json", "key": "apm"}]}))
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=apm_home)
+    before = law_a.observe(world)
+    config.unlink()
+    record.unlink()
+
+    found = law_a.judge(before, law_a.observe(world, since=before), ("install",))
+
+    assert [f for f in found if f.startswith("A6")] == [
+        f"A6 removed the user's MCP entry 'mine' in {os.path.realpath(config)}"
+    ], found
+    assert not config.exists()
