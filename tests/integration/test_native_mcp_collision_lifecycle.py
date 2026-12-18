@@ -1711,41 +1711,6 @@ def _pin_path(scenario: _Scenario) -> None:
     scenario.environment_overrides["PATH"] = os.pathsep.join([str(pinned), "/usr/bin", "/bin"])
 
 
-def test_a_two_harness_project_without_targets_promises_no_removal(
-    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
-    apm_binary_path: Path,
-) -> None:
-    """#6655 (Copilot mcp_destinations.py:216): claude's proven pending ``notes`` row,
-    its declaration moved to ``targets: [codex]``, in a project whose apm.yml lists no
-    targets with .claude/ and .codex/ on disk. A plain install cannot decide and
-    refuses, so audit --ci never says "the next install removes it", and the refused
-    install leaves the entry, its bytes and the pending row as they were."""
-    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
-    if scenario.user_scope:
-        pytest.skip("two harnesses on disk are a project-scope ambiguity")
-    original = _refuse_deselection(scenario, {"url": _PERSONAL})
-    scenario.edit("claude", "notes", original)
-    manifest = load_yaml(scenario.root / "apm.yml")
-    manifest.pop("targets", None)
-    dump_yaml(manifest, scenario.root / "apm.yml")
-    (scenario.project / ".claude").mkdir(exist_ok=True)
-    _pin_path(scenario)
-    before = scenario.path("claude").read_bytes()
-
-    audit = scenario.audit("--no-fail-fast")
-    install = scenario.run("install", "--no-policy")
-
-    reported = " ".join((audit.stdout + audit.stderr).split())
-    output = " ".join((install.stdout + install.stderr).split())
-    assert audit.returncode == 0, reported
-    assert _PENDING_NOTE not in reported, reported
-    assert _REMOVES not in reported, reported
-    assert install.returncode != 0, output
-    assert "Multiple harnesses detected" in output, output
-    assert scenario.path("claude").read_bytes() == before, output
-    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
-
-
 @pytest.mark.parametrize("shape", ["proven", "edited"])
 @pytest.mark.parametrize("source", _TARGET_SOURCES)
 def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
@@ -1785,44 +1750,39 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
         assert claude["notes"] == held, output
 
 
-@pytest.mark.parametrize("world", ["ambiguous", "ambiguous-explicit-codex", "no-harness"])
+@pytest.mark.parametrize("world", ["no-harness", "no-harness-explicit-codex"])
 @pytest.mark.parametrize("shape", ["proven", "edited"])
-def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_unchanged(
+def test_an_undecided_target_world_promises_no_removal_and_install_refuses_unchanged(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
     shape: str,
     world: str,
 ) -> None:
-    """#6655 refusal branch (QL): claude's pending ``notes`` row in a project whose
-    apm.yml lists no targets and no ``--target``: nothing selects the runtimes, either
-    because two harnesses are on disk (claude and codex) or because none is (an
-    MCP-only project: .mcp.json committed, no .claude/ or .codex/, and the lock's
-    recorded targets drop MCP configs). audit --ci makes no "the next install removes
-    it" promise, install refuses (naming why), and every config's bytes are unchanged,
-    the pending entry included. ambiguous-explicit-codex: the current declaration names
-    ``targets: [codex]`` explicitly; the run still selects no runtime, so audit never
-    judges claude's row by that explicit list while install refuses before cleanup."""
+    """#6655 refusal branch (QL): claude's pending ``notes`` row in an MCP-only project
+    (.mcp.json committed, no .claude/ or .codex/, apm.yml lists no targets, no
+    ``--target``, and the lock's recorded targets drop MCP configs): nothing selects the
+    runtimes. audit --ci makes no "the next install removes it" promise, install refuses
+    with NoHarnessError, and the config bytes and the pending row are unchanged.
+    no-harness-explicit-codex: the current declaration names ``targets: [codex]``; the
+    run still selects no runtime, so audit never judges claude's row by that explicit
+    list while install refuses before cleanup. (Two harnesses on disk are no longer
+    undecided: #5955 T3 deploys to each; see
+    test_two_harnesses_without_targets_promise_exactly_the_removal_install_makes.)"""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if scenario.user_scope:
-        pytest.skip("auto-detect ambiguity is a project-scope refusal")
+        pytest.skip("an undecided target chain is a project-scope refusal")
     original = _refuse_deselection(scenario, {"url": _PERSONAL})
     if shape == "proven":
         scenario.edit("claude", "notes", original)
-    explicit = world == "ambiguous-explicit-codex"
+    explicit = world == "no-harness-explicit-codex"
     scenario.declare([{**_http(), "targets": ["codex"]} if explicit else _http()])
     manifest = load_yaml(scenario.root / "apm.yml")
     manifest.pop("targets", None)
     dump_yaml(manifest, scenario.root / "apm.yml")
     _pin_path(scenario)
-    targets = ("claude", "codex")
-    refusal = "Multiple harnesses detected"
-    if world != "no-harness":
-        (scenario.project / ".claude").mkdir(exist_ok=True)
-    else:
-        shutil.rmtree(scenario.project / ".codex", ignore_errors=True)
-        shutil.rmtree(scenario.project / ".claude", ignore_errors=True)
-        targets, refusal = ("claude",), "No harness detected"
-    before = {target: scenario.path(target).read_bytes() for target in targets}
+    shutil.rmtree(scenario.project / ".codex", ignore_errors=True)
+    shutil.rmtree(scenario.project / ".claude", ignore_errors=True)
+    before = scenario.path("claude").read_bytes()
 
     audit = scenario.audit("--no-fail-fast")
     install = scenario.run("install", "--no-policy")
@@ -1831,10 +1791,44 @@ def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_uncha
     output = " ".join((install.stdout + install.stderr).split())
     assert _REMOVES not in reported, reported
     assert install.returncode != 0, output
-    assert refusal in output, output
-    assert {t: scenario.path(t).read_bytes() for t in before} == before, output
-    assert world != "no-harness" or not (scenario.project / ".codex").exists(), output
+    assert "No harness detected" in output, output
+    assert scenario.path("claude").read_bytes() == before, output
+    assert not (scenario.project / ".codex").exists(), output
     assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
+
+
+def test_two_harnesses_without_targets_promise_exactly_the_removal_install_makes(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 x #5955 T3: claude's proven pending ``notes`` row (its declaration now
+    names ``targets: [codex]``) in a project whose apm.yml lists no targets, with
+    .claude/ and .codex/ on disk. Install deploys to each harness, so the run selects
+    both and the declaration does not select claude: audit --ci promises the removal,
+    and install makes exactly that removal and settles the row."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("auto-detected project harnesses are a project-scope world")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    scenario.declare([{**_http(_UPDATED), "targets": ["codex"]}])  # codex already holds it
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    (scenario.project / ".claude").mkdir(exist_ok=True)
+    _pin_path(scenario)
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert audit.returncode == 0, reported
+    assert _REMOVES in reported, reported
+    assert install.returncode == 0, output
+    assert "Removed stale MCP server 'notes' from .mcp.json" in output, output
+    assert "notes" not in scenario.servers("claude"), output
+    assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
 
 
 def test_a_peer_runtime_retarget_keeps_the_shared_entry_it_declares(
