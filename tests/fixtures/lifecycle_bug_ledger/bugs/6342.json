@@ -1,0 +1,19 @@
+{
+  "issue": 6342,
+  "pr": 6342,
+  "fixed_in": "Unreleased",
+  "summary": "On the pre-tag train (first bad 799f7259, step R composing #6342 with #6859), every failed 'apm install <pkg>' that never wrote apm.yml printed '[!] apm.yml changed while this command ran, so it was not restored and your save was kept', a typo'd package on a valid apm.yml and a duplicate-key apm.yml included: restore_overwrites_user read 'no write of ours names these bytes' as a user save. A journaled apm.yml now records its bytes when the command began, and bytes no write of ours produced count as a save only if they moved since then; unchanged bytes are neither restored nor reported.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_failed_install_claims_no_kept_save.py::test_a_failed_install_that_never_wrote_apm_yml_claims_no_kept_save[valid-apm-yml]",
+    "tests/integration/test_failed_install_claims_no_kept_save.py::test_a_failed_install_that_never_wrote_apm_yml_claims_no_kept_save[duplicate-key-apm-yml]"
+  ],
+  "why_missed": "no oracle judged a kept-save claim against whether the command wrote apm.yml: the restore cells all had the command write apm.yml (or a user save land) before the failure, and the I7/Law B oracles compare bytes only, so a failed install that wrote nothing and still claimed to keep a save passed every cell.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py restore_overwrites_user returning True when wrote is None (the step-R behaviour) -> both params fail ('your save was kept' printed); tests/unit/install/test_manifest_journal.py keeps the same-tick save (#6664) and in-place save cells green."
+}
