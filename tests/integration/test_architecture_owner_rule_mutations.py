@@ -82,9 +82,27 @@ def _shared_linter_session() -> Iterator[LinterSession]:
         ),
         pytest.param(
             "src/apm_cli/deps/registry/extractor.py",
-            "    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError)",
+            "    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError, materialize_links=True)",
             "    tar.extractall(dest_root)",
             id="registry-tar-extractall",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "                plan.append((target, write.dest, opener, mode))\n",
+            "                os.symlink(write.source, target)\n",
+            id="archive-link-written-as-an-os-link",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "                if declared > max_bytes:\n",
+            "                if False:\n",
+            id="archive-link-copies-skip-the-size-cap",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "            plans = plan_member_links(\n",
+            "            plans = _own_link_plans(\n",
+            id="archive-links-bypass-the-git-resolver",
         ),
         pytest.param(
             "src/apm_cli/deps/download_strategies.py",
@@ -5571,6 +5589,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A deploy store read returns bytes without re-hashing them against the key.",
     ),
     MutationCase(
+        guard_id="transport-platform-direct-output-sites",
+        rule_id="transport-platform-direct-output-sites",
+        path="src/apm_cli/core/json_envelope.py",
+        old="    click.echo(text)\n",
+        new="    click.echo(text)\n    print(doc)\n",
+        intent="A new direct print beside the JSON emit bypasses the console helpers.",
+    ),
+    MutationCase(
         guard_id="transport-platform-egress-route-policy",
         rule_id="transport-platform-egress-route-policy",
         path="src/apm_cli/install/pipeline.py",
@@ -5940,6 +5966,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-inherited-stdio-children",
+        rule_id="transport-platform-inherited-stdio-children",
+        path="src/apm_cli/core/token_manager.py",
+        old='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                capture_output=True,\n',
+        new='                [get_gh_executable(), "auth", "token", "--hostname", host],\n',
+        intent="gh auth token's child inherits stdout, so the token it prints reaches the terminal.",
+    ),
+    MutationCase(
         guard_id="transport-platform-link-copy-release",
         rule_id="transport-platform-link-copy-release",
         path="src/apm_cli/utils/file_ops.py",
@@ -6028,6 +6062,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm find --source prints a lock-only resolved_ref without display_ref.",
     ),
     MutationCase(
+        guard_id="transport-platform-resolved-value-registration",
+        rule_id="transport-platform-resolved-value-registration",
+        path="src/apm_cli/core/token_manager.py",
+        old="                register_secret(token)\n                return token\n",
+        new="                return token\n",
+        intent="gh auth token returns its token without registering it, so output shows it.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-value-sinks",
+        rule_id="transport-platform-resolved-value-sinks",
+        path="src/apm_cli/core/json_envelope.py",
+        old="    text = json.dumps(mask_json_leaves(doc, known), indent=2, ensure_ascii=True)\n",
+        new="    text = json.dumps(doc, indent=2, ensure_ascii=True)\n",
+        intent="The JSON document is written around the sink owner, unmasked.",
+    ),
+    MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
         rule_id="transport-platform-revision-pin-lock-consistency",
         path="src/apm_cli/drift.py",
@@ -6111,6 +6161,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="\napm_require_owned_bundle\n",
         new="\n:\n",
         intent="Unix installation skips bundle ownership preflight before destructive replacement.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-unmasked-output-owner",
+        rule_id="transport-platform-unmasked-output-owner",
+        path="src/apm_cli/core/json_envelope.py",
+        old="    click.echo(text)\n",
+        new="    os.write(1, text.encode())\n",
+        intent="The JSON document writes fd 1 directly, around the output sink owner.",
     ),
     MutationCase(
         guard_id="transport-platform-url-builder-credential-free",
@@ -10374,3 +10432,49 @@ def test_verdict_output_judge_has_no_second_matcher() -> None:
     report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
     assert report.failures == ()
     assert any(violation.rule_id == rule for violation in report.violations)
+
+
+# -- #6768: extra shapes for guards whose one matrix case is above ---------------
+
+
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        "                stdout=None,\n                stderr=None,\n",
+        "                stdout=sys.stdout,\n                stderr=sys.stderr,\n",
+    ],
+    ids=["explicit-none", "parent-streams"],
+)
+def test_explicitly_inherited_child_streams_are_caught(destinations: str) -> None:
+    """Copilot :294: naming the inherited destinations still inherits both streams."""
+    path = "src/apm_cli/core/token_manager.py"
+    original = '                [get_gh_executable(), "auth", "token", "--hostname", host],\n                capture_output=True,\n'
+    replacement = (
+        '                [get_gh_executable(), "auth", "token", "--hostname", host],\n'
+        + destinations
+    )
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-inherited-stdio-children"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_scripts_log_redaction_cannot_drop_the_shared_owner() -> None:
+    """Copilot sinks:80: scripts.log masks every resolved credential, not env values only."""
+    path = "src/apm_cli/core/script_executors.py"
+    original = (
+        "    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))\n"
+    )
+    replacement = "    return mask_known_values(text, credential_env_values(os.environ))\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-resolved-value-sinks"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)

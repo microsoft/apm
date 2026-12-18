@@ -5,11 +5,10 @@ sidebar:
   order: 1
 ---
 
-> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.89 selects a [manifest schema](/apm/specs/schemas/manifest-v0.1.89.schema.json) (the 0.1.48 dependency/MCP correction that also admits `targets: []`). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 <dl>
-<dt>Version</dt><dd>0.3 (Working Draft)</dd>
-<dt>Date</dt><dd>2026-05-20</dd>
+<dt>Status</dt><dd>Stable for APM 1.x</dd>
 <dt>Editors</dt><dd>Daniel Meppiel (Microsoft)</dd>
 <dt>Repository</dt><dd>https://github.com/microsoft/apm</dd>
 <dt>Format</dt><dd>YAML 1.2</dd>
@@ -17,7 +16,7 @@ sidebar:
 
 ## Status of This Document
 
-This is a **Working Draft**. It may be updated, replaced, or made obsolete at any time. It is inappropriate to cite this document as other than work in progress.
+This page is stable for APM 1.x: changes within 1.x only add, as the [compatibility guarantees](../compatibility-guarantees/) describe.
 
 This specification defines the manifest format (`apm.yml`) used by the Agent Package Manager (APM). Feedback is welcome via [GitHub Issues](https://github.com/microsoft/apm/issues).
 
@@ -181,7 +180,7 @@ Controls which output targets are generated during compilation, installation, an
 A vendor target id of the form `x-<vendor>-<name>` (for example `x-acme-foo`) parses ([req-tg-004](../../specs/openapm-v01/#req-tg-004)). APM registers no vendor handlers: your project `apm.yml` prints one warning naming each such id, and APM deploys only the other targets. `--target x-...` is refused with exit 2.
 
 :::caution[Deprecated: the singular `target:` key]
-`target:` is deprecated in favor of `targets:` (a YAML list) and will be removed in a future release.
+`target:` is deprecated in favor of `targets:` (a YAML list) and will be removed in v2.0.0 or later (not before 2027-02-17).
 When your project `apm.yml` (or `~/.apm/apm.yml`) uses it, APM prints one warning per run
 on stderr naming the exact replacement; exit codes do not change. Dependency manifests never
 trigger the warning. The suggested replacement deploys the same files and MCP configuration:
@@ -395,7 +394,7 @@ policy:
 | `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the raw bytes of the fetched leaf org policy. Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
 | `hash_algorithm` | `string` | `sha256` | `sha256`, `sha384`, `sha512` | Digest algorithm for `policy.hash`. Inferred from the `<algo>:` prefix when present. MD5 and SHA-1 are rejected at parse time. |
 
-Under `apm install -g`, these keys are read from the user manifest (`$APM_HOME/apm.yml`, default `~/.apm/apm.yml`), never from `~/apm.yml`. User scope has no git remote, so it discovers no org policy (outcome `no_git_remote`).
+Under `apm install -g`, these keys are read from the user manifest (`$APM_HOME/apm.yml`, default `~/.apm/apm.yml`), never from `~/apm.yml`. User scope has no git remote: it enforces the policy named by `apm config set policy-source <file|https-url>`, and without one discovers no org policy (outcome `no_git_remote`). An administrator's machine policy file applies at both scopes.
 
 Full semantics (network failure matrix, hash pin verification, policy precedence) live in the [Policy reference](../policy-schema/).
 
@@ -1293,7 +1292,7 @@ Resolver behaviour:
 
 1. **First install** -- Resolve all dependencies, write `apm.lock.yaml`.
 2. **Subsequent installs** -- Read `apm.lock.yaml`, use locked commit SHAs. A resolver SHOULD skip download when the local checkout already matches.
-3. **`--update` flag** -- Re-resolve from `apm.yml`, overwrite the lockfile.
+3. **`apm update`** (or the deprecated `apm install --update`) -- Re-resolve from `apm.yml`, overwrite the lockfile.
 
 ---
 

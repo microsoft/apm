@@ -23,7 +23,7 @@ What a coding agent loads decides what it knows and what it can do: skills, inst
 # apm.yml -- ships with your project
 name: your-project
 version: 1.0.0
-targets: [copilot, claude]   # the harnesses this project supports
+targets: [copilot, claude]   # the team's harnesses; anyone can add their own
 dependencies:
   apm:
     # A skill, picked from a public collection
@@ -78,6 +78,7 @@ Every harness keeps MCP servers in its own file: `.mcp.json` for Claude Code and
 One `apm.yml` declares every primitive your agents need -- instructions, skills, prompts, agents, hooks, plugins, MCP servers -- and `apm install` reproduces the same setup in every harness the project targets, on every machine. No account and no registry: packages come from git.
 
 - **[One manifest, every harness you target](https://microsoft.github.io/apm/reference/targets-matrix/)** -- declared once, written for Copilot, Claude Code, Grok Build, Cursor, OpenCode, Codex, Gemini CLI, Windsurf and Kiro
+- **[Your tool is yours](https://microsoft.github.io/apm/consumer/mixed-tool-teams/)** -- the team commits one lockfile; a teammate on another harness adds their own with `apm targets add cursor --local`, and the team's files never change
 - **[Skills, one at a time or whole collections](https://microsoft.github.io/apm/consumer/install-packages/)** -- from GitHub, GitHub Enterprise, Azure DevOps, GitLab or a plain git URL
 - **[Plugins](https://microsoft.github.io/apm/consumer/install-plugins/)** and **[marketplaces](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/)** -- install Claude Code, GitHub Copilot and Codex plugins by name, locked like any other dependency
 - **[MCP servers](https://microsoft.github.io/apm/consumer/install-mcp-servers/)** -- from the GitHub MCP Registry, your own registry, a local command or a remote URL
@@ -104,7 +105,7 @@ Teams that run coding agents at scale end up building the same thing: a central 
 APM governs what gets installed; your harness governs what runs. Policy is not a sandbox.
 
 - **[Build your organization's marketplace](https://microsoft.github.io/apm/enterprise/org-marketplace/)** -- publish approved capabilities as versioned packages that every repository installs by name and updates on purpose
-- **[Set an org policy](https://microsoft.github.io/apm/enterprise/apm-policy/)** -- allow or deny sources, MCP servers and executables, in warn or block mode
+- **[Set an org policy](https://microsoft.github.io/apm/enterprise/apm-policy/)** -- allow or deny sources, MCP servers and executables, in warn or block mode, in every repository and for user-wide installs on every machine
 - **[Gate pull requests](https://microsoft.github.io/apm/enterprise/enforce-in-ci/)** -- wire `apm audit --ci` into a required check, so a denied source fails the build
 - **[Security model](https://microsoft.github.io/apm/enterprise/security/)** -- every control, its default, how to tighten it, and what stays your responsibility
 - **[Roll out in stages](https://microsoft.github.io/apm/enterprise/)** -- from lockfiles to a blocking policy across hundreds of repositories, each stage reversible
@@ -170,7 +171,7 @@ Then follow the **[Quickstart](https://microsoft.github.io/apm/quickstart/)**: a
 Teach your coding agent to use APM with the [official guide](https://github.com/microsoft/apm/tree/main/packages/apm-guide) (an expert agent plus the `apm-usage` skill):
 
 ```bash
-apm install microsoft/apm/packages/apm-guide#v0.42.0
+apm install microsoft/apm/packages/apm-guide#v1.0.0
 ```
 
 ## Community
@@ -183,7 +184,7 @@ Created by [@danielmeppiel](https://github.com/danielmeppiel). Maintained by [@d
 - [Adopters](ADOPTERS.md) -- organizations using APM, listed with their consent; [add yours](https://github.com/microsoft/apm/issues/new?template=adopter.yml)
 - [AI Native Development guide](https://danielmeppiel.github.io/awesome-ai-native) -- a practical learning path for AI-native development
 
-**In the ecosystem:** [Thoughtworks Technology Radar Vol. 35](https://www.thoughtworks.com/radar/tools/summary/agent-package-manager) places APM in Trial, describing it as a tool that treats agent context as a supply chain. [Dependabot and Renovate](https://microsoft.github.io/apm/consumer/update-and-refresh/) update APM manifests; [JFrog Artifactory](https://microsoft.github.io/apm/enterprise/org-marketplace/) offers Agent Packages repositories. The formats are an open specification, [OpenAPM v0.1](https://microsoft.github.io/apm/specs/openapm-v01/), with conformance tests.
+**In the ecosystem:** [Thoughtworks Technology Radar Vol. 35](https://www.thoughtworks.com/radar/tools/summary/agent-package-manager) places APM in Trial, describing it as a tool that treats agent context as a supply chain. [Dependabot and Renovate](https://microsoft.github.io/apm/consumer/update-and-refresh/) update APM manifests; [JFrog Artifactory](https://microsoft.github.io/apm/enterprise/org-marketplace/) offers Agent Packages repositories. The formats are an open, versioned specification, [OpenAPM](https://microsoft.github.io/apm/spec/latest/), with conformance tests.
 
 ---
 

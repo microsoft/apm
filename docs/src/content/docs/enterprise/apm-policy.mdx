@@ -14,7 +14,7 @@ allowed, and which harnesses (agent tools such as Claude Code or GitHub Copilot)
 targeted. It governs what gets installed, not what
 an agent does at runtime. Every field is in the [policy schema](../../reference/policy-schema/).
 
-:::caution[Project installs only]
+:::caution[Discovery covers project installs only]
 User scope has no git remote, so `apm install -g` (including `--mcp` and local
 bundles), `update -g` and `uninstall -g` discover no org policy, from your home directory or
 the project you run them in; local approvals and denies still apply. A
@@ -190,8 +190,9 @@ apm install -g acme/toolkit
 The key takes a local policy file (stored as an absolute path) or an `https://` URL, and
 behaves like `APM_POLICY_SOURCE` does for projects: it fails closed when the source cannot
 load, uses a fresh cached copy without a request, and is named in every refusal.
-`apm policy status -g` shows it. `apm config unset policy-source` returns `-g` to no org
-policy. `--no-policy` and `APM_POLICY_DISABLE=1` still skip it.
+`apm policy status -g` shows it. `apm config set`, `get` and `list` print a URL source
+without its query or fragment, so a signed URL's token never appears in output.
+`apm config unset policy-source` returns `-g` to no org policy. `--no-policy` and `APM_POLICY_DISABLE=1` still skip it.
 
 ## Enforce a policy discovery cannot reach
 

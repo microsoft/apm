@@ -11,7 +11,7 @@ threshold that is justified by measured noise. This page states the budget,
 the benchmark set and the judging rule.
 
 **Status:** the method, the judge and the release-pipeline check are fixed.
-The check runs from APM 0.42. The thresholds (T) are pending calibration.
+The check runs from APM 1.0. The thresholds (T) are pending calibration.
 Until they are published below, every gated cell is INCONCLUSIVE and no
 release has a budget verdict.
 

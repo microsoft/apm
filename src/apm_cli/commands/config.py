@@ -219,11 +219,12 @@ def _show_all_user_config(logger: CommandLogger) -> None:
         indent="  ",
     )
     from ..config import get_policy_source
+    from ..policy.selected_source import display_policy_source
 
     policy_source = get_policy_source()
     _echo_setting(
         "policy-source",
-        policy_source if policy_source is not None else _POLICY_SOURCE_UNSET,
+        display_policy_source(policy_source) if policy_source is not None else _POLICY_SOURCE_UNSET,
         indent="  ",
     )
 
@@ -610,6 +611,7 @@ def set(key, value):  # noqa: F811
 
     if key == "policy-source":
         from ..config import set_policy_source
+        from ..policy.selected_source import display_policy_source
 
         try:
             stored = set_policy_source(value)
@@ -617,7 +619,8 @@ def set(key, value):  # noqa: F811
             logger.error(redact_secrets(str(exc)))
             sys.exit(1)
         logger.success(
-            f"User-scope policy source set to: {render_config_value(key, stored)}. "
+            "User-scope policy source set to: "
+            f"{render_config_value(key, display_policy_source(stored))}. "
             "User-scope (-g) installs, updates and uninstalls now enforce it."
         )
         return
@@ -781,12 +784,13 @@ def get(key):
 
         if key == "policy-source":
             from ..config import get_policy_source
+            from ..policy.selected_source import display_policy_source
 
             value = get_policy_source()
-            if value is None:
-                click.echo("policy-source: Not set (user-scope -g commands load no org policy)")
-            else:
-                _echo_setting("policy-source", value)
+            _echo_setting(
+                "policy-source",
+                _POLICY_SOURCE_UNSET if value is None else display_policy_source(value),
+            )
             return
 
         if key == "mcp-registry-url":

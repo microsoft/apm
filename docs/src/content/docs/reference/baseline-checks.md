@@ -22,6 +22,7 @@ This page documents the baseline set defined in
 |---|---|
 | All baseline checks pass (and any policy + drift checks pass) | `0` |
 | Any baseline, policy, or drift check fails | `1` |
+| Usage error, such as `--policy` with `--no-policy` | `2` |
 
 `--no-fail-fast` runs every check before exiting; the default stops at the
 first failure to skip expensive I/O.

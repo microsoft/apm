@@ -74,10 +74,12 @@ Output:
 [#]   Git repositories (db):    12
 [#]   Git checkouts:            34
 [#]   HTTP cache entries:       87
+[#]   Deployed file entries:    56
 
-[#]   Total size:               142.3 MB
+[#]   Total size:               143.8 MB
 [#]     Git:                    138.1 MB
 [#]     HTTP:                   4.2 MB
+[#]     Deployed files:         1.5 MB
 ```
 
 ### `apm cache clean`

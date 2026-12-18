@@ -179,7 +179,7 @@ warnings go to stderr. The envelope matches `apm list -f json` and
 
 ```json
 {
-  "schema_version": 1, "command": "update", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "update", "apm_version": "1.0.0", "ok": true,
   "data": {
     "scope": "project",
     "selected": [],
@@ -239,7 +239,7 @@ apm update --yes -f json | jq -e '.ok and ([.data.plan.changes[] | select(.obser
 
 In earlier releases, `apm update` self-updated the **APM CLI binary**. That behavior moved to [`apm self-update`](../self-update/) and `apm update` was repurposed as the dependency updater described above.
 
-For one release after the rename, running `apm update` from a directory **without an `apm.yml`** prints a deprecation banner and forwards to `apm self-update`. This shim is removed in the next minor release. Use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
+Running `apm update` from a directory **without an `apm.yml`** still prints a deprecation banner and forwards to `apm self-update` (deprecated since 0.13.0; no removal is scheduled yet). Do not rely on it: use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
 
 `apm update` never uses an `apm.yml` in or above your home directory from a folder below it, and never forwards that case to `apm self-update`: it exits 1 naming the file and writes nothing. Run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm update -g` for the user scope, or run `apm update` from that file's directory.
 
