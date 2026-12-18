@@ -17,12 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle.crash.kill_points import (
-    COMMAND_KILL_POINTS,
-    COMMAND_KNOWN_RED,
-    COMMAND_SMOKE,
-    SIDES,
-)
+from tests.lifecycle.crash.kill_points import COMMAND_KILL_POINTS, COMMAND_SMOKE, SIDES
 from tests.lifecycle.crash.seam import KILLED, law_problems, run_kill_cell
 
 pytestmark = [
@@ -41,8 +36,6 @@ def _command_cells() -> list:
     for key in sorted(COMMAND_KILL_POINTS):
         for side in SIDES:
             marks = [pytest.mark.lifecycle_smoke] if (key, side) in COMMAND_SMOKE else []
-            if known := COMMAND_KNOWN_RED.get((key, side)):
-                marks.append(known[0].mark())
             cells.append(pytest.param(key, side, marks=marks, id=f"{key}:{side}"))
     return cells
 
