@@ -589,6 +589,16 @@ UNINSTALL_EVIDENCE_REINSTALL = _entry(
     before="move aside any listed file that holds your edits",
     then="rerun '{uninstall}'",
 )
+# An uninstall already removed files and edited apm.yml when its lockfile write failed:
+# the next install reconciles the lock with apm.yml in one run (#6966).
+UNINSTALL_LOCK_UNSAVED = _entry(
+    "uninstall-lock-unsaved", "apm install", "bring apm.lock.yaml in line with apm.yml"
+)
+UNINSTALL_LOCK_UNSAVED_GLOBAL = _entry(
+    "uninstall-lock-unsaved-global",
+    "apm install -g",
+    "bring the user-scope apm.lock.yaml in line with its apm.yml",
+)
 UNINSTALL_EVIDENCE_REMOVE = _entry(
     "uninstall-evidence-remove",
     "apm uninstall",
