@@ -124,8 +124,10 @@ def lock_only(project_root, target_decision, scope: InstallScope, logger) -> boo
 
     if scope is not InstallScope.PROJECT or not declares_empty_team(target_decision):
         return False
-    try:
-        harnesses = personal_choice(project_root).harnesses
+    from apm_cli.install.overlay_choice import detects_personal
+
+    try:  # CI routes no home harness, so the run only locks (J35: the selection's gate)
+        harnesses = personal_choice(project_root).harnesses if detects_personal() else ()
     except OverlayStateUnreadable as error:  # named once by its owner; no personal harness
         name_unreadable(error)
         harnesses = ()
