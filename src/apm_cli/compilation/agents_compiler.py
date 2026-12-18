@@ -596,7 +596,7 @@ class AgentsCompiler:
             primitives,
             info=lambda msg: self._log("progress", msg, symbol="info"),
             warn=lambda msg: self._log("warning", msg),
-            team_known=getattr(self, "_agents_md_team", None) is not None,
+            shape=getattr(self, "_agents_md_shape", config.target),
         )
 
         # Prepare configuration for distributed compilation
