@@ -87,19 +87,24 @@ def _with_personal_target(world: TeamWorld, name: str, harness: str) -> tuple[De
     return dev, evidence
 
 
-@_breaks("T1", r"ben changed apm\.lock\.yaml")
 def test_t1_a_one_off_target_install_never_rewrites_the_team_lockfile(tmp_path: Path) -> None:
-    """T1: your install never rewrites the team lockfile; only a change to team intent does."""
+    """T1: your install never rewrites the team lockfile; only a change to team intent
+    (apm.yml, a committed harness marker such as Ana's CLAUDE.md, or a team command) does."""
     world = TeamWorld(tmp_path)
-    _team_project(world)
+    ana = _team_project(world)
+    converged = _installed(ana, "install")  # Ana commits the lock her install converges on
+    if ana.status():
+        ana.commit_push("team lock converged")
+    committed = world.lock_bytes(ana)
+    assert committed is not None and ana.status() == [], converged
     ben = world.dev("ben", harness="cursor")
-    team_lock = world.lock_bytes(ben)
+    assert world.lock_bytes(ben) == committed, converged
 
     evidence = _installed(ben, "install", "--target", "cursor")
 
     assert (ben.project / "apm.lock.yaml").exists(), evidence
     oracles.harness_receives(ben, "cursor", ["review"], args=evidence)
-    oracles.team_lock_stable(team_lock, world.lock_bytes(ben), who="ben", args=evidence)
+    oracles.team_lock_stable(committed, world.lock_bytes(ben), who="ben", args=evidence)
 
 
 def test_t2_a_fresh_clone_deploys_into_your_own_harness(tmp_path: Path) -> None:
