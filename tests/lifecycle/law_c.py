@@ -416,6 +416,59 @@ def _worktree_state_roots(project: Path) -> dict[str, Path]:
     return {}
 
 
+_EXCLUDE_BLOCK = (
+    "# >>> APM-managed personal harness files",
+    "# <<< APM-managed personal harness files",
+)
+
+
+def exclude_text(roots: Mapping[str, Path]) -> str | None:
+    """The worktree's .git/info/exclude when Law C watches it (a subproject), else None."""
+    info = roots.get("git-info")
+    try:
+        return None if info is None else (info / "exclude").read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _exclude_split(text: str) -> tuple[list[str], list[str]]:
+    """``(lines outside APM's blocks, markers included; lines inside them)``."""
+    outside: list[str] = []
+    inside: list[str] = []
+    within = False
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if bare.startswith(_EXCLUDE_BLOCK[0]) or bare.startswith(_EXCLUDE_BLOCK[1]):
+            within = bare.startswith(_EXCLUDE_BLOCK[0])
+            outside.append(line)
+        else:
+            (inside if within else outside).append(line)
+    return outside, inside
+
+
+def without_cover_repair(
+    found: list[str], roots: Mapping[str, Path], before: str | None, after: str | None
+) -> list[str]:
+    """*found* less a sanctioned exclude repair (QL, #7040): after a subproject moved, its
+    personal file is already exposed to git; a refusal may re-cover it. Only lines added
+    inside APM's own block, each an anchored path to a file that exists there; every
+    other byte of the exclude file identical. Anything else stays a Law C write."""
+    info = roots.get("git-info")
+    if "git-info:exclude" not in found or info is None or info.parent.name != ".git":
+        return found
+    if before is None or after is None:
+        return found
+    was_out, was_in = _exclude_split(before)
+    now_out, now_in = _exclude_split(after)
+    added = [line.rstrip("\r\n") for line in now_in if line not in was_in]
+    kept = was_out == now_out and all(line in now_in for line in was_in)
+    worktree = info.parent.parent
+    covers = all(p.startswith("/") and (worktree / p[1:]).is_file() for p in added)
+    if not (kept and added and covers):
+        return found
+    return [path for path in found if path != "git-info:exclude"]
+
+
 def capture(roots: Mapping[str, Path]) -> dict[str, ArtifactSnapshot]:
     return {root_id: ArtifactSnapshot.capture(path) for root_id, path in roots.items()}
 

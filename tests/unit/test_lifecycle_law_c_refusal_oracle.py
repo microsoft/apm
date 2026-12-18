@@ -754,3 +754,44 @@ def test_only_apms_files_under_the_worktree_git_are_judged(
     root_id: str, path: str, judged: bool
 ) -> None:
     assert law_c.exempt(root_id, path) is not judged
+
+
+_BLOCK = (
+    "# >>> APM-managed personal harness files: /w\n"
+    "/sub/CLAUDE.local.md\n"
+    "# <<< APM-managed personal harness files: /w\n"
+)
+_USER = "# my own line\n/mine.txt\n"
+_COVER = "/moved/CLAUDE.local.md\n"
+
+
+@pytest.mark.parametrize(
+    ("after", "exists", "repaired"),
+    [
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + _USER, True, True),
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + "/mine.txt\n", True, False),
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + _USER, False, False),
+        (_BLOCK + _USER + _BLOCK.replace("/sub/CLAUDE", "/moved/CLAUDE"), True, False),
+    ],
+    ids=["re-cover-an-existing-file", "user-line-changed", "cover-for-a-missing-file", "new-block"],
+)
+def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
+    tmp_path: Path, after: str, exists: bool, repaired: bool
+) -> None:
+    """QL's carve-out (#7040): after a subproject moved, a refusal may add, inside APM's own
+    exclude block, a line covering a personal file that exists there. A changed user line,
+    a cover for a missing file or a new block stays a Law C write, as does any .git/apm write."""
+    info = tmp_path / ".git" / "info"
+    info.mkdir(parents=True)
+    (info / "exclude").write_text(after, encoding="utf-8")
+    if exists:
+        (tmp_path / "moved").mkdir()
+        (tmp_path / "moved" / "CLAUDE.local.md").write_text("mine\n", encoding="utf-8")
+    roots = {"git-info": info, "git-apm": tmp_path / ".git" / "apm"}
+    found = ["git-info:exclude", "git-apm:harness-overlay.json"]
+
+    left = law_c.without_cover_repair(found, roots, _BLOCK + _USER, after)
+
+    assert ("git-info:exclude" not in left) is repaired, left
+    assert "git-apm:harness-overlay.json" in left
+    assert law_c.exclude_text(roots) == after

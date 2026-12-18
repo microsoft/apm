@@ -170,6 +170,7 @@ def run(
     # The off switch is read only by law_c.judged, so the driver and the oracles agree.
     roots = law_c.world_roots(world)
     before = law_c.capture(roots) if roots else None
+    cover = law_c.exclude_text(roots)
     owned = law_a.observe(world, scope=scope) if law_a.enabled() else None
     result = runner.run(
         args,
@@ -181,7 +182,8 @@ def run(
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)
     if before is not None and law_c.judges(result, env):
-        _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
+        repair = (roots, cover, law_c.exclude_text(roots))
+        _judge_law_c(args, result, before, law_c.capture(roots), actor_paths, repair)
     if owned is not None and (later := law_a.observe(world, since=owned, scope=scope)) is not None:
         if found := law_a.judge(owned, later, tuple(args)):
             raise law_a.LawAViolation(law_a.message(" ".join(args), found))
@@ -189,7 +191,12 @@ def run(
 
 
 def _judge_law_c(
-    args: Sequence[str], result: CommandResult, before, after, actor: Collection[str] = ()
+    args: Sequence[str],
+    result: CommandResult,
+    before,
+    after,
+    actor: Collection[str] = (),
+    repair: tuple = ({}, None, None),
 ) -> None:
     """Law C on every lifecycle command: a refusal writes nothing (tests/lifecycle/law_c.py)."""
     from tests.lifecycle import oracles
@@ -198,5 +205,6 @@ def _judge_law_c(
     kept = oracles._i7_x2_kept_writes(op, result)
     report = oracles._requested_report(result.command)
     found = law_c.unexempt(before, after, report, kept, result, actor)
+    found = law_c.without_cover_repair(found, *repair)
     if found:
         raise law_c.LawCViolation("Law C: " + law_c.message(args[0], result, found))
