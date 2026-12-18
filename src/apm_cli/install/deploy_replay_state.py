@@ -20,6 +20,8 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_undo import drop_undo as drop_undo  # re-exported
+from apm_cli.install.deploy_undo import run_undo as run_undo  # re-exported
 from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
