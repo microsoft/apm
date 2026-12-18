@@ -160,24 +160,30 @@ def _trust(tmp_path: Path, glob: str = "127.0.0.1:*/nvidia/skills/*"):
     )
 
 
-def _withdraw(digest: str = DIGEST) -> None:
-    """Publish a signed operator withdrawal record in the local status mirror."""
-    home = get_apm_home()
+def _operator_key() -> tuple[ec.EllipticCurvePrivateKey, str]:
+    """A P-256 operator status key, pinned under $APM_HOME/oci-trust/keys by fingerprint."""
     key = ec.generate_private_key(ec.SECP256R1())
-    pem = key.public_key().public_bytes(
+    public = key.public_key()
+    pem = public.public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    spki = key.public_key().public_bytes(
+    spki = public.public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     fp = "sha256:" + hashlib.sha256(spki).hexdigest()
-    (home / "oci-trust" / "keys").mkdir(parents=True, exist_ok=True)
-    (home / "oci-trust" / "keys" / fp.split(":")[1]).write_bytes(pem)
+    keys = get_apm_home() / "oci-trust" / "keys"
+    keys.mkdir(parents=True, exist_ok=True)
+    (keys / fp.split(":")[1]).write_bytes(pem)
+    return key, fp
+
+
+def _envelope(key: ec.EllipticCurvePrivateKey, status: str, digest: str = DIGEST) -> bytes:
+    """One signed record: ECDSA P-256 / SHA-256, DER signature over the payload bytes."""
     now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = json.dumps(
         {
             "subject": digest,
-            "status": "withdrawn",
+            "status": status,
             "sequence": 3,
             "issued_at": now,
             "max_age": 3600,
@@ -185,25 +191,64 @@ def _withdraw(digest: str = DIGEST) -> None:
         }
     ).encode()
     sig = key.sign(payload, ec.ECDSA(hashes.SHA256()))
-    records = home / "status-records"
+    record = {
+        "payload": base64.b64encode(payload).decode(),
+        "signature": base64.b64encode(sig).decode(),
+        "authority": "operator",
+    }
+    return json.dumps({"records": [record]}).encode()
+
+
+def _status_config(text: str) -> None:
+    config = get_apm_home() / "oci.yml"
+    config.write_text(config.read_text() + text)
+
+
+def _withdraw(digest: str = DIGEST) -> None:
+    """Publish a signed operator withdrawal record in the local status mirror."""
+    key, fp = _operator_key()
+    records = get_apm_home() / "status-records"
     records.mkdir(exist_ok=True)
-    (records / f"{digest.split(':')[1]}.json").write_text(
-        json.dumps(
-            {
-                "records": [
-                    {
-                        "payload": base64.b64encode(payload).decode(),
-                        "signature": base64.b64encode(sig).decode(),
-                        "authority": "operator",
-                    }
-                ]
-            }
-        )
-    )
-    config = home / "oci.yml"
-    config.write_text(
-        config.read_text() + f"status:\n  operator_keys: [{fp}]\n  records_dir: status-records\n"
-    )
+    (records / f"{digest.split(':')[1]}.json").write_bytes(_envelope(key, "withdrawn", digest))
+    _status_config(f"status:\n  operator_keys: [{fp}]\n  records_dir: status-records\n")
+
+
+class StatusServer:
+    """Loopback HTTP status source: serves one envelope at /status/<digest>."""
+
+    def __init__(self, body: bytes):
+        self.requests: list[str] = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                server.requests.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/status/{{digest}}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _closed_port() -> int:
+    probe = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    port = probe.server_address[1]
+    probe.server_close()
+    return port
+
+
+def _outcomes(project: Path) -> list[dict]:
+    return json.loads((project / ".apm-local" / "oci-outcomes.json").read_text())["dependencies"]
 
 
 def test_trust_add_prints_what_it_trusts_and_warns_for_oms_payload(tmp_path):
@@ -256,8 +301,13 @@ def test_install_verifies_and_deploys_the_ngc_skill_into_both_harnesses(
     assert f"resolved_url: oci://127.0.0.1:{registry.port}/{NAME}@{DIGEST}" in lock
     assert '"pilot_code": null' in result.output or '"outcome": "ok"' in result.output
     assert not any("/manifests/0.1.0" in r for r in registry.requests)  # never by tag
-    outcomes = json.loads((project / ".apm-local" / "oci-outcomes.json").read_text())
-    assert outcomes[0]["outcome"] == "ok" and outcomes[0]["status"]["result"] == "unknown"
+    (entry,) = _outcomes(project)
+    assert (entry["outcome"], entry["pilot_code"], entry["decision"]) == ("ok", "unknown", "allow")
+    assert (entry["digest"], entry["status"]["result"], entry["override"]) == (
+        DIGEST,
+        "unknown",
+        None,
+    )
 
 
 def test_frozen_reinstall_replays_the_locked_digest_even_when_the_tag_label_moves(
@@ -358,3 +408,94 @@ def test_frozen_reinstall_of_a_now_withdrawn_digest_fails_closed(tmp_path, monke
     assert "withdrawn:" in result.output
     assert registry.requests == []
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_http_status_source_serving_a_withdrawal_blocks_before_any_download(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer(_envelope(key, "withdrawn"))
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    try:
+        result = _apm("install", "--target", "copilot,claude")
+    finally:
+        status.close()
+
+    assert result.exit_code == 1
+    assert "withdrawn:" in result.output
+    assert status.requests == [f"/status/{DIGEST}"]
+    assert registry.requests == []
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    (entry,) = _outcomes(project)
+    assert (entry["outcome"], entry["pilot_code"], entry["decision"]) == (
+        "withdrawn",
+        "withdrawn",
+        "block",
+    )
+    assert entry["status"] == {"result": "withdrawn", "problem": None}
+
+
+def test_unreachable_status_source_is_unknown_and_on_unknown_decides(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    url = f"http://127.0.0.1:{_closed_port()}/status/{{digest}}"
+    source = f"  sources:\n    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{url}'\n"
+    config = get_apm_home() / "oci.yml"
+    trusted = config.read_text()
+    config.write_text(trusted + "status:\n  on_unknown: warn\n" + source)
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+
+    warned = _apm("install", "--target", "copilot,claude")
+
+    assert warned.exit_code == 0, warned.output
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+    (entry,) = _outcomes(project)
+    assert (entry["outcome"], entry["pilot_code"], entry["decision"]) == ("ok", "unknown", "allow")
+    assert entry["status"] == {"result": "unknown", "problem": "unavailable"}
+
+    config.write_text(trusted + "status:\n  on_unknown: block\n" + source)
+    blocked = _apm("install", "--target", "copilot,claude")
+
+    assert blocked.exit_code == 1
+    assert "unknown:" in blocked.output
+    (entry,) = _outcomes(project)
+    assert (entry["pilot_code"], entry["decision"]) == ("unknown", "block")
+
+
+@pytest.mark.promise("P-SPEC-oci-status-bad-record-blocks")
+def test_status_endpoint_refused_by_policy_is_a_hard_block_no_override_lifts(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    _status_config(
+        "status:\n  on_unknown: warn\n  sources:\n"
+        "    - match: '*'\n      url: 'http://status.example.invalid/{digest}'\n"
+    )
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+
+    result = _apm(
+        "install",
+        "--target",
+        "copilot,claude",
+        "--override",
+        "unknown",
+        "--digest",
+        DIGEST,
+        "--reason",
+        "try to lift a forbidden endpoint",
+    )
+
+    assert result.exit_code == 1
+    assert "unknown:" in result.output
+    assert registry.requests == []
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    assert not (project / ".apm-local" / "oci-receipts.jsonl").exists()
+    (entry,) = _outcomes(project)
+    assert (entry["pilot_code"], entry["decision"], entry["override"]) == ("unknown", "block", None)
+    assert entry["status"] == {"result": "unknown", "problem": "policy-rejected-endpoint"}

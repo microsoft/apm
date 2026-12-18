@@ -128,7 +128,7 @@ def test_lockfile_write_rewrites_a_newer_writers_supported_format(tmp_path, runn
     assert "mcp_servers" in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("version", ['"5"', "5", "null"])
+@pytest.mark.parametrize("version", ['"6"', "6", "null"])
 def test_write_backstop_refuses_an_unsupported_format(tmp_path, running, version):
     path = tmp_path / "apm.lock.yaml"
     path.write_text(f"lockfile_version: {version}\ndependencies: []\n", encoding="utf-8")
@@ -417,9 +417,9 @@ def test_noop_write_records_an_explicit_stamp(tmp_path, stamping):
     ("body", "expected"),
     [
         (
-            'lockfile_version: "5"\ndependencies: []\n',
-            "Unsupported lockfile version '5'; supported versions: 1, 2, 3, 4. Run 'apm "
-            "self-update' to install an APM release that reads lockfile version '5'.",
+            'lockfile_version: "6"\ndependencies: []\n',
+            "Unsupported lockfile version '6'; supported versions: 1, 2, 3, 4, 5. Run 'apm "
+            "self-update' to install an APM release that reads lockfile version '6'.",
         ),
         (
             'lockfile_version: "1"\ndependencies:\n- repo_url: o/r\n  exec_status: future\n',
@@ -498,8 +498,8 @@ def test_gate_and_parser_refuse_the_same_values_with_one_class(tmp_path, running
 
 def test_entry_gate_and_backstop_name_the_same_version_remedy(tmp_path, running):
     path = tmp_path / "apm.lock.yaml"
-    path.write_text('lockfile_version: "5"\ndependencies: []\n', encoding="utf-8")
-    remedy = "Run 'apm self-update' to install an APM release that reads lockfile version '5'."
+    path.write_text('lockfile_version: "6"\ndependencies: []\n', encoding="utf-8")
+    remedy = "Run 'apm self-update' to install an APM release that reads lockfile version '6'."
     with pytest.raises(LockfileGeneratorError) as gated:
         lockfile_generator.check_current_cli(tmp_path, command="apm install")
     with pytest.raises(LockfileGeneratorError) as backstop:

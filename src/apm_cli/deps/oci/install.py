@@ -180,7 +180,9 @@ def check_withdrawal(
     code = OciOutcome.WITHDRAWN if decision.result is StatusResult.WITHDRAWN else OciOutcome.UNKNOWN
     override = _override_for(code, ref.digest, settings) if decision.overridable else None
     if override is None:
-        raise OciError(code, decision.detail)
+        refused = OciError(code, decision.detail)
+        refused.status = decision  # the outcome document reports it (#6989)
+        raise refused
     return decision, override
 
 
@@ -208,12 +210,28 @@ def fetch_verified(
     ref: OciReference, settings: OciSettings, *, now: datetime | None = None
 ) -> OciFetch:
     """Fetch and verify *ref* entirely in memory; raise :class:`OciError` on refusal."""
-    from .trust_manifest import verify_manifest_evidence
-    from .trust_oms import verify_oms_payload
 
     now = now or datetime.now(UTC)
     rule = trust_rule_for(ref.origin, settings.trust_rules)
     status, override = check_withdrawal(ref, settings, now)
+    try:
+        return _fetch_after_status(ref, settings, rule, status, override, now)
+    except OciError as exc:
+        exc.status = status  # a later refusal still reports the status it was decided under
+        raise
+
+
+def _fetch_after_status(
+    ref: OciReference,
+    settings: OciSettings,
+    rule: TrustRule,
+    status: StatusDecision,
+    override: Override | None,
+    now: datetime,
+) -> OciFetch:
+    from .trust_manifest import verify_manifest_evidence
+    from .trust_oms import verify_oms_payload
+
     client, manifest_bytes, served_by = _open_first(ref, settings)
     manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
     evidence = None

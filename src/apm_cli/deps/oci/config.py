@@ -16,6 +16,9 @@ File: ``$APM_HOME/oci.yml`` (``core.scope.get_apm_home``)::
       operator_keys: [sha256:...]
       publisher_keys: [sha256:...]
       records_dir: status-records          # optional local status mirror (see below)
+      sources:                             # live status endpoints, first match wins
+        - match: nvcr.io/nvidia/*          # glob over registry/repository
+          url: https://status.example.com/v1/{digest}   # https, or http on loopback
 
 Key and root material lives beside it, one file per fingerprint, under
 ``$APM_HOME/oci-trust/{keys,roots}/<hex>``; a file whose bytes do not hash to
@@ -174,18 +177,60 @@ def _loopback_http(endpoint: str) -> bool:
     return parts.scheme == "http" and is_loopback_host(parts.hostname or "")
 
 
-def _status_source(status: dict[str, Any], home: Path | None, path: Path):
-    """A ``JsonStatusSource`` over ``status.records_dir``, or None."""
+def _status_endpoints(status: dict[str, Any], path: Path) -> list[tuple[str, str]]:
+    raw = status.get("sources") or []
+    if not isinstance(raw, list):
+        raise _config_error(path, "status.sources must be a list")
+    out = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("match"), str):
+            raise _config_error(path, "each status source needs a 'match' glob and a 'url'")
+        url = entry.get("url")
+        if not isinstance(url, str) or "{digest}" not in url:
+            raise _config_error(
+                path, f"status source {entry.get('match')!r}: url must contain {{digest}}"
+            )
+        out.append((entry["match"], url))
+    return out
+
+
+def _fetch_status_url(url: str, offline: bool) -> bytes | None:
+    """GET one status envelope: no credentials, HTTPS or loopback HTTP on every hop."""
+    from urllib.parse import urlsplit
+
+    from .client import OciClient, RegistryEndpoint
+    from .status import StatusEndpointRejected, StatusUnavailable
+
+    parts = urlsplit(url)
+    try:
+        endpoint = RegistryEndpoint(parts.hostname or "", parts.port, parts.scheme)
+        return OciClient(endpoint, "status", offline=offline).get_document(url)
+    except OciError as exc:
+        if exc.outcome is OciOutcome.INSECURE_TRANSPORT:
+            raise StatusEndpointRejected(exc.detail) from None  # a forbidden endpoint is hard
+        raise StatusUnavailable(f"{exc.outcome.value}: {exc.detail}") from None
+
+
+def _status_source(status: dict[str, Any], home: Path | None, path: Path, offline: bool):
+    """A ``JsonStatusSource`` over ``status.sources`` (first match) then ``records_dir``."""
+    import fnmatch
+
+    endpoints = _status_endpoints(status, path)
     raw = status.get("records_dir")
-    if raw is None:
-        return None
-    if not isinstance(raw, str) or not raw:
+    if raw is not None and (not isinstance(raw, str) or not raw):
         raise _config_error(path, "status.records_dir must be a path")
+    if not endpoints and raw is None:
+        return None
     from .status import JsonStatusSource
 
-    root = Path(raw) if Path(raw).is_absolute() else _home(home) / raw
+    root = None if raw is None else (Path(raw) if Path(raw).is_absolute() else _home(home) / raw)
 
-    def fetch(_origin: str, digest: str) -> bytes | None:
+    def fetch(origin: str, digest: str) -> bytes | None:
+        for glob, template in endpoints:
+            if fnmatch.fnmatchcase(origin, glob):
+                return _fetch_status_url(template.replace("{digest}", digest), offline)
+        if root is None:
+            return None
         record = root / f"{digest.split(':', 1)[1]}.json"
         return record.read_bytes() if record.is_file() else None
 
@@ -255,7 +300,7 @@ def load_oci_settings(
         trust_rules=tuple(rules),
         public_keys=pems,
         anchor_certs=tuple(roots.values()),
-        status_source=_status_source(status, home, path),
+        status_source=_status_source(status, home, path, offline),
         status_store=StatusStore(),
         status_policy=policy,
         status_verify=_status_verifier(skeys, pems),
