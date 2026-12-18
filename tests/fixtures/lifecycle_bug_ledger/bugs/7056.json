@@ -1,0 +1,22 @@
+{
+  "issue": 7056,
+  "pr": 7060,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows with LongPathsEnabled=0 (the OS default), apm install failed for a git: + path: dependency once any file of its persistent git-cache checkout reached 260 characters: git wrote the checkout (core.longpaths=true) but APM's copy into install staging hit MAX_PATH and failed with a raw shutil.Error of [WinError 3] tuples. The one cache-to-staging copy owner, utils/file_ops.robust_copy_entry, now copies on extended-length paths (utils/paths.extended_length_path, shared with the checkout verifier of #6096) when any source or destination path reaches 248 characters, and a copy that still fails past MAX_PATH names LongPathsEnabled and APM_CACHE_DIR.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_extended_length_path.py::test_extended_length_path_prefixes_drive_and_unc_paths_once",
+    "tests/unit/utils/test_extended_length_path.py::test_a_copy_failing_past_max_path_names_the_fix",
+    "tests/unit/utils/test_extended_length_path.py::test_a_cache_tree_past_max_path_copies_on_windows"
+  ],
+  "why_missed": "no cell ran with long paths disabled: hosted Windows runners enable LongPathsEnabled, so #6096's 260+ character staging cell passed while the OS default fails; the CI job Windows Long Paths Disabled (#7056) now disables it before any Python process starts",
+  "negative_control": "tests/unit/utils/test_extended_length_path.py::test_extended_length_path_leaves_a_posix_path_alone (POSIX paths are never rewritten)",
+  "component_only": "ci-gate: the installed-CLI model is the Windows CI job 'Windows Long Paths Disabled (#7056)' (scripts/windows_long_paths_repro.ps1): LongPathsEnabled is a machine-wide registry value no pytest e2e module may flip on a shared runner"
+}
