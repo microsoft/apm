@@ -73,6 +73,20 @@ def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
     dep_ref.skill_exclusion_resolved = True
 
 
+def refuse_cli_overlay(dep_ref: Any, ctx: Any) -> None:
+    """Refuse the CLI ``--skill`` overlay on an exclusion, wherever the install started."""
+    if ctx is not None and getattr(ctx, "skill_subset_from_cli", False):
+        raise ValueError(_overlay_message(dep_ref.get_identity(), dep_ref.skill_exclude))
+
+
+def _overlay_message(identity: str, exclude: list[str]) -> str:
+    return (
+        f"{identity} declares skills: {{exclude: {sorted(exclude)}}} in apm.yml; --skill "
+        "would change it to a positive selection. Change the mode explicitly in apm.yml "
+        "(skills: [name, ...] or edit the exclude list) and retry."
+    )
+
+
 def reject_cli_skill_over_exclusion(
     current_deps: list, identity: str, *, dependency_reference_cls: Any
 ) -> None:
@@ -83,8 +97,4 @@ def reject_cli_skill_over_exclusion(
         current_deps, identity, dependency_reference_cls=dependency_reference_cls
     )
     if existing is not None and getattr(existing, "skill_exclude", None) is not None:
-        raise ValueError(
-            f"{identity} declares skills: {{exclude: {sorted(existing.skill_exclude)}}} in "
-            "apm.yml; --skill would change it to a positive selection. Change the mode "
-            "explicitly in apm.yml (skills: [name, ...] or edit the exclude list) and retry."
-        )
+        raise ValueError(_overlay_message(identity, existing.skill_exclude))
