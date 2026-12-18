@@ -106,7 +106,9 @@ Supported events: `pre-install`, `post-install`, `pre-update`, `post-update`,
 During `apm update`, `pre-update` and then `pre-install` fire only after the
 update is approved (yes or `--yes`), once each, before anything is applied; a
 declined or refused run fires neither. An approved update fires `pre-update`,
-`pre-install`, `post-install`, `post-update`, in that order.
+`pre-install`, `post-install`, `post-update`, in that order. An update with no
+changes fires `pre-update` and `pre-install` only; `post-install` and
+`post-update` fire only when something changed.
 
 During `apm install`, `pre-install` fires after the manifest and root catalog
 checks and before any package is fetched. An install those checks refuse, such

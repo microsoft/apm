@@ -448,6 +448,49 @@ def test_update_runs_pre_scripts_only_after_consent(lifecycle_world: World) -> N
     assert "Use a v1.1.0." in _deployed(world, "a")
 
 
+@pytest.mark.parametrize("mode", ["dev", "ci"])
+def test_a_no_op_update_fires_only_the_pre_scripts(lifecycle_world: World, mode: str) -> None:
+    """An approved ``apm update --yes`` with nothing to change fires ``pre-update`` and
+    ``pre-install`` only; ``post-install`` and ``post-update`` fire only when something
+    changed (docs/.../reference/cli/lifecycle.md, released behaviour). Control: the
+    same session with a changed package fires all four, in order.
+    """
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    data["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
+        for event in ("pre-update", "pre-install", "post-install", "post-update")
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    marker.unlink(missing_ok=True)
+    if mode == "ci":
+        world.env["CI"] = "true"
+        world.env["GITHUB_ACTIONS"] = "true"
+    before = _snapshot(world)
+
+    no_op = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(no_op, "no-op update --yes")
+    assert _NO_OP in _text(no_op), _text(no_op)
+    assert marker.read_text(encoding="utf-8").split() == ["pre-update", "pre-install"], _text(no_op)
+    assert _snapshot(world) == before
+    marker.unlink()
+    _bump(world, "a")
+
+    changed = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(changed, "update --yes with a change")
+    fired = marker.read_text(encoding="utf-8").split()
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(changed)
+    assert "Use a v1.1.0." in _deployed(world, "a")
+
+
 @pytest.mark.parametrize("revoked_by", ["pre-update", "before-update"])
 def test_update_runs_no_project_script_after_trust_is_revoked(
     lifecycle_world: World, revoked_by: str
