@@ -127,16 +127,19 @@ def test_install_prints_the_parent_warning_a_denying_child_excludes(
 
 # (chain, expected rc): D1 is enterprise warn + org deny + repo directories [docs];
 # the control drops the enterprise layer; warn-only makes the org warn too; d2 is
-# D1 with a real .claude/rules/rogue.md instead of the escaping link.
-_REFUSAL_CHAINS = {"d1": 1, "control": 1, "warn-only": 0, "d2": 1}
+# D1 with a real .claude/rules/rogue.md instead of the escaping link; reverse is
+# enterprise deny -> org warn (a parent's deny never relaxes).
+_REFUSAL_CHAINS = {"d1": 1, "control": 1, "warn-only": 0, "d2": 1, "reverse": 1}
 
 
 def _refusal_world(root: Path, env: dict[str, str], chain: str) -> tuple[Path, Path]:
     enterprise = root / "enterprise.yml"
+    ent_action = "deny" if chain == "reverse" else "warn"
     enterprise.write_text(
-        "name: ent\nversion: '1.0.0'\nunmanaged_files:\n  action: warn\n", encoding="utf-8"
+        f"name: ent\nversion: '1.0.0'\nunmanaged_files:\n  action: {ent_action}\n",
+        encoding="utf-8",
     )
-    org_action = "warn" if chain == "warn-only" else "deny"
+    org_action = "warn" if chain in ("warn-only", "reverse") else "deny"
     parent = "" if chain == "control" else f"extends: {enterprise.as_posix()}\n"
     org = root / "org.yml"
     org.write_text(
