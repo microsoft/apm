@@ -1015,6 +1015,7 @@ _POLICY_EXIT = {
     "allow": 0,
     "deny-pkg": 1,
     "exec-deny-all": 0,
+    "explicit-targets": 0,
     "mcp-deny": 0,
     "mcp-deny-all": 0,
     "unreachable": 0,

@@ -90,6 +90,66 @@ steps:
     key_lines:
       - "Disabled APM's hooks in .claude/settings.json: no team harness uses them now"
       - "Team targets in apm.yml: none (the team commits no harness files)"
+  # Steps 9-15 (G10, NEW-11): a declared team switches harnesses with a teammate. The
+  # team re-declares claude and copilot and commits the deployed files; the teammate
+  # edits a committed claude skill; claude goes, cursor comes; the teammate's pull
+  # recreates nothing; a fresh CI clone verifies (#5343).
+  - n: 9
+    run:
+      - apm targets add claude copilot
+      - apm install
+      - git init -q --initial-branch=main
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: claude and copilot"'
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/*, .github/*, .agents/*, .cursor/*]
+  - n: 10
+    run: [git clone -q . ../teammate]
+    exit: 0
+    chdir: ../teammate
+  - n: 11
+    edit:
+      - {append: .claude/skills/live/SKILL.md, text: "Team note: run the linter first.\n"}
+    run: ['git -c maintenance.auto=false -c gc.auto=0 commit -qam "team: tune the live skill"']
+    exit: 0
+    chdir: ../project
+  - n: 12
+    run: [git pull -q --ff-only ../teammate main, apm targets add cursor, apm install]
+    exit: 0
+    drift: true
+    note: the teammate's committed edit of a deployed claude file is pulled (I1 n/a until step 13)
+    files: [apm.yml, apm.lock.yaml, .claude/skills/live/SKILL.md, .cursor/*]
+  - n: 13
+    run:
+      - apm targets remove claude
+      - apm install
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: cursor replaces claude"'
+    exit: 0
+    drift: true
+    files: [apm.yml, apm.lock.yaml, .claude/*]
+  - n: 14
+    run: [git -C ../teammate pull -q --ff-only ../project main]
+    exit: 0
+    chdir: ../teammate
+  - n: 15
+    run: [apm install, git status --porcelain]
+    exit: 0
+    git_clean: true
+    drift: true
+    files: [apm_modules/]
+    note: the teammate's pull recreates nothing (apm_modules/ is this clone's first download)
+  - n: 16
+    run: [git clone -q . ../ci]
+    exit: 0
+    chdir: ../ci
+    cold_cache: true
+  - n: 17
+    run: [apm install --frozen, apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    files: [apm_modules/]
+known_cells:
 harness_variants:
   targets: [pi]
   replace:
@@ -97,6 +157,8 @@ harness_variants:
     "copilot, cursor": "copilot, {harness}"
     "copilot cursor": "copilot {harness}"
     ".cursor/mcp.json": ".{harness}/mcp.json"
+    ".cursor/*": ".{harness}/*"
+    "targets add cursor": "targets add {harness}"
   steps:
     # The skill already sits in the shared skills dir copilot deployed; nothing new lands, not even a lock row.
     2:
