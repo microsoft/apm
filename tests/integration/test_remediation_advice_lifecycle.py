@@ -1547,6 +1547,45 @@ def test_area_remediation_clears_the_reported_state(
     _check_text_proof(tmp_path, apm_binary_path, proof)
 
 
+_BLOCKED_ADVICE = "Always-on and directory instructions stay in .claude/rules/"
+_USER_AGENTS_MD = "# Our team notes\n\nHand-written, not managed by APM.\n"
+
+
+@pytest.mark.parametrize(
+    "targets", [("claude",), ("claude", "codex")], ids=["claude-only", "claude-codex"]
+)
+def test_claude_agents_md_blocked_advice_needs_a_team_that_routes(
+    tmp_path: Path, apm_binary_path: Path, targets: tuple[str, ...]
+) -> None:
+    """#7014: a declared Claude-only team keeps every instruction as its .claude/rules/
+    rule and never routes to AGENTS.md, so a user-authored root AGENTS.md blocks
+    nothing: install and compile succeed with no blocked advice, the file keeps its
+    bytes and every rule stays. Negative control: [claude, codex] routes to AGENTS.md,
+    so the same file still prints the claude-agents-md-blocked advice."""
+    scenario = _new_scenario(tmp_path / "remediation", apm_binary_path)
+    source = _publish(scenario, "advice-kit", instruction="advice")
+    consumer = scenario.consumers.create(
+        "agents-consumer", dependencies=(source.dependency,), targets=targets
+    )
+    agents_md = consumer.root / "AGENTS.md"
+    agents_md.write_text(_USER_AGENTS_MD, encoding="ascii")
+    world = _World(scenario=scenario, source=source, consumer=consumer)
+
+    installed = _run(world, _INSTALL_ARGS, "install")
+    compiled = _run(world, ("compile",), "compile")
+    text = " ".join((installed.stdout + installed.stderr).split())
+
+    assert installed.returncode == 0, _result_evidence(installed)
+    assert compiled.returncode == 0, _result_evidence(compiled)
+    assert agents_md.read_text(encoding="ascii") == _USER_AGENTS_MD
+    assert (consumer.root / ".claude/rules/advice.md").is_file()
+    if targets == ("claude",):
+        assert _BLOCKED_ADVICE not in text, text
+        assert "AGENTS.md is hand-authored" not in text, text
+    else:
+        assert _BLOCKED_ADVICE in text, text
+
+
 def test_local_bundle_approval_hint_is_the_catalog_remedy_and_runs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
