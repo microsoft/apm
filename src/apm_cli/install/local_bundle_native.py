@@ -32,6 +32,7 @@ import json
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,9 +89,16 @@ class NativeBundlePlan:
 # -- planning ----------------------------------------------------------------
 
 
+# The slug whose Claude install now takes the loose route: its native registration, if
+# any, retires once the install publishes (#6826 GSPx7).
+_LOOSE_FOR_CLAUDE: ContextVar[str | None] = ContextVar("apm_bundle_loose_claude", default=None)
+
+
 def plan_native_route(bundle_info: Any, targets: list[Any], **plan: Any) -> tuple[Any, list[Any]]:
     """``(native plan, loose targets)``: a native Claude bundle gets no loose copy (#6823)."""
     native = plan_bundle_native(bundle_info, targets, **plan)
+    claude = any(getattr(target, "name", None) == _CLAUDE for target in targets)
+    _LOOSE_FOR_CLAUDE.set(str(plan["slug"]) if native is None and claude else None)
     return native, (targets if native is None else native.loose_targets)
 
 
@@ -560,8 +568,18 @@ def publish_or_refuse(
     user_scope: bool,
     logger: Any,
 ) -> None:
-    """:func:`publish_bundle_native` (nothing without a plan); a failure fails the install."""
+    """:func:`publish_bundle_native` (nothing without a plan); a failure fails the install.
+
+    Without a plan, a slug whose Claude install now takes the loose route retires the
+    native registration an earlier version made, so Claude loads one route (#6826).
+    """
     if plan is None:
+        slug, _ = _LOOSE_FOR_CLAUDE.get(), _LOOSE_FOR_CLAUDE.set(None)
+        if slug and slug in (native_bundle_slugs(deploy_root, user_scope=user_scope) or ()):
+            reason = "the bundle now takes the loose route for Claude"
+            retire_bundle_native(
+                slug, deploy_root=deploy_root, user_scope=user_scope, logger=logger, reason=reason
+            )
         return
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.native_plugins.layout import NativeLayoutError

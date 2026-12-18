@@ -337,8 +337,8 @@ def install_local_bundle(  # noqa: PLR0913
         # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
         # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
         # A Claude bundle always reconciles its owner, so a reinstall shipping no
-        # approved MCP retires the servers it wired earlier (#3956).
-        bundle_mcp_present = bool(targets) and (
+        # approved MCP retires the servers it wired earlier (#3956), as does a native upgrade.
+        bundle_mcp_present = (bool(targets) or (native is not None and not native.declared)) and (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
 
@@ -368,7 +368,7 @@ def install_local_bundle(  # noqa: PLR0913
                     user_scope=global_,
                     verbose=getattr(logger, "verbose", False),
                     logger=logger,
-                    deps=bundle_mcp_deps,
+                    deps=bundle_mcp_deps if targets else [],  # no loose target: retire only
                     owner=_bundle_owner_key(bundle_info),
                 )
         # A kept user LSP entry fails install only after files and receipts are recorded (#4628).
