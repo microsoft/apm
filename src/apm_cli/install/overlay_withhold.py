@@ -467,7 +467,11 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
         return None
     state["paths"] |= new
     try:
-        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
+        # Journaled: the transaction restores the block when this command fails (S-H2-3),
+        # after removing the files it covers (reverse order), so none is ever stageable.
+        sync_exclude(
+            root, state["paths"], state["located"], keep=state.get("kept", ()), journaled=True
+        )
     except (OSError, ValueError) as error:
         return exclude_failure(error)
     state["pending"] = False

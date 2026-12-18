@@ -283,6 +283,8 @@ def sync_exclude(
     located=None,
     rows: Mapping | None = None,
     keep: Iterable[str] = (),
+    *,
+    journaled: bool = False,
 ) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
@@ -290,6 +292,8 @@ def sync_exclude(
     the worktree root. The file is rewritten only when its bytes change. Other
     projects' lines come from *rows*, the receipt about to be saved, if given.
     *keep* are block patterns a pre-write cover holds until its receipt publishes.
+    *journaled*: a pre-commit write (the pre-write cover) goes through the deploy
+    write seam, so a failed or uncommitted command restores the block it found (S-H2-3).
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
@@ -298,7 +302,10 @@ def sync_exclude(
     existing, updated, previous = _rendered_exclude(project_root, files, located, rows, keep)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
-        from apm_cli.utils.atomic_io import atomic_write_text
+        if journaled:
+            from apm_cli.integration.write_seam import atomic_write_text
+        else:
+            from apm_cli.utils.atomic_io import atomic_write_text
 
         exclude.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
