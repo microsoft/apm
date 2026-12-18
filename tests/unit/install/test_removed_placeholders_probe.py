@@ -52,25 +52,45 @@ def test_the_probe_never_consumes_a_once_only_mcp_warning(
     assert out.count("MCP dependency 'probe-srv': unknown key(s) preserved") == 1, out
 
 
-@pytest.mark.parametrize("token", ["${API_KEY}", "<API_KEY>"])
-def test_the_probe_resolves_no_apm_dependency_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: str
-) -> None:
-    """The probe reads only the MCP groups: it never pays the per-dependency realpath
-    the command's own parse already pays (install floor table, CLI validation phase),
-    and it still sees every authored server's placeholder."""
-    import os
+@pytest.mark.parametrize("dependency", ["'::not a ref::'", "{git: 123}", "''"])
+def test_the_probe_never_parses_an_apm_dependency(tmp_path: Path, dependency: str) -> None:
+    """The probe reads only the MCP groups: it never resolves an apm dependency (a
+    realpath, or a kernel path proof on Linux, each, that the command's own parse
+    pays; install floor table, CLI validation phase). So an apm entry the probe
+    cannot parse no longer hides a <VAR> server from it, on every OS."""
+    clear_apm_yml_cache()
+    (tmp_path / "apm.yml").write_text(
+        f"name: p\nversion: 1.0.0\ndependencies:\n  apm:\n    - {dependency}\n"
+        "  mcp:\n    - name: s\n      registry: false\n      transport: stdio\n"
+        "      command: x\n      env:\n        K: '<K>'\n",
+        encoding="utf-8",
+    )
+
+    declared = declares_removed_placeholders(tmp_path)
 
     clear_apm_yml_cache()
-    plugins = [tmp_path / "plugins" / f"p{index}" for index in range(3)]
-    for plugin in plugins:
-        plugin.mkdir(parents=True)
-    apm_lines = "".join(f"    - {plugin.as_posix()}\n" for plugin in plugins)
-    (tmp_path / "apm.yml").write_text(
-        "name: p\nversion: 1.0.0\ndependencies:\n  apm:\n"
-        + apm_lines
-        + "  mcp:\n    - name: s\n      registry: false\n      transport: stdio\n"
-        + f"      command: x\n      env:\n        API_KEY: '{token}'\n",
+    assert declared is True
+
+
+def test_a_user_scope_entry_with_nothing_to_refuse_resolves_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At user scope the refusal names the resolved ~/.apm/apm.yml, so it resolves that
+    path only when a server needs refusing (Path.resolve is a realpath on every OS)."""
+    import os
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.removed_placeholders import refuse_removed_mcp_placeholders
+
+    clear_apm_yml_cache()
+    monkeypatch.delenv("APM_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / ".apm").mkdir()
+    (tmp_path / ".apm" / "apm.yml").write_text(
+        "name: u\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: s\n"
+        "      registry: false\n      transport: stdio\n      command: x\n"
+        "      env:\n        K: '${K}'\n",
         encoding="utf-8",
     )
     resolved: list[str] = []
@@ -82,11 +102,10 @@ def test_the_probe_resolves_no_apm_dependency_path(
 
     monkeypatch.setattr(os.path, "realpath", counting_realpath)
 
-    declared = declares_removed_placeholders(tmp_path)
+    refuse_removed_mcp_placeholders(InstallScope.USER, logger=None)
 
     clear_apm_yml_cache()
-    assert resolved == []
-    assert declared is (token == "<API_KEY>")
+    assert [path for path in resolved if path.endswith("apm.yml")] == []
 
 
 _SURFACES = {
