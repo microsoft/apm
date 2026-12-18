@@ -544,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     chosen = select(seeds, args.only, include_pending=args.include_pending)
     rows = [
-        (seed, f"SKIPPED ({seed.status})", "-", "-")
+        (seed, None, "-")
         for seed in seeds
         if seed not in chosen and (not args.only or seed.id in args.only)
     ]
@@ -570,8 +570,7 @@ def main(argv: list[str] | None = None) -> int:
             for item in leg.guards:
                 print(f"        guard   [{item['kind']}] {item['nodeid']} at {item['where']}")
                 print(f"                {item['statement'] or '-'} -> {item['message'] or '-'}")
-        fired = outcome.fired or {}
-        rows.append((seed, outcome.verdict, fired.get("nodeid", "-"), f"{took:.0f}s"))
+        rows.append((seed, outcome, f"{took:.0f}s"))
         if args.prune:
             shutil.rmtree(work / seed.id, ignore_errors=True)
     if args.summary:
@@ -582,12 +581,36 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if adequate == len(counted) else 1
 
 
-def write_summary(path: Path, rows: list[tuple[Seed, str, str, str]]) -> None:
-    """A Markdown table: row, law, status, verdict, the check that fired, time."""
-    lines = [HEADER, "", "| Row | Law | Status | Verdict | Fired check | Time |"]
-    lines.append("|---|---|---|---|---|---|")
-    for seed, verdict, nodeid, took in sorted(rows, key=lambda row: row[0].id):
-        cells = (seed.id, seed.law, seed.status, verdict, f"`{nodeid}`", took)
+def _leg_cell(leg: Leg, fires: str) -> str:
+    """One leg for the table: ``<sha> -> <why>``, plus what fired (node id, assertion
+    line, the message line naming the declared check) and any recorded guard."""
+    parts = [f"{leg.name} `{leg.ref[:8]}` -> {leg.why}"]
+    if leg.fired and leg.why == "RED":
+        named = describe(leg.fired, fires)
+        parts += [f"`{leg.fired.get('nodeid', '?')}`", f"`{leg.fired.get('test_line') or '-'}`"]
+        parts.append(named[-1].removeprefix("message ").strip())
+    parts += [f"guard [{g['kind']}] `{g['where']}`" for g in leg.guards]
+    return "<br>".join(parts)
+
+
+def write_summary(path: Path, rows: list[tuple[Seed, Outcome | None, str]]) -> None:
+    """A Markdown table, one row per seed: law, status, the RED leg(s) with the fired
+    check named, the GREEN leg, the verdict, the oracle ref and the time."""
+    lines = [HEADER, "", "| Row | Law | Status | Pre -> RED (fired check) | Post -> GREEN"]
+    lines[-1] += " | Verdict | Oracle | Time |"
+    lines.append("|---|---|---|---|---|---|---|---|")
+    for seed, outcome, took in sorted(rows, key=lambda row: row[0].id):
+        if outcome is None:
+            reds = greens = "-"
+            verdict = f"SKIPPED ({seed.status})" if seed.cells else f"NO CELL ({seed.status})"
+        else:
+            legs = outcome.legs
+            reds = "<br><br>".join(
+                _leg_cell(x, seed.fires) for x in legs if x.name != legs[-1].name
+            )
+            greens, verdict = _leg_cell(legs[-1], seed.fires), outcome.verdict
+        oracle = f"`{seed.oracle_ref[:8]}`"
+        cells = (seed.id, seed.law, seed.status, reds, greens, verdict, oracle, took)
         lines.append("| " + " | ".join(c.replace("|", "&#124;") for c in cells) + " |")
     with path.open("a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")

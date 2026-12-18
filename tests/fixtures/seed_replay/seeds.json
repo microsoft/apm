@@ -59,15 +59,18 @@
       "summary": "F2 fix erased the team ownership record on shared files",
       "seed_class": "data-loss",
       "law": "A",
-      "pre_fix": "531c813d",
+      "pre_fix": "531c813df4b42d973817126903a535d056a70c20",
       "fix": "77ed86b6da4daf0d4c2333cd4484ed60a7eec39a",
       "reference_cells": [
         "tests/integration/test_harness_overlay.py::test_releasing_a_replaced_path_never_retires_a_team_record"
       ],
-      "notes": "531c813d is not on origin yet",
+      "notes": "pre 531c813d on origin as seed/531c813d; Law A in-process cell by B2 (product step unpatched under law_a.guard); CLI pull world did not reproduce; in-process witness (QL accepted 2026-12-18); seed replay: ADEQUATE 28s, A9 fired",
       "status": "pending-law:A",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/integration/test_law_a_in_process_seeds.py::test_forgetting_a_replaced_personal_copy_keeps_the_teams_deployment_record"
+      ],
+      "oracle_ref": "38437f1f9dae747c403cad018f45a88c5d8df6b5",
+      "fires": "A9 retired the deployment receipt record of team"
     },
     {
       "id": "05-targets-remove-concurrent-save",
@@ -303,6 +306,24 @@
       "status": "reference-only",
       "cells": [],
       "oracle_ref": "TBD"
+    },
+    {
+      "id": "16b-A8-exclude-line-dropped",
+      "summary": "a record unreadable mid-command drops the kept personal file's exclude line (save_receipt clears the exclude block)",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "06228bd1a1db67cd5afa86c6ae9e3483c45b0465",
+      "fix": "cbf8891b1593acd678a6dedc6a41d0b4910976af",
+      "reference_cells": [
+        "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps"
+      ],
+      "notes": "#6938; QL split of 16b: the counted A8 unit oracle row (B2, in-process product step under law_a.guard); the driver-level 16b is reference-only; seed replay 2026-12-18: ADEQUATE 22s, A8 fired on a.mdc and b.mdc",
+      "status": "pending-law:A",
+      "cells": [
+        "tests/integration/test_law_a_in_process_seeds.py::test_a_record_unreadable_mid_command_keeps_the_kept_files_exclude_line"
+      ],
+      "oracle_ref": "38437f1f9dae747c403cad018f45a88c5d8df6b5",
+      "fires": "A8 dropped the exclude line of personal"
     },
     {
       "id": "17-commit-oracle-virtual-path",
