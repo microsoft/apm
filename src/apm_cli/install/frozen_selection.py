@@ -39,6 +39,15 @@ def frozen_selection_changes(deps_to_install: Iterable[Any], committed: LockFile
         except ValueError as exc:
             reasons[key] = f"selection for {key} is invalid in apm.lock.yaml ({exc})"
             continue
+        if _exclusion_intent(locked) != _exclusion_intent(dep_ref):
+            reasons[key] = (
+                f"selection for {key} changed: the skills exclusion its declaring "
+                f"manifests request differs from apm.lock.yaml; "
+                f"{remediation.DEPENDENCY_SELECTION_CHANGED.clause()}"
+            )
+            continue
+        if _exclusion_intent(dep_ref) is not None:
+            continue  # an exclusion resolves against the pinned package, not before it
         if recorded != dependency_pairing(dep_ref):
             reasons[key] = (
                 f"selection for {key} changed: the skills and targets its declaring "
@@ -48,6 +57,12 @@ def frozen_selection_changes(deps_to_install: Iterable[Any], committed: LockFile
     return [reasons[key] for key in sorted(reasons)]
 
 
+def _exclusion_intent(source: Any) -> tuple[str, ...] | None:
+    """The normalized ``skills: {exclude}`` of a lock row or reference; absent is not empty."""
+    exclude = getattr(source, "skill_exclude", None)
+    return None if exclude is None else tuple(sorted(set(exclude)))
+
+
 def _changed_selections(committed: LockFile, candidate: LockFile) -> dict[str, str]:
     """Name each locked dependency whose resolved skill or target selection changed."""
     changed: dict[str, str] = {}
@@ -55,6 +70,13 @@ def _changed_selections(committed: LockFile, candidate: LockFile) -> dict[str, s
         key = dependency.get_unique_key()
         locked = committed.get_dependency(key)
         if locked is None:
+            continue
+        if _exclusion_intent(locked) != _exclusion_intent(dependency):
+            changed[key] = (
+                f"selection for {key} changed: locked skills exclusion "
+                f"{_exclusion_intent(locked)}, resolved {_exclusion_intent(dependency)}; "
+                f"{remediation.DEPENDENCY_SELECTION_CHANGED.clause()}"
+            )
             continue
         for field_name, label in (("skill_subset", "skills"), ("target_subset", "targets")):
             before = sorted(getattr(locked, field_name) or ())
