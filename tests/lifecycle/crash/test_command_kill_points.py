@@ -66,3 +66,28 @@ def test_a_kill_in_a_command_without_kill_points_leaves_pre_or_converged_state(
             + "\n".join(problems)
             + f"\nargs={list(cell.killed.command[1:])}"
         )
+
+
+def test_a_changed_overlay_choice_after_a_targets_add_local_kill_stays_red(
+    tmp_path: Path,
+) -> None:
+    """Mutation control of the semantic overlay compare (QL, G8): the overlay record
+    drops only world identity stamps, so a real change to the personal harness choice
+    left in the killed world (set here before the next install) still breaks the law
+    on .git/apm/harness-overlay.json."""
+    import json
+
+    point = COMMAND_KILL_POINTS["targets-add-local/apm_cli.install.overlay_state_file:_write_state"]
+
+    def change_choice(home: Path) -> None:
+        record = home.parent / "work" / "app" / ".git" / "apm" / "harness-overlay.json"
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["choice"] = ["claude"]
+        record.write_text(json.dumps(data), encoding="utf-8")
+
+    cell = run_kill_cell(tmp_path, point, "after", before_next=change_choice)
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    record = tmp_path / "killed" / "work" / "app" / ".git" / "apm" / "harness-overlay.json"
+    assert json.loads(record.read_text(encoding="utf-8"))["choice"] == ["claude"]
+    problems = law_problems(cell)
+    assert any("harness-overlay.json" in problem for problem in problems), problems
