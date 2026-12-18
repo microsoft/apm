@@ -1813,6 +1813,7 @@ class JourneyRun:
                 + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
+            step_env = facts.step.get("env") or {}
             check_obligation(
                 f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
@@ -1822,6 +1823,10 @@ class JourneyRun:
                 evidence=evidence,
                 # A step of several commands: each had its own Law C window (_checked).
                 single_command=len(facts.commands) == 1,
+                injected_fault=law_c.injected_fault(
+                    {**self.world.env, **{k: str(v) for k, v in step_env.items()}}
+                ),
+                actor_paths=[f"project:{p}" for p in facts.step.get("user_writes") or ()],
             )
 
     def check_seen(self) -> None:

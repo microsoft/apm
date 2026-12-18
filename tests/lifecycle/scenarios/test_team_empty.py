@@ -579,7 +579,7 @@ def test_a_failed_restore_names_exactly_the_files_left_changed(tmp_path: Path) -
     before = ana.snapshot()
 
     failed = driver.run(
-        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS
+        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS, fault=True
     )
 
     args = _evidence("ana", failed)
@@ -677,7 +677,10 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
         (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
 
     failed = driver.run(
-        ana, ("targets", "remove", *names), preload=_USER_SAVES.replace("{failure}", failure)
+        ana,
+        ("targets", "remove", *names),
+        preload=_USER_SAVES.replace("{failure}", failure),
+        actor_paths=("project:apm.yml",),  # the user's concurrent save, which APM keeps
     )
 
     args = _evidence("ana", failed)
@@ -705,6 +708,7 @@ def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path:
         ana,
         ("targets", "remove", "claude"),
         preload=_FAILING_LOCK_WRITE + _SETTINGS_RESTORE_FAILS,
+        fault=True,
     )
 
     args = _evidence("ana", failed)

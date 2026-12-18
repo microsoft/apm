@@ -2011,18 +2011,24 @@ def check_obligation(
     evidence: Evidence,
     scope: str = "project",
     single_command: bool = True,
+    injected_fault: bool = False,
+    actor_paths: Collection[str] = (),
 ) -> None:
     """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
 
     Law C judges the window only when it brackets *result* alone (*single_command*): a
     step that runs several commands has each judged in its own window by
-    ``check_cross_cutting`` and the driver, never their sum against the last one."""
+    ``check_cross_cutting`` and the driver, never their sum against the last one. An
+    *injected_fault* makes the step a failure for I7, not a refusal (QL ruling A);
+    *actor_paths* are the test actor's own writes."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
-    if single_command and before is not None and after is not None and refused(result):
+    judged = single_command and not injected_fault and refused(result)
+    if judged and before is not None and after is not None:
         # Law C runs on every generated step too, not only on machine and row steps.
-        writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
+        op = _obligation_op(cell_id, result, actor_paths)
+        writes = refusal_writes(before, after, result, op)
         problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
@@ -2044,10 +2050,13 @@ def check_obligation(
     )
 
 
-def _obligation_op(cell_id: str, result: CommandResult) -> Operation:
+def _obligation_op(
+    cell_id: str, result: CommandResult, actor_paths: Collection[str] = ()
+) -> Operation:
     """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
     words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
-    return Operation(name=cell_id, command=words[0] if words else "")
+    command = words[0] if words else ""
+    return Operation(name=cell_id, command=command, actor_paths=tuple(actor_paths))
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:

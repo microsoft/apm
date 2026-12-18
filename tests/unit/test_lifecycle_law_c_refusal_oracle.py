@@ -151,6 +151,46 @@ def test_a_step_of_several_commands_is_judged_per_command_not_as_one(tmp_path: P
     assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "judged"),
+    [
+        ({"injected_fault": True}, False),
+        ({"actor_paths": ["project:.git/apm/harness-overlay.json"]}, False),
+        ({"actor_paths": ["project:apm.yml"]}, True),
+        ({}, True),
+    ],
+    ids=["fault-switch", "actor-write", "other-actor-path", "plain"],
+)
+def test_a_generated_step_takes_the_fault_switch_and_actor_writes(
+    tmp_path: Path, kwargs: dict, judged: bool
+) -> None:
+    """J32 step 9 / J28 on the obligation path: an armed fault switch is a failure (I7's),
+    the actor's own write is not APM's; any other write by a refusal still fails."""
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+
+    def check() -> None:
+        oracles.check_obligation(
+            "T3|install|plain|skill",
+            strength="e2e",
+            before=before,
+            after=after,
+            result=result,
+            evidence=oracles.Evidence(exit=1, ascii_output=True),
+            **kwargs,
+        )
+
+    if judged:
+        with pytest.raises(AssertionError, match=r"C: refused T3\|install"):
+            check()
+    else:
+        check()
+    assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
 def _new_verdict(world: _World) -> None:
     (world.apm_home / "verdicts" / "new.json").write_text('{"ok": true}', encoding="utf-8")
 
