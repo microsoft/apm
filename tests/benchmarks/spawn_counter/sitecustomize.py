@@ -71,8 +71,9 @@ if _LOG:
 
     _bump_lock = threading.Lock()
     # Opt-in (#5838 floor table): each fs count is also kept under the install
-    # phase running when it happened ("pre" before the first, "after <phase>" between
-    # one phase and the next, or after the last).
+    # phase running when it happened: "pre" (startup and imports) until the install
+    # command's callback starts, "cli" (CLI validation and manifest) from there to the
+    # first phase, "after <phase>" between one phase and the next, or after the last.
     _PHASES_ON = os.environ.get("APM_PERF_COUNT_PHASES") == "1"
     _phases = {}
     _phase_stack = []
@@ -304,7 +305,7 @@ if _LOG:
             """Wrap ``pipeline._run_phase`` so fs counts know the phase they belong to."""
 
             def find_spec(self, name, path, target=None):
-                if name != "apm_cli.install.pipeline":
+                if name not in ("apm_cli.install.pipeline", "apm_cli.commands.install"):
                     return None
                 spec = importlib.machinery.PathFinder.find_spec(name, path)
                 if spec is None or spec.loader is None:
@@ -313,6 +314,18 @@ if _LOG:
 
                 def exec_module(module):
                     real_exec(module)
+                    if name == "apm_cli.commands.install":
+                        command = module.install
+                        callback = command.callback
+
+                        def started(*a, **k):
+                            with _bump_lock:
+                                if _phase_after[0] == "pre" and not _phase_stack:
+                                    _phase_after[0] = "cli"
+                            return callback(*a, **k)
+
+                        command.callback = started
+                        return
                     real = module._run_phase
 
                     def run_phase(name, phase, ctx):

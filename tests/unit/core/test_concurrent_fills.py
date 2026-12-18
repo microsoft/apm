@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -21,7 +22,6 @@ from pathlib import Path
 import pytest
 
 from apm_cli.core.invocation_memo import invocation_scope, memoized_per_invocation
-from apm_cli.models import manifest_io
 from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
 from apm_cli.utils import path_security
 
@@ -143,7 +143,7 @@ def test_path_security_memo_computes_a_held_key_once_for_both_workers(
     link = root / "link"
     link.symlink_to(target)
     hold = _Hold()
-    _held_verdict(monkeypatch, "_user_owned_link", hold)
+    _held_verdict(monkeypatch, "_user_owned_link", hold, link)
     with invocation_scope(), path_security.following_user_links([root]):
         ask = lambda: path_security.followed_user_link(link)  # noqa: E731
         results = _held_pair(hold, ask, ask)
@@ -216,11 +216,13 @@ def held_manifest_reads(monkeypatch: pytest.MonkeyPatch):
     """Hold the first apm.yml read of one fill; later reads pass through."""
     clear_apm_yml_cache()
     hold = _Hold()
-    real = manifest_io.load_manifest
+    real = Path.read_text
     first = threading.Event()
 
-    def load(path):
-        data = real(path)  # read before the hold: the held fill has old bytes
+    def read_text(self, *args, **kwargs):
+        data = real(self, *args, **kwargs)  # read before the hold: the held fill has old bytes
+        if sys._getframe(1).f_code.co_name != "read_manifest_text" or self.name != "apm.yml":
+            return data
         if not first.is_set():
             first.set()
             hold.enter()
@@ -230,7 +232,8 @@ def held_manifest_reads(monkeypatch: pytest.MonkeyPatch):
                 hold.cond.notify_all()
         return data
 
-    monkeypatch.setattr(manifest_io, "load_manifest", load)
+    # The file read is the parse's I/O boundary: one read per computation.
+    monkeypatch.setattr(Path, "read_text", read_text)
     yield hold
     clear_apm_yml_cache()
 
@@ -286,15 +289,22 @@ def user_links(tmp_path: Path) -> tuple[Path, Path, Path]:
     return link, first, second
 
 
-def _held_verdict(monkeypatch: pytest.MonkeyPatch, collaborator: str, hold: _Hold) -> None:
-    real = getattr(path_security, collaborator)
+def _held_verdict(monkeypatch: pytest.MonkeyPatch, judge: str, hold: _Hold, link: Path) -> None:
+    """Hold each judgement *judge* makes of *link* at its one realpath read (the I/O boundary).
 
-    def judged(*args):
-        verdict = real(*args)
-        hold.enter()
-        return verdict
+    Every link verdict resolves the link once while judging it, so the hold
+    counts one entry per computation.
+    """
+    real = os.path.realpath
+    target = os.fspath(link)
 
-    monkeypatch.setattr(path_security, collaborator, judged)
+    def realpath(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        if sys._getframe(1).f_code.co_name == judge and os.fspath(path) == target:
+            hold.enter()
+        return result
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
 
 
 def _link_memo(name: str) -> dict:
@@ -309,7 +319,7 @@ def test_a_link_verdict_is_computed_once_for_two_workers(
 ) -> None:
     link, _, _ = user_links
     hold = _Hold()
-    _held_verdict(monkeypatch, "_user_owned_link", hold)
+    _held_verdict(monkeypatch, "_user_owned_link", hold, link)
     with invocation_scope():
         ask = lambda: path_security.user_owned_link(link)  # noqa: E731
         results = _held_pair(hold, ask, ask)
@@ -327,7 +337,7 @@ def test_a_link_verdict_is_rechecked_before_reuse_and_every_waiter_gets_the_refu
         link.unlink()
         link.symlink_to(second)
 
-    _held_verdict(monkeypatch, "_user_owned_link", hold)
+    _held_verdict(monkeypatch, "_user_owned_link", hold, link)
     with invocation_scope():
         ask = lambda: path_security.user_owned_link(link)  # noqa: E731
         results = _held_pair(hold, ask, ask, before_release=change_link)
@@ -347,7 +357,7 @@ def test_a_link_verdict_recheck_answers_refuse_where_true_means_refuse(
         link.unlink()
         link.symlink_to(second)
 
-    _held_verdict(monkeypatch, "_apm_or_package_source", hold)
+    _held_verdict(monkeypatch, "_apm_or_package_source", hold, link)
     with invocation_scope():
         ask = lambda: path_security._reaches_apm_or_package_source(str(link))  # noqa: E731
         results = _held_pair(hold, ask, ask, before_release=change_link)
@@ -365,19 +375,21 @@ def test_a_nested_link_fill_on_the_same_key_completes_and_other_keys_progress(
     other = tmp_path / "other"
     other.symlink_to(first)
     hold = _Hold()
-    real = path_security._user_owned_link
+    real = os.path.realpath
     results: dict = {}
-    outer: list[Path] = []
+    outer: list[bool] = []
+    nesting = threading.Event()
 
-    def judged(candidate: Path) -> bool:
-        if Path(candidate) == link and not outer:
-            outer.append(link)
-            nested = path_security.user_owned_link(link)  # same key, same worker
+    def realpath(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        judging = sys._getframe(1).f_code.co_name == "_user_owned_link"
+        if judging and os.fspath(path) == os.fspath(link) and not nesting.is_set():
+            nesting.set()
+            outer.append(path_security.user_owned_link(link))  # same key, same worker
             hold.enter()
-            return nested and real(candidate)
-        return real(candidate)
+        return result
 
-    monkeypatch.setattr(path_security, "_user_owned_link", judged)
+    monkeypatch.setattr(os.path, "realpath", realpath)
     with invocation_scope():
         held = _run(lambda: path_security.user_owned_link(link), results, "held")
         hold.wait_first_entered()
@@ -388,3 +400,4 @@ def test_a_nested_link_fill_on_the_same_key_completes_and_other_keys_progress(
         held.join(_BOUND)
         assert not held.is_alive(), "a nested fill on the same key deadlocked"
     assert results == {"held": True, "other": True}
+    assert outer == [True]

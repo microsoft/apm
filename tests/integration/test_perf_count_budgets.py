@@ -866,7 +866,19 @@ def test_each_install_phase_is_at_its_floor_or_names_a_faster_design(plugin_runs
     observed = _PHASES[journey]
     assert observed, f"{journey} recorded no per-phase counts"
     problems = floor_table_problems(table, observed, install_phase_buckets())
-    assert not problems, "install floor table:\n" + "\n".join(problems)
+    measured = {
+        row["phase"]: {
+            counter: sum(observed.get(bucket, {}).get(counter, 0) for bucket in row["buckets"])
+            for counter in row["counters"]
+        }
+        for row in table["rows"]
+    }
+    assert not problems, (
+        "install floor table:\n"
+        + "\n".join(problems)
+        + "\nmeasured per phase: "
+        + json.dumps(measured, sort_keys=True)
+    )
 
 
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)

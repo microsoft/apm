@@ -69,3 +69,11 @@ def test_a_phase_in_two_rows_is_refused(table: dict) -> None:
     doubled["rows"][1]["buckets"].append("pre")
     problems = floor_table_problems(doubled, _observed(table), install_phase_buckets())
     assert any(p.startswith("bucket 'pre' is in two rows") for p in problems)
+
+
+def test_every_record_phase_needs_its_own_row(table: dict) -> None:
+    merged = copy.deepcopy(table)
+    first, second = merged["rows"][0], merged["rows"].pop(1)
+    first["buckets"] += second["buckets"]
+    problems = floor_table_problems(merged, _observed(table), install_phase_buckets())
+    assert "record phase 'CLI validation and manifest' has no floor-table row" in problems

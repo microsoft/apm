@@ -230,18 +230,30 @@ FLOOR_COUNTERS = (
     "hash_objects",
     "hashed_bytes",
 )
+# The install phases of the #5838 floor record (7682494507, the scope record's
+# phases with resolve and integrate split at their cut boundaries): one row each.
+RECORD_PHASES = (
+    "startup and imports",
+    "CLI validation and manifest",
+    "resolve and policy gate",
+    "targets and download",
+    "integrate",
+    "cleanup, post-deps, audit and services",
+    "finalize, lockfile and commit",
+)
 _PIPELINE = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "install" / "pipeline.py"
 
 
 def install_phase_buckets(source: str | None = None) -> set[str]:
     """Every bucket the counter can attribute an install count to.
 
-    ``pre`` (before the first phase), each ``_run_phase`` name in the pipeline,
-    and ``after <name>`` (between that phase and the next, or after the last).
+    ``pre`` (startup and imports), ``cli`` (the install command's callback up to
+    the first phase), each ``_run_phase`` name in the pipeline, and ``after
+    <name>`` (between that phase and the next, or after the last).
     """
     text = _PIPELINE.read_text(encoding="utf-8") if source is None else source
     names = set(re.findall(r'_run_phase\(\s*"([a-z_]+)"', text))
-    return {"pre"} | names | {f"after {name}" for name in names}
+    return {"pre", "cli"} | names | {f"after {name}" for name in names}
 
 
 def floor_table_problems(
@@ -259,6 +271,12 @@ def floor_table_problems(
     """
     problems: list[str] = []
     rows = table.get("rows") or []
+    named = {str(row.get("record_phase", "")) for row in rows}
+    for phase in RECORD_PHASES:
+        if phase not in named:
+            problems.append(f"record phase {phase!r} has no floor-table row")
+    for phase in sorted(named - set(RECORD_PHASES)):
+        problems.append(f"floor-table record_phase {phase!r} is not a record phase")
     declared: dict[str, str] = {}
     for row in rows:
         for bucket in row.get("buckets", ()):

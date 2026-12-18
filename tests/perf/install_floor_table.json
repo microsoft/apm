@@ -1,12 +1,71 @@
 {
   "journey": "install-g-14-plugins",
   "source": "#5838 scope record 7682123575 (done when: each phase is at its floor or carries a named reason); floors Inferred from the floor record 7682494507",
-  "measured_on": "main 3941476 + #7002, Linux, uv sync --no-editable, two runs (equal but for 3 lstat and 3 scandir after finalize)",
+  "measured_on": "main 3941476 + #7002, Linux, uv sync --no-editable, three runs (equal but for 3 lstat and 3 scandir after finalize); the startup and CLI rows carry 16 lstat calls of headroom for CI Lifecycle Smoke Linux, which measured 233 where local measured 217 for both together",
   "rows": [
     {
-      "phase": "startup and CLI validation",
+      "phase": "startup and imports",
+      "record_phase": "startup and imports",
       "buckets": [
         "pre"
+      ],
+      "floor_work": "interpreter start and the install path's import closure: no reads or probes of user state",
+      "counters": {
+        "files_written": {
+          "floor": 0,
+          "measured": 0,
+          "budget": 1
+        },
+        "open_reads": {
+          "floor": 0,
+          "measured": 6,
+          "budget": 10
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 1,
+          "budget": 2
+        },
+        "realpath_calls": {
+          "floor": 0,
+          "measured": 8,
+          "budget": 9
+        },
+        "stat_calls": {
+          "floor": 0,
+          "measured": 63,
+          "budget": 69
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 34,
+          "budget": 54
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 0,
+          "budget": 4
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 2,
+          "budget": 3
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 894,
+          "budget": 939
+        }
+      },
+      "reason": "before the install command runs, startup reads the user config and lockfile and probes 34 paths, and the CLI imports 1021 modules (copy needs 74)",
+      "design": "lazy command and integrator imports so install loads only its own closure (perf-5838-l2-min-import), and no lockfile read before the command asks for one",
+      "cost": "cost: 11.3% of journey CPU (startup and imports, floor record 7682494507)"
+    },
+    {
+      "phase": "CLI validation and manifest",
+      "record_phase": "CLI validation and manifest",
+      "buckets": [
+        "cli"
       ],
       "floor_work": "one user-manifest read, one lockfile parse, one realpath per plugin argument (14)",
       "counters": {
@@ -17,28 +76,28 @@
         },
         "open_reads": {
           "floor": 1,
-          "measured": 46,
-          "budget": 50
+          "measured": 40,
+          "budget": 44
         },
         "lockfile_reads": {
           "floor": 1,
-          "measured": 7,
-          "budget": 8
+          "measured": 6,
+          "budget": 7
         },
         "realpath_calls": {
           "floor": 14,
-          "measured": 31,
-          "budget": 33
+          "measured": 23,
+          "budget": 25
         },
         "stat_calls": {
           "floor": 14,
-          "measured": 267,
-          "budget": 281
+          "measured": 204,
+          "budget": 215
         },
         "lstat_calls": {
           "floor": 0,
-          "measured": 217,
-          "budget": 228
+          "measured": 183,
+          "budget": 209
         },
         "scandir_calls": {
           "floor": 0,
@@ -47,32 +106,27 @@
         },
         "hash_objects": {
           "floor": 0,
-          "measured": 8,
-          "budget": 9
+          "measured": 6,
+          "budget": 7
         },
         "hashed_bytes": {
           "floor": 0,
-          "measured": 75043,
-          "budget": 78796
+          "measured": 74149,
+          "budget": 77857
         }
       },
-      "reason": "before resolve the command parses the lockfile 7 times (refusal paths rerun the read by design), proves 31 paths and writes 6 run-state files (install journal, hint record)",
-      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo; lazy command imports for the 1021-module closure (perf-5838-l2-min-import)",
-      "cost": "cost: 17.9% of journey CPU (startup 11.3% + CLI validation 6.6%, floor record 7682494507)"
+      "reason": "admission parses the lockfile 6 times (refusal paths rerun the read by design), proves 23 paths, probes 387 and writes 6 run-state files (install journal, hint record)",
+      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo, and one realpath per argument shared by validation and the manifest update",
+      "cost": "cost: 6.6% of journey CPU (CLI validation and manifest, floor record 7682494507)"
     },
     {
-      "phase": "resolve, policy gate and targets",
+      "phase": "resolve and policy gate",
+      "record_phase": "resolve and policy gate",
       "buckets": [
         "resolve",
         "after resolve",
         "policy_gate",
-        "after policy_gate",
-        "targets",
-        "after targets",
-        "copilot_activate",
-        "after copilot_activate",
-        "policy_target_check",
-        "after policy_target_check"
+        "after policy_gate"
       ],
       "floor_work": "14 plugin-manifest reads; one staged manifest and one receipt per plugin (28 writes); no policy: 0",
       "counters": {
@@ -83,13 +137,13 @@
         },
         "open_reads": {
           "floor": 14,
-          "measured": 625,
-          "budget": 657
+          "measured": 623,
+          "budget": 655
         },
         "lockfile_reads": {
           "floor": 0,
-          "measured": 2,
-          "budget": 3
+          "measured": 1,
+          "budget": 2
         },
         "realpath_calls": {
           "floor": 0,
@@ -98,13 +152,13 @@
         },
         "stat_calls": {
           "floor": 14,
-          "measured": 5757,
-          "budget": 6045
+          "measured": 5755,
+          "budget": 6043
         },
         "lstat_calls": {
           "floor": 0,
-          "measured": 2220,
-          "budget": 2331
+          "measured": 2219,
+          "budget": 2330
         },
         "scandir_calls": {
           "floor": 0,
@@ -127,12 +181,19 @@
       "cost": "cost: 21.6% of journey CPU (floor record 7682494507)"
     },
     {
-      "phase": "download",
+      "phase": "targets and download",
+      "record_phase": "targets and download",
       "buckets": [
+        "targets",
+        "after targets",
+        "copilot_activate",
+        "after copilot_activate",
+        "policy_target_check",
+        "after policy_target_check",
         "download",
         "after download"
       ],
-      "floor_work": "local sources: nothing to download",
+      "floor_work": "target selection in memory; local sources: nothing to download",
       "counters": {
         "files_written": {
           "floor": 0,
@@ -141,13 +202,13 @@
         },
         "open_reads": {
           "floor": 0,
-          "measured": 4,
-          "budget": 8
+          "measured": 6,
+          "budget": 10
         },
         "lockfile_reads": {
           "floor": 0,
-          "measured": 0,
-          "budget": 1
+          "measured": 1,
+          "budget": 2
         },
         "realpath_calls": {
           "floor": 0,
@@ -156,13 +217,13 @@
         },
         "stat_calls": {
           "floor": 0,
-          "measured": 29,
-          "budget": 35
+          "measured": 31,
+          "budget": 37
         },
         "lstat_calls": {
           "floor": 0,
-          "measured": 7,
-          "budget": 11
+          "measured": 8,
+          "budget": 12
         },
         "scandir_calls": {
           "floor": 0,
@@ -186,6 +247,7 @@
     },
     {
       "phase": "integrate",
+      "record_phase": "integrate",
       "buckets": [
         "integrate",
         "after integrate"
@@ -234,8 +296,8 @@
         },
         "hashed_bytes": {
           "floor": 1120000,
-          "measured": 5027151,
-          "budget": 5278509
+          "measured": 5027148,
+          "budget": 5278506
         }
       },
       "reason": "the preflight find_unmanaged_conflicts hashes whole package trees, and every file write re-proves path security and re-reads and re-hashes at the write seam (15590 stat, 6229 lstat, 1362 reads, 637 hashes); 158 deploy-store writes are staged here",
@@ -244,6 +306,7 @@
     },
     {
       "phase": "cleanup, post-deps, audit and services",
+      "record_phase": "cleanup, post-deps, audit and services",
       "buckets": [
         "cleanup",
         "after cleanup",
@@ -312,6 +375,7 @@
     },
     {
       "phase": "finalize, lockfile and commit",
+      "record_phase": "finalize, lockfile and commit",
       "buckets": [
         "finalize",
         "after finalize"
@@ -345,13 +409,13 @@
         },
         "lstat_calls": {
           "floor": 0,
-          "measured": 2011,
-          "budget": 2112
+          "measured": 2012,
+          "budget": 2113
         },
         "scandir_calls": {
           "floor": 0,
-          "measured": 196,
-          "budget": 206
+          "measured": 197,
+          "budget": 207
         },
         "hash_objects": {
           "floor": 0,
@@ -360,8 +424,8 @@
         },
         "hashed_bytes": {
           "floor": 0,
-          "measured": 1526896,
-          "budget": 1603241
+          "measured": 1526895,
+          "budget": 1603240
         }
       },
       "reason": "the deploy commit also writes deploy-store records and stamps (297 writes), re-hashes 1.5 MB, and the lockfile commit makes 15 YAML dumps and 129 loads",
