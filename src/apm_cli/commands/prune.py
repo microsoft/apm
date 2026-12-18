@@ -836,15 +836,7 @@ def prune(ctx, dry_run):
                     remove_lockfile(lockfile_path)
             except Exception as e:
                 _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
-                logger.error(f"Failed to update apm.lock.yaml: {e}")
-                if removed_packages:
-                    logger.error_detail(
-                        f"Package directories already removed: {', '.join(removed_packages)}."
-                    )
-                logger.error_detail(
-                    f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}"
-                )
-                sys.exit(1)
+                _exit_partial(logger, f"Failed to update apm.lock.yaml: {e}", removed_packages)
 
         receipt_cleaned = (
             0
@@ -952,21 +944,33 @@ def _apply_ledger_and_rekey(
         # The moves were undone and the lock never written, but the orphan
         # directories are already gone: say so, never "every file is kept" (I7).
         logger.render_summary()
-        logger.error(
+        _exit_partial(
+            logger,
             f"The re-keyed package's apm_modules directory could not be moved {cause}; "
-            "apm.lock.yaml was not changed."
+            "apm.lock.yaml was not changed.",
+            removed_packages,
         )
-        if removed_packages:
-            logger.error_detail(
-                f"Package directories already removed: {', '.join(removed_packages)}."
-            )
-        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
-        sys.exit(1)
 
     moved = _move_reanchored_dirs(
         SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
     )
     return (*rekey, moved)
+
+
+def _exit_partial(logger, failure: str, removed_packages: list[str]) -> None:
+    """Report a prune that failed after removing directories, then exit 1.
+
+    What already went and the PRUNE_PARTIAL remedy follow the ``[x]`` line on its
+    stream (stderr), so the failure's next step is the last thing the user reads,
+    never a stdout line printed before it.
+    """
+    from ..utils.console import _rich_echo
+
+    logger.error(failure)
+    if removed_packages:
+        _rich_echo(f"Package directories already removed: {', '.join(removed_packages)}.", err=True)
+    _rich_echo(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}", err=True)
+    sys.exit(1)
 
 
 def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:

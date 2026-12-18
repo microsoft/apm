@@ -307,6 +307,59 @@ def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
     assert "No orphaned packages found" in repeated.stdout
 
 
+def test_a_failed_prune_lock_write_names_its_remedy_after_the_failure(
+    tmp_path: Path,
+) -> None:
+    """#6993 (TS lock-write row): what already went and the PRUNE_PARTIAL remedy follow
+    the [x] line on stderr, as its continuation, never a stdout line glued to the cleanup
+    summary before it. Negative control: the successful retry prints no remedy."""
+    from apm_cli.core.remediation import PRUNE_PARTIAL
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=os.environ)
+    environment = isolated.subprocess_env()
+    factory = LocalPackageFactory(isolated.work_root)
+    consumer = factory.create("consumer", targets=("copilot",))
+    for name in ("gone", "kept"):
+        source = factory.create(name, targets=("copilot",))
+        factory.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name} instruction\n")
+        factory.add_relative_dependency(consumer, source)
+    runner = _runner()
+    installed = runner.run(
+        ("install", "--target", "copilot", "--no-policy"),
+        cwd=consumer.root,
+        env=environment,
+        scenario_id="prune-remedy-order-install",
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    manifest = load_yaml(consumer.manifest_path)
+    manifest["dependencies"]["apm"] = [
+        entry for entry in manifest["dependencies"]["apm"] if "gone" not in str(entry)
+    ]
+    dump_yaml(manifest, consumer.manifest_path)
+
+    failed = runner.run(
+        ("prune",),
+        cwd=consumer.root,
+        env={**environment, "APM_TEST_FAIL_LOCK_REPLACE": "1"},
+        scenario_id="prune-remedy-order-failure",
+    )
+
+    remedy = PRUNE_PARTIAL.sentence()
+    stderr = " ".join(failed.stderr.split())
+    evidence = (failed.returncode, failed.stdout, failed.stderr)
+    assert failed.returncode == 1, evidence
+    assert remedy not in " ".join(failed.stdout.split()), f"remedy before the failure: {evidence}"
+    failure = stderr.find("[x] Failed to update apm.lock.yaml")
+    removed = stderr.find("Package directories already removed: _local/gone.")
+    assert 0 <= failure < removed < stderr.find(remedy), f"remedy not after the [x]: {evidence}"
+
+    retry = runner.run(
+        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-remedy-order-retry"
+    )
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert remedy not in " ".join((retry.stdout + retry.stderr).split()), retry.stdout
+
+
 def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent(
     tmp_path: Path,
 ) -> None:
