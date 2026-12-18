@@ -23,3 +23,8 @@ Attribution: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. The blobs are
 redistributed unchanged so their digests still verify; no modifications were
 made. Licence texts: https://www.apache.org/licenses/LICENSE-2.0 and
 https://creativecommons.org/licenses/by/4.0/.
+
+`payload-repacked.tar.gz` is a test derivative, not an NGC blob: the same
+uncompressed tar as `payload.tar.gz`, re-gzipped (level 1, mtime 0). Its
+files and their OMS signature are unchanged; only the layer digest differs.
+It backs the re-pack case of `../../spec-conformance/oci/rewrap-cases.json`.

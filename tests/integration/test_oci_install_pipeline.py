@@ -1225,3 +1225,41 @@ def test_a_self_inconsistent_oci_lock_entry_is_refused_before_any_request(
     assert "differ" in result.output and "resolved_url" in result.output
     assert registry.requests == []
     assert (project / "apm.lock.yaml").read_bytes() == before
+
+
+REWRAP_CASES = json.loads(
+    (FIXTURE.parents[1] / "spec-conformance" / "oci" / "rewrap-cases.json").read_text()
+)["cases"]
+
+
+@pytest.mark.promise("P-SPEC-oci-withdrawal-remembered", "P-SPEC-oci-aps-package-config")
+@pytest.mark.parametrize("case", REWRAP_CASES, ids=[c["id"] for c in REWRAP_CASES])
+def test_every_spec_rewrap_case_gets_its_expected_outcome(tmp_path, monkeypatch, registry, case):
+    """Spec round 2 F52: tests/fixtures/spec-conformance/oci/rewrap-cases.json, as served."""
+    config = json.dumps(case["config"]).encode()
+    manifest = json.dumps(case["manifest"]).encode()
+    layer = (FIXTURE.parents[1] / case["layer_blob"]).read_bytes()
+    registry.blobs["sha256:" + hashlib.sha256(config).hexdigest()] = config
+    registry.blobs[case["layer_digests"][0]] = layer
+    registry.manifests[case["manifest_digest"]] = manifest
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer({d: _envelope(key, "withdrawn", d) for d in case["status_withdrawn"]})
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    ref = f"oci://127.0.0.1:{registry.port}/{NAME}:0.1.0@{case['manifest_digest']}"
+    project = _project(tmp_path, ref, monkeypatch)
+    try:
+        result = _apm("install", "--target", "copilot,claude", "-o", REPORT)
+    finally:
+        status.close()
+
+    outcome = case["expected_outcome"]
+    assert "sha256:" + hashlib.sha256(manifest).hexdigest() == case["manifest_digest"]
+    assert "sha256:" + hashlib.sha256(layer).hexdigest() == case["layer_digests"][0]
+    assert result.exit_code == 1, result.output
+    assert f"outcome={outcome} digest={case['manifest_digest']}" in result.output
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    assert case["evidence_class"] == "content-only" and case["spec_anchor"].startswith("req-oci-")
