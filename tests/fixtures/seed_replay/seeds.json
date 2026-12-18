@@ -373,12 +373,13 @@
       "seed_class": "wrong-outcome",
       "law": "C",
       "pre_fix": "cd966c075c46d84bf22157df0b0029888fc32d6a",
-      "fix": "ec9dee5ed772e244ffba90e7dc3bd0d40ba78b02",
+      "fix": "31438c8e53c4bd87ba742c4e1a68da877750c58e",
       "reference_cells": [],
-      "notes": "owner B2 (Law C); fix ec9dee5e (#6980, J, G-OVERLAY-STATE-WRITES) | B2 23:0x: Law C cell filled (b2/law-c-refusal 79603062). RED on main db36bd5b by Law C alone: refused install --target cursor (exit 1) wrote ['project:.git/apm/harness-overlay.json', 'project:.git/info/exclude', ...] (the exclude block too, not only left_team). The cell carries a strict KnownFailure #5955 (raises LawCViolation) until P's fix lands: replay with --runxfail.; cell now on #6988 eaa011ff (both [never-copilot] and [copilot-left-team]), strict KnownFailure #5955 so replayed with --runxfail; seed replay 2026-12-18: REFUSED at post. Pre cd966c07 (and RC1 382fc453) RED by Law C on both params (.git/apm/harness-overlay.json, .git/info/exclude). Fix ec9dee5e still RED on both: refused install wrote ['project:.git/info', 'project:.git/info/exclude'], so the exclude-block write before the policy gate is not fixed yet",
+      "notes": "owner B2 (Law C); fix ec9dee5e (#6980, J, G-OVERLAY-STATE-WRITES) | B2 23:0x: Law C cell filled (b2/law-c-refusal 79603062). RED on main db36bd5b by Law C alone: refused install --target cursor (exit 1) wrote ['project:.git/apm/harness-overlay.json', 'project:.git/info/exclude', ...] (the exclude block too, not only left_team). The cell carries a strict KnownFailure #5955 (raises LawCViolation) until P's fix lands: replay with --runxfail.; cell now on #6988 eaa011ff (both [never-copilot] and [copilot-left-team]), strict KnownFailure #5955 so replayed with --runxfail; seed replay 2026-12-18: REFUSED at post. Pre cd966c07 (and RC1 382fc453) RED by Law C on both params (.git/apm/harness-overlay.json, .git/info/exclude). Fix ec9dee5e still RED on both: refused install wrote ['project:.git/info', 'project:.git/info/exclude'], so the exclude-block write before the policy gate is not fixed yet; fix is now 31438c8e (#6980 exclude fold: establish_exclude only checks; the first cover_personal after the policy gate creates the exclude through sync_exclude). Seed replay 2026-12-18: ADEQUATE 42s, pre cd966c07 RED by Law C, fix GREEN on both params ([targets-remove-claude] excluded: it fails with and without the fix, sent to the PGM deputy)",
       "status": "pending-law:C",
       "cells": [
-        "tests/lifecycle/scenarios/test_law_c_refusals.py::test_a_policy_refused_target_install_writes_nothing"
+        "tests/lifecycle/scenarios/test_law_c_refusals.py::test_a_policy_refused_target_install_writes_nothing[never-copilot]",
+        "tests/lifecycle/scenarios/test_law_c_refusals.py::test_a_policy_refused_target_install_writes_nothing[copilot-left-team]"
       ],
       "oracle_ref": "eaa011ffb2c630b2830b0b7c7caf69d8b72e4de7",
       "fires": "Law C: refused install (exit 1) wrote",

@@ -110,8 +110,26 @@ def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
             1,
         ),
         ("def test_cell():\n    pass\n", "MISSED (green)", 0),
+        (
+            "def lookup_state():\n    raise KeyError('state')\n\n"
+            "def test_cell():\n    assert lookup_state(), 'law A'\n",
+            "NOT RED (KeyError raised before any check)",
+            1,
+        ),
+        (
+            "def test_cell():\n    raise KeyError('law A')\n",
+            "NOT RED (KeyError raised before any check)",
+            1,
+        ),
     ],
-    ids=["wrong-law", "collection-error", "setup-error", "green-before-fix"],
+    ids=[
+        "wrong-law",
+        "collection-error",
+        "setup-error",
+        "green-before-fix",
+        "error-before-the-check",
+        "law-text-in-a-non-assertion",
+    ],
 )
 def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str, rc: int) -> None:
     module = _module()

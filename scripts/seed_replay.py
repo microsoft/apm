@@ -160,7 +160,10 @@ class Leg:
 
 
 def _signature(failure: dict) -> str:
-    return "\n".join(failure.get(key, "") for key in ("message", "crash_line", "test_line"))
+    """The text a declared check must appear in: the raised assertion's own message.
+    Source lines (crash_line, test_line) are diagnostics only: matching them would
+    credit a check that never ran (a KeyError inside ``assert lookup(), "law A"``)."""
+    return failure.get("message", "") if failure.get("assertion") else ""
 
 
 def _is_cell(nodeid: str, cell: str) -> bool:
@@ -179,7 +182,8 @@ def _unreached(cells: tuple[str, ...], nodeids: set[str] | tuple[str, ...]) -> l
 
 def red_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
     """RED: pytest rc 1, nothing failed to collect, a cell failed in its call (never a
-    setup error), and the failure is the row's declared check (``fires``)."""
+    setup error) by an AssertionError (laws raise its subclasses) whose own message
+    carries the row's declared check (``fires``). Any other exception is NOT RED."""
     if run.collect_errors or run.rc not in (0, 1):
         return Leg(name, ref, False, f"NO RED (collection or usage error, rc {run.rc})")
     calls = [f for f in run.failures if f.get("when") == "call" and _in_cells(f, seed.cells)]
@@ -188,9 +192,13 @@ def red_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
             return Leg(name, ref, False, "MISSED (green)")
         first = run.failures[0] if run.failures else None
         return Leg(name, ref, False, "NO RED (failed outside a cell's call)", first)
-    matched = [f for f in calls if seed.fires in _signature(f)] if seed.fires else calls
+    raised = [f for f in calls if f.get("assertion")]
+    if not raised:
+        why = f"NOT RED ({calls[0].get('exception') or 'an error'} raised before any check)"
+        return Leg(name, ref, False, why, calls[0])
+    matched = [f for f in raised if seed.fires in _signature(f)]
     if not matched:
-        return Leg(name, ref, False, f"WRONG CHECK ({seed.fires!r} did not fire)", calls[0])
+        return Leg(name, ref, False, f"WRONG CHECK ({seed.fires!r} did not fire)", raised[0])
     return Leg(name, ref, True, "RED", matched[0])
 
 
@@ -420,6 +428,9 @@ def run_variant(
     and the probe's report land next to the tree, which is then removed."""
     report = tree / ".seed-replay-report.json"
     if user is not None:
+        # The scratch parents (a 0700 mkdtemp when root) stay private: traverse only.
+        for parent in (tree.parent, tree.parent.parent):
+            parent.chmod(parent.stat().st_mode | 0o111)
         subprocess.run(["chown", "-R", f"{user}:", str(tree), env["HOME"]], check=True)
     sync = ["uv", "sync", "-q", "--frozen", "--extra", "dev", "--no-editable"]
     run = ["uv", "run", "--no-editable", "--extra", "dev", "python", "-m", "pytest"]
@@ -559,7 +570,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     seeds = chosen
     user = args.user if hasattr(os, "geteuid") and os.geteuid() == 0 else None
-    work = args.work or Path(tempfile.mkdtemp(prefix="seed-replay-"))
+    # Absolute: the child cds into each tree, and the report path derives from it.
+    work = (args.work or Path(tempfile.mkdtemp(prefix="seed-replay-"))).resolve()
     print(HEADER)
     outcomes = []
     for seed in seeds:

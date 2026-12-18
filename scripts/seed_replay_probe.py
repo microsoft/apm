@@ -4,7 +4,7 @@ Loaded with ``-p seed_replay_probe`` inside a replay tree. Writes the JSON repor
 named by ``SEED_REPLAY_REPORT``: every failed report (node id, phase, the test's
 markers, the crash location and its source line, the deepest traceback line in
 the test module, the assertion message), every collection error, and the node
-ids whose call passed. Standard library only: it runs in the replayed tree's
+ids whose call passed. Standard library and pytest only: it runs in the replayed tree's
 venv, whatever that tree pins.
 
 It also blocks the session plugins named in ``SEED_REPLAY_BLOCK`` (comma
@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import linecache
 import os
+
+import pytest
 
 _MARKERS: dict[str, list[str]] = {}
 _REPORT: dict[str, list] = {"failures": [], "collect_errors": [], "passed": []}
@@ -70,6 +72,18 @@ def _test_line(report) -> str:
     return found
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Which exception failed the phase: an assertion (a law's check raising, laws
+    subclass AssertionError) or anything else (an error before the check ran)."""
+    outcome = yield
+    excinfo = call.excinfo
+    if excinfo is not None:
+        report = outcome.get_result()
+        report.seed_replay_exc = excinfo.typename
+        report.seed_replay_assertion = excinfo.errisinstance(AssertionError)
+
+
 def pytest_runtest_logreport(report) -> None:
     if report.passed and report.when == "call":
         _REPORT["passed"].append(report.nodeid)
@@ -89,6 +103,8 @@ def pytest_runtest_logreport(report) -> None:
             "crash_line": _line(path, lineno),
             "test_line": _test_line(report),
             "message": message[:20000],
+            "exception": getattr(report, "seed_replay_exc", ""),
+            "assertion": getattr(report, "seed_replay_assertion", False),
         }
     )
 
