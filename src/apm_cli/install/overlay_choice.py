@@ -70,3 +70,11 @@ def _project_key(project_root: Path) -> str:
         return project.relative_to(nearest_git_entry(project) or project).as_posix()
     except ValueError:
         return "."
+
+
+def detects_personal() -> bool:
+    """Whether this run may find a developer's own harness: never in CI. The one gate the
+    personal target selection and the empty team's lock-only decision share (J35)."""
+    from apm_cli.lens.ci_scope import is_ci
+
+    return not is_ci()
