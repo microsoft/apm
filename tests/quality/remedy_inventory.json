@@ -2719,6 +2719,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/config.py::<module> | apm config set target {target}",
+      "command": "apm config set target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "step": "J09:26",
+      "outcome": "the printed 'apm config set target copilot' replaces the removed 'agents' default: $APM_HOME/config.json records install_target copilot and 'apm config get target' exits 0"
+    },
+    {
       "id": "src/apm_cli/config.py::<module> | apm config unset mcp-registry-url",
       "command": "apm config unset mcp-registry-url",
       "placeholders": []

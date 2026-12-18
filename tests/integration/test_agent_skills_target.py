@@ -5,7 +5,7 @@ Covers the cross-client ``.agents/skills/`` deployment surface:
 - I1 deploy to ``.agents/skills/<name>/SKILL.md``
 - I2 dedup with ``codex`` (also writes to ``.agents/skills/``)
 - I3 lockfile records the ``.agents/skills/`` POSIX path
-- I4 ``--target agents`` legacy alias prints a deprecation warning
+- I4 ``--target agents`` (removed in v1.0.0) is refused and writes nothing
 - I5 ``--target all`` does NOT include ``agent-skills``
 - I6 ``apm uninstall`` cleans ``.agents/skills/<name>/``
 - I7 ``apm compile --target agent-skills`` is a no-op (exit 0 + skip msg)
@@ -220,38 +220,71 @@ def test_install_agent_skills_lockfile_path(
 
 
 # ---------------------------------------------------------------------------
-# I4 -- legacy '--target agents' deprecation warning
+# I4 -- '--target agents' was removed in v1.0.0 (#6296)
 # ---------------------------------------------------------------------------
 
 
-def test_agents_deprecation_warning_visible_in_cli_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``--target agents`` emits a deprecation warning to the CLI output.
-
-    The warning is raised in the install pipeline's *targets* phase
-    (``apm_cli.install.phases.targets``), which only runs when there
-    are dependencies or local ``.apm/`` primitives to integrate. Drop
-    a single local instruction file so the pipeline does not
-    short-circuit before target resolution.
-    """
+def _project_with_local_instruction(tmp_path: Path) -> Path:
+    """A project whose install reaches target resolution (one local instruction)."""
     project = _make_project(tmp_path / "dst")
     apm_dir = project / ".apm" / "instructions"
     apm_dir.mkdir(parents=True)
     (apm_dir / "demo.instructions.md").write_text(
         "---\napplyTo: '**'\n---\n# Demo\nHello.\n", encoding="utf-8"
     )
+    return project
 
-    result = _invoke(
-        project,
-        ["install", "--target", "agents"],
-        monkeypatch,
-    )
 
-    out = result.output or ""
-    assert "deprecated" in out.lower() and "--target agents" in out, (
-        f"expected deprecation warning mentioning '--target agents', got: {out!r}"
-    )
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    ("args", "flag"),
+    [
+        (["install", "--target", "agents"], "--target"),
+        (["install", "--target", "copilot,agents"], "--target"),
+        (["install", "--runtime", "agents"], "--runtime"),
+        (["compile", "--target", "agents"], "--target"),
+    ],
+    ids=["install-solo", "install-multi-token", "install-runtime", "compile"],
+)
+def test_removed_agents_alias_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], flag: str
+) -> None:
+    """The removed alias exits like an unknown target, names the replacements, writes nothing."""
+    project = _project_with_local_instruction(tmp_path)
+    before = _tree_bytes(project)
+
+    monkeypatch.chdir(project)
+    result = CliRunner().invoke(cli, args)
+
+    out = " ".join((result.output or "").split())
+    assert result.exit_code == 2, out
+    assert (
+        f"'{flag} agents' was removed in v1.0.0: it meant 'copilot' (.github/), not "
+        f"'.agents/'. Use '{flag} copilot' for .github/ or '{flag} agent-skills' for "
+        ".agents/skills/." in out
+    ), out
+    assert "deprecated" not in out.lower()
+    assert _tree_bytes(project) == before
+
+
+def test_target_copilot_still_deploys_where_agents_used_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the named replacement deploys the local instruction under .github/."""
+    project = _project_with_local_instruction(tmp_path)
+
+    result = _invoke(project, ["install", "--target", "copilot"], monkeypatch)
+
+    assert result.exit_code == 0, result.output
+    assert (project / ".github" / "instructions" / "demo.instructions.md").is_file()
+    assert not (project / ".agents").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -861,3 +894,51 @@ def test_auto_migration_collision_skips_gracefully(
     out = r2.output or ""
     assert "Skill path migration skipped" in out or "already exist" in out
     assert "--legacy-skill-paths" in out
+
+
+# The bytes main (pre-removal) deployed for each replacement of the removed alias, as
+# sha256 per path, measured with main's CLI on this fixture (L1 record 7837480579).
+_MAIN_DEPLOYED = {
+    "copilot": {
+        ".github/instructions/demo.instructions.md": (
+            "b71be0fa3a477dc9c6a6839c8c47deabceb9af34aa6556d96fe46cc7daadf766"
+        ),
+        ".agents/skills/demo/SKILL.md": (
+            "0995b8c95be3f04b00c89fef0beecd698509acf5e5e39a728758975001ddcc06"
+        ),
+    },
+    "agent-skills": {
+        ".agents/skills/demo/SKILL.md": (
+            "0995b8c95be3f04b00c89fef0beecd698509acf5e5e39a728758975001ddcc06"
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("target", sorted(_MAIN_DEPLOYED))
+def test_each_replacement_deploys_exactly_what_main_deployed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """The refusal names `--target copilot` and `--target agent-skills`; each, run as
+    printed, deploys byte for byte what main deployed for it."""
+    project = _project_with_local_instruction(tmp_path)
+    skill = project / ".apm" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\n# Demo skill\n", encoding="utf-8"
+    )
+    (project / ".apm" / "instructions" / "demo.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\n# Demo\nHello.\n", encoding="utf-8"
+    )
+
+    result = _invoke(project, ["install", "--target", target], monkeypatch)
+
+    assert result.exit_code == 0, result.output
+    deployed = {
+        path.relative_to(project).as_posix(): _sha256(path.read_text(encoding="utf-8"))
+        for root in (".github", ".agents")
+        if (project / root).is_dir()
+        for path in sorted((project / root).rglob("*"))
+        if path.is_file() and path.name != ".keep"
+    }
+    assert deployed == _MAIN_DEPLOYED[target], result.output

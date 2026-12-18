@@ -154,7 +154,7 @@ symlink with a regular directory and rerun.
 | `--all` | Compile for all canonical targets. Equivalent to `--target all` and mutually exclusive with `--target`. Preferred form. |
 
 `vscode` is a deprecated alias for `copilot` and prints a warning naming
-the replacement; `agents` also selects `copilot`. `--target all` also emits a
+the replacement. `--target agents` was removed in v1.0.0; use `--target copilot`. `--target all` also emits a
 deprecation warning -- prefer `--all`.
 
 Every accepted project target is also accepted by `compile`. `grok-build`

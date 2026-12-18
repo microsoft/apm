@@ -237,18 +237,6 @@ _CATALOG: tuple[Deprecation, ...] = (
         since="0.14.0",
     ),
     Deprecation(
-        key="target-agents",
-        surface="`--target agents`",
-        replacement="`--target copilot` or `--target agent-skills`",
-        template=(
-            "'--target agents' is deprecated -- it maps to 'copilot' (.github/), "
-            "not '.agents/'. Use '--target copilot' or '--target agent-skills' "
-            "(.agents/skills/). Removal in v1.0."
-        ),
-        since="0.12.0",
-        removal="1.0",
-    ),
-    Deprecation(
         key="mcp-angle-var",
         surface="`<VAR>` placeholders in MCP server config",
         replacement="`${VAR}`",

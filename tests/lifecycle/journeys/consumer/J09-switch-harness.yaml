@@ -199,6 +199,21 @@ steps:
     exit: 0
     files: []
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+  # Step 26 (#6296, #6277 lane 3): a default target saved before v1.0.0 as the
+  # removed 'agents' alias names its fix; the printed 'apm config set target
+  # copilot' replaces it in the user configuration.
+  - n: 26
+    edit:
+      - {replace: $APM_HOME/config.json, old: "{", new: "{\"install_target\": \"agents\", "}
+    run: [apm config get target]
+    exit: 2
+    files: []
+    key_lines: ["'apm config set target agents' was removed in v1.0.0"]
+    remediate:
+      - advice: apm config set target copilot
+        outcome:
+          has: {$APM_HOME/config.json: ['"install_target": "copilot"']}
+    rerun: [apm config get target]
 known_cells:
 harness_variants:
   targets: [pi]

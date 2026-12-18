@@ -1485,6 +1485,16 @@ journeys:
     oracles:
     - O5
     - I3
+  - n: 26
+    cmd: 'saved default target agents (removed alias); apm config get target'
+    kind: edit
+    exit: 2
+    key_lines:
+    - "'apm config set target agents' was removed in v1.0.0"
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O8a
 - id: J10
   persona: consumer
   title: Global (-g) setup

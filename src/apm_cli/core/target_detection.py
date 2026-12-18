@@ -17,12 +17,12 @@ Detection priority (highest to lowest):
    - Multiple target folders -> all
    - None exist -> minimal (AGENTS.md only, no folder integration)
 
-"copilot" is the user-facing target name; "agents" is a deprecated alias.
+"copilot" is the user-facing target name. The "agents" alias was removed from
+the CLI in v1.0.0 (#6296); a manifest's singular ``target:`` still admits it.
 "vscode" is a deprecated alias of "copilot" (#3866); the internal compile
 family for Copilot is still spelled "vscode".
 """
 
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
@@ -30,7 +30,6 @@ from typing import Literal, Union
 
 import click
 
-from apm_cli.core.deprecations import deprecation_message
 from apm_cli.core.target_catalog import (
     AUTO_DETECT_ORDER,
     SIGNAL_SCAN_ORDER,
@@ -45,30 +44,10 @@ from apm_cli.core.target_catalog import (
     get_target_capability,
     is_vendor_target_id,
     normalize_target_name,
+    removed_flag_target_alias,
+    removed_flag_target_alias_message,
     target_error_values,
 )
-
-
-class AgentsTargetDeprecationWarning(DeprecationWarning):
-    """Raised when the legacy ``--target agents`` alias is used.
-
-    Scoped subclass so that :mod:`apm_cli.cli` can suppress *only* this
-    deprecation (keeping all other ``DeprecationWarning`` s visible).
-    """
-
-
-# Module-level flag: set by :func:`parse_target_field` when the raw input
-# contains the ``"agents"`` token, BEFORE alias resolution collapses it.
-# Consumed by downstream phases (e.g. ``phases/targets.py``) that need to
-# emit a formatted logger warning.  Single-threaded CLI; reset at the top
-# of each :func:`parse_target_field` call.
-_agents_alias_detected: bool = False
-
-
-def agents_alias_was_detected() -> bool:
-    """Return *True* if the most recent ``parse_target_field()`` saw ``'agents'``."""
-    return _agents_alias_detected
-
 
 # Target values (internal canonical form). The catalog validates them at its
 # boundary (``parse_target_field`` / ``TargetParamType``); this alias is advisory.
@@ -497,8 +476,8 @@ def parse_target_field(
     * ``None`` -> ``None`` (auto-detect at consumption time -- this is the
       "field absent" path; an apm.yml without ``target:`` lands here).
     * Single token (``"claude"``) -> the same lowercased token as ``str``.
-      Aliases are NOT resolved for solo input -- ``"agents"`` returns
-      ``"agents"`` to match the long-standing CLI contract; downstream
+      Aliases are NOT resolved for solo input -- ``"agents"`` (still admitted
+      under a manifest's ``target:``; refused on the CLI) returns ``"agents"``; downstream
       consumers handle the alias set explicitly. The deprecated ``vscode``
       alias is the exception: it always resolves to ``copilot``.
     * CSV string (``"claude,copilot"``) -> deduplicated ``List[str]`` with
@@ -528,9 +507,6 @@ def parse_target_field(
     """
     if value is None:
         return None
-
-    global _agents_alias_detected
-    _agents_alias_detected = False
 
     # ---- collect raw tokens ----
     if isinstance(value, str):
@@ -576,17 +552,6 @@ def parse_target_field(
                 ),
             )
 
-    # ---- deprecation warning for legacy "agents" alias (once per call) ----
-    # Only a CLI token is a flag; a manifest value (``source_path`` set) is
-    # warned once by the manifest owner with manifest wording (C5a, #3967).
-    if "agents" in raw_parts and source_path is None:
-        _agents_alias_detected = True
-        warnings.warn(
-            deprecation_message("target-agents"),
-            AgentsTargetDeprecationWarning,
-            stacklevel=2,
-        )
-
     # ---- "all" handling ----
     if "all" in raw_parts:
         non_all_tokens = {t for t in raw_parts if t != "all"}
@@ -605,7 +570,7 @@ def parse_target_field(
         return expanded
 
     # Single-token input is returned as-is (no alias resolution).  This
-    # preserves the long-standing CLI contract where ``--target agents``
+    # preserves the long-standing contract where a manifest ``target: agents``
     # yields ``"agents"`` rather than ``"copilot"``; every
     # downstream consumer (active_targets, agents_compiler,
     # _CROSS_TARGET_MAPS, _get_target_prefixes) already accepts both alias
@@ -655,6 +620,15 @@ def warn_deprecated_target_alias_flag(
     _rich_warning(deprecated_target_alias_message(alias, where=flag), symbol="warning", err=True)
 
 
+def refuse_removed_flag_target_alias(value: object, *, flag: str = "--target") -> None:
+    """Refuse a target alias removed from the CLI (#6296) like an unknown target."""
+    if removed_flag_target_alias(value) is None:
+        return
+    from apm_cli.core.errors import UnknownTargetError
+
+    raise UnknownTargetError(removed_flag_target_alias_message(flag))
+
+
 def canonical_runtime_option(
     ctx: click.Context | None, param: click.Parameter | None, value: str | None
 ) -> str | None:
@@ -662,6 +636,7 @@ def canonical_runtime_option(
     refuse an unknown name exactly as ``--target`` does (exit 2, #6608 C3i S4)."""
     if value is None:
         return value
+    refuse_removed_flag_target_alias(value, flag="--runtime")
     warn_deprecated_target_alias_flag(value, flag="--runtime")
     token = canonical_target_token(value.strip().lower())
     TargetParamType().convert(token, param, ctx)
@@ -694,7 +669,7 @@ class TargetParamType(click.ParamType):
         -t claude             -> "claude"
         -t claude,copilot     -> ["claude", "copilot"]
         -t all                -> "all"
-        -t copilot,agents     -> "copilot"  (deduped aliases)
+        -t copilot,agents     -> error  (alias removed in v1.0.0)
         -t vscode             -> "copilot"  (deprecated alias; warns once)
     """
 
@@ -706,6 +681,7 @@ class TargetParamType(click.ParamType):
         param: click.Parameter | None,
         ctx: click.Context | None,
     ) -> str | list[str] | None:
+        refuse_removed_flag_target_alias(value)
         try:
             parsed = parse_target_field(value)
             warn_deprecated_target_alias_flag(value)

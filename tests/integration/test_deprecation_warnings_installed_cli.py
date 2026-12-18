@@ -184,18 +184,6 @@ SCENARIOS: dict[str, Scenario] = {
         "[!] marketplace.yml is deprecated. Run 'apm marketplace migrate' to fold "
         "marketplace.yml into apm.yml.",
     ),
-    "target-agents": Scenario(
-        {
-            "apm.yml": _MANIFEST + "dependencies:\n  apm:\n    - ./pkg\n",
-            ".github/.keep": "",
-            **_LOCAL_DEP,
-        },
-        ("install", "--target", "agents"),
-        "stdout",
-        "[!] '--target agents' is deprecated -- it maps to 'copilot' (.github/), not "
-        "'.agents/'. Use '--target copilot' or '--target agent-skills' "
-        "(.agents/skills/). Removal in v1.0.",
-    ),
     "mcp-angle-var": Scenario(
         {
             "apm.yml": _MANIFEST
@@ -400,3 +388,48 @@ def test_pack_json_carries_the_outputs_list_warning_without_corrupting_stdout(
     assert len(matches) == 1, envelope["warnings"]
     assert matches[0].startswith("outputs: [claude] is deprecated; use the map form:")
     assert "use the map form" not in result.stderr
+
+
+_REMOVED_AGENTS = (
+    "'--target agents' was removed in v1.0.0: it meant 'copilot' (.github/), not "
+    "'.agents/'. Use '--target copilot' for .github/ or '--target agent-skills' for "
+    ".agents/skills/."
+)
+
+
+def test_target_agents_is_refused_by_the_installed_cli(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The removed `--target agents` (v1.0.0, #6633): the installed binary exits 2 with
+    the removal message naming both replacements and writes nothing (was the
+    'target-agents' deprecation scenario)."""
+    files = {
+        "apm.yml": _MANIFEST + "dependencies:\n  apm:\n    - ./pkg\n",
+        ".github/.keep": "",
+        **_LOCAL_DEP,
+    }
+    result = _run(tmp_path, apm_binary_path, files, ("install", "--target", "agents"))
+    project = tmp_path / "world" / "work" / "proj"
+    evidence = f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+
+    assert result.returncode == 2, evidence
+    assert _collapse(result.stderr).count(_collapse(_REMOVED_AGENTS)) == 1, evidence
+    assert sorted(
+        p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()
+    ) == sorted(files), evidence
+
+
+def test_manifest_target_agents_keeps_main_behaviour(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Only the CLI flag is removed: apm.yml `target: agents` still installs to copilot with
+    main's `target:`-key deprecation, exactly as before (OpenAPM 4.2.1; #6298 held)."""
+    files = {
+        "apm.yml": _MANIFEST + "target: agents\ndependencies:\n  apm:\n    - ./pkg\n",
+        **_LOCAL_DEP,
+    }
+    result = _run(tmp_path, apm_binary_path, files, ("install",))
+    evidence = f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+
+    assert result.returncode == 0, evidence
+    assert _both(result).count("Replace 'target: agents' with 'targets: [copilot]'.") == 1, evidence
+    assert "[i] Targets: copilot  (source: apm.yml)" in result.stdout, evidence
+    assert "was removed in v1.0.0" not in _both(result), evidence

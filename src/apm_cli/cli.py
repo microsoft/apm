@@ -13,7 +13,6 @@ import os
 import signal
 import sys
 import threading
-import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -584,14 +583,6 @@ def cli(ctx, verbose: bool) -> None:
         # Upgrade to DEBUG when the flag is set; env-var path runs in main().
         _configure_logging(verbose=True)
     log_tls_trust_status()
-
-    # Suppress only the agents-target deprecation warning so CLI users see
-    # the formatted logger.warning() in the install phase, not a double print.
-    # Scoped to AgentsTargetDeprecationWarning to avoid masking future
-    # DeprecationWarnings from apm_cli modules.
-    from apm_cli.core.target_detection import AgentsTargetDeprecationWarning
-
-    warnings.filterwarnings("ignore", category=AgentsTargetDeprecationWarning)
 
     # Check for updates only for known commands; skip on invalid input to fail fast.
     # Offline verbs (discovery, the read-only inventory) must not initialize
