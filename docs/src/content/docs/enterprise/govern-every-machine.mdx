@@ -1,0 +1,228 @@
+---
+title: Enforce policy on every developer machine
+description: Decide which policy applies where, then enforce one org policy in every repository, every CI run and every laptop, including user-wide installs.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Your [org policy](../apm-policy/) reaches every repository whose git remote leads APM to
+it. It does not reach the rest. A repository cloned from a plain git host finds no policy.
+`apm install -g` on a laptop has no git remote at all, so user-wide installs load no org
+policy. And with five ways to point at a policy, nobody can tell which one applies.
+
+This page settles that first, then closes each gap: projects and CI, user scope, and the
+machine itself.
+
+## Which policy applies where
+
+| Source | Who sets it | What it covers | How it stacks |
+|---|---|---|---|
+| Repository discovery: `apm-policy.yml` in your org's policy repository | The policy owner, once per org | Project `install`, `update`, `audit --ci` and `policy status`, in repositories whose git remote leads to the org | The default base for project commands |
+| `APM_POLICY_SOURCE`: a local file or `https://` URL | The CI job or the developer's shell | The same project commands | Replaces discovery as the base. User scope (`-g`) ignores it |
+| `apm config set policy-source`: a local file or `https://` URL | Each developer, or your provisioning script | `install -g`, `update -g` and `uninstall -g` | The base for user scope. Project commands ignore it |
+| `install --policy`, `update --policy` | Whoever runs the command | That one project command | Adds rules on top of the base. Not valid with `-g` |
+| `audit --ci --policy`, `audit --ci --policy-add` | The CI job | That one audit | `--policy` replaces the base for the audit; each `--policy-add` tightens it |
+| The machine policy file, with `required: true` | An administrator, or your device management | Every policy-enforcing command, at project and user scope | Beneath everything. Every other source can only tighten it |
+
+Read the stack bottom up: the machine file, then one base, then any `--policy` or
+`--policy-add` additions. Each layer can add restrictions, never remove them (the
+[merge rules](../../reference/policy-schema/#merge-rules)). `apm policy status` lists the
+layers in that order.
+
+`--no-policy` and `APM_POLICY_DISABLE=1` skip every layer, unless the machine file sets
+`required: true`. With `APM_POLICY_SOURCE` set, `--no-policy` is refused; use
+`APM_POLICY_DISABLE=1`.
+
+## Point projects and CI at a policy discovery cannot reach
+
+When the git remote cannot lead APM to the policy (for example you clone over SSH from a
+host that serves no HTTPS, and the policy lives on another host), set `APM_POLICY_SOURCE`:
+
+```bash frame="terminal"
+export APM_POLICY_SOURCE=https://gitlab.example.com/group/apm-policy/-/raw/main/apm-policy.yml
+apm install
+```
+
+Project `apm install`, `apm update`, `apm audit --ci` and `apm policy status` now use that
+source, and make no policy request derived from the git remote.
+
+- **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
+  mismatch, stops install, update and audit before anything is written, whatever
+  `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
+  cached copy. A fresh cached copy is used without a request.
+- **Pinned.** `policy.hash` in `apm.yml` pins the selected source's bytes.
+- **Named.** Every command names the active source. `owner/repo` sources are not
+  accepted here; use `--policy` for those.
+- **No borrowed credentials.** APM sends only credentials written in the URL itself,
+  never ones from `.netrc` or other hosts.
+- Same-host `extends:` parents still apply; `extends: org` is refused, because it needs
+  discovery. `apm policy status --policy-source` overrides the variable for that one
+  inspection.
+
+### Add a policy for one command
+
+`apm install --policy <source>` and `apm update --policy <source>` enforce one more
+policy on top of the base: a local path, `owner/repo` or an `https://` URL. Use them on a
+plain git remote, another host, or an air-gapped install:
+
+```bash frame="terminal"
+apm install --policy ./vendor/apm-policy.yml        # air-gapped: no network
+apm install --policy https://policies.corp.example/apm-policy.yml
+```
+
+The source cannot re-allow what the base denies or lower its enforcement. A source that
+cannot load stops the command before anything is written; a cached copy within the
+stale-cache window counts as loaded. The effective sources print at any verbosity:
+
+```text frame="none"
+[i] Policy: org:contoso/.github + file:/repo/vendor/apm-policy.yml -- enforcement=warn
+```
+
+`policy.hash` pins the base, not the added source.
+
+In CI, `apm audit --ci --policy <source>` audits against that one source instead of the
+base. To keep the base and add rules for one job, repeat `--policy-add`, in order:
+
+```bash frame="terminal"
+apm audit --ci --policy-add ./code.yml --policy-add ./release.yml
+```
+
+Every named source must load; one missing file fails the audit. See
+[`apm audit`](../../reference/cli/audit/) for the supported sources.
+
+## Govern user-scope installs
+
+User scope has no git remote, so `apm install -g` discovers no policy. Point it at yours:
+
+<Steps>
+
+1. **Set the source** on the developer's account:
+
+   ```bash frame="terminal"
+   apm config set policy-source https://policies.contoso.example/apm-policy.yml
+   ```
+
+   The key takes an `https://` URL or a local file (stored as an absolute path).
+   `install -g`, `update -g` and `uninstall -g` now enforce it, fail closed when it
+   cannot load, and use a fresh cached copy without a request.
+
+2. **Install as usual.** A denied package stops before anything changes:
+
+   ```bash frame="terminal"
+   apm install -g untrusted-org/toolkit
+   ```
+
+   ```text frame="none"
+   [!] Policy: url:https://policies.contoso.example/apm-policy.yml -- enforcement=block
+   [x] Policy violation: github.com/untrusted-org/toolkit -- denied by pattern: github.com/untrusted-org/**
+     Blocked by org policy at url:https://policies.contoso.example/apm-policy.yml (dependency-denylist). Nothing was changed. ...
+   ```
+
+3. **Confirm** with `apm policy status -g`: `Source` names the URL, and `Layers` lists it
+   as `user key`.
+
+</Steps>
+
+`apm config unset policy-source` returns `-g` to no org policy. This covers `install -g`
+with `--mcp` and local bundles too, from any directory. Settings such as
+`policy.fetch_failure_default` come from the user manifest (`$APM_HOME/apm.yml`). The
+executables gate and `apm approve --user` still apply; see
+[Control executables](../control-executables/).
+
+A developer can unset the key, or skip it with `--no-policy` or `APM_POLICY_DISABLE=1`.
+To make it stick, add a machine policy.
+
+## Set a machine policy as an administrator
+
+An administrator places one policy file on the machine. APM applies it to every
+policy-enforcing command, at project and user scope, beneath every other source.
+
+| OS | Path |
+|---|---|
+| Linux | `/etc/apm/policy.yml` |
+| macOS | `/Library/Application Support/apm/policy.yml` |
+| Windows | `%ProgramData%\apm\policy.yml` |
+
+```yaml title="/etc/apm/policy.yml"
+name: contoso-machine-policy
+version: "1.0.0"
+required: true
+enforcement: block
+dependencies:
+  deny:
+    - "github.com/untrusted-org/**"
+```
+
+`required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`:
+
+```text frame="none"
+[x] APM_POLICY_DISABLE=1 is refused: admin policy /etc/apm/policy.yml sets required: true. Only an administrator can change or remove that file.
+```
+
+Without `required: true`, both bypasses work as before.
+
+- **Owned by an administrator.** A file no administrator owns is ignored, with one
+  warning naming its owner. A link, or a file that users other than its owner can write, is
+  refused and stops the command. On macOS, an extended ACL that grants access to anyone
+  but root or the `wheel` and `admin` groups is refused too, on the file or any folder
+  above it; remove it with `chmod -N` (device-management tools sometimes add one).
+- **Fails closed.** A file APM cannot read, parse or validate, or whose `extends:` parent
+  is missing, stops every command with one error naming it, required or not.
+- **A local leaf.** `extends:` may name only a local file. A URL, a host-qualified
+  reference, or `owner/repo` and `org` shorthand is refused before any request.
+  Distribute the full policy file instead.
+
+## See every layer
+
+```bash frame="terminal"
+apm policy status          # this project
+apm policy status -g       # user scope
+```
+
+On a governed laptop, `apm policy status -g` shows both layers, machine file first:
+
+```text frame="none"
+  Source           admin policy /etc/apm/policy.yml + url:https://policies.contoso.example/apm-policy.yml
+  Layers           admin: admin policy /etc/apm/policy.yml (found); user key: url:https://policies.contoso.example/apm-policy.yml (found)
+```
+
+Add `--check` to exit 1 when no usable policy resolves, or `--json` for scripts. The
+[`apm policy` reference](../../reference/cli/policy/#apm-policy-status) lists every field.
+
+## Roll out
+
+<Steps>
+
+1. **Pilot the user key** on a few laptops: `apm config set policy-source <url>`, then
+   `apm install -g` a denied package and confirm the refusal.
+
+2. **Test the machine file** before you ship it: a broken file stops every command on the
+   machine. Check its rules with
+   `apm policy status --policy-source ./policy.yml --check`.
+
+3. **Distribute it** with your device management, owned by root (`SYSTEM` or
+   Administrators on Windows) and writable by no one else. Start without
+   `required: true` if developers need a way out while you triage.
+
+4. **Set `required: true`** once the pilot is clean.
+
+5. **Check the fleet** with `apm policy status -g --check` in your inventory scripts.
+
+</Steps>
+
+The machine file does not replace the pull request gate. A required
+`apm audit --ci` check still re-runs the org policy on every change; see
+[Gate pull requests](../enforce-in-ci/).
+
+## Recover
+
+Only an administrator can recover: edit or remove the file. `apm policy status` prints
+its path. A developer blocked by a `required: true` file cannot bypass it.
+
+## Related
+
+- [Set an org policy](../apm-policy/): write, test and roll out the policy itself.
+- [`apm config`](../../reference/cli/config/#configuration-keys): the `policy-source` key.
+- [Environment variables](../../reference/environment-variables/): `APM_POLICY_SOURCE` and
+  `APM_POLICY_DISABLE`.
+- [Policy schema](../../reference/policy-schema/): every field and the merge rules.

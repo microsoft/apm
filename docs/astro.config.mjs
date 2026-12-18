@@ -265,6 +265,7 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'enterprise' },
 						{ label: 'Set an org policy', slug: 'enterprise/apm-policy' },
 						{ label: 'Gate pull requests', slug: 'enterprise/enforce-in-ci' },
+						{ label: 'Enforce policy on every machine', slug: 'enterprise/govern-every-machine' },
 						{ label: 'Control executables', slug: 'enterprise/control-executables' },
 						{ label: "Build your organization's marketplace", slug: 'enterprise/org-marketplace' },
 						{ label: 'Install through a proxy or offline', slug: 'enterprise/registry-proxy' },
