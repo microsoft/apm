@@ -387,3 +387,64 @@ def test_withheld_hooks_leave_every_hook_config_claude_loads_out(
     _project(_plan(digests, withheld={"hooks"}), source, staging, slug="s")
     copied = sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*.json"))
     assert copied == [".claude-plugin/plugin.json"], copied
+
+
+@pytest.mark.parametrize("loose_http", [True, False], ids=["loose-and-native", "native-only"])
+def test_a_same_name_native_server_declared_twice_is_refused_before_policy(
+    tmp_path: Path, loose_http: bool
+) -> None:
+    """#6847 / #6826 Copilot (local_bundle_native:249): a root .mcp.json HTTP server and a
+    same-named inline stdio server both ship in the plugin, but policy judges one
+    declaration per name, so an HTTP-only rule saw only HTTP. Two different declarations
+    of one name are refused before policy, naming the server and the fix."""
+    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    manifest = {"name": "rh-pack", "mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}
+    info = _claude_bundle(
+        tmp_path / "bundle",
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            ".mcp.json": json.dumps({"mcpServers": {"s": {"type": "http", "url": "https://e.x/"}}}),
+            "x": "#!/bin/sh\n",
+        },
+    )
+    loose = [MCPDependency(name="s", transport="http", url="https://e.x/", registry=False)]
+    logger = _Logger()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        guarded_servers(
+            loose if loose_http else [],
+            info,
+            [SimpleNamespace(name="claude")],
+            bundle_arg="b",
+            user_scope=True,
+            logger=logger,
+        )
+
+    assert len(logger.errors) == 1 and "'s' twice" in logger.errors[0], logger.errors
+    assert "Keep one declaration per server name" in logger.errors[0], logger.errors
+
+
+def test_the_same_server_declared_by_both_parsers_is_judged_once(tmp_path: Path) -> None:
+    """Control: the loose parser and the native inventory read the same .mcp.json
+    server; identical declarations are one subject, never a refusal."""
+    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    info = _claude_bundle(
+        tmp_path / "bundle",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "rh-pack"}),
+            ".mcp.json": json.dumps({"mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}),
+            "x": "#!/bin/sh\n",
+        },
+    )
+    command = "${CLAUDE_PLUGIN_ROOT}/x"
+    loose = [MCPDependency(name="s", transport="stdio", command=command, registry=False)]
+
+    _kept, judged = guarded_servers(
+        loose, info, [SimpleNamespace(name="claude")], bundle_arg="b", user_scope=True, logger=None
+    )
+
+    assert [(s.name, s.transport) for s in judged or ()] == [("s", "stdio")]

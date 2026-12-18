@@ -254,9 +254,37 @@ def guarded_servers(
     if not native_eligible(bundle_info, targets, user_scope=user_scope):
         return loose, None
     # Every server the plugin would start, inline manifest forms included, is judged.
-    named = {server.name for server in servers}
-    native = [s for s in native_policy_subjects(bundle_info) if s.name not in named]
+    judged = {_declaration(server) for server in servers}
+    native = [s for s in native_policy_subjects(bundle_info) if _declaration(s) not in judged]
+    _refuse_same_name([*servers, *native], bundle_arg, logger)
     return loose, [*servers, *native]
+
+
+def _declaration(server: Any) -> tuple[Any, ...]:
+    return (server.name, server.transport, server.url, server.command)
+
+
+def _refuse_same_name(servers: list[Any], bundle_arg: str, logger: Any) -> None:
+    """Refuse two different declarations of one server name (#6847 :249).
+
+    Claude may start either, while org policy judges one declaration per name.
+    """
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    seen: dict[str, Any] = {}
+    for server in servers:
+        first = seen.setdefault(server.name, server)
+        if _declaration(first) == _declaration(server):
+            continue
+        name = printable_ascii_text(server.name)
+        logger.error(
+            f"Local bundle {bundle_arg} declares MCP server '{name}' twice with different "
+            f"settings ({first.transport} and {server.transport}); Claude may start either, "
+            "so policy cannot judge it. Nothing was registered. Keep one declaration per "
+            "server name, then repack the bundle."
+        )
+        raise InstallFailureAlreadyRendered(f"MCP server '{name}' declared twice")
 
 
 def guard_logger(bundle_info: Any, targets: list[Any], logger: Any, *, user_scope: bool) -> Any:
@@ -294,7 +322,12 @@ def native_policy_subjects(bundle_info: Any) -> list[Any]:
 
     source = bundle_info.source_dir
     manifest = _json(source / ".claude-plugin" / "plugin.json")
-    servers, _unmodeled = _native_servers(source, manifest if isinstance(manifest, dict) else {})
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers
+
+    # Every occurrence, never one per name: Claude may start any of them (#6847 :249).
+    servers, _unmodeled = claude_native_mcp_servers(
+        source, manifest if isinstance(manifest, dict) else {}
+    )
     return [
         MCPDependency(
             name=server["name"],
@@ -303,7 +336,7 @@ def native_policy_subjects(bundle_info: Any) -> list[Any]:
             url=server["url"],
             command=server["command"],
         )
-        for server in servers.values()
+        for server in servers
     ]
 
 

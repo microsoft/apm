@@ -667,3 +667,47 @@ def test_withheld_hooks_leave_out_every_hook_config_claude_would_load(
     hooked = [p.relative_to(plugin).as_posix() for p in plugin.rglob("*.json")]
     assert not [p for p in hooked if "SessionStart" in (plugin / p).read_text("utf-8")], hooked
     assert "hooks" not in json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
+
+
+def test_org_policy_judges_every_same_name_native_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6847 Copilot (:249): the root .mcp.json declares an HTTP server and plugin.json
+    an inline stdio server of the same name; Claude may start either, while policy judges
+    one declaration per name, so an HTTP-only rule would see only HTTP. The install is
+    refused, naming the server, and nothing is registered."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, "project")
+    bundle, _key = world.pack()
+    (bundle / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"dup": {"type": "http", "url": "https://mcp.example/x"}}}),
+        encoding="utf-8",
+    )
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["mcpServers"] = {"dup": {"command": f"{_VARIABLE}/scripts/start.sh"}}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, ".mcp.json", ".claude-plugin/plugin.json")
+    info = detect_local_bundle(bundle)
+    scope.grant(
+        local_bundle_approval_key(
+            info.package_id,
+            str(info.plugin_json.get("version") or ""),
+            info.source_dir,
+            info.lockfile,
+        )
+    )
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  self_defined: allow\n"
+        "  transport:\n    allow: [streamable-http]\n",
+        encoding="utf-8",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = scope.apm("install", "--target", "claude", str(bundle))
+
+    assert result.returncode != 0, _evidence(result)
+    assert "MCP server 'dup' twice" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert not scope.receipt().exists()
