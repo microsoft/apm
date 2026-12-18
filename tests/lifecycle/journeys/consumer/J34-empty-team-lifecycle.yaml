@@ -387,12 +387,6 @@ steps:
     exit: 0
     note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
-  # S11: prune deletes the tracked empty team lockfile that uninstall kept
-  - id: teammate-prune-deletes-the-team-lockfile
-    law: O9
-    tracking: "#6976"
-    step: 33
-    match: 'apm\.lock\.yaml'
   # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
   - id: audit-ci-passes-a-stale-managed-agents-md-block
     law: O5
