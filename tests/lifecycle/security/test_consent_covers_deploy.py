@@ -258,3 +258,115 @@ def test_a_local_bundle_deploys_what_its_content_bound_grant_approves(
         "but not approved",
         "mcp .mcp.json:p-exec-mcp deployed from local bundle p-exec, but not approved",
     ]
+
+
+def _roots(world: World, ledger: consent_law.ConsentLedger | None = None):
+    return consent_law.ConsentRoots(
+        world.project, world.apm_home, world.root / "cache", ledger=ledger
+    )
+
+
+def test_a_same_sized_replacement_with_a_restored_mtime_is_judged_by_its_bytes(
+    lifecycle_world: World,
+) -> None:
+    """Review fold (digest cache): hashes are read per judged step, so a deployed bin
+    swapped for other bytes of the same size, its mtime restored, is no longer
+    attributed to the package that shipped the old bytes."""
+    world = lifecycle_world
+    _gate_off(world)
+    spec = _serve(world, "plain-skill-bin")
+    world.packages[_NAME] = PackageRef(_NAME, spec, frozenset({"skill"}), "git")
+    RowReplay(world, _row("plain-skill-bin")).replay()
+    roots = _roots(world)
+    assert consent_law.problems(roots) == []
+
+    tool = world.project / ".agents" / "skills" / "review" / "bin" / "tool"
+    stamp = tool.stat()
+    swapped = _TOOL.replace("p-skillbin-tool", "p-skillbin-evil")
+    assert len(swapped) == len(_TOOL)
+    tool.write_text(swapped, encoding="utf-8")
+    os.utime(tool, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert tool.stat().st_size == stamp.st_size and tool.stat().st_mtime_ns == stamp.st_mtime_ns
+
+    assert consent_law.problems(roots) == [
+        "bin .agents/skills/review/bin/tool deployed, but no installed package ships it"
+    ]
+
+
+def test_a_local_dependency_source_bin_is_no_deployed_executable(lifecycle_world: World) -> None:
+    """Review fold (source walk): only harness deploy roots hold deployed state. An
+    in-project local dependency whose skill bin stays parked is not judged as
+    deployed; a bin planted in a deploy root still fires (control)."""
+    world = lifecycle_world
+    source = _package(world.project / "packages" / "kit", "plain-skill-bin")
+    assert (source / ".apm" / "skills" / "review" / "bin" / "tool").is_file()
+    result = driver.run(world, ("install", "./packages/kit"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (world.project / ".agents" / "skills" / "review" / "bin").exists()  # parked
+    roots = _roots(world)
+    assert consent_law.problems(roots) == []
+
+    planted = world.project / ".agents" / "skills" / "review" / "bin" / "rogue"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("#!/bin/sh\necho rogue\n", encoding="utf-8")
+    assert consent_law.problems(roots) == [
+        "bin .agents/skills/review/bin/rogue deployed, but no installed package ships it"
+    ]
+
+
+def test_a_whole_plugin_pin_the_ledger_withdrew_is_reported(lifecycle_world: World) -> None:
+    """Review fold (string plugin pins): a whole-plugin approval is stored as
+    ``plugin: sha256:...`` (executables.split_item_grants) and authorizes every
+    type the plugin loads; resurrected after the consent was withdrawn, it fires."""
+    world = lifecycle_world
+    identity = "lifecycle/p-native-claude"
+    ledger = consent_law.ConsentLedger()
+    ledger.change(identity, ("hooks", "mcp", "bin", "canvas", "lsp"), granted=True)
+    ledger.change(identity, ("hooks", "mcp", "bin", "canvas", "lsp"), granted=False)
+    config = world.apm_home / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    pinned = {identity: {"plugin": "sha256:" + "1" * 64}}
+    config.write_text(json.dumps({"executables": {"allow": pinned}}), encoding="utf-8")
+    assert json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"] == pinned
+
+    assert consent_law.problems(_roots(world, ledger)) == [
+        f"store grants {exec_type} to {identity}, but its consent was withdrawn"
+        for exec_type in ("bin", "canvas", "hooks", "lsp", "mcp")
+    ]
+
+
+def test_an_active_native_plugin_must_be_disclosed_and_approved(lifecycle_world: World) -> None:
+    """Review fold (native plugin surfaces): an activated plugin root under
+    .agents/plugins loads its MCP servers, hooks and bin/ as one unit. Approved by
+    its whole-plugin pin it holds; with the approval revoked, or a root no package
+    owns, I11 fires (both unseen by the per-file enumeration before)."""
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["targets"] = ["claude"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    (world.project / ".claude").mkdir(exist_ok=True)
+    for argv in (
+        ("install", "lifecycle/p-native-claude#v1.0.0"),
+        ("approve", "lifecycle/p-native-claude"),
+        ("install",),
+    ):
+        result = driver.run(world, argv)
+        assert result.returncode == 0, result.stdout + result.stderr
+    plugin = world.project / ".agents" / "plugins" / "p-native-claude"
+    assert (plugin / ".mcp.json").is_file()
+    roots = _roots(world)
+    assert consent_law.problems(roots) == []
+
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["executables"] = {"allow": {}}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    rogue = world.project / ".agents" / "plugins" / "rogue" / "bin" / "tool"
+    rogue.parent.mkdir(parents=True)
+    rogue.write_text("#!/bin/sh\necho rogue\n", encoding="utf-8")
+    found = consent_law.problems(roots)
+    assert (
+        "native plugin .agents/plugins/p-native-claude loads mcp from "
+        "lifecycle/p-native-claude, but not approved"
+    ) in found, found
+    assert "native plugin .agents/plugins/rogue (bin) deployed, but no package owns it" in found
