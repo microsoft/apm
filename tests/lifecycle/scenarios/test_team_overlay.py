@@ -127,6 +127,7 @@ def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: P
     oracles.selection_names_source(result, ["cursor", "codex"], args=args)
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -500,6 +501,7 @@ def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -
 _CX_SKILL = _SKILL.replace("name: review", "name: cx")
 
 
+@pytest.mark.req("req-tg-019")
 @pytest.mark.parametrize("source", ["local", "git"])
 def test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named(
     tmp_path: Path, lifecycle_world, source: str
@@ -767,6 +769,7 @@ def test_a_ci_frozen_install_refuses_and_keeps_a_personal_copy_it_did_not_record
     assert "removed again" not in output, args
 
 
+@pytest.mark.req("req-tg-019")
 @pytest.mark.parametrize("state", ["plain-exclude", "gitignore-negation", "force-added"])
 def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
     tmp_path: Path, state: str
@@ -859,6 +862,7 @@ def test_unknown_tracking_never_lets_a_receipted_personal_file_be_overwritten(
     assert len(said) == 1 and "could not" in said[0], (said, args)
 
 
+@pytest.mark.req("req-tg-019")
 @pytest.mark.parametrize("tracked", [True, False])
 def test_a_force_added_personal_file_is_unmanaged_under_deny(tmp_path: Path, tracked: bool) -> None:
     # #6836 FYuqz (policy): a receipt-proven, unchanged personal file that git now
@@ -1229,6 +1233,7 @@ def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> N
     assert "No changes -- install state already up to date" in again.stdout, _args(bob, again)
 
 
+@pytest.mark.req("req-tg-019")
 def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -1248,6 +1253,7 @@ def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Pat
     assert bob.status() == [], args
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
@@ -1266,6 +1272,7 @@ def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> No
     assert bob.status() == [], args
 
 
+@pytest.mark.req("req-tg-019")
 def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -1323,6 +1330,7 @@ def test_removing_a_personal_harness_retires_an_untouched_crlf_copy(tmp_path: Pa
     assert _exclude_block(bob) is None, args
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_tracked_shared_config_withholds_only_that_output(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
@@ -1460,6 +1468,7 @@ def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: P
     assert not (bob.project / ".codex").exists(), args
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_home_codex_with_no_saved_choice_is_a_personal_target(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -1480,6 +1489,7 @@ def test_a_home_codex_with_no_saved_choice_is_a_personal_target(tmp_path: Path) 
     assert bob.status() == [], args
 
 
+@pytest.mark.req("req-tg-019")
 def test_outside_git_a_home_harness_is_no_personal_target_and_apm_home_is_untouched(
     tmp_path: Path,
 ) -> None:
@@ -1518,6 +1528,7 @@ def test_a_dry_run_with_a_home_harness_spawns_and_writes_nothing(tmp_path: Path)
     assert git_after == git_before, args
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_personal_harness_never_puts_the_projects_own_outputs_in_the_team_lock(
     tmp_path: Path,
 ) -> None:
@@ -1696,6 +1707,7 @@ def test_a_dry_run_naming_withheld_mcp_writes_nothing(tmp_path: Path, first_run:
     assert _repo_state(bob) == before, args
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     # #6608 QL 8eVL (I1): --target intellij maps to the personal copilot profile; the
     # MCP decision compares it through that profile, so no JetBrains service record
@@ -1892,6 +1904,7 @@ def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) 
     assert lock_after == lock_before, (lock_before, lock_after, args)
 
 
+@pytest.mark.req("req-tg-019")
 def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Path) -> None:
     # #6608 R11 (#5955 (c) as reachable): a personal agent-skills deploy under
     # copilot's team root renders the team's own path and bytes, so the file is the
@@ -1956,6 +1969,7 @@ def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Pat
     }, integrity
 
 
+@pytest.mark.req("req-tg-019")
 @pytest.mark.parametrize("policy", ["none", "warn", "deny"])
 def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     tmp_path: Path, policy: str
@@ -2010,6 +2024,7 @@ def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     assert (ana.project / "packages/mine/.apm/skills/review/SKILL.md").is_file(), args
 
 
+@pytest.mark.req("req-tg-019")
 def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     tmp_path: Path,
 ) -> None:

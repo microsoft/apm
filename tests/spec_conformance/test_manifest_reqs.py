@@ -50,7 +50,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
-from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, SPEC_PATH
+from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, SPEC_PATH, V01_SPEC_PATH
 from tests.utils.apm_launcher import apm_command
 from tests.utils.config_cache import config_cache_for
 
@@ -96,8 +96,8 @@ def test_manifest_version_is_semver_2_0_0():
 def test_manifest_target_enum_is_pinned():
     """req-mf-005 says producer MUST reject unknown target values."""
     assert_spec_contains(
-        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, agent-skills, "
-        "hermes, grok-bot, all"
+        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, kiro, "
+        "grok-build, pi, agent-skills, hermes, grok-bot, all"
     )
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
 
@@ -115,11 +115,11 @@ def _draft_contains(*needles: str) -> None:
     assert not missing, f"the editor's draft MUST contain: {missing}"
 
 
+@pytest.mark.req("req-mf-030")
 def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     """0.1.89: the new resource admits `targets: []`; null and "" stay invalid.
 
-    Amendment 0.1.89 is proposed in the editor's draft (R-6299): OpenAPM v0.1 keeps its
-    bytes, so this cell binds no v0.1 requirement and pins the amendment text there.
+    Amendment 0.1.89 adds req-mf-030 in OpenAPM 1.0.0.
 
     Behavioral trace for req-mf-030: clauses (a)-(d) and (f) run through the real CLI in
     tests/lifecycle/scenarios/test_team_empty.py. Clause (e), personal output, runs in
@@ -1178,12 +1178,16 @@ def test_consumer_resolves_credentials_per_host_class():
 def test_archive_container_size_and_entry_count_capped():
     assert_spec_contains(
         "`application/gzip` over a tar payload (`tar.gz`) or\n`application/zip` (`zip`)",
-        "MUST reject any other\narchive container in v0.1",
+        "MUST reject any other\narchive container in 1.0.0",
         "100 MB",
         "10,000",
         "counted as\nentries are read",
-        "any symbolic or hard\nlink, and any duplicate entry path",
-        "The same limit set, (b) through (d),\napplies identically to `tar.gz` and `zip`.",
+        # Amendment 0.1.104 (#3110): in-archive links are materialized as copies.
+        "any absolute path and any duplicate entry\npath",
+        "MUST NOT create a\nsymbolic or hard link",
+        "is materialized as a\ncopy of that content at the link's path",
+        "caps in (b) and (c) count materialized content",
+        "The same limit set, (b) through (d), applies identically to\n`tar.gz` and `zip`.",
     )
     # Amendment 0.1.104 (#3110), adopted for OpenAPM 1.0.0 in the editor's draft (R-6299:
     # OpenAPM v0.1 keeps its bytes): in-archive links are materialized as copies.
@@ -1829,19 +1833,20 @@ def test_proposed_canonical_targets_are_accepted_under_target(name: str) -> None
 @pytest.mark.promise("P-OWN-accepted-target-vocabulary")
 @pytest.mark.parametrize("field", ["target", "targets"])
 def test_amendment_ahead_0187_admits_only_its_three_targets(field: str) -> None:
-    """Pin the shipped deviation from v0.1 req-mf-005 and req-tg-008 (R-AHEAD).
+    """Amendment 0.1.87, adopted in OpenAPM 1.0.0, registers exactly three targets.
 
-    APM accepts the three targets proposed amendment 0.1.87 adds, which the
-    v0.1 canonical set does not name; every other unregistered target is
-    still rejected. Adopting 0.1.87 in the rc.1 cut clears the deviation.
+    The frozen v0.1 canonical set does not name them; the 1.0.0 set does, and APM
+    accepts them. Every other unregistered target is still rejected.
     """
     from apm_cli.core.errors import UnknownTargetError
     from apm_cli.core.target_detection import UnknownTargetValueError
 
     rejected = UnknownTargetValueError if field == "target" else UnknownTargetError
     spec = SPEC_PATH.read_text(encoding="utf-8")
+    v01 = V01_SPEC_PATH.read_text(encoding="utf-8")
     for name in _PROPOSED_0187_TARGETS:
-        assert f", {name}, " not in spec
+        assert f", {name}, " in spec
+        assert f", {name}, " not in v01
         assert tuple(ManifestTargetDeclaration.from_mapping({field: [name]}).canonical) == (name,)
     for unknown in ("kiro-next", "grokbuild", "pi2"):
         with pytest.raises(rejected, match=rf"'{unknown}'"):
@@ -1944,7 +1949,7 @@ def test_dependency_package_targets_are_restriction_only() -> None:
         "restriction-only: it MUST NOT activate a target",
         "literal no-restriction sentinel",
         "auto-detectable target set during this intersection",
-        "MUST be rejected before target-scoped",
+        "MUST be\nrejected before target-scoped",
         "MUST be reconciled under",
         "[req-lk-021](#req-lk-021)",
         "[req-tg-010](#req-tg-010), [req-tg-011](#req-tg-011),\n"

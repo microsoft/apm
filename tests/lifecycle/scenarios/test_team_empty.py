@@ -59,6 +59,7 @@ def _evidence(who: str, result) -> tuple:
     )
 
 
+@pytest.mark.req("req-mf-030")
 def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> None:
     """req-mf-030 (a)(b): with no harness of her own, ana's install selects no team
     target, deploys nothing, and locks the dependencies with no harness output field."""
@@ -93,6 +94,7 @@ def test_an_empty_team_outside_git_locks_no_harness_output(tmp_path: Path) -> No
     assert recorded == [], f"empty team outside git locks harness output {recorded}: {args}"
 
 
+@pytest.mark.req("req-mf-030")
 def test_compile_global_rejects_an_empty_user_target_list(tmp_path: Path) -> None:
     """req-mf-030 (g) on the compile path: ``apm compile -g`` with ``targets: []`` in
     the user manifest is rejected before any write, as ``apm install -g`` rejects it,
@@ -259,6 +261,7 @@ def test_migrating_an_older_lock_records_no_removed_shared_root_file(tmp_path: P
     assert recorded == [], f"migration kept records {recorded}: {args}"
 
 
+@pytest.mark.req("req-mf-030")
 def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_path: Path) -> None:
     """#6615 scope: CI and --frozen verify the locked graph, deploy no harness file,
     and say so in one line."""
@@ -291,6 +294,7 @@ def test_an_absent_target_list_is_not_an_empty_team(tmp_path: Path) -> None:
     assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
 
 
+@pytest.mark.req("req-mf-030")
 def test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one(tmp_path: Path) -> None:
     """Amendment 0.1.89 (editor's draft; req-tg-008 as revised there, not OpenAPM v0.1):
     a dependency whose own team declares targets: [] adds no
@@ -322,6 +326,7 @@ def _native_plugin_team(world: TeamWorld, targets: str) -> Dev:
     return ana
 
 
+@pytest.mark.req("req-mf-030")
 def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
     """req-mf-030 (f): ana's own claude takes the plugin's skills loose, as personal
     output; nothing is natively activated: no plugin root, no native_plugin record."""
@@ -994,6 +999,7 @@ def test_removing_the_recorded_harness_after_a_hand_edit_migrates(tmp_path: Path
     assert not any(_harness_records(ana).values()), f"the lock kept harness records: {args}"
 
 
+@pytest.mark.req("req-mf-030")
 def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Path) -> None:
     """req-mf-030 (e): with targets: [], `apm compile --local-only --target claude` compiles
     for ana's own claude only; nothing it writes is stageable for the team (withheld, or
@@ -1012,6 +1018,7 @@ def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Pat
     assert stageable == [], f"a personal compile left stageable files {stageable}: {args}"
 
 
+@pytest.mark.req("req-mf-030")
 def test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md(
     tmp_path: Path,
 ) -> None:
@@ -1035,6 +1042,7 @@ def test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md(
     assert not (ana.project / ".github" / "copilot-instructions.md").exists(), args
 
 
+@pytest.mark.req("req-mf-030")
 def test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md(
     tmp_path: Path,
 ) -> None:
