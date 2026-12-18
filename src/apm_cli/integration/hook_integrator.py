@@ -74,6 +74,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_claude_hook_entries,
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
+    _to_devin_hook_entries,
     _to_gemini_hook_entries,
     announce_copilot_skips,
     copilot_events,
@@ -206,6 +207,7 @@ class _MergeHookConfig:
     prompt_handler_types: tuple[str, ...] = ()
     named_containers: bool = False
     nested_handlers: bool | None = None
+    jsonc: bool = False
 
 
 # Per-target hook event name mapping.  Packages are authored with
@@ -398,6 +400,7 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         schema_strict=True,
         prompt_handler_types=("prompt",),
         nested_handlers=True,
+        jsonc=True,
     ),
     "gemini": _MergeHookConfig(
         config_filename="settings.json",
@@ -1356,7 +1359,9 @@ class HookIntegrator(BaseIntegrator):
         shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
         keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
         config_file = merge_config_target(json_path, user_scope=user_scope)
-        json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
+        json_config = read_merged_hook_config(
+            config_file, project_root, user_scope=user_scope, jsonc=config.jsonc
+        )
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
@@ -1439,8 +1444,13 @@ class HookIntegrator(BaseIntegrator):
                     entries = _to_cursor_hook_entries(
                         entries, event_name, foreign=raw_event_name in event_map
                     )
-                elif config.target_key in {"codex", "devin"}:
+                elif config.target_key == "codex":
                     entries = _to_codex_hook_entries(entries)
+                elif config.target_key == "devin":
+                    entries = _to_devin_hook_entries(
+                        entries, event_name, (package_name, hook_file.name)
+                    )
+                    refused = refused or not entries
                 elif config.target_key == "gemini":
                     entries = _to_gemini_hook_entries(entries)
                 elif config.target_key == "antigravity":

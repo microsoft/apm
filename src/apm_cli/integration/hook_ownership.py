@@ -376,7 +376,9 @@ def read_cleanup_hook_configs(
     return data, sidecar
 
 
-def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: bool) -> dict:
+def read_merged_hook_config(
+    json_path: Path, project_root: Path, *, user_scope: bool, jsonc: bool = False
+) -> dict:
     """Return the existing merged hook config, or ``{}`` when absent.
 
     A project config whose path runs through a symlink is refused, so hook
@@ -408,7 +410,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
             special_hook_config_refusal(json_path, project_root, reason, user_scope=user_scope)
         )
     shown = user_config.display_path(json_path, None if user_scope else project_root)
-    return user_config.parse_hook_document(raw, json_path, shown)
+    return user_config.parse_hook_document(raw, json_path, shown, jsonc=jsonc)
 
 
 def read_merge_sidecar(path: Path) -> dict:

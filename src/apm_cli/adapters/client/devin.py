@@ -2,9 +2,12 @@
 
 Devin reads MCP configuration from ``.devin/mcp_config.json`` at project
 scope and ``~/.config/devin/mcp_config.json`` (or
-``$XDG_CONFIG_HOME/devin/mcp_config.json``) at user scope.  The schema uses
-a ``mcpServers`` object supporting stdio (``command`` / ``args`` / ``env``)
-and remote HTTP/SSE (``url`` / ``transport`` / ``headers``) servers.
+``$XDG_CONFIG_HOME/devin/mcp_config.json`` on POSIX, ``%APPDATA%/devin/mcp_config.json``
+on Windows) at user scope.  The schema uses a ``mcpServers`` object supporting
+stdio (``command`` / ``args`` / ``env``), remote HTTP/SSE (``url`` /
+``transport`` / ``headers``), and pre-registered OAuth fields
+(``oauthClientId`` / ``oauthClientSecret`` / ``oauthResource`` /
+``oauthScopes``).
 
 Ref: https://docs.devin.ai/cli/extensibility/mcp/configuration
 """
@@ -13,11 +16,18 @@ from __future__ import annotations
 
 import functools
 from pathlib import Path
+from typing import Any
 
 from ...integration.targets import KNOWN_TARGETS, resolve_user_root
 from ...mcp_transport import TRANSPORT_SSE, TRANSPORT_STREAMABLE_HTTP
 from ._remote_shapes import RemoteShape
 from .kiro import KiroClientAdapter
+
+_DEVIN_OAUTH_STRING_FIELDS: tuple[str, ...] = (
+    "oauthClientId",
+    "oauthClientSecret",
+    "oauthResource",
+)
 
 
 class DevinClientAdapter(KiroClientAdapter):
@@ -46,6 +56,24 @@ class DevinClientAdapter(KiroClientAdapter):
             "__module__": cls.__module__,
         }
         return type(cls.__name__, (cls,), attrs)
+
+    def _format_runtime_env_placeholder(self, var_name: str) -> str:
+        """Format env placeholder in Devin's native ``${env:VAR}`` syntax."""
+        return f"${{env:{var_name}}}"
+
+    def _format_kiro_server(
+        self,
+        server_info: dict[str, Any],
+        env_overrides: dict[str, str] | None = None,
+        runtime_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        config = super()._format_kiro_server(server_info, env_overrides, runtime_vars)
+        if isinstance(config, dict):
+            for key in _DEVIN_OAUTH_STRING_FIELDS:
+                val = config.get(key)
+                if isinstance(val, str):
+                    config[key] = self._resolve_env_variable(key, val, env_overrides)
+        return config
 
     def _get_kiro_root(self) -> Path:
         if self.user_scope:

@@ -20,7 +20,7 @@ from typing import Any
 
 from ...mcp_env_reference import EnvReference
 
-_PLACEHOLDER = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_PLACEHOLDER = re.compile(r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 @dataclass(frozen=True)

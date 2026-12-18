@@ -19,6 +19,7 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 from __future__ import annotations
 
 import posixpath
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,12 @@ class UserRootVariable:
     xdg_subdir: str = ""
     """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
 
+    windows_env_var: str = ""
+    """Optional Windows-only environment variable (e.g. ``APPDATA``) overriding ``env_var``."""
+
+    windows_default_dir: str = ""
+    """Optional Windows home-relative default root (e.g. ``AppData/Roaming/devin``)."""
+
 
 _PI_DOCS = (
     "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
@@ -146,8 +153,10 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         env_var="XDG_CONFIG_HOME",
         default_dir=".config/devin",
         tool_label="Devin",
-        evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
+        evidence_url="https://docs.devin.ai/cli/reference/configuration/config-file#file-locations",
         xdg_subdir="devin",
+        windows_env_var="APPDATA",
+        windows_default_dir="AppData/Roaming/devin",
     ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
@@ -180,6 +189,8 @@ def _default_user_dir(target: str) -> str:
     """
     variable = USER_ROOT_VARIABLES.get(target)
     if variable is not None:
+        if variable.windows_default_dir and sys.platform == "win32":
+            return variable.windows_default_dir
         return variable.default_dir
     root_dir = KNOWN_TARGETS[target].user_root_dir
     if root_dir is None:
@@ -202,6 +213,19 @@ def configured_user_root(target: str) -> Path | None:
     variable = USER_ROOT_VARIABLES.get(target)
     if variable is None:
         return None
+    if variable.windows_env_var and sys.platform == "win32":
+        raw = os.environ.get(variable.windows_env_var, "")
+        if not raw.strip():
+            return None
+        expanded = Path(raw.strip()).expanduser()
+        if not expanded.is_absolute():
+            default_win = variable.windows_default_dir or variable.default_dir
+            raise PathTraversalError(
+                f"{variable.windows_env_var} is set to a non-absolute path; cannot locate the "
+                f"{variable.tool_label} configuration directory. {variable.windows_env_var} must "
+                f"be an absolute path; set one or unset it to use ~/{default_win}."
+            )
+        return expanded / variable.xdg_subdir if variable.xdg_subdir else expanded
     raw = os.environ.get(variable.env_var, "")
     if not raw.strip():
         return None
@@ -785,7 +809,9 @@ class TargetProfile:
         # `apm compile --global` land where the tool reads.
         if self.name in USER_ROOT_VARIABLES:
             configured = configured_user_root(self.name)
-            if configured is not None:
+            if configured is None:
+                new_root = _default_user_dir(self.name)
+            else:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
                 # leak into ``root_dir`` and escape ``project_root / root_dir``.
                 abs_path = _resolve_configured_root(configured)
@@ -1211,6 +1237,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
                 "url",
                 "transport",
                 "headers",
+                "oauthClientId",
+                "oauthClientSecret",
+                "oauthResource",
+                "oauthScopes",
             ),
         ),
     ),

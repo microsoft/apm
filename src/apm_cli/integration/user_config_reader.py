@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,9 +53,13 @@ class UnparseableUserConfigError(ValueError):
 
 
 class UserJsonDocument(dict):
-    """A parsed JSON object that remembers whether its file began with a BOM."""
+    """A parsed JSON object that remembers whether its file began with a BOM
+    and, for JSONC configs such as Devin's ``config.json``, its original text
+    so ``render_user_json`` can update ``hooks`` without stripping user comments.
+    """
 
     bom: str = ""
+    jsonc_source: str | None = None
 
 
 def display_path(path: Path, root: Path | None = None, *, user_scope: bool = False) -> str:
@@ -294,8 +298,195 @@ def read_user_json(
     return parse_user_json(text, path, shown=shown, require_object=require_object)
 
 
+def _scan_jsonc_root_object(
+    text: str,
+) -> tuple[int, int, list[tuple[str, int, int, int, int]]] | None:
+    """Locate the root ``{ ... }`` and its top-level key/value spans in JSONC *text*.
+
+    Returns ``(open_brace, close_brace, entries)`` where each entry is
+    ``(key_name, key_start, colon_pos, val_start, val_end)``, or ``None`` if
+    *text* is not a simple root JSONC object.
+    """
+    n = len(text)
+
+    def skip_ws_and_comments(pos: int) -> int:
+        while pos < n:
+            ch = text[pos]
+            if ch in " \t\r\n":
+                pos += 1
+            elif ch == "/" and pos + 1 < n and text[pos + 1] == "/":
+                pos += 2
+                while pos < n and text[pos] != "\n":
+                    pos += 1
+            elif ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                end = text.find("*/", pos + 2)
+                if end == -1:
+                    return n
+                pos = end + 2
+            else:
+                break
+        return pos
+
+    def skip_string(pos: int) -> int:
+        pos += 1  # opening quote
+        while pos < n:
+            ch = text[pos]
+            if ch == "\\":
+                pos += 2
+            elif ch == '"':
+                return pos + 1
+            else:
+                pos += 1
+        return n
+
+    def skip_value(pos: int) -> int:
+        pos = skip_ws_and_comments(pos)
+        if pos >= n:
+            return n
+        ch = text[pos]
+        if ch == '"':
+            return skip_string(pos)
+        if ch in "{[":
+            depth = 1
+            pos += 1
+            while pos < n and depth > 0:
+                pos = skip_ws_and_comments(pos)
+                if pos >= n:
+                    break
+                c = text[pos]
+                if c == '"':
+                    pos = skip_string(pos)
+                elif c in "{[":
+                    depth += 1
+                    pos += 1
+                elif c in "}]":
+                    depth -= 1
+                    pos += 1
+                else:
+                    pos += 1
+            return pos
+        while pos < n and text[pos] not in ",}] \t\r\n/":
+            pos += 1
+        return pos
+
+    i = skip_ws_and_comments(0)
+    if i >= n or text[i] != "{":
+        return None
+    open_brace = i
+    i += 1
+    entries: list[tuple[str, int, int, int, int]] = []
+    while True:
+        i = skip_ws_and_comments(i)
+        if i >= n:
+            return None
+        if text[i] == "}":
+            return open_brace, i, entries
+        if text[i] != '"':
+            return None
+        key_start = i
+        key_end = skip_string(i)
+        try:
+            key_name = json.loads(text[key_start:key_end])
+        except ValueError:
+            return None
+        i = skip_ws_and_comments(key_end)
+        if i >= n or text[i] != ":":
+            return None
+        colon_pos = i
+        val_start = skip_ws_and_comments(i + 1)
+        val_end = skip_value(val_start)
+        entries.append((key_name, key_start, colon_pos, val_start, val_end))
+        i = skip_ws_and_comments(val_end)
+        if i < n and text[i] == ",":
+            i += 1
+            continue
+        if i < n and text[i] == "}":
+            return open_brace, i, entries
+        return None
+
+
+def _render_jsonc_preserving_comments(
+    source: str, data: Mapping[str, Any], *, indent: int | None, trailing_newline: bool
+) -> str | None:
+    """Update ``hooks`` in a comment-bearing JSONC root object while keeping comments."""
+    from apm_cli.adapters.client.intellij import (
+        _strip_jsonc_comments,
+        _strip_jsonc_trailing_commas,
+    )
+
+    scanned = _scan_jsonc_root_object(source)
+    if scanned is None:
+        return None
+    open_brace, close_brace, entries = scanned
+    pad = " " * (indent if indent is not None else 2)
+    hooks_entry = next((e for e in entries if e[0] == "hooks"), None)
+
+    if "hooks" in data:
+        formatted_val = json.dumps(data["hooks"], indent=indent)
+        indented_val = formatted_val.replace("\n", "\n" + pad)
+        if hooks_entry is not None:
+            _, _, _, val_start, val_end = hooks_entry
+            candidate = source[:val_start] + indented_val + source[val_end:]
+        elif entries:
+            last_end = entries[-1][4]
+            between = source[last_end:close_brace]
+            has_comma = "," in _strip_jsonc_comments(between)
+            sep = "" if has_comma else ","
+            before = source[:last_end] + sep + between.rstrip(" \t")
+            if not before.endswith("\n"):
+                before += "\n"
+            candidate = f'{before}{pad}"hooks": {indented_val}\n' + source[close_brace:]
+        else:
+            candidate = (
+                source[: open_brace + 1]
+                + f'\n{pad}"hooks": {indented_val}\n'
+                + source[close_brace:]
+            )
+    elif hooks_entry is not None:
+        idx = next(i for i, e in enumerate(entries) if e[0] == "hooks")
+        _, key_start, _, _, val_end = hooks_entry
+        after = source[val_end:]
+        # Consume a trailing comma if present; otherwise consume the preceding comma.
+        stripped_after = after.lstrip(" \t\r\n")
+        if stripped_after.startswith(","):
+            comma_offset = after.index(",") + 1
+            # Also drop the rest of the line if blank
+            tail = after[comma_offset:]
+            if tail.startswith("\r\n"):
+                tail = tail[2:]
+            elif tail.startswith("\n"):
+                tail = tail[1:]
+            line_start = source.rfind("\n", 0, key_start)
+            prefix = source[: line_start + 1] if line_start != -1 else source[:key_start]
+            candidate = prefix + tail
+        elif idx > 0:
+            prev_end = entries[idx - 1][4]
+            candidate = source[:prev_end] + source[val_end:]
+        else:
+            line_start = source.rfind("\n", 0, key_start)
+            prefix = source[: line_start + 1] if line_start != -1 else source[:key_start]
+            candidate = prefix + after
+    else:
+        candidate = source
+
+    if trailing_newline and not candidate.endswith("\n"):
+        candidate += "\n"
+    try:
+        reparsed = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(candidate)))
+    except ValueError:
+        return None
+    return candidate if reparsed == dict(data) else None
+
+
 def render_user_json(data: Any, *, indent: int | None = 2, trailing_newline: bool = True) -> str:
-    """Serialize *data* for a user-owned JSON config, keeping a parsed BOM."""
+    """Serialize *data* for a user-owned JSON config, keeping a parsed BOM and JSONC comments."""
+    jsonc_source = getattr(data, "jsonc_source", None)
+    if isinstance(jsonc_source, str) and isinstance(data, dict):
+        preserved = _render_jsonc_preserving_comments(
+            jsonc_source, data, indent=indent, trailing_newline=trailing_newline
+        )
+        if preserved is not None:
+            return getattr(data, "bom", "") + preserved
     rendered = json.dumps(data, indent=indent)
     if trailing_newline:
         rendered += "\n"
@@ -339,9 +530,29 @@ def parse_user_toml(
     return document
 
 
-def parse_hook_document(raw: bytes, path: Path, shown: str | None = None) -> dict[str, Any]:
+def _is_jsonc_hook_config_path(path: Path) -> bool:
+    """True for hook config files whose harness documents JSONC comment support (Devin)."""
+    return path.name == "config.json" and path.parent.name in {".devin", "devin"}
+
+
+def parse_hook_document(
+    raw: bytes, path: Path, shown: str | None = None, *, jsonc: bool = False
+) -> dict[str, Any]:
     """Decode and parse a user-owned merged hook config that must be a JSON object."""
     text = decode_user_config(raw, path, kind="JSON", shown=shown)
+    if jsonc or _is_jsonc_hook_config_path(path):
+        from apm_cli.adapters.client.intellij import (
+            _strip_jsonc_comments,
+            _strip_jsonc_trailing_commas,
+        )
+
+        bom = UTF8_BOM if text.startswith(UTF8_BOM) else ""
+        body = text[len(bom) :]
+        plain = _strip_jsonc_trailing_commas(_strip_jsonc_comments(body))
+        document = parse_user_json(bom + plain, path, shown=shown, require_object=True)
+        if isinstance(document, UserJsonDocument) and plain != body:
+            document.jsonc_source = body
+        return document
     return parse_user_json(text, path, shown=shown, require_object=True)
 
 

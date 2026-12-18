@@ -208,10 +208,11 @@ def _rendered(target_name: str, entries: list, event: str, *, foreign: bool) -> 
         return native._to_cursor_hook_entries(entries, event, foreign=foreign)
     if target_name == "antigravity":
         return native._to_antigravity_hook_entries(entries, event)
+    if target_name == "devin":
+        return native._to_devin_hook_entries(entries, event)
     render = {
         "claude": native._to_claude_hook_entries,
         "codex": native._to_codex_hook_entries,
-        "devin": native._to_codex_hook_entries,
         "gemini": native._to_gemini_hook_entries,
     }.get(target_name)
     return render(entries) if render is not None else entries

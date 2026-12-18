@@ -1372,7 +1372,8 @@ _OPENCODE = ReaderRecord(
 
 # devin -----------------------------------------------------------------------
 _DV = "https://docs.devin.ai/cli/"
-_DVH = "~/.config/devin"
+_DVH = "${XDG_CONFIG_HOME:-~/.config}/devin"
+_DVW = "${APPDATA:-~/AppData/Roaming}/devin"
 _DV_SYSTEM = (
     ("macos", "/Library/Application Support/Devin"),
     ("linux", "/etc/devin"),
@@ -1461,12 +1462,36 @@ _DEVIN = ReaderRecord(
         ReaderSource(_P, "instructions", "AGENTS.md", "file", _DV + "extensibility/rules"),
         ReaderSource(_P, "instructions", "AGENTS.local.md", "file", _DV + "extensibility/rules"),
         ReaderSource(
-            _U, "skills", f"{_DVH}/skills", "skill-dirs", _DV + "extensibility/skills/overview"
+            _U,
+            "skills",
+            f"{_DVH}/skills",
+            "skill-dirs",
+            _DV + "extensibility/skills/overview",
+        ),
+        ReaderSource(
+            _U,
+            "skills",
+            f"{_DVW}/skills",
+            "skill-dirs",
+            _DV + "extensibility/skills/overview",
         ),
         ReaderSource(
             _U, "skills", "~/.agents/skills", "skill-dirs", _DV + "extensibility/skills/overview"
         ),
-        ReaderSource(_U, "instructions", f"{_DVH}/AGENTS.md", "file", _DV + "extensibility/rules"),
+        ReaderSource(
+            _U,
+            "instructions",
+            f"{_DVH}/AGENTS.md",
+            "file",
+            _DV + "extensibility/rules",
+        ),
+        ReaderSource(
+            _U,
+            "instructions",
+            f"{_DVW}/AGENTS.md",
+            "file",
+            _DV + "extensibility/rules",
+        ),
         ReaderSource(
             _U,
             "rules",
@@ -1485,6 +1510,14 @@ _DEVIN = ReaderRecord(
         ),
         ReaderSource(
             _U,
+            "agents",
+            f"{_DVW}/agents",
+            "md-files",
+            _DV + "subagents",
+            suffixes=(".md",),
+        ),
+        ReaderSource(
+            _U,
             "hooks",
             f"{_DVH}/config.json",
             "file",
@@ -1492,8 +1525,23 @@ _DEVIN = ReaderRecord(
         ),
         ReaderSource(
             _U,
+            "hooks",
+            f"{_DVW}/config.json",
+            "file",
+            _DV + "extensibility/hooks/overview",
+        ),
+        ReaderSource(
+            _U,
             "mcp",
             f"{_DVH}/mcp_config.json",
+            "json",
+            _DV + "extensibility/mcp/configuration",
+            keys=("mcpServers",),
+        ),
+        ReaderSource(
+            _U,
+            "mcp",
+            f"{_DVW}/mcp_config.json",
             "json",
             _DV + "extensibility/mcp/configuration",
             keys=("mcpServers",),

@@ -149,7 +149,7 @@ class TestDevinMcpClientAdapter:
         assert stdio_cfg == {
             "command": "npx",
             "args": ["-y", "@org/tool"],
-            "env": {"API_TOKEN": "${API_TOKEN}"},
+            "env": {"API_TOKEN": "${env:API_TOKEN}"},
         }
 
         http_info = {
@@ -165,7 +165,7 @@ class TestDevinMcpClientAdapter:
         http_cfg = client._format_server_config(http_info)
         assert http_cfg == {
             "url": "https://mcp.example.com/mcp",
-            "headers": {"Authorization": "Bearer ${API_TOKEN}"},
+            "headers": {"Authorization": "Bearer ${env:API_TOKEN}"},
         }
 
         sse_info = {
@@ -243,3 +243,180 @@ class TestDevinHookIntegration:
         assert isinstance(entry["hooks"], list)
         assert entry["hooks"][0]["type"] == "command"
         assert entry["hooks"][0]["command"] == "echo check"
+
+    def test_windows_user_root_uses_appdata(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import apm_cli.integration.targets as targets_mod
+
+        home = tmp_path / "Users" / "alice"
+        appdata = home / "AppData" / "Roaming"
+        (appdata / "devin").mkdir(parents=True)
+
+        monkeypatch.setattr(targets_mod.sys, "platform", "win32")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.setenv("APPDATA", str(appdata))
+
+        assert resolve_user_root("devin") == appdata / "devin"
+        assert targets_mod.user_root_exists("devin") is True
+        user_profile = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+        assert user_profile is not None
+        assert user_profile.root_dir == "AppData/Roaming/devin"
+
+        user_client = ClientFactory.create_client("devin", user_scope=True)
+        assert Path(user_client.get_config_path()) == appdata / "devin" / "mcp_config.json"
+
+        # Without APPDATA set, still falls back to ~/AppData/Roaming/devin
+        monkeypatch.delenv("APPDATA", raising=False)
+        assert resolve_user_root("devin") == home / "AppData" / "Roaming" / "devin"
+        user_profile_fallback = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+        assert user_profile_fallback is not None
+        assert user_profile_fallback.root_dir == "AppData/Roaming/devin"
+
+        # Lens records include Windows %APPDATA%/devin paths
+        win_paths = {s.path_template for s in READERS["devin"].sources if s.scope == "user"}
+        assert "${APPDATA:-~/AppData/Roaming}/devin/skills" in win_paths
+        assert "${APPDATA:-~/AppData/Roaming}/devin/agents" in win_paths
+        assert "${APPDATA:-~/AppData/Roaming}/devin/config.json" in win_paths
+        assert "${APPDATA:-~/AppData/Roaming}/devin/mcp_config.json" in win_paths
+
+    def test_commented_jsonc_devin_config_preserves_comments(self, tmp_path: Path) -> None:
+        devin_dir = tmp_path / ".devin"
+        devin_dir.mkdir()
+        config_path = devin_dir / "config.json"
+        config_path.write_text(
+            '{\n  // Agent settings\n  "agent": {\n    "model": "devin"\n  }\n}\n',
+            encoding="utf-8",
+        )
+
+        pkg_dir = tmp_path / "pkg"
+        hooks_dir = pkg_dir / ".apm" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        (hooks_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "type": "command",
+                                "command": "echo hello",
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        pkg_info = PackageInfo(
+            package=APMPackage(name="devin-jsonc", version="1.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        integrator = HookIntegrator()
+        result = integrator.integrate_hooks_for_target(
+            KNOWN_TARGETS["devin"],
+            pkg_info,
+            tmp_path,
+        )
+        assert result.files_integrated == 1
+
+        raw_after = config_path.read_text(encoding="utf-8")
+        assert "// Agent settings" in raw_after
+        assert '"model": "devin"' in raw_after
+        assert '"SessionStart"' in raw_after
+
+    def test_devin_mcp_preserves_oauth_fields_and_env_refs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / ".devin").mkdir()
+        monkeypatch.setenv("MY_OAUTH_SECRET", "super-secret-do-not-write")
+        client = ClientFactory.create_client("devin", project_root=tmp_path)
+
+        remote_info = {
+            "name": "github-oauth",
+            "remotes": [
+                {
+                    "type": "streamable-http",
+                    "url": "https://api.githubcopilot.com/mcp/",
+                }
+            ],
+            "_extra": {
+                "oauthClientId": "Iv1.abc123def456",
+                "oauthClientSecret": "${MY_OAUTH_SECRET}",
+                "oauthResource": "",
+                "oauthScopes": ["repo", "read:user"],
+            },
+        }
+        cfg = client._format_server_config(remote_info)
+        assert cfg == {
+            "url": "https://api.githubcopilot.com/mcp/",
+            "oauthClientId": "Iv1.abc123def456",
+            "oauthClientSecret": "${env:MY_OAUTH_SECRET}",
+            "oauthResource": "",
+            "oauthScopes": ["repo", "read:user"],
+        }
+        assert "super-secret-do-not-write" not in json.dumps(cfg)
+
+    def test_devin_hook_translates_claude_matchers_and_preserves_native(
+        self, tmp_path: Path
+    ) -> None:
+        from apm_cli.integration import hook_shared_scope
+
+        (tmp_path / ".devin").mkdir()
+        pkg_dir = tmp_path / "pkg"
+        hooks_dir = pkg_dir / ".apm" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        hook_doc = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [{"type": "command", "command": "echo shell"}],
+                    },
+                    {
+                        "matcher": "Edit|Write",
+                        "hooks": [{"type": "command", "command": "echo files"}],
+                    },
+                    {
+                        "matcher": "^mcp__github__.*",
+                        "hooks": [{"type": "command", "command": "echo mcp"}],
+                    },
+                    {
+                        "matcher": "WebSearch",
+                        "hooks": [{"type": "command", "command": "echo unsupported"}],
+                    },
+                ]
+            }
+        }
+        (hooks_dir / "matchers.json").write_text(json.dumps(hook_doc), encoding="utf-8")
+
+        pkg_info = PackageInfo(
+            package=APMPackage(name="devin-matchers", version="1.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        integrator = HookIntegrator()
+        result = integrator.integrate_hooks_for_target(
+            KNOWN_TARGETS["devin"],
+            pkg_info,
+            tmp_path,
+        )
+        assert result.files_integrated == 1
+
+        data = json.loads((tmp_path / ".devin" / "config.json").read_text(encoding="utf-8"))
+        matchers = [entry["matcher"] for entry in data["hooks"]["PreToolUse"]]
+        assert matchers == ["exec", "edit|write", "^mcp__github__.*"]
+
+        # Ownership comparison renders the exact same matchers
+        rendered = hook_shared_scope._rendered(
+            "devin", hook_doc["hooks"]["PreToolUse"], "PreToolUse", foreign=False
+        )
+        assert [entry["matcher"] for entry in rendered] == [
+            "exec",
+            "edit|write",
+            "^mcp__github__.*",
+        ]
