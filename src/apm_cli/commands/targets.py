@@ -15,7 +15,7 @@ No provenance line is emitted (convergence override).
 from __future__ import annotations
 
 import json as _json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import click
@@ -337,7 +337,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.team_targets import (
         LastTeamTargetError,
         add_team_target,
-        remove_team_target,
+        stage_team_target_removal,
         team_manifest_bytes,
     )
     from apm_cli.utils.console import _rich_error, _rich_success
@@ -345,10 +345,13 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     if not names:
         _rich_error(f"No harnesses named: name at least one to {action}, for example cursor")
         raise SystemExit(2)
-    edit = add_team_target if action == "add" else remove_team_target
     original = team_manifest_bytes(Path.cwd())
+    publish = None
     try:
-        team, unchanged = edit(Path.cwd(), names)
+        if action == "add":
+            team, unchanged = add_team_target(Path.cwd(), names)
+        else:
+            team, unchanged, publish = stage_team_target_removal(Path.cwd(), names)
     except LastTeamTargetError as exc:
         _rich_error(
             "apm.yml declares no team targets, so there is nothing to remove. A team "
@@ -378,7 +381,10 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
         from apm_cli.install.empty_team import removal_migrates
 
         if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
-            _retire_team_outputs(names, original)
+            _retire_team_outputs(names, original, publish)
+            publish = None
+    if publish is not None:
+        publish()
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
@@ -424,25 +430,37 @@ def _put_manifest_back(original: bytes) -> bool:
 # The migration retires the team's records, so the .gitattributes block follows them (G1 S5).
 @keeps_generated_marking
 @lockfile_writer(LockfileWriter.TARGETS)
-def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
+def _retire_team_outputs(
+    names: Iterable[str], original: bytes | None, publish: Callable[[], None] | None
+) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
 
-    A refusal puts apm.yml back (*original*), so the team set stays declared and
-    rerunning this removal migrates it; ``apm install`` would not (req-mf-030 (c)).
+    *publish* writes the edited apm.yml right before the lockfile commit (G8 C,
+    #6966), so a kill before that commit leaves apm.yml as it was. A refusal puts
+    apm.yml back (*original*), so the team set stays declared and rerunning this
+    removal migrates it; ``apm install`` would not (req-mf-030 (c)).
     """
     from apm_cli.core.command_logger import CommandLogger
     from apm_cli.core.team_targets import requested_team_targets
+    from apm_cli.deps.lockfile_write_authority import (
+        forget_lockfile_companion,
+        publish_with_lockfile,
+    )
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
     from apm_cli.install.transaction import ApplyRestoreIncomplete
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
     from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 
     diagnostics = DiagnosticCollector()
+    if publish is not None:
+        publish_with_lockfile(publish)
     try:
         deleted, kept, hook_files, kept_compiled = retire_team_outputs(
             Path.cwd(), diagnostics, CommandLogger("targets remove"), requested_team_targets(names)
         )
     except BaseException as exc:
+        if publish is not None:
+            forget_lockfile_companion(publish)
         # The migration journal already put every other file back (all or nothing).
         restored = original is None or _put_manifest_back(original)
         if not isinstance(exc, Exception):
@@ -469,9 +487,14 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
             symbol="error",
         )
         raise SystemExit(1) from exc
-    if original is not None:  # a failed lockfile commit puts apm.yml back too
-        from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
+    from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
+    if publish is not None and not unless_lockfile_commits(
+        lambda: forget_lockfile_companion(publish)
+    ):
+        forget_lockfile_companion(publish)  # nothing staged: no commit carries apm.yml
+        publish()
+    if original is not None:  # a failed lockfile commit puts apm.yml back too
         unless_lockfile_commits(lambda: _put_manifest_back(original))
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
 
