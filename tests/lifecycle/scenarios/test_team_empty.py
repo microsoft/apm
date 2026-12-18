@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -626,6 +625,73 @@ def test_a_failed_lockfile_write_leaves_every_file_byte_identical(tmp_path: Path
     assert ana.snapshot() == before, args
 
 
+_USER_SAVES = """
+import builtins as _builtins
+import os as _os
+
+_real_replace, _real_open = _os.replace, _builtins.open
+
+
+def _user_saves():
+    with _real_open("apm.yml", "a", encoding="utf-8") as handle:
+        handle.write("# my concurrent save\\n")
+
+
+def _replace(src, dst, *args, **kwargs):
+    if "{failure}" == "lockfile" and _os.path.basename(_os.fspath(dst)) == "apm.lock.yaml":
+        _user_saves()
+        raise OSError(28, "No space left on device", _os.fspath(dst))
+    return _real_replace(src, dst, *args, **kwargs)
+
+
+_saved = []
+
+
+def _open(file, *args, **kwargs):
+    path = _os.fspath(file) if isinstance(file, (str, bytes, _os.PathLike)) else ""
+    if "{failure}" == "migration" and not _saved and str(path).endswith("hooks.json"):
+        _saved.append(path)
+        _user_saves()  # mid-migration, after the removal wrote apm.yml
+    return _real_open(file, *args, **kwargs)
+
+
+_os.replace, _builtins.open = _replace, _open
+"""
+
+
+@pytest.mark.parametrize("failure", ["lockfile", "migration"])
+def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
+    tmp_path: Path, failure: str
+) -> None:
+    """F3 (team_targets.py:149, data loss): the user saves apm.yml while `apm targets
+    remove` runs, then its lockfile commit fails (ENOSPC) or its migration is refused (a
+    malformed later hook config). Putting apm.yml back would overwrite that save, so the
+    removal keeps it and names it once; it restores only the exact file it wrote (the
+    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical)."""
+    from tests.lifecycle import driver
+
+    team = "[claude]" if failure == "lockfile" else "[claude, codex]"
+    ana = _hooked_team(TeamWorld(tmp_path), team)
+    names = ("claude",) if failure == "lockfile" else ("claude", "codex")
+    if failure == "migration":
+        (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
+
+    failed = driver.run(
+        ana, ("targets", "remove", *names), preload=_USER_SAVES.replace("{failure}", failure)
+    )
+
+    args = _evidence("ana", failed)
+    after = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, args
+    assert "# my concurrent save" in after, f"the user's apm.yml save was overwritten: {args}"
+    assert output.count("Kept apm.yml: it changed while this command ran") == 1, args
+    assert "apm.yml keeps its team targets" not in output, args
+    if failure == "lockfile":  # the journal put every file back: no success line claims otherwise
+        assert "Removed .claude/" not in output, args
+        assert "Disabled APM's hooks" not in output, args
+
+
 def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path: Path) -> None:
     """req-mf-030 (d): when the lockfile commit fails AND putting .claude/settings.json
     back fails, the pre-command copies stay in the named recovery folder, never
@@ -695,6 +761,7 @@ def test_an_interrupted_migration_leaves_manifest_and_lock_consistent(
     args = _evidence("ana", again)
     assert again.returncode == 0, args
     assert not (ana.project / ".claude" / "skills" / "review").exists(), args
+    assert "Removed .claude/skills/review/" in again.stdout, args  # once the commit lands
     assert "targets: []" in (ana.project / "apm.yml").read_text(encoding="utf-8"), args
 
 
@@ -903,14 +970,6 @@ def test_removing_the_recorded_harness_after_a_hand_edit_migrates(tmp_path: Path
     assert not any(_harness_records(ana).values()), f"the lock kept harness records: {args}"
 
 
-_PERSONAL_COMPILE_GATE = KnownFailure(
-    "#6885",
-    "compile under targets: [] leaves CLAUDE.md and AGENTS.md stageable (req-mf-030 (e))",
-    r"a personal compile left stageable files",
-)
-
-
-@_PERSONAL_COMPILE_GATE.mark()
 def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Path) -> None:
     """req-mf-030 (e): with targets: [], `apm compile --local-only --target claude` compiles
     for ana's own claude only; nothing it writes is stageable for the team (withheld, or

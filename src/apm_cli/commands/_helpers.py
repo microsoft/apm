@@ -770,9 +770,10 @@ def note_ignored_policy_variable(*, user_scope: bool) -> None:
     disabled = not refused and policy_disabled_by_env()
     notice = None if disabled else ignored_variable_notice(user_scope=user_scope)
     if notice is not None:
-        from ..utils.console import _rich_info
+        from ..core.command_logger import library_logger
 
-        _rich_info(notice, symbol="info")
+        # The command's logger renders it, so the logger owns where it goes (#6826).
+        library_logger().info(notice, symbol="info")
 
 
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:

@@ -11,11 +11,10 @@ between that desired state and the disk, and fills it from the caches:
 - deployed files come from the deploy store through package-bound render
   records, each re-hashed against the committed lockfile hash.
 
-The decision is final before the first write: the org policy gate is discovered
-live and the ``apm audit --ci`` baseline owner must pass (only the checks this
-apply fills may fail). APPLY only creates files; it never deletes or replaces
-anything. The writes, the receipts and the rendered output's own writes share one
-journal: any failure restores the pre-run tree.
+The decision is final before the first write: the org policy gate is discovered live and the
+``apm audit --ci`` baseline owner must pass (only the checks this apply fills may fail). APPLY
+only creates files; it never deletes or replaces anything. The writes, the receipts and the
+rendered output's own writes share one journal: any failure restores the pre-run tree.
 Anything uncertain (a store miss, an edited deployed file, a symlink, an escape
 sequence, a lifecycle script, local or registry sources, any option) declines,
 and the full pipeline runs untouched. ``APM_INSTALL_FAST_PATH=0`` turns it off;
@@ -148,15 +147,16 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
     return path
 
 
-def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
+def _package_records(lock: Any, targets: Any, deploy: Any, root: Any = None) -> dict[str, dict]:
     """Each dependency's package-bound render record; it must equal the lock's hashes."""
-    from apm_cli.cache.deploy_store import record_matches
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.diff_apply_personal import native_personal_declines, personal_record
     from apm_cli.version import get_version
 
     records: dict[str, dict] = {}
     for key, dep in lock.dependencies.items():
         if getattr(dep, "native_plugin", None) is not None:
+            native_personal_declines(root, targets)
             continue  # deploys no files; native_replay verified its root against the lock
         record = deploy.package_record(
             dep.repo_url,
@@ -166,9 +166,8 @@ def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
             get_version(),
             InstallScope.PROJECT,
         )
-        if not record_matches(record, getattr(dep, "deployed_file_hashes", None) or {}):
-            raise Decline("no matching package record")
-        records[key] = record
+        # The owner judges the team record; a clone with personal harnesses proves them.
+        records[key] = personal_record(root, dep, targets, deploy, record)
     return records
 
 
@@ -782,7 +781,7 @@ def try_apply(
         packages = _plan_packages(project_root, lock)
         receipts = session.receipt_hashes()
         _refuse_orphans(project_root, lock, receipts)
-        records = _package_records(lock, targets, deploy)
+        records = _package_records(lock, targets, deploy, project_root)
         files = _plan_files(
             project_root,
             lock,

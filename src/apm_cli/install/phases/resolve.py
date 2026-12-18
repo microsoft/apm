@@ -399,7 +399,11 @@ def _resolve_dependencies(
     )
     from apm_cli.install.local_plugin_image import record_resolved_local_plugin as record_image
     from apm_cli.install.package_selection import selected_dependency_keys
-    from apm_cli.install.phases.local_content import copy_local_dependency, keeps_local_image
+    from apm_cli.install.phases.local_content import (
+        copy_local_dependency,
+        keeps_local_image,
+        record_fetched_selector,
+    )
 
     # 3b. Dedicated registry resolver (design §3.1, §8)
     # Built when:
@@ -474,11 +478,8 @@ def _resolve_dependencies(
             modules_dir: Target apm_modules directory.
             parent_chain: Human-readable breadcrumb (e.g. "root > mid")
                 showing which dependency path led to this transitive dep.
-            parent_pkg: APMPackage that declared *dep_ref*, or None for direct
-                deps from the root project. For local deps we use its
-                ``source_path`` as the anchor for relative paths so a
-                transitive ``../sibling`` resolves against the declaring
-                package's directory rather than the root consumer (#857).
+            parent_pkg: APMPackage that declared *dep_ref* (None for a direct dep); a local
+                dep's ``../sibling`` resolves against its ``source_path``, not the root (#857).
         """
         if refuse_before_fetch(dep_ref):
             return None
@@ -494,10 +495,8 @@ def _resolve_dependencies(
             )
             # Cache reuse stays behind the canonical ref-drift owner.
             if install_path.exists():
-                _locked_for_recheck = (
-                    existing_lockfile.get_dependency(dep_ref.get_unique_key())
-                    if existing_lockfile
-                    else None
+                _locked_for_recheck = existing_lockfile and existing_lockfile.get_dependency(
+                    dep_ref.get_unique_key()
                 )
                 if not should_force_ref_recheck(
                     dep_ref,
@@ -508,6 +507,7 @@ def _resolve_dependencies(
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)
+            record_fetched_selector(ctx, dep_ref, install_path)
             # Emit progress only after the cache fast path decides to fetch.
             if logger:
                 with callback_lock:
@@ -836,7 +836,7 @@ def _resolve_dependencies(
         downloader,
         update_refs=update_refs,
         failed_keys=callback_failures | refuse_before_fetch.refused_keys(deps_to_install),
-        update_keys=update_keys,
+        update_keys=getattr(resolver, "_update_keys", update_keys),  # settled pass (a restart)
         existing_lockfile=existing_lockfile,
         semver_resolutions=ctx.git_semver_resolutions,
     )

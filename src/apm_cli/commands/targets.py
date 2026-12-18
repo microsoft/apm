@@ -125,7 +125,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         return  # delegate to sub-command
 
     from apm_cli.constants import APM_YML_FILENAME
-    from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import (
         CANONICAL_DEPLOY_DIRS,
         CANONICAL_SIGNAL,
@@ -141,10 +141,8 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     # auto-detected, so they are excluded from the apm targets table and
     # visible only in JSON output with --all (convergence item 13).
 
-    # Try to resolve targets using the v2 algorithm.
-    # On ambiguous-harness, show all detected signals (the user ran
-    # ``apm targets`` precisely to see what's there).
-    # On no-harness error, report empty active list.
+    # Resolve targets with the install algorithm; several detected harnesses
+    # resolve to their union. On no-harness error, report an empty active list.
     manifest_source: str | None = None
     try:
         # Same precedence as install: apm.yml targets win over detected signals (#3792),
@@ -156,9 +154,6 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             active = resolved.targets
             if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
                 manifest_source = resolved.source
-    except AmbiguousHarnessError:
-        signals = detect_signals(project_root)
-        active = sorted({s.target for s in signals})
     except (NoHarnessError, click.UsageError):
         active = []
     except click.ClickException as exc:
@@ -294,19 +289,24 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         raise SystemExit(2)
     project_root = Path.cwd()
     try:
+        excluded: list[tuple[str, str]] = []
         if action == "add":
-            harnesses, unchanged = harness_overlay.add_personal_target(project_root, names)
+            harnesses, unchanged = harness_overlay.add_personal_target(
+                project_root, names, excluded
+            )
             retired = None
         else:
             harnesses, unchanged, retired = harness_overlay.remove_personal_target(
-                project_root, names
+                project_root, names, excluded
             )
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
-        _rich_error(str(exc))
+        _rich_error(str(exc), symbol="error")
         raise SystemExit(2) from exc
     except OverlayStateUnreadable as exc:  # never written over: it keeps its bytes
-        _rich_error(unreadable_line(exc))
+        _rich_error(unreadable_line(exc), symbol="error")
         raise SystemExit(2) from exc
+    for name, why in excluded:
+        _rich_info(f"{name} from your config's default target is {why}; not saved for this clone")
     state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
     for name in unchanged:
         _rich_info(f"{name} is {state}; nothing changed for it")
@@ -399,6 +399,27 @@ def _restore_issues(issues, project_root: Path) -> tuple[str, str]:
     return named, printable_ascii_text(copies[0] if copies else "APM's install-snapshots folder")
 
 
+def _put_manifest_back(original: bytes) -> bool:
+    """Put apm.yml back after a failed removal, or keep a save made meanwhile and say so.
+
+    Returns whether apm.yml holds its pre-command bytes again (a kept save is named once).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.core.team_targets import restore_team_manifest
+    from apm_cli.utils.console import _rich_warning
+
+    if restore_team_manifest(Path.cwd(), original):
+        return True
+    _rich_warning(
+        kept_note(
+            "apm.yml",
+            "it changed while this command ran, so it was not put back and your save is kept",
+            "Check its targets: list before you run the removal again.",
+        )
+    )
+    return False
+
+
 @lockfile_writer(LockfileWriter.TARGETS)
 def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
@@ -419,10 +440,7 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         )
     except BaseException as exc:
         # The migration journal already put every other file back (all or nothing).
-        from apm_cli.core.team_targets import restore_team_manifest
-
-        if original is not None:
-            restore_team_manifest(Path.cwd(), original)
+        restored = original is None or _put_manifest_back(original)
         if not isinstance(exc, Exception):
             raise  # an interrupt stays an interrupt, with apm.yml put back
         again = " ".join(printable_ascii_text(name) for name in names)
@@ -441,20 +459,25 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
                 "was changed and apm.lock.yaml is unchanged"
             )
         _rich_error(
-            f"{reason}, and apm.yml keeps its team targets. "
+            f"{reason}, and apm.yml "
+            f"{'keeps its team targets' if restored else 'keeps your save'}. "
             f"{fix}, then run: apm targets remove {again}",
             symbol="error",
         )
         raise SystemExit(1) from exc
     if original is not None:  # a failed lockfile commit puts apm.yml back too
-        from apm_cli.core.team_targets import restore_team_manifest
         from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
-        unless_lockfile_commits(lambda: restore_team_manifest(Path.cwd(), original))
-    for path in hook_files:
-        _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
-    for path in deleted:
-        _rich_info(f"Removed {path}: no team harness uses it now")
+        unless_lockfile_commits(lambda: _put_manifest_back(original))
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    def report() -> None:  # only once the lockfile commit lands: a failed one put them back
+        for path in hook_files:
+            _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
+        for path in deleted:
+            _rich_info(f"Removed {path}: no team harness uses it now")
+
+    after_lockfile_commit(report)
     from apm_cli.core.remediation import kept_note
 
     for path in kept:

@@ -45,12 +45,17 @@ Journey YAML schema (``schema: 1``)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
+          - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
+                                 # <path> as <text>: its lock, ledger and receipt hashes
+                                 # follow the new bytes and the lock is restamped
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
         fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
         promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         seam: <name>             # a named fault (_SEAMS) its apm commands run under, on the engine
         user_writes: [<path>]    # with seam: exact paths whose seam-written bytes are the user's
         chdir: ../teammate       # after run the project is this directory ("cd")
+        cwd: $APM_HOME/          # this step's apm commands run there (the user-scope
+                                 # workspace for audit); the project is unchanged
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
         git_clean: true          # O9: "git status --porcelain" is empty after the step
@@ -107,9 +112,10 @@ O10 (twin fidelity, #6512) compares each served content twin with its
 upstream's recorded primitive layout (``twins.twin_layouts.json``); the
 nightly ``live`` node ``test_twin_fidelity_o10`` keeps that recording equal to
 the real upstream. O11 checks vendor
-files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
-vendor file the project holds, but no CLI result anchors a receipt there, so that
-step stays uncredited until a command names the files (#6513).
+files against ``_VENDOR_SHAPES``: the files a step writes, plus those under a
+project folder its command output names (J05 step 4 runs ``apm deps list``, which
+names ``.agents/plugins``, #6513). On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there.
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -199,10 +205,10 @@ RECORD_ENV = "APM_JOURNEY_RECORD_DIR"
 SCHEMA = 1
 _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
-    "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
+    "n", "run", "exit", "edit", "cold_cache", "chdir", "cwd", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam", "user_writes", "advice_in_step",
+    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files",
 }  # fmt: skip
 _KILL_AFTER_SEAL = (
     "import os\n"
@@ -799,6 +805,9 @@ class JourneyRun:
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
                 continue
+            if "rendered_by" in edit:
+                _rendered_by(self.world, edit)
+                continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
             text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
@@ -1028,7 +1037,10 @@ class JourneyRun:
         mutating = mutates(args)
         model = _JourneyModel(bool(step.get("converged")), cells, self.seen)
         before = self._observe(step)
-        command = self._execute(line, scope=scope)
+        world = None
+        if step.get("cwd"):
+            world = replace(self.world, project=_world_path(self.world, step["cwd"]))
+        command = self._execute(line, world, scope=scope)
         after = self._observe(step)
         model.allowed = self._allowed
         # The declared write set may depend on the outcome (a pin is recorded only on success).
@@ -1228,18 +1240,31 @@ class JourneyRun:
     def _o11(self, facts: _StepFacts) -> list[str]:
         """Vendor files match the recorded vendor shape (``_VENDOR_SHAPES``).
 
-        A step with commands checks the vendor files it wrote; a command-less
-        (manual) step checks every vendor file the project holds.
+        A step with commands checks the vendor files it wrote and those under a
+        project folder its output names (an inspecting command such as ``apm deps
+        list``, #6513); a command-less (manual) step checks every vendor file the
+        project holds. Each file the step declares in ``vendor_files`` must exist and
+        is checked too, so a partial layout never credits O11 (#6839 review).
         """
         project = self.world.project
+        declared = list(facts.step.get("vendor_files", ()))
         if facts.commands:
-            candidates = sorted(set(_added(facts)) | _changed(facts))
+            candidates = sorted(
+                set(_added(facts))
+                | _changed(facts)
+                | _named_folder_files(project, facts.text)
+                | {r for r in declared if (project / r).is_file()}
+            )
         else:
             candidates = sorted(
                 p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()
             )
         checked: list[str] = []
-        found: list[str] = []
+        found: list[str] = [
+            f"{r}: the step declares this vendor file, but it is missing"
+            for r in declared
+            if not (project / r).is_file()
+        ]
         for relative in candidates:
             if relative.split("/")[0] in (*_UNTRACKED_ROOTS, "apm_modules"):
                 continue
@@ -1886,6 +1911,10 @@ def _markdown_shape(required: frozenset[str], allowed: frozenset[str] | None):
     return check
 
 
+_CLAUDE_COMMAND_SHAPE = _markdown_shape(
+    frozenset(), frozenset({"allowed-tools", "argument-hint", "description", "input", "model"})
+)
+_CLAUDE_AGENT_SHAPE = _markdown_shape(frozenset({"name", "description"}), None)
 _VENDOR_SHAPES = (
     ("*.sarif", _sarif_shape),
     ("*.claude-plugin/marketplace.json", _claude_marketplace_shape),
@@ -1893,14 +1922,12 @@ _VENDOR_SHAPES = (
     (".mcp.json", _mcp_json_shape),
     # Agent Skills: SKILL.md needs name and description.
     ("*skills/*/SKILL.md", _markdown_shape(frozenset({"name", "description"}), None)),
-    (
-        ".claude/commands/*.md",
-        _markdown_shape(
-            frozenset(),
-            frozenset({"allowed-tools", "argument-hint", "description", "input", "model"}),
-        ),
-    ),
-    (".claude/agents/*.md", _markdown_shape(frozenset({"name", "description"}), None)),
+    (".claude/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".claude/agents/*.md", _CLAUDE_AGENT_SHAPE),
+    # A native Claude plugin keeps the same command and agent shapes in its own tree
+    # (#6513: O11 checks the plugin folder an inspecting command names).
+    (".agents/plugins/*/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".agents/plugins/*/agents/*.md", _CLAUDE_AGENT_SHAPE),
 )
 
 
@@ -1947,6 +1974,38 @@ def _edit_lockfile(path: Path, edit: Mapping) -> None:
         for row in rows:
             row.update(edit.get(section) or {})
     dump_yaml(data, path)
+
+
+def _rendered_by(world, edit: Mapping) -> None:
+    """Leave a deployed file as an older apm rendered it, its recorded hashes with it.
+
+    Every lock, ledger and receipt value equal to the file's current hash takes
+    the hash of the new bytes, and the lock records the older writer.
+    """
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    path = _world_path(world, edit["path"])
+    old = compute_file_hash(path)
+    path.write_text(_sub(edit["text"]), encoding="utf-8")
+    new = compute_file_hash(path)
+
+    def swap(value):
+        if isinstance(value, dict):
+            return {key: swap(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [swap(item) for item in value]
+        return new if value == old else value
+
+    lock_root = world.apm_home if str(edit["path"]).startswith(("$HOME/", "$APM_HOME/")) else None
+    lock_path = (lock_root or world.project) / "apm.lock.yaml"
+    lock = swap(load_yaml(lock_path))
+    lock["apm_version"] = str(edit["rendered_by"])
+    dump_yaml(lock, lock_path)
+    for root in {world.home, world.apm_home}:
+        for receipt in root.rglob("deployment-receipts/*.json"):
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            receipt.write_text(json.dumps(swap(data), indent=2), encoding="utf-8")
 
 
 def _record_current_hash(world, relative: str) -> None:
@@ -2207,6 +2266,18 @@ def _help_root(facts: _StepFacts) -> bool:
     return any(driver.command_args(c.line) == ("--help",) for c in facts.apm)
 
 
+def _named_folder_files(project: Path, text: str) -> set[str]:
+    """Files under each project folder a command's output names (``.agents/plugins``)."""
+    found: set[str] = set()
+    for token in re.findall(r"(?<![\w./-])(\.?[\w-]+(?:/[\w.-]+)+)/?", text):
+        folder = project / token.rstrip("/.:")
+        if folder.is_dir() and not folder.is_symlink():
+            found.update(
+                p.relative_to(project).as_posix() for p in folder.rglob("*") if p.is_file()
+            )
+    return found
+
+
 def _added(facts: _StepFacts) -> list[str]:
     diff = facts.before.snapshot("project").diff(facts.after.snapshot("project"))
     return sorted(p for p in diff.added if p.split("/")[0] not in _UNTRACKED_ROOTS)
@@ -2291,12 +2362,7 @@ _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # known-failing id citing the open issue that makes it checkable. journey_witnesses
 # refuses a row the runner now credits (drop the row when its issue lands) and a
 # row that names no catalogue cell.
-_UNCHECKED: dict[str, str] = {
-    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
-    # files there, but no apm command names them (apm list shows the plugin's settings
-    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
-    "J|J05|4|O11": "#6513",
-}
+_UNCHECKED: dict[str, str] = {}
 
 
 def _credited(step: dict, law: str) -> bool:

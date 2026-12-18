@@ -99,7 +99,9 @@ risk that remains.
   and with which permissions; configure it there.
 - **Project installs, unless you opt user scope in.** Org policy is discovered from the repository's git remote, so
   when the `policy-source` key is unset, user-scope installs (`apm install -g`) are not governed by it. See
-  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs).
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs). A
+  [machine policy](../apm-policy/#set-a-machine-policy-as-an-administrator) still applies
+  there, with no opt-in.
 :::
 
 ## HTTPS transport trust

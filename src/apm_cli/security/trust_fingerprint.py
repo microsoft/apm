@@ -12,10 +12,14 @@ one affordable. Prefixes are display-only and never matched.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -168,14 +172,30 @@ def _hook_pin_inputs(package_path: Path, hook_file: Path, data: Any) -> tuple[li
 def hook_pin_members(package_path: Path, hook_file: Path, data: Any) -> list[Path]:
     """Every file whose bytes a hook's pin binds: the document, its scripts, its
     bundle and each governing ``package.json`` (the module-type input)."""
-    from apm_cli.integration.hook_bundle import governing_package_json
+    return _hook_pin_lookup(package_path, hook_file, data)[0]
+
+
+def _hook_pin_lookup(
+    package_path: Path, hook_file: Path, data: Any
+) -> tuple[list[Path], list[Path], list[Path]]:
+    """:func:`hook_pin_members`, plus the governing ``package.json`` files and the
+    lookup levels passed as absent, all from one module-type lookup per script
+    root (#6825 review): what a seal binds and what it records absent is one
+    snapshot, so the pin check and the hook writer read the same metadata."""
+    from apm_cli.integration.hook_bundle import module_type_lookup
 
     package_path = package_path.resolve()
     hook_file = hook_file.resolve()
     referenced, bundle, script_roots = _hook_pin_inputs(package_path, hook_file, data)
-    module_inputs = [governing_package_json(package_path, root) for root in script_roots]
-    members = [hook_file, *referenced, *(path for _key, path in bundle)]
-    return list(dict.fromkeys([*members, *(path for path in module_inputs if path is not None)]))
+    governing: list[Path] = []
+    absent: list[Path] = []
+    for root in dict.fromkeys(script_roots):
+        selected, passed = module_type_lookup(package_path, root)
+        absent.extend(passed)
+        if selected is not None:
+            governing.append(selected)
+    members = [hook_file, *referenced, *(path for _key, path in bundle), *governing]
+    return list(dict.fromkeys(members)), governing, list(dict.fromkeys(absent))
 
 
 def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any = _READ) -> str:
@@ -230,7 +250,9 @@ def seal_native_plugin(plugin_root: Path) -> None:
     """Read a native plugin's file set once and serve those bytes for the run (#6802).
 
     Its whole-plugin pin, the lock fingerprint and the staged copy are then all
-    taken from these bytes, so the copy published is the content approved.
+    taken from these bytes, so the copy published is the content approved. The
+    first seal of a root wins for the command (#6825 review): a later call never
+    replaces the digests the trust question and the final verdict were judged on.
     """
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.content_hash import native_plugin_files
@@ -238,6 +260,8 @@ def seal_native_plugin(plugin_root: Path) -> None:
     from apm_cli.utils.sealed_files import bind_files
 
     snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    if snapshots is not None and _snapshot_key(plugin_root) in snapshots:
+        return
     try:
         listed = native_plugin_files(plugin_root)
     except (OSError, PathTraversalError):
@@ -250,7 +274,14 @@ def seal_native_plugin(plugin_root: Path) -> None:
         path = plugin_root / relative
         if path.is_symlink() or not path.is_file():
             continue  # never followed: the native admission refuses a linked plugin
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError:
+            # A member gone or unreadable mid-seal: nothing partial is bound, and the
+            # admission refuses the plugin as unverifiable (#6825 review).
+            if snapshots is not None:
+                snapshots[_snapshot_key(plugin_root)] = None
+            return
         files.update({str(path): data, str(path.resolve()): data})
         sealed[str(relative)] = hashlib.sha256(data).hexdigest()
     bind_files(files)
@@ -265,17 +296,63 @@ def _snapshot_key(plugin_root: Path) -> str:
     return str(Path(plugin_root).resolve())
 
 
+def native_seal_members(plugin_root: Path) -> tuple[str, ...] | None:
+    """The plugin-relative files sealed for *plugin_root* this command, or ``None``
+    when it was not sealed (or nothing verifiable was): the set a copy publishes."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    sealed = None if snapshots is None else snapshots.get(_snapshot_key(plugin_root))
+    return None if sealed is None else tuple(sorted(sealed))
+
+
+@contextlib.contextmanager
+def sealed_view(plugin_root: Path) -> Iterator[Path]:
+    """*plugin_root* as its seal holds it: a private copy of the sealed bytes, else itself.
+
+    The native type and reference checks read this view, so they judge the bytes
+    the copy publishes, never a live tree changed (or swapped and restored) around
+    them (#6825 review). A member the seal cannot verify raises the sealed-image
+    refusal: the admission fails closed.
+
+    cost: none for an unsealed root; otherwise one owner-only temporary copy of the
+    sealed bytes, served from memory (no extra read), O(plugin bytes) written per
+    sealed native admission.
+    """
+    members = native_seal_members(plugin_root)
+    if members is None:
+        yield Path(plugin_root)
+        return
+    from apm_cli.utils.sealed_files import changed_error
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    with tempfile.TemporaryDirectory(prefix="apm-sealed-view-") as folder:
+        view = Path(folder)
+        for relative in members:
+            data = verified_bytes(Path(plugin_root) / relative)
+            if data is None:
+                raise changed_error(Path(plugin_root) / relative)
+            target = view / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        yield view
+
+
 def native_seal_changed(plugin_root: Path) -> str | None:
     """Why the live plugin tree no longer equals the snapshot sealed this command, or
     ``None`` when it does or nothing was sealed (#6802, #6825 FY0II).
 
     The trust checks classify the live tree while the copy publishes the sealed
     bytes; they agree only while every listed file still holds its sealed bytes.
+    Each member is opened relative to the plugin root, never through a link and
+    never blocking (#6825 review): a link, FIFO or folder swapped in after the
+    listing is refused, and a refused read is a changed member.
 
-    cost: none when nothing was sealed (planning, gate off); otherwise one listing
-    and one read and sha256 of each listed file, the same work as the plugin's
-    whole-plugin fingerprint, paid once per admission of a sealed plugin (the
-    final verdict), so O(plugin bytes) per sealed native plugin per command.
+    cost: none when nothing was sealed (planning, gate off); otherwise one listing,
+    one no-follow open per plugin folder and one open+fstat+read and sha256 per
+    sealed member (was lstat+open+read; no extra reads), the same work as the
+    plugin's whole-plugin fingerprint, paid once per admission of a sealed plugin
+    (the final verdict), so O(plugin bytes) per sealed native plugin per command.
     """
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.content_hash import native_plugin_files
@@ -294,15 +371,55 @@ def native_seal_changed(plugin_root: Path) -> str | None:
         return "the plugin can no longer be listed"
     for relative in sorted(listed ^ set(sealed)):
         return f"{relative} was {'added' if relative in listed else 'removed'} after its seal"
-    for relative, digest in sorted(sealed.items()):
-        path = Path(plugin_root) / relative
-        try:
-            current = path.read_bytes() if not path.is_symlink() else None
-        except OSError:
-            current = None
-        if current is None or hashlib.sha256(current).hexdigest() != digest:
-            return f"{relative} changed after its seal"
+    folders: dict[tuple[str, ...], int] = {}
+    try:
+        for relative, digest in sorted(sealed.items()):
+            current = _member_bytes(key, relative, folders)
+            if current is None or hashlib.sha256(current).hexdigest() != digest:
+                return f"{relative} changed after its seal"
+    finally:
+        for descriptor in folders.values():
+            os.close(descriptor)
     return None
+
+
+def _member_bytes(root: str, relative: str, folders: dict[tuple[str, ...], int]) -> bytes | None:
+    """*relative*'s bytes, opened relative to *root*, or ``None`` when refused.
+
+    Every folder and the file are opened no-follow and non-blocking from their
+    parent's descriptor (``openat``) and the file must be regular, so nothing
+    swapped in after a check can redirect or block the read. *folders* caches
+    the opened folders as a stack: members come in sorted order, so a folder
+    that is not an ancestor of *relative* is closed before more are opened and
+    at most one path's depth of descriptors stays open (#6940 review). The
+    caller closes the rest. Without ``openat`` (Windows) the no-follow
+    regular-file read refuses a link or special file instead.
+    """
+    from apm_cli.utils.path_security import (
+        descriptor_walk_supported,
+        open_directory_at,
+        open_regular_file_at,
+        read_regular_file,
+    )
+
+    parts = Path(relative).parts
+    try:
+        if not descriptor_walk_supported():
+            return read_regular_file(Path(root, relative))
+        ancestors = {parts[:depth] for depth in range(len(parts))}
+        for stale in [cached for cached in folders if cached not in ancestors]:
+            os.close(folders.pop(stale))
+        if () not in folders:
+            folders[()] = open_directory_at(root)
+        for depth in range(1, len(parts)):
+            if parts[:depth] not in folders:
+                folders[parts[:depth]] = open_directory_at(
+                    parts[depth - 1], folders[parts[: depth - 1]]
+                )
+        with open_regular_file_at(folders[parts[:-1]], parts[-1]) as handle:
+            return handle.read()
+    except OSError:
+        return None
 
 
 def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
@@ -312,6 +429,9 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
     bytes; each member is then read once and bound. The fingerprint, the merged
     hooks parse and the bundle copy all read through the seal, so the bytes a
     pin is checked on are the bytes deployed. Returns the bound members.
+
+    cost: one bundle enumeration and one ``exists`` probe per module-type lookup
+    level (was two of each: a second walk for the absent levels), so less I/O.
     """
     from apm_cli.integration.hook_source_selection import _parse_hook_json
     from apm_cli.utils.path_security import (
@@ -319,9 +439,9 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
         ensure_path_within,
         read_regular_file,
     )
-    from apm_cli.utils.sealed_files import bind_files
+    from apm_cli.utils.sealed_files import bind_absent, bind_files
 
-    def bind(paths: list[Path]) -> None:
+    def bind(paths: list[Path], selected: frozenset[Path] = frozenset()) -> None:
         files = {}
         for path in paths:
             if path.name == "package.json":
@@ -329,7 +449,7 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
                 try:
                     data = read_regular_file(ensure_path_within(path, package_path))
                 except (OSError, PathTraversalError):
-                    if path.exists():
+                    if path in selected or path.exists():
                         # A refused read is frozen too: these bytes read as no
                         # type, the answer the lookup gave, whatever replaces it.
                         files[str(path)] = b""
@@ -345,23 +465,15 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
     data = _parse_hook_json(hook_file.resolve(), logger=logging.getLogger(__name__))
     if data is None:
         return [hook_file]
-    members = hook_pin_members(package_path, hook_file, data)
-    bind([member for member in members if member != hook_file.resolve()])
-    # Which package.json governs each script is part of the pin: every level the
-    # lookup passes is bound, absent ones as absent, so a file created later does
-    # not change a hook's module type under its approval.
-    from apm_cli.integration.hook_bundle import package_json_chain
-    from apm_cli.utils.sealed_files import bind_absent
-
-    _referenced, _bundle, script_roots = _hook_pin_inputs(
-        package_path.resolve(), hook_file.resolve(), data
+    # Which package.json governs each script is part of the pin: the one lookup
+    # that selects it also records every level it passed as absent, so a file
+    # created later (even mid-seal) never changes a hook's module type under its
+    # approval (#6825 review).
+    members, governing, absent = _hook_pin_lookup(package_path, hook_file, data)
+    bind(
+        [member for member in members if member != hook_file.resolve()],
+        frozenset(governing),
     )
-    absent: list[Path] = []
-    for root in dict.fromkeys(script_roots):
-        for candidate in package_json_chain(package_path.resolve(), root):
-            if candidate.exists():
-                break
-            absent.append(candidate)
     bind_absent(absent)
     return members
 

@@ -81,6 +81,34 @@ def test_a_styled_allowlisted_notice_still_records() -> None:
         static_notices.reset()
 
 
+@pytest.mark.parametrize(
+    ("line", "refuses"),
+    [
+        ("[!] Org policy at org:acme/.github is present but empty; no enforcement applied", False),
+        ("[!] Org policy at this project is present but empty; no enforcement applied", False),
+        ("[!] Org policy at org:acme/.github is present but empty; no enforcement applied!", True),
+        ("[!] Org policy at org:acme/.github is malformed; no enforcement applied", True),
+        ("[!] Some other warning", True),
+    ],
+    ids=[
+        "empty-policy-banner",
+        "local-source-banner",
+        "banner-lookalike",
+        "other-policy-warning",
+        "other-warning",
+    ],
+)
+def test_only_the_exact_empty_policy_banner_is_a_live_notice(line: str, refuses: bool) -> None:
+    """#6616 (QL): the empty org-policy banner is printed live by the replay's own policy
+    gate, so it never refuses attestation; it matches its owner's exact text
+    (core/command_logger.EMPTY_POLICY_BANNER), and any other [!] line still refuses."""
+    from apm_cli.install.verdict_write import unsettled_line
+
+    refused = unsettled_line(f"[>] Installing...\n{line}\n")
+
+    assert (refused is not None) is refuses, refused
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the read set is POSIX-only")
 def test_a_no_op_that_marks_and_clears_its_workspace_still_records(tmp_path, monkeypatch) -> None:
     """#6649: the marker is written and removed relative to apm_modules held open; the

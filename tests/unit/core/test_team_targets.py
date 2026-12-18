@@ -212,15 +212,22 @@ def test_removing_the_last_team_harness_declares_the_empty_team(
     assert "target:" not in written.replace("targets:", "")
 
 
+@pytest.mark.parametrize(
+    "undeclared", ["", "target: null\n", "target:\n"], ids=["omitted", "null", "empty"]
+)
 def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, undeclared: str
 ) -> None:
-    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes."""
+    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes.
+
+    A legacy ``target:`` whose value is null declares no team either (#6923 Copilot,
+    team_targets.py:83): it is never rewritten to ``targets: []``, which would turn
+    autodetect into an empty team."""
     from click.testing import CliRunner
 
     from apm_cli.commands.targets import targets
 
-    root = _project(tmp_path, "name: team\nversion: 1.0.0\n")
+    root = _project(tmp_path, f"name: team\nversion: 1.0.0\n{undeclared}")
     original = (root / "apm.yml").read_bytes()
     monkeypatch.chdir(root)
 

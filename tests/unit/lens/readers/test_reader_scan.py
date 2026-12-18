@@ -292,12 +292,18 @@ def test_project_activation_entry_overrides_user_and_local_overrides_shared(tmp_
     }
     (plugin,) = [item for item in scan(ctx).items if item.kind == "plugin"]
     evidence = plugin.locations[0].evidence
-    assert (plugin.name, evidence.present, evidence.configured, evidence.evidence_source) == (
-        "p",
-        "yes",
-        "disabled",
-        ".claude/settings.local.json",
-    )
+    # No plugin root exists anywhere: ``present`` speaks for the install record
+    # only, and the content stays ``not-checked``. A root's bytes are judged
+    # apart, in the text note of lens.plugin_roots (a removed root with its
+    # record and setting kept is ``unverifiable`` there; tests/unit/lens/
+    # test_plugin_roots.py).
+    assert (
+        plugin.name,
+        evidence.present,
+        evidence.content,
+        evidence.configured,
+        evidence.evidence_source,
+    ) == ("p", "yes", "not-checked", "disabled", ".claude/settings.local.json")
 
 
 def test_a_folded_plugin_declaration_keeps_its_owning_scope() -> None:

@@ -158,16 +158,15 @@ def _orphans_settled() -> bool:
 
 
 def _targets_settled(announced: str) -> bool:
-    """The target line a fresh resolution announces now equals the run's (A1)."""
+    """The target line a replay announces now equals the run's (A1): the same owner
+    (fast_output.announced_line), so a run naming personal harnesses can settle (#6616)."""
     from apm_cli.core.scope import manifest_file
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import APMPackage, package_target_declaration
+    from apm_cli.install.fast_output import announced_line
+    from apm_cli.models.apm_package import APMPackage
 
     root = Path.cwd()
     try:
-        manifest = APMPackage.from_apm_yml(manifest_file(root))
-        restriction = package_target_declaration(manifest).restriction()
-        return format_provenance(resolve_targets(root, yaml_targets=restriction)) == announced
+        return announced_line(root, APMPackage.from_apm_yml(manifest_file(root))) == announced
     except Exception:
         return False
 
@@ -281,7 +280,7 @@ def _write(
             and name not in vr.ENV_NOT_VERDICT
         )
         surfaces = sorted({*vr._owner_surfaces(root), *verdict_inputs.tls_surfaces(vr._ENTRY_ENV)})
-        from apm_cli.install import verdict_git, verdict_policy
+        from apm_cli.install import lock_projection, verdict_git, verdict_policy
         from apm_cli.policy.opened_files import opened_policy_files
 
         git_system = verdict_git._git_system()
@@ -302,6 +301,7 @@ def _write(
             notice,
             policy_files,
             home_roots,
+            lock=lock_projection.load_lock(lock_text),
         )
         if kind == ATTESTED:
             if not vr._RUN_FROZEN:
@@ -334,8 +334,6 @@ def _write(
             record["argv"], record["disposition"] = list(argv), vr.run_disposition()
         vr._body(digest, record)
         record["mac"] = digest.hexdigest()
-        from apm_cli.install import lock_projection
-
         tags = digest.tags
         lock_tag = dict(tags).get("lock", "")
         if (projection := _lock_projection(key, lock_tag, lock_text)) is not None:
@@ -367,7 +365,7 @@ def _lock_projection(key: bytes, lock_tag: str, lock_text: bytes) -> str | None:
     if (verified := lock_projection.verified(key, lock_tag)) is not None:
         return verified  # this run's hit proved it for these exact lock bytes
     try:
-        return lock_projection.encode(key, lock_tag, vr.load_lock(lock_text))
+        return lock_projection.encode(key, lock_tag, lock_projection.load_lock(lock_text))
     except Exception as exc:
         vr._trace(f"no lock projection ({type(exc).__name__})")
         return None

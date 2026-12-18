@@ -258,6 +258,10 @@ if _LOG:
             "apm_cli.integration.skill_discovery": ("discover_skills",),
             "apm_cli.install.retired_renders": ("render_retired",),
         }
+        if os.environ.get("APM_PERF_COUNT_STAGING") == "1":
+            # Opt-in, never a budget row: each staged copy the resolve phase publishes
+            # (one per fetch it did not reuse; #6901 restart reuse).
+            _COUNTED["apm_cli.install.phases.resolve"] = ("_activate_validated_candidate",)
 
         class _CallCounter(importlib.abc.MetaPathFinder):
             """Wrap each function in ``_COUNTED`` when its module first loads."""
@@ -406,6 +410,27 @@ if _LOG:
             # Only the immediate caller decides: module code an import runs is still counted.
             return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
 
+        # Read plumbing between a reader and the open: attribution skips it (rule (b), Smoke 4).
+        _LOCK_READ_PLUMBING = (
+            "utils/path_security.py",
+            "deps/lockfile_regular.py",
+            "install/read_set.py",
+            "install/verdict_core.py",
+            "utils/atomic_io.py",
+            "utils/yaml_io.py",
+        )
+
+        def _lockfile_reader():
+            """``<module path under apm_cli>:<function>`` of the code that read apm.lock.yaml."""
+            frame = sys._getframe(2)
+            while frame is not None:
+                name = frame.f_code.co_filename.replace("\\", "/")
+                _, found, module = name.rpartition("/apm_cli/")
+                if found and module not in _LOCK_READ_PLUMBING:
+                    return f"{module}:{frame.f_code.co_name}"
+                frame = frame.f_back
+            return "outside apm_cli"
+
         def _fs_hook(event, args):
             if event != "open":
                 return
@@ -424,6 +449,7 @@ if _LOG:
             base = os.path.basename(str(path))
             if base == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
+                _bump(_fs, f"lockfile_read_by.{_lockfile_reader()}")
             if base in _OPENED:
                 _bump(_fs, f"opened.{base}")
 

@@ -219,12 +219,23 @@ def _publish_registry(services: WorldServices, authored, scratch: Path) -> None:
             services.package_registry.publish(f"{ORG}/{name}", version, registry.zip_tree(tree))
 
 
+def _quiet_git_maintenance(config: Path) -> None:
+    """No git call in a world starts a detached auto-maintenance (#6961).
+
+    It writes ``.git/objects/maintenance.lock`` while the state snapshot walks the
+    project tree. The file is the world's own git config, never the host's.
+    """
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
+
+
 def build_template(base: Path) -> World:
     """Author the template world under *base* (which must not exist yet) and start services."""
     base = base.parent.resolve() / base.name
     shared = base.parent / f"shared-{base.name}"
     shared.mkdir()
     isolated = IsolatedApmEnvironment.create(base, base_env=dict(os.environ))
+    _quiet_git_maintenance(Path(isolated.subprocess_env()["GIT_CONFIG_GLOBAL"]))
     authored = author_packages(isolated.package_root)
     repositories = _publish(shared, isolated.subprocess_env(), authored)
     services = WorldServices(repositories).start(shared / "services")
@@ -334,6 +345,7 @@ HOME_HARNESSES = (".copilot", ".claude", ".codex")
 
 
 _SEEDED_HOMES: set[str] = set()  # worlds whose harness homes were seeded once
+_BARE_HOMES: set[str] = set()  # worlds of a bare_home cell: no harness home, ever
 
 
 def seed_home_harnesses(home: Path) -> None:
@@ -345,9 +357,20 @@ def seed_home_harnesses(home: Path) -> None:
 
 def seed_home_harnesses_once(home: Path) -> None:
     """Seed a world's harness homes at most once: a home APM later removed (an
-    emptied harness root it pruned) is never recreated behind the cell's back."""
-    if os.fspath(home) not in _SEEDED_HOMES:
+    emptied harness root it pruned) is never recreated behind the cell's back. A
+    bare home (``bare_home`` mark) is never seeded, so a harness home the product
+    creates there shows in the cell's changed set."""
+    key = os.fspath(home)
+    if key not in _SEEDED_HOMES and key not in _BARE_HOMES:
         seed_home_harnesses(home)
+
+
+def keep_home_bare(home: Path, bare: bool) -> None:
+    """Record whether *home* belongs to a ``bare_home`` cell (no harness home seeded)."""
+    if bare:
+        _BARE_HOMES.add(os.fspath(home))
+    else:
+        _BARE_HOMES.discard(os.fspath(home))
 
 
 def unseed_home_harnesses(home: Path) -> None:

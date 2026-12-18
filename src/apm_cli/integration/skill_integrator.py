@@ -1529,7 +1529,7 @@ class SkillIntegrator(BaseIntegrator):
             package_info,
             project_root,
             targets,
-            lambda target: project_root / target.skills_rel_root,
+            lambda target: self._target_skills_root(target, project_root),  # dynamic roots too
             source_plan=source_plan,
             skill_pairing=skill_pairing,
             logger=logger,

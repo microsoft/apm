@@ -873,19 +873,25 @@ _RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "_check_drift",
         (
             "findings = _group_vcs_findings(mark_stale(_without_pre037_renders(findings, "
-            "lockfile, deployment_root), scratch, deployment_root, lockfile))",
+            "lockfile, deployment_root), scratch, deployment_root, lockfile, resolved_targets))",
             "drift, _stale = split_stale(findings)",
         ),
     ),
     (
         "src/apm_cli/commands/audit.py",
         "_audit_ci_gate",
-        ("drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)",),
+        (
+            "drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings, "
+            "is_user_workspace(cfg.project_root))",
+        ),
     ),
     (
         "src/apm_cli/commands/audit.py",
         "_audit_content_scan",
-        ("drift_findings = stale_renders.warn_stale_files(drift_findings)",),
+        (
+            "drift_findings = stale_renders.warn_stale_files(drift_findings, "
+            "is_user_workspace(project_root))",
+        ),
     ),
     (
         "src/apm_cli/commands/audit.py",

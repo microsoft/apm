@@ -16,12 +16,12 @@ from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
-    drop_staged_manifest,
     publish_staged_manifest,
     replay_abandoned_manifest,
     restore_manifest_from_snapshot,
     shell_words,
 )
+from apm_cli.install.manifest_restore import drop_staged_manifest
 from apm_cli.utils.yaml_io import sealed_bytes
 
 pytestmark = [
@@ -1526,18 +1526,11 @@ def test_a_save_of_the_installs_bytes_during_a_restore_is_kept_and_never_restore
     assert "keeps the save" in warned, warned
 
 
-def test_an_in_place_save_of_the_installs_bytes_with_mtime_set_back_survives_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#6649 review (atomic_io.py:383, QL): after the install published apm.yml, the user
-    saves the very same bytes in place and sets the mtime back. The write token is the
-    full stat token, change time included, so that save is not the install's: rollback
-    keeps it and never puts the prior manifest back over it."""
-    from apm_cli.install.manifest_journal import publish_staged_manifest, rollback_manifest
-    from apm_cli.utils.stat_token import platform_ctime_is_change_time
+def _published_then_saved_in_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save: bytes):
+    """An install publishes apm.yml, then the user saves *save* in place (same inode) and
+    sets the mtime back, within the publish's change-time tick on a coarse clock."""
+    from apm_cli.install.manifest_journal import publish_staged_manifest
 
-    if not platform_ctime_is_change_time():  # Windows: ctime is the creation time
-        pytest.skip("a named platform limit: an in-place save keeps the whole token")
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
     workspace = tmp_path / "project"
     workspace.mkdir()
@@ -1549,15 +1542,64 @@ def test_an_in_place_save_of_the_installs_bytes_with_mtime_set_back_survives_rol
     journal.publish(text.decode())
     publish_staged_manifest(journal)
     published = os.stat(manifest)
-    with open(manifest, "r+b") as handle:  # the editor's in-place save: same inode, bytes
-        handle.write(text)
+    assert len(save) == len(text)
+    with open(manifest, "r+b") as handle:  # the editor's in-place save: same inode
+        handle.write(save)
     os.utime(manifest, ns=(published.st_atime_ns, published.st_mtime_ns))
+    return manifest, prior, journal, published
+
+
+def test_an_in_place_same_size_save_with_mtime_set_back_survives_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:383, QL; #6664): after the install published apm.yml, the
+    user saves DIFFERENT bytes of the same size in place and sets the mtime back, inside
+    one change-time tick, so the write token can match. The sha256 of the bytes that
+    write produced decides: rollback keeps the save and names it once with [!]."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    save = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./y\n"
+    manifest, prior, journal, published = _published_then_saved_in_place(
+        tmp_path, monkeypatch, save
+    )
     logger = MagicMock()
 
     rollback_manifest(manifest, prior, logger, True, journal=journal)
 
-    assert manifest.read_bytes() == text, "rollback put the prior manifest over the save"
+    assert manifest.read_bytes() == save, "rollback put the prior manifest over the save"
     assert os.stat(manifest).st_ino == published.st_ino
+    named = [
+        str(call.args[0])
+        for call in logger.warning.call_args_list
+        if call.args and "apm.yml" in str(call.args[0]) and "changed" in str(call.args[0])
+    ]
+    assert len(named) == 1, f"the kept save is not named once: {logger.warning.call_args_list}"
+    assert "kept" in named[0] or "not restored" in named[0]
+    assert not any("restored to its previous state" in str(c) for c in logger.progress.mock_calls)
+
+
+def test_an_in_place_save_of_the_installs_own_bytes_loses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6664 (QL): a save of the very bytes the install wrote loses nothing either way.
+    Inside the publish's change-time tick it is indistinguishable from the install's
+    write, so the rollback restores the prior bytes and names nothing; past that tick
+    (a test can set mtime back but never ctime, so a fine ctime clock lands here) it is
+    the user's save, kept and named exactly once. Never a third content."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    text = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n"
+    manifest, prior, journal, _ = _published_then_saved_in_place(tmp_path, monkeypatch, text)
+    logger = MagicMock()
+
+    rollback_manifest(manifest, prior, logger, True, journal=journal)
+
+    held = manifest.read_bytes()
+    lines = [str(call.args[0]) for call in logger.warning.call_args_list]
+    restored = held == prior and lines == []
+    kept = held == text and len(lines) == 1 and "your save was kept" in lines[0]
+    assert restored != kept, f"not exactly one designed outcome: {held!r}, {lines}"
+    assert not logger.error.called, logger.error.call_args_list
 
 
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
@@ -1632,3 +1674,58 @@ def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(
     assert manifest.read_bytes() == _USERS
     warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
     assert str(manifest) in warned and "kept" in warned, warned
+
+
+def _relinked_after_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """apm.yml held prior bytes, an install staged new ones, then the user re-pointed it."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    prior = b"name: project\nversion: 1.0.0\n"
+    manifest.write_bytes(prior)
+    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
+    journal.publish("name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n")
+    (workspace / "other.yml").write_bytes(b"name: other\n")
+    manifest.unlink()
+    try:
+        manifest.symlink_to("other.yml")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks need privileges on this platform")
+    return workspace, prior, journal
+
+
+def test_a_relinked_apm_yml_keeps_a_byte_identical_copy_of_its_prior_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5707 / #6664: a staged apm.yml dropped after the user re-pointed the link is never
+    restored through it; its prior content is kept beside it, byte-identical, and named."""
+    workspace, prior, journal = _relinked_after_staging(tmp_path, monkeypatch)
+    logger = MagicMock()
+
+    assert drop_staged_manifest(journal, logger) is True
+
+    copies = sorted(workspace.glob("apm-yml-before-install-*"))
+    assert [c.read_bytes() for c in copies] == [prior]
+    assert (workspace / "other.yml").read_bytes() == b"name: other\n"
+    named = [str(c.args[0]) for c in logger.warning.call_args_list if c.args]
+    assert len(named) == 1 and str(copies[0]) in named[0], named
+
+
+def test_a_relinked_apm_yml_with_no_prior_content_keeps_no_recovery_copy(
+    tmp_path: Path,
+) -> None:
+    """#6664 (QL): the relink owner keeps a recovery copy only of prior content. With
+    none (a file the install was creating) it writes no empty copy and never claims
+    one was kept. No path reaches it today (a bootstrap writes apm.yml at once and
+    never stages it); the owner's contract holds regardless."""
+    from apm_cli.install.manifest_restore import keep_unrestored_snapshot
+
+    logger = MagicMock()
+
+    keep_unrestored_snapshot(tmp_path / "apm.yml", None, logger)
+
+    assert sorted(tmp_path.glob("apm-yml-before-install-*")) == []
+    named = [str(c.args[0]) for c in logger.warning.call_args_list if c.args]
+    assert len(named) == 1 and "links to a different file" in named[0], named
+    assert "kept at" not in named[0], named[0]

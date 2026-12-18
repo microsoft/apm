@@ -60,6 +60,7 @@ from tests.fixtures.perf.count_budgets import (
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
+    OVERLAY_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -620,14 +621,39 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
 
 @pytest.fixture(scope="module")
 def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
-    """The same plugin on claude + copilot, a native plugin, installed again (#6361)."""
-    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    """The same plugin on claude + copilot, a native plugin, installed again (#6361).
+
+    Two rows (#6824, QL): the first repeat after the setup install proves the
+    no-op and writes the verified-state record (``-record-write``, paid once per
+    change); the install after it is the steady state a user's every later no-op
+    pays, a record hit (``install-noop-native-plugin``). Both count into one log
+    path, so the hit sees the writer's environment. The record hashes timestamps,
+    so the clock is pinned to one width; a second world counts both again and the
+    determinism cell compares them.
+    """
+    journey, writer = NATIVE_JOURNEYS
+    hit = "install fast path: no-op (verified-state record)"
+    runs: dict[str, tuple] = {}
+    works = [Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT)) for _ in range(2)]
     try:
-        yield _run_plugin_noop_journey(
-            work, list(apm_engine_command), "install-noop-native-plugin", ("claude", "copilot")
-        )
+        for index, work in enumerate(works):
+            counted = _run_plugin_noop_journey(
+                work,
+                list(apm_engine_command),
+                journey,
+                ("claude", "copilot"),
+                pin_clock=True,
+                overlays=({}, {}),
+                shared_log=True,
+            )
+            again = "" if index == 0 else "@again"
+            runs[f"{writer}{again}"] = counted[journey]
+            result, _replayed, observed = counted[f"{journey}+1"]
+            runs[f"{journey}{again}"] = (result, hit in result.stderr, observed)
+        yield runs
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        for work in works:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
@@ -662,6 +688,7 @@ def _run_plugin_noop_journey(
     targets: tuple[str, ...],
     pin_clock: bool = False,
     overlays: tuple[dict[str, str], ...] = ({},),
+    shared_log: bool = False,
     *,
     fast_path: str = _NOOP_REPLAY,
     replay_journey: str | None = None,
@@ -675,6 +702,9 @@ def _run_plugin_noop_journey(
     ``st_dev:st_ino`` text is a verdict input of the width its digits have).
     *replay_journey* then counts the engine replay on a path users hit: the user adds
     a note of their own under a target root, so no record proves the run any more.
+    *shared_log* counts every overlay into one log path: the counters hand it to
+    the child in APM_PERF_SPAWN_LOG, which a git child's environment copy keys,
+    so a per-run path makes each replay's environment differ (#6824).
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -700,7 +730,10 @@ def _run_plugin_noop_journey(
             name = f"{journey}+{index}" if index else journey
             world.reset_traffic()
             result, counts = run_counted(
-                [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
+                [*apm, "install"],
+                cwd=project,
+                env={**env, **overlay},
+                log=work / f"{journey if shared_log else name}.jsonl",
             )
             replayed = fast_path in result.stderr
             runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
@@ -723,10 +756,118 @@ def _root_identity(root: Path) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+@pytest.fixture(scope="module")
+def overlay_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """tree-10 with team copilot and this clone's saved personal cursor, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_overlay_journey(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_overlay_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """Converge a personal overlay, then count a repeat install that must replay (#6616)."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    tree = build_tree(TREE_RECIPES[_TREE], work / "tree")
+    with serve_offline(tree, work / "world") as world:
+        project = tree.project
+        # A git checkout written by hand (no spawn): the saved choice lives in .git/apm.
+        for folder in (".git/objects", ".git/refs/heads"):
+            (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        save_choice(project, ["cursor"])
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        assert (project / ".cursor").is_dir(), first.stdout[-3000:]
+        journey = OVERLAY_JOURNEYS[0]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        replayed = "install fast path: no-op" in result.stderr
+        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", OVERLAY_JOURNEYS)
+def test_overlay_journey_stays_within_its_count_budget(journey: str, overlay_runs) -> None:
+    """#6616 (B): a converged personal overlay's repeat install replays within its budget."""
+    _assert_within_budget(journey, *overlay_runs[journey])
+
+
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
 def test_native_journey_stays_within_its_count_budget(journey: str, native_runs) -> None:
     """#6361: a repeat install of a native plugin project replays within its budget."""
     _assert_within_budget(journey, *native_runs[journey])
+
+
+def test_the_native_count_row_is_deterministic_under_the_pinned_clock(native_runs) -> None:
+    """#6824 (QL, the #6849 lesson): two fresh worlds count the same record-writing
+    repeat and the same hit; any counter that differs names an input the pinned
+    clock leaves loose."""
+    drift = {}
+    for journey in NATIVE_JOURNEYS:
+        assert native_runs[journey][0].returncode == 0, native_runs[journey][0].stderr
+        first, again = native_runs[journey][2], native_runs[f"{journey}@again"][2]
+        drift |= {
+            f"{journey} {k}": (v, again.get(k)) for k, v in first.items() if again.get(k) != v
+        }
+
+    assert drift == {}, drift
+
+
+@pytest.fixture(scope="module")
+def native_next_install(apm_engine_command) -> tuple[dict, tuple]:
+    """The native journey's counted writer and the install after it (#6824).
+
+    Both runs count into one log path, so the next install sees the same
+    environment; its verdict diagnostics name any miss (APM_INSTALL_FAST_PATH is
+    never keyed).
+    """
+    journey = NATIVE_JOURNEYS[0]
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        runs = _run_plugin_noop_journey(
+            work,
+            list(apm_engine_command),
+            journey,
+            ("claude", "copilot"),
+            overlays=({}, {"APM_INSTALL_FAST_PATH": "verdict"}),
+            shared_log=True,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return runs[journey][2], runs[f"{journey}+1"]
+
+
+def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL): native rows now record, so the counted repeat of
+    install-noop-native-plugin is the proving no-op that writes the record (as the
+    loose-plugin row's has been since #6346). The install after it is a hit within
+    the old files_written budget (8) and never hashes more than the writer."""
+    writer, (result, _replayed, observed) = native_next_install
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
+    assert observed["fs.files_written"] <= 8, observed
+    assert observed["fs.hash_objects"] <= writer["fs.hash_objects"], (observed, writer)
+
+
+def test_the_native_journey_s_next_install_hit_is_within_the_old_hash_budget(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL, rule A+B): the hit after the native writer hashes within the old
+    native no-op budget (32 hash objects). The follow-up removes this mark."""
+    _writer, (result, _replayed, observed) = native_next_install
+
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
+    assert observed["fs.hash_objects"] <= 32, observed
 
 
 @pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)
@@ -928,7 +1069,12 @@ def _assert_within_budget(
     assert observed.get("fs.lockfile_reads", 0) > 0, observed
     if _MEASURE:
         pytest.fail("MEASURED " + json.dumps({journey: observed}, sort_keys=True))
-    over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
+    over, tighten = compare(
+        journey,
+        observed,
+        load_budgets().get(journey, {}),
+        readers=getattr(observed, "readers", ()),
+    )
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
     fills = _FILLS.get(journey) or {}
@@ -993,6 +1139,33 @@ def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -
 
     assert runs[0] == runs[1], runs
     assert runs[0]["scandir_calls"] >= 1, runs
+
+
+def test_the_lockfile_read_counter_names_the_apm_cli_code_that_read_it(tmp_path: Path) -> None:
+    """Each apm.lock.yaml read is attributed to the first apm_cli frame past the read
+    plumbing (here ``install/read_set.py``), so an over-budget red names its reader."""
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text("lockfile_version: '1'\n", encoding="utf-8")
+    script = (
+        "import sys\n"
+        "plumbing, probe = {}, {}\n"
+        "exec(compile('def wrapper(p):\\n    with open(p, \"rb\") as h:\\n        return h.read()\\n',"
+        " '/x/apm_cli/install/read_set.py', 'exec'), plumbing)\n"
+        "probe['wrapper'] = plumbing['wrapper']\n"
+        "exec(compile('def read_twice(p):\\n    wrapper(p)\\n    wrapper(p)\\n',"
+        " '/x/apm_cli/install/probe_lock_reader.py', 'exec'), probe)\n"
+        "probe['read_twice'](sys.argv[1])\n"
+    )
+    result, counts = run_counted(
+        [sys.executable, "-c", script, str(lock)],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        log=tmp_path / "c.jsonl",
+    )
+    assert result.returncode == 0, result.stderr
+    assert counts["fs"]["lockfile_reads"] == 2, counts["fs"]
+    callers = {k: v for k, v in counts["fs"].items() if k.startswith("lockfile_read_by.")}
+    assert callers == {"lockfile_read_by.install/probe_lock_reader.py:read_twice": 2}, callers
 
 
 def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:

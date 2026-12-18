@@ -20,6 +20,7 @@ root, other repository, hooked subdir}. Source: #5669 record v2
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -477,6 +478,54 @@ def test_a_failed_migrating_update_restores_apm_yml_and_the_lock(
     after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
     assert after == before, text
     assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only: the seam world")
+def test_a_failed_migrating_update_keeps_the_apm_yml_save_the_user_made_while_it_ran(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6664: the user saves apm.yml after the migration wrote it, then the update fails
+    before it deploys; neither the rollback nor the update's own restore of its
+    pre-migration manifest puts the old manifest over the save."""
+    from tests.lifecycle.crash.seam import _PREAMBLE, candidate_command
+    from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world, "saved")
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+    saved = (project / "apm.yml").read_bytes() + b"# my own note, saved while apm ran\n"
+    (tmp_path / "user-apm.yml").write_bytes(saved)
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(_PREAMBLE, encoding="utf-8")
+    log = tmp_path / "hits.log"
+    edit = "apm_cli.commands.update:_write_subdir_migrations:after"
+    env = {
+        **world.env,
+        "PYTHONPATH": os.pathsep.join([str(hook), world.env.get("PYTHONPATH", "")]),
+        "APM_TEST_FAIL_PHASE": "apm_cli.install.transaction:InstallTransaction.journal_deploy_writes",
+        "APM_TEST_EDIT_PHASE": edit,
+        "APM_TEST_EDIT_FROM": str(tmp_path / "user-apm.yml"),
+        "APM_TEST_EDIT_PATH": str(project / "apm.yml"),
+        "APM_TEST_KILL_LOG": str(log),
+    }
+    runner = ApmLifecycleRunner(candidate_command(), timeout_seconds=180)
+
+    result = runner.run(("update", "--yes"), scenario_id="mp", cwd=project, env=env)
+
+    text = output(result)
+    assert log.is_file() and f"edit {edit}" in log.read_text(encoding="ascii"), text
+    assert result.returncode == 1, text
+    assert (project / "apm.yml").read_bytes() == saved, text
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before, text
+    kept = [
+        line
+        for line in _STATUS.split(text)
+        if line.strip().startswith("[!]") and "apm.yml" in line and "changed" in line
+    ]
+    assert len(kept) == 1 and ("kept" in kept[0] or "not restored" in kept[0]), text
+    assert "restored to its previous state" not in text, text
+    assert _RESTORED_REMEDY not in text, text
 
 
 @pytest.mark.parametrize(

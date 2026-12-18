@@ -117,8 +117,8 @@ PARTIAL_CONFORMANCE = {
         "documented by #6057, and pinned by tests/unit/deps/"
         "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
     ),
-    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87, 0.1.89 and 0.1.94
-    # before adoption.
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87, 0.1.89, 0.1.94 and
+    # 0.1.103 before adoption.
     "req-mf-005": (
         "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
         "which v0.1 requires rejecting; every other unregistered value is rejected"
@@ -133,10 +133,13 @@ PARTIAL_CONFORMANCE = {
         "manifest are still rejected"
     ),
     "req-tg-001": (
-        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
-        "copy, a personal harness chosen by a saved choice, config default, home session or home "
-        "folder deploys outside the lockfile; team targets still activate only by registered "
-        "predicates"
+        "amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a "
+        "git working copy, a personal harness chosen by a saved choice, config default, home "
+        "session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the "
+        "team target set comes from the committed lockfile and git-tracked root markers, not "
+        "detection (0.1.103); its clauses that a marker git does not track never adds a team "
+        "target and that an empty derived set is authoritative are pending #6607 (an untracked "
+        "harness folder still refuses as ambiguous)"
     ),
 }
 
