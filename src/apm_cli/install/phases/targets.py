@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.deprecations import deprecation_message
-from apm_cli.integration import write_seam
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -155,6 +154,7 @@ def _create_target_dirs(
 
     Returns the list of directories actually created.
     """
+    from apm_cli.integration.targets import make_target_root
     from apm_cli.utils.path_security import refuse_unusable_link
 
     targets = [_t for _t in targets if _t.resolved_deploy_root is None]
@@ -176,7 +176,7 @@ def _create_target_dirs(
         if not _target_dir.exists():
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
-                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)
+                make_target_root(_target_dir, created)
             except PermissionError:
                 if logger:
                     _display_root = f"~/{_root}/"
@@ -185,7 +185,6 @@ def _create_target_dirs(
                         f"Check directory permissions or use a different --target."
                     )
                 raise SystemExit(1) from None
-            created.append(_target_dir)
             if logger:
                 logger.verbose_detail(f"Created {_root}/ ({_t.name} target)")
     return created
@@ -703,7 +702,9 @@ def run_targets_phase(ctx) -> None:
 
         target_dir = project_root / profile.root_dir
         if not target_dir.exists() and profile.materializes_root:
-            write_seam.mkdir(target_dir, parents=True, exist_ok=True)
+            from apm_cli.integration.targets import make_target_root
+
+            make_target_root(target_dir, ctx.created_target_roots)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.
         # That field is reserved for dynamic-root targets (cowork) and is
