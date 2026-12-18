@@ -456,14 +456,24 @@ def _first_install_hint(world: TeamWorld) -> tuple[Dev, str]:
     return ana, hints[0]
 
 
+def _quoted_apm_commands(text: str) -> list[str]:
+    """Every 'apm ...' command quoted in *text*, in order (S137: no regex on output)."""
+    commands, start = [], text.find("'apm ")
+    while start != -1:
+        end = text.find("'", start + 1)
+        if end == -1:
+            break
+        commands.append(text[start + 1 : end])
+        start = text.find("'apm ", end + 1)
+    return commands
+
+
 def test_the_share_hint_run_as_printed_converges_the_team_lock(tmp_path: Path) -> None:
     """O8a: every command the share hint prints, run as printed, then the commit it
     names: CI's frozen install passes, and the next install on any clone is a no-op."""
-    import re
-
     world = TeamWorld(tmp_path)
     ana, hint = _first_install_hint(world)
-    commands = re.findall(r"'(apm [^']+)'", hint)
+    commands = _quoted_apm_commands(hint)
     assert commands, hint
     for command in commands:
         ran = ana.apm(*command.split()[1:])
