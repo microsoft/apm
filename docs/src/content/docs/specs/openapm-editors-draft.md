@@ -49,8 +49,15 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.104 | #3110 | Substantive, not behavior-neutral (Section 9.2) | [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (clause (d) revised in place), [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (revised in place); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-17, on the CEO ruling relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056); no Section 9.3 panel (review panels are not run before 1.0) |
 | 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
-| 0.1.106 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Normative addition, non-breaking (Section 9.2: a new reference kind, a new `source` value, and new optional policy blocks) | Section 1.1 non-goal on signature verification (narrowed for OCI); Sections 4.3.1 and 7.1 (sixth reference kind); [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) and [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) (OCI meaning of `resolved_url` and `resolved_hash`); Section 5.4 (lockfile version); new consumer MUST statements, IDs allocated at adoption | Proposed, not adopted; amendment-ahead in APM after the 1.0 tag |
 | 0.1.107 | PR #7005 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (clause (a) revised in place; the Section 6.3.1 `deny` row); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
+
+## Proposed for OpenAPM 1.1
+
+Amendments to the published OpenAPM 1.0.0, numbered `1.1-NN`.
+
+| Number | Issue | Class | Requirement IDs affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 1.1-02 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Minor; Experimental, outside the guarantee (Appendix F); Section 9.1 exception 2 for the top-level `oci` policy key. No verdict on a 1.0.0-conforming document changes. Verdict classes changed only for a consumer providing the capability: (a) `oci-form` strings, rejected under [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), are accepted; (b) `lockfile_version: "5"`, refused under [req-lk-004](/apm/specs/openapm-v100/#req-lk-004), is accepted; (c) the top-level `oci` policy block, warned under [req-pl-009](/apm/specs/openapm-v100/#req-pl-009), is evaluated | New: req-oci-001 to req-oci-021 (+21: 19 MUST, 2 SHOULD; Section 7.1.1, Appendix C, Section 11.3.2). Unchanged, scoped out for `source: oci`: [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), [req-rs-008](/apm/specs/openapm-v100/#req-rs-008), [req-lk-002](/apm/specs/openapm-v100/#req-lk-002), [req-lk-003](/apm/specs/openapm-v100/#req-lk-003), [req-lk-013](/apm/specs/openapm-v100/#req-lk-013), [req-rs-009](/apm/specs/openapm-v100/#req-rs-009), Section 7.9, Section 10.12, Section 1.1 | Proposed for 1.1; Section 9.3 panel and 14-day comment period pending |
 
 ## Amendment text
 
@@ -1599,72 +1606,6 @@ personal output under clause (e).
 |---------|------|--------|
 | 0.1.105 | 2026-12-17 | Amendment for accepted issue #6981 (part of epic #6609). Adopted for OpenAPM 1.0.0 final by maintainer decision, together with 0.1.89; no Section 9.3 panel (review panels are not run before 1.0). Appended one sentence to [req-mf-030](#req-mf-030): under `targets: []`, the consumer-owned content of the project-root `AGENTS.md` is harness-neutral team content that a compile without `--target` MUST write; harness-native files stay personal output under clause (e). No requirement ID, keyword or statement count changes. |
 
-### 0.1.106 (proposed): read-only OCI source
-
-Scope record:
-https://github.com/microsoft/apm/issues/879#issuecomment-7822270249;
-specification issue #6989. APM's client testing for the pilot proposed in
-the CNCF initiative cncf/toc#2377. Class: normative addition, non-breaking
-under Section 9.2. A consumer built to v0.1 refuses the new lockfile version
-(Section 5.4) rather than misreading it, and nothing changes for manifests
-without an `oci://` entry.
-
-1. **Reference kind.** Section 4.3.1 gains the string form
-   `oci://<registry>[:<port>]/<repository>[:<tag>]@sha256:<64 lowercase hex>`.
-   Repository and tag follow the OCI distribution specification. The
-   digest is the identity and is REQUIRED. A consumer MUST refuse an
-   `oci://` entry without a digest, or with a malformed registry,
-   repository, tag or digest, before any network request. It MUST NOT echo
-   credentials found in the registry part. Section 7.1 lists `oci` as the
-   sixth reference kind, decided from the string alone.
-2. **Lockfile.** An OCI entry records `source: oci`. `resolved_url` is
-   `oci://<registry>/<repository>@<digest>` (the canonical origin, never a
-   mirror), and `resolved_hash` is the manifest digest. A replay fetches by
-   that digest and never reads the tag. Under
-   [req-lk-013](/apm/specs/openapm-v01/#req-lk-013), the consumer verifies
-   the manifest bytes against `resolved_hash`, and every referenced
-   descriptor against its digest and size, before anything is written. A
-   lockfile containing any `source: oci` entry declares the next
-   `lockfile_version` (Section 5.4), so a v0.1 consumer refuses it.
-3. **Authenticity before writing.** For an OCI entry, a consumer MUST verify
-   an applicable signature before writing anything to the project or to any
-   target. The default evidence is a signature over the manifest digest
-   (for example cosign or Notation, discovered through the OCI referrers
-   API), verified before the config or payload blobs are fetched. A policy
-   MAY accept, per registry path, a content-only signature carried inside
-   the payload. If it does, the consumer verifies that signature in memory
-   and records that the manifest was not authenticated. Trust anchors (keys
-   or roots, by fingerprint) come only from user or organization policy; a
-   project policy MAY narrow them but MUST NOT add one. This narrows the
-   Section 1.1 non-goal for this source only.
-4. **Payload.** For artifacts in the Agent Package Specification profiles
-   (skill and plugin), the consumer applies that specification's
-   installation checks (types, inventory, per-file digests, unsafe paths,
-   limits) in memory. It then projects the payload into each target under
-   [req-tg-001](/apm/specs/openapm-v01/#req-tg-001), as for any other
-   source.
-5. **Withdrawal.** This reserves Section 7.9 for its first instance. When a
-   status source is configured, a digest it reports withdrawn MUST NOT be
-   installed, even when pinned and under a frozen replay. A record that is
-   stale, rolled back, conflicting, badly signed, or signed by an authority
-   not entitled to the state it asserts MUST block, and no override can
-   waive it. A publisher's record can only withdraw. When status is
-   genuinely unavailable, the consumer reports it as unknown, never as
-   clear, and policy decides whether that warns or blocks. The record
-   format is left to the CNCF group. APM's test format is informative only.
-6. **Overrides.** A consumer MAY offer a local override for a withdrawn or
-   unknown digest. It MUST record who, when, which digest and why, durably,
-   before anything is activated. The override MUST NOT travel in the
-   manifest or the lockfile.
-7. **Outcomes (informative).** The machine-readable outcome uses the pilot
-   vocabulary `withdrawn`, `unknown`, `missing-evidence` and
-   `override-recorded`, so different clients can be compared.
-
-> **Note (non-normative).** Publishing stays with ORAS and the registries;
-> this amendment defines no publish client. Section 10.12 (attestations,
-> reserved) stays reserved; manifest signatures are the first evidence
-> type, and evaluation attestations may follow.
-
 ### 0.1.107: a policy `deny` also matches the repository coordinate of a virtual-path package
 
 Amendment from PR #7005. Status: adopted for OpenAPM 1.0.0 final by editor
@@ -2515,3 +2456,425 @@ per the merge table in Section 6.4" reads "audit result remains governed by the 
 | Version | Date | Change |
 |---------|------|--------|
 | 0.1.108 | 2026-12-18 | Amendment for issue #7084 (maintainer decision, option B). Revised the [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) `unmanaged_files.exclude` merge row and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clauses (a) and (c) (Section 6.3.5, governance MUST) in place, and clarified [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) clause (a): every layer of the policy chain, an explicit policy source included, is also evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclusions unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-`ignore` action excludes it, and its result is the most severe action among the layers that surface it. A child's exclusions never suppress an ancestor's finding; a single-layer policy is unchanged. Adopted into OpenAPM 1.0.0 on 2026-12-18 (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
+
+## Amendment text for OpenAPM 1.1
+
+### 1.1-02 (proposed): read-only OCI source
+
+Scope record:
+https://github.com/microsoft/apm/issues/879#issuecomment-7822270249;
+specification issue #6989.
+
+Class: minor; Experimental, outside the guarantee
+([Appendix F](/apm/specs/openapm-v100/#appendix-f-experimental-outside-the-guarantee)).
+The top-level `oci` policy key uses
+[Section 9.1](/apm/specs/openapm-v100/#91-spec-versioning) exception 2 (a
+non-`x-` key no published version defines is reserved). No verdict on a
+1.0.0-conforming document changes. Three verdict classes change, only for
+a consumer providing the OCI source capability and only outside the
+guaranteed domain:
+
+- (a) `oci-form` strings, rejected under
+  [req-mf-007](/apm/specs/openapm-v100/#req-mf-007), are accepted;
+- (b) `lockfile_version: "5"`, refused under
+  [req-lk-004](/apm/specs/openapm-v100/#req-lk-004), is accepted;
+- (c) the top-level `oci` policy block, warned under
+  [req-pl-009](/apm/specs/openapm-v100/#req-pl-009), is evaluated.
+
+A consumer conforming to 1.0.0 refuses `lockfile_version: "5"` under
+req-lk-004 rather than misreading it, and nothing changes for manifests
+without an `oci://` entry.
+
+Statement count: +21 (19 MUST, 2 SHOULD), req-oci-001 to req-oci-021. The
+`req-oci-` prefix is unused in 1.0.0. The IDs are provisional and are
+fixed at adoption.
+
+**Section 7.1.1 (new): OCI registry source (Experimental, outside the
+guarantee).** Sections 7.1.1.1 to 7.1.1.7 below are its text.
+
+> **Experimental.** This section and req-oci-001 to req-oci-021
+> (amendment 1.1-02) are adopted outside the compatibility guarantee; see
+> Appendix F. A consumer that does not provide this capability keeps its
+> current behavior: [req-mf-007](/apm/specs/openapm-v100/#req-mf-007),
+> [req-rs-008](/apm/specs/openapm-v100/#req-rs-008),
+> [req-lk-002](/apm/specs/openapm-v100/#req-lk-002),
+> [req-lk-003](/apm/specs/openapm-v100/#req-lk-003) and
+> [req-lk-013](/apm/specs/openapm-v100/#req-lk-013) apply to it unchanged.
+
+The capability adds Consumer obligations, plus one SHOULD on a policy
+document (req-oci-014). It adds no Producer or Registry-class obligation, and an OCI registry is not a Registry-class
+implementation. External specifications are cited by version: the OCI
+Distribution Specification v1.1.1, the OCI Image Format Specification
+v1.1.1, and the Agent Package Specification with config schema
+`agent.package/v1` (github.com/NVIDIA/agent-package-spec,
+`spec/agent-package.md` at commit `697872570744`, Sections 6, 8, 12 and
+13).
+
+#### 7.1.1.1 Reference form
+
+```
+oci-form         = "oci://" host [ ":" port ] "/" repository
+                   [ ":" tag ] "@sha256:" 64LOWHEX
+repository       = path-component *( "/" path-component )
+path-component   = 1*alnum-lower *( separator 1*alnum-lower )
+alnum-lower      = %x61-7A / DIGIT
+separator        = "." / "_" / "__" / 1*"-"
+tag              = ( ALPHA / DIGIT / "_" )
+                   0*127( ALPHA / DIGIT / "_" / "." / "-" )
+LOWHEX           = DIGIT / %x61-66
+```
+
+`host` and `port` are as in
+[Section 4.3.1](/apm/specs/openapm-v100/#431-string-form). `repository`
+and `tag` are the OCI Distribution Specification v1.1.1 name and tag
+rules.
+
+<a id="req-oci-001"></a>
+**[req-oci-001]** A consumer providing the OCI source capability MUST
+test a `dependencies.apm` string against `oci-form` before the other
+Section 4.3.1 productions, and decide it from the string alone. It MUST
+refuse, before any network request, a string that starts with `oci://`
+and does not match `oci-form`, including one without the digest. When
+`userinfo` precedes the host, it MUST refuse the string without echoing
+the userinfo. When the digest is present, the tag is never resolved.
+
+<a id="req-oci-002"></a>
+**[req-oci-002]** A consumer providing the OCI source capability MUST
+refuse, as reserved forms: an object-form entry carrying an `oci` key, a
+`git:` value that starts with `oci://`, and a tag-only `oci://` string.
+
+<a id="req-oci-003"></a>
+**[req-oci-003]** A consumer providing the OCI source capability MUST
+NOT write credential material into any diagnostic, lockfile, outcome,
+override or audit record (as
+[req-sc-007](/apm/specs/openapm-v100/#req-sc-007) requires for other
+sources).
+
+#### 7.1.1.2 Lockfile entry and version
+
+Section 5.2 gains `oci` in the `source` row (additive text). An entry
+with `source: oci` records:
+
+| Field | Value |
+|-------|-------|
+| `repo_url` | The host, lowercased, with `:443` omitted and any other port kept, then `/` and the repository, byte-exact |
+| `resolved_url` | `oci://<host>[:<port>]/<repository>@sha256:<hex>`, the canonical origin, never a mirror |
+| `resolved_hash` | The manifest digest, `sha256:<hex>` |
+| `depth`, `resolved_by`, `deployed_files`, `deployed_file_hashes` | As for any other entry |
+| `evidence` | Optional, Section 7.1.1.4 |
+
+`resolved_commit` and `content_hash` are absent for `source: oci`: the
+manifest digest, the descriptor digests and `deployed_file_hashes`
+already anchor integrity.
+
+<a id="req-oci-004"></a>
+**[req-oci-004]** A consumer providing the OCI source capability MUST
+use `repo_url` as the identity of an OCI entry for deduplication under
+[req-rs-001](/apm/specs/openapm-v100/#req-rs-001), cache isolation under
+[req-rs-016](/apm/specs/openapm-v100/#req-rs-016) and ordering under
+[req-lk-005](/apm/specs/openapm-v100/#req-lk-005). Two entries with one
+identity and different digests MUST fail closed. The tag is never
+identity, and a change of tag alone is not drift. An OCI payload
+contributes no dependency edges in this version.
+
+<a id="req-oci-005"></a>
+**[req-oci-005]** A consumer providing the OCI source capability MUST
+write `lockfile_version: "5"` when any entry has `source: oci`, and MUST
+NOT write `"4"` while any `source: oci` entry exists. When no `source:
+oci` entry remains, it MAY write `"4"`.
+
+**Section 5.4** is retitled "Lockfile versions (1, 2, 4; 3 and 5
+Experimental) and bumping rules" and gains this paragraph after the `"3"`
+paragraph:
+
+> Version `"5"` (amendment 1.1-02, Experimental, Appendix F) admits every
+> field of `"4"`, including the replacement state `"4"` admits, plus
+> `source: oci` entries. It keeps the
+> [req-lk-016](/apm/specs/openapm-v100/#req-lk-016) version `"4"`
+> `content_hash` stream for every entry that is not `source: oci`. It is
+> outside the base version set, like `"3"`. A consumer providing the
+> capability writes it under req-oci-005; unlike
+> [req-lk-002](/apm/specs/openapm-v100/#req-lk-002), the version is not
+> monotonic: a lockfile with no `source: oci` entry left may return to
+> `"4"`, which every 1.0.0 consumer reads. `source: oci` is unsafe to
+> ignore under [req-cf-001](/apm/specs/openapm-v100/#req-cf-001).
+
+req-lk-013 continues to govern registry archives only.
+
+#### 7.1.1.3 Fetch and verification before writing
+
+<a id="req-oci-006"></a>
+**[req-oci-006]** For an entry with `source: oci`, a consumer providing
+the OCI source capability MUST, before writing anything, verify the
+manifest bytes against `resolved_hash` and every fetched descriptor
+against its digest and size. It MUST compute every digest locally,
+ignore server-supplied digest headers and stop reading at the declared
+size. On a mismatch it MUST fail closed with no partial write and a
+diagnostic naming the entry and the expected and actual digests. A
+replay fetches by digest and never reads the tag.
+
+<a id="req-oci-007"></a>
+**[req-oci-007]** A consumer providing the OCI source capability MUST
+refuse a digest that does not name an image manifest; an image index is
+refused unless a known profile allows it, and none does in this version.
+The verified closure is the config plus the layers. Before fetching, it
+MUST refuse a manifest or descriptor whose size exceeds a configured
+cap, a layer count above a configured cap, and a descriptor digest
+algorithm other than `sha256` or `sha512`. Payload extraction is subject
+to [req-sc-002](/apm/specs/openapm-v100/#req-sc-002) and to the
+[req-sc-004](/apm/specs/openapm-v100/#req-sc-004) container, size and
+entry-count limits, in addition to the profile checks.
+
+Known profiles (a closed list in this version):
+
+| Profile | `artifactType` | Config `mediaType` | Layer `mediaType` set |
+|---------|----------------|--------------------|-----------------------|
+| skill | `application/vnd.agentpackage.skill.v1` | `application/vnd.agentpackage.config.v1+json` | one layer, `application/vnd.agentpackage.skill.payload.v1.tar+gzip` |
+| plugin | `application/vnd.agentpackage.plugin.v1` | `application/vnd.agentpackage.config.v1+json` | one layer, `application/vnd.agentpackage.plugin.payload.v1.tar+gzip` |
+
+The payload `kind` is `agent-skill` or `agent-plugin` respectively. A
+later version may add a namespace once the media types settle.
+
+<a id="req-oci-008"></a>
+**[req-oci-008]** Whatever the evidence class, a consumer providing the
+OCI source capability MUST refuse a manifest whose `artifactType`,
+config `mediaType` or layer `mediaType` set does not exactly identify a
+known profile.
+
+<a id="req-oci-009"></a>
+**[req-oci-009]** For a known profile, a consumer providing the OCI
+source capability MUST apply these checks in memory before writing: (a)
+the config is a JSON object with `schemaVersion: agent.package/v1`, and its
+payload `kind` matches the profile; (b) every file the payload holds is
+listed in the config inventory, and every listed file is present; (c)
+every file's digest matches the inventory; (d) no path is absolute,
+traverses outside the payload root, or names a non-portable or
+duplicate entry, and no entry is a link or special file; (e) entry
+count, uncompressed size and compression ratio stay within the
+consumer's limits. It then projects the payload into each target under
+[req-tg-001](/apm/specs/openapm-v100/#req-tg-001), as for any other
+source.
+
+#### 7.1.1.4 Evidence
+
+An **applicable signature** is a signature over the manifest digest, in
+a format the consumer supports, that verifies to a policy trust anchor
+in scope for the canonical origin. A trust anchor's fingerprint is
+`sha256` over the DER SubjectPublicKeyInfo.
+
+<a id="req-oci-010"></a>
+**[req-oci-010]** For manifest-signature evidence, a consumer providing
+the OCI source capability MUST verify an applicable signature before
+fetching the config or payload blobs. It MUST query the referrers API
+and MAY fall back to the referrers tag schema (`sha256-<hex>`); it
+declares whether it does. Discovery results are untrusted until the
+signature verifies and its subject equals the pulled manifest digest.
+If no applicable evidence verifies, the outcome is `missing-evidence`
+and nothing is written.
+
+<a id="req-oci-011"></a>
+**[req-oci-011]** When policy accepts content-only evidence (a
+signature over the payload files, carried inside the payload) for an
+origin and only that evidence applies, a consumer providing the OCI
+source capability MUST NOT act on a manifest or config field
+(`artifactType`, config `mediaType` or `kind`, layer `mediaType`s or
+their order, annotations, or any config field the profile does not
+define) unless it is bound: equal to a value in the signed payload, or
+derived only from signed payload bytes. Otherwise it MUST refuse with
+`missing-evidence` before writing. It records `evidence.class:
+content-only`: the manifest was not authenticated.
+
+The `evidence` object (optional, per `source: oci` entry) has
+`class: manifest-signature | content-only` and, for `content-only`,
+`payload_digests` (the signed payload layer digests). A signer
+fingerprint MAY be recorded for audit only. It is never a trust input.
+The reserved `attestations:` key stays reserved and is not filled.
+
+<a id="req-oci-012"></a>
+**[req-oci-012]** On a frozen replay, a consumer providing the OCI
+source capability MUST re-verify evidence against the current user and
+organization trust anchors, and MUST fail closed when the evidence
+available is of a weaker class than the class the lockfile records.
+
+#### 7.1.1.5 Trust policy and mirrors
+
+The trust policy is the top-level `oci` block of a policy file (Section
+6.3.1, additive) and the user's own configuration outside the project.
+The block holds:
+
+- `trust`: rules of `path` (a glob over the canonical origin
+  `host[:port]/repository`), `evidence` (`manifest` or `oms-payload`,
+  the latter being content-only evidence), `keys` or `roots` by
+  fingerprint, and optional `signer_subjects`;
+- `allow_oms_payload` (enables content-only evidence) and
+  `allow_overrides`;
+- `status`: `on_unknown` (`warn` or `block`), `operator_keys`,
+  `publisher_keys` and `sources`.
+
+All scope matching uses the canonical origin in `resolved_url`, never
+the serving location.
+
+<a id="req-oci-013"></a>
+**[req-oci-013]** Only the user's configuration or organization policy
+(the Section 6.1 discovered, `extends` and machine layers) MAY add a
+trust anchor or enable content-only evidence. A consumer providing the
+OCI source capability MUST NOT let a project policy, or the manifest
+policy block of Section 4.6.1, add an anchor or enable content-only
+evidence; those layers MAY narrow or disable.
+
+**Section 6.4** gains three merge rows for `oci.*` under
+[req-pl-006](/apm/specs/openapm-v100/#req-pl-006); the existing rows are
+unchanged:
+
+| Key | Merge rule |
+|-----|------------|
+| `oci.trust` | Intersect: when both layers set it, a child keeps only rules that match a parent rule's `path` and `evidence`, with `keys`, `roots` and `signer_subjects` narrowed to the intersection; an unset layer has no opinion |
+| `oci.allow_oms_payload`, `oci.allow_overrides` | Most restrictive wins: `false` in any layer is `false` |
+| `oci.status.on_unknown` | `block` wins over `warn` |
+
+<a id="req-oci-014"></a>
+**[req-oci-014]** A policy that carries `oci.trust` SHOULD name the
+`policy-oci-v1` schema in `$schema` and set `schema_required: true`, so
+that a governance implementation without this capability fails closed
+under [req-pl-009](/apm/specs/openapm-v100/#req-pl-009) instead of
+only warning.
+
+<a id="req-oci-015"></a>
+**[req-oci-015]** A consumer providing the OCI source capability MAY
+serve a fetch from a mirror the user or organization configured, when
+every digest verifies (the OCI analogue of
+[req-rs-009](/apm/specs/openapm-v100/#req-rs-009)). A serving location
+that differs from `resolved_url` MUST NOT fail the install, and the
+mirror MUST NOT be recorded in the lockfile.
+
+<a id="req-oci-016"></a>
+**[req-oci-016]** A consumer providing the OCI source capability MAY
+present a credential resolved for registry R only to R and to the https
+token realm named in R's own challenge. It MUST NOT forward a bearer
+token for R on a redirect to another origin, and MUST NOT send either
+over a non-https transport except where
+[req-sc-008](/apm/specs/openapm-v100/#req-sc-008) permits (see also
+[req-sc-003](/apm/specs/openapm-v100/#req-sc-003)).
+
+#### 7.1.1.6 Withdrawal
+
+[Section 7.9](/apm/specs/openapm-v100/#79-version-withdrawal-reserved-for-a-later-version)
+stays reserved for the general withdrawal surface. This capability
+defines withdrawal for `source: oci` only, and for that source it is
+stricter than the Section 7.9 sketch: a withdrawn digest is refused
+under frozen replay. A status record is **stale** when its signed
+expiry has passed. A record is a **rollback** when its sequence is below
+the per-source high-water mark the consumer persists. The status record
+format is reserved for a later version; conformance fixtures use APM's
+informative test format.
+
+<a id="req-oci-017"></a>
+**[req-oci-017]** When a status source is configured, a consumer
+providing the OCI source capability MUST NOT install an entry whose
+manifest digest, or (when content-only evidence applies) whose signed
+payload layer digest, the source reports withdrawn. This holds even when
+the entry is pinned, under a frozen replay (which reads
+`payload_digests` from the `evidence` object), and regardless of the
+repository, tag, `artifactType` or kind under which it was reached,
+except under an override recorded per req-oci-020.
+
+<a id="req-oci-018"></a>
+**[req-oci-018]** A consumer providing the OCI source capability MUST
+persist a per-source high-water mark, and MUST block with the outcome
+`status-invalid`, which no override waives, on a rollback, a conflicting
+record, a bad signature, or a record signed by an authority not entitled
+to the state it asserts. A publisher's record can only withdraw. A
+remembered withdrawal persists until a fresh, valid record from an
+entitled authority restores the digest. When no current record is
+obtainable, including a stale one, the consumer MUST report `unknown`
+and MUST NOT report clear; policy (`on_unknown`) decides whether that
+warns or blocks.
+
+<a id="req-oci-019"></a>
+**[req-oci-019]** A consumer providing the OCI source capability SHOULD
+remember a verified withdrawal even when the install that saw it is
+refused, keyed on both the manifest digest and the signed payload layer
+digest, and SHOULD persist nothing else from a refused install. A
+record that restores a digest persists only on a committed install.
+
+#### 7.1.1.7 Overrides and outcomes
+
+<a id="req-oci-020"></a>
+**[req-oci-020]** A consumer providing the OCI source capability MAY
+offer a local override for a `withdrawn` or `unknown` outcome of one
+digest, and for no other outcome. When it does, it MUST record who,
+when, which digest and why, durably and locally, before anything is
+activated, and MUST NOT write the override into the manifest or the
+lockfile.
+
+<a id="req-oci-021"></a>
+**[req-oci-021]** A consumer providing the OCI source capability MUST
+NOT contact a status source that policy did not configure, and MUST
+send only digests in a status request.
+
+**Outcomes (informative).** A refused install exits non-zero without
+rewriting the lockfile. Mode, status and overrides are never written to
+the manifest or the lockfile. A machine-readable outcome per entry uses
+the vocabulary `withdrawn`, `unknown`, `missing-evidence`,
+`override-recorded` and `status-invalid`. APM reports it on the
+refusal's error line and, when asked, in a report file; this amendment
+names no fixed path for it.
+
+**Section 1.1** signature non-goal gains: "except the Experimental OCI
+source capability (Appendix F)". Section 10.12 is unchanged and stays
+reserved.
+
+**Section 10.19 (new): OCI source threats (informative).** Three
+threats specific to this capability:
+
+1. *Manifest re-wrap under content-only evidence.* A registry can serve
+   a new manifest around a signed payload, changing its type, kind or
+   config. req-oci-008 and req-oci-011 refuse every field that is not
+   bound to signed content; req-oci-017 keys withdrawal on the payload
+   digest so a re-wrap does not evade it.
+2. *Status rollback and the freeze window.* A mirror can replay an old
+   clear record. req-oci-018 refuses a rollback below the high-water
+   mark; a client that never saw the withdrawal reports `unknown` once
+   the record is stale. The residual window is the record's validity.
+3. *Cross-origin token forwarding.* A redirect or a token realm on
+   another origin could receive a registry credential. req-oci-016
+   limits where a credential goes.
+
+**Section 10.11** gains rows:
+
+| # | Attack surface | Mitigation requirement(s) | Posture |
+|---|----------------|---------------------------|---------|
+| 28 | OCI manifest re-wrap under content-only evidence | req-oci-008, req-oci-011, req-oci-017 | Consumer-default (capability) |
+| 29 | OCI status rollback or replay | req-oci-017, req-oci-018, req-oci-019 | Consumer-default (capability) |
+| 30 | OCI registry token forwarded across origins | req-oci-016, req-oci-003 | Consumer-default (capability) |
+
+**Appendix A** gains two rows, both Experimental (Appendix F):
+
+| Resource | Schema |
+|----------|--------|
+| OCI source lock version 5 (Experimental, Appendix F) | `schemas/lockfile-oci-v1.schema.json`: adds `oci` to `source`, `"5"` to `lockfile_version`, and the `evidence` object |
+| OCI source policy block (Experimental, Appendix F) | `schemas/policy-oci-v1.schema.json`: types the top-level `oci` block |
+
+The published lockfile and policy resources are unchanged.
+
+**Appendix F** gains this row, and the sentence after the table:
+
+| Section | Requirements | Amendment |
+|---------|--------------|-----------|
+| 7.1.1 OCI registry source | req-oci-001 to req-oci-021 | 1.1-02 |
+
+> Lockfile version `"5"`, the `lockfile-oci-v1` and `policy-oci-v1`
+> schema resources and the top-level `oci` policy block belong to this
+> capability and are outside the guarantee with it.
+
+**Appendix C** gains req-oci-001 to req-oci-021: MUST for each, except
+req-oci-014 and req-oci-019 (SHOULD). **Section 11.3.2 (Consumer)**
+gains every req-oci ID except req-oci-014, a SHOULD on a policy
+document, which is listed with the governance requirements.
+
+> **Note (non-normative).** Publishing stays with general-purpose OCI
+> tooling and the registries; this amendment defines no publish client.
+
+| Version | Date | Change |
+|---------|------|--------|
+| 1.1-02 r1 | 2026-12-18 | Re-drafted after spec-guardian round 1 (F1 to F24): renumbered from its pre-1.0 number to 1.1-02; Appendix F placement; new req-oci IDs instead of in-place meaning changes to req-lk-003 and req-lk-013; lockfile version "5" defined in Section 5.4 (may return to "4"); entry identity and fields; evidence record and replay no-downgrade; content-only binding; known-profile table; payload-digest withdrawal keying; status semantics with status-invalid; credential scope; ABNF; pinned external specifications; Section 10.19 threats. |
