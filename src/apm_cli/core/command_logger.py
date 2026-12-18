@@ -445,7 +445,7 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
-        self._lockfile_before: tuple[object, bytes | None] | None = None
+        self._lockfile_watch: tuple[object, int] | None = None  # (lock path, publishes)
         self._personal_changed = 0  # personal (receipted) files written or retired
         self._kept_edited: set[str] = set()  # edited files kept in place, each named once
         self._kept_unverified: set[str] = set()  # kept because APM could not read them
@@ -640,24 +640,28 @@ class InstallLogger(CommandLogger):
         self._lockfile_written = True
 
     def watching_lockfile(self, apm_dir):
-        """Note apm.lock.yaml's bytes before the command; returns *apm_dir* (#7112).
+        """Watch the scope's apm.lock.yaml for the summary; returns *apm_dir* (#7112).
 
-        The summary compares them at the end, so a lock any writer rewrote (an MCP
-        config, a team-harness record) never reads as "No changes".
+        The summary asks the lockfile's one write owner whether this command
+        published, staged or removed it since, so a lock any writer rewrote (an MCP
+        config, a team-harness record) never reads as "No changes". Nothing is read.
         """
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_write_authority import lockfile_publishes
 
         path = get_lockfile_path(apm_dir)
-        self._lockfile_before = (path, _file_bytes(path))
+        self._lockfile_watch = (path, lockfile_publishes(path))
         return apm_dir
 
     def _lockfile_changed(self) -> bool:
         if self._lockfile_written:
             return True
-        if self._lockfile_before is None:
+        if self._lockfile_watch is None:
             return False
-        path, before = self._lockfile_before
-        return _file_bytes(path) != before
+        from apm_cli.deps.lockfile_write_authority import has_staged_lockfile, lockfile_publishes
+
+        path, publishes = self._lockfile_watch
+        return lockfile_publishes(path) != publishes or has_staged_lockfile(path) is not None
 
     def record_personal_changes(self, count: int) -> None:
         """Personal-harness files this run wrote or retired: never an unchanged run."""
@@ -1532,12 +1536,3 @@ class InstallLogger(CommandLogger):
             f"Install failed after {elapsed_seconds:.1f}s.",
             symbol="error",
         )
-
-
-def _file_bytes(path) -> bytes | None:
-    """The file's bytes, or None when it is absent or unreadable."""
-    try:
-        with open(path, "rb") as handle:
-            return handle.read()
-    except OSError:
-        return None

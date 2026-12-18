@@ -2,7 +2,7 @@
   "issue": 7112,
   "pr": 7115,
   "fixed_in": "Unreleased",
-  "summary": "After a 0.42 upgrade, a lockfile still recording a root self-defined MCP server's legacy <VAR> values was rewritten to the manifest's ${VAR} by the next plain apm install, which printed '[i] No changes -- install state already up to date': the install summary only knew about the lockfile phase's own write (record_lockfile_write), not a write by another writer such as the MCP integrator. The install logger now notes apm.lock.yaml's bytes before the command and the summary reports 'Updated apm.lock.yaml' whenever they changed, whichever writer changed them. The same owner closes D7 (#6609): committing a harness folder makes the next install add its team lock row, which the summary now names instead of 'No changes'.",
+  "summary": "After a 0.42 upgrade, a lockfile still recording a root self-defined MCP server's legacy <VAR> values was rewritten to the manifest's ${VAR} by the next plain apm install, which printed '[i] No changes -- install state already up to date': the install summary only knew about the lockfile phase's own write (record_lockfile_write), not a write by another writer such as the MCP integrator. The summary now asks the lockfile's one write owner (deps/lockfile_write_authority.py: lockfile_publishes, has_staged_lockfile) whether this command published or staged apm.lock.yaml, whichever writer did, and reports 'Updated apm.lock.yaml'; it reads no lockfile bytes. The same owner closes D7 (#6609): committing a harness folder makes the next install add its team lock row, which the summary now names instead of 'No changes'.",
   "failure_modes": [
     "observation"
   ],
