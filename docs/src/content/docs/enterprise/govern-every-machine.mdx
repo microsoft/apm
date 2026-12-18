@@ -26,7 +26,7 @@ Start with the table, then close each gap: projects and CI, user scope, and the 
 Read the stack bottom up: the machine file, then one base, then any `--policy` or
 `--policy-add` additions. Each layer can add restrictions, never remove them (the
 [merge rules](../../reference/policy-schema/#merge-rules)). `apm policy status` lists the
-layers in that order.
+machine file, then the base; a command's own additions show in its `[i] Policy:` line.
 
 `--no-policy` and `APM_POLICY_DISABLE=1` skip every layer, unless the machine file sets
 `required: true`. With `APM_POLICY_SOURCE` set, APM refuses `--no-policy`; use
@@ -158,7 +158,8 @@ dependencies:
 [x] APM_POLICY_DISABLE=1 is refused: admin policy /etc/apm/policy.yml sets required: true. Only an administrator can change or remove that file.
 ```
 
-Without `required: true`, both bypasses still work.
+Without `required: true`, both bypasses still work, unless the machine file is refused or
+cannot load; then APM refuses the bypass too.
 
 - **Owned by an administrator.** A file no administrator owns is ignored, with one
   warning naming its owner. A link, or a file that users other than its owner can write, is
@@ -178,7 +179,8 @@ apm policy status          # this project
 apm policy status -g       # user scope
 ```
 
-On a governed laptop, `apm policy status -g` shows both layers, machine file first:
+On a governed laptop, `apm policy status -g` shows both layers, machine file first
+(abridged from its table):
 
 ```text frame="none"
   Source           admin policy /etc/apm/policy.yml + url:https://policies.contoso.example/apm-policy.yml
@@ -197,7 +199,9 @@ Add `--check` to exit 1 when no usable policy resolves, or `--json` for scripts.
 
 2. **Test the machine file** before you ship it: a broken file stops every
    policy-enforcing command on the machine. Check its rules with
-   `apm policy status --policy-source ./policy.yml --check`.
+   `apm policy status --policy-source ./policy.yml --check`. That checks the rules only;
+   ownership, permissions and a local-only `extends:` are checked once the file is at
+   the system path.
 
 3. **Distribute it** with your device management, owned by root (`SYSTEM` or
    Administrators on Windows) and writable by no one else. Start without

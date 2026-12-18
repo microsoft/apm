@@ -27,12 +27,12 @@ for the report `apm audit --ci -f json` writes.
 | [`manifest-v0.1.48`](/apm/specs/schemas/manifest-v0.1.48.schema.json) | `apm.yml`, revision 0.1.48 | Superseded | Still accepted; rejects `targets: []`. |
 | [`manifest-v0.1.41`](/apm/specs/schemas/manifest-v0.1.41.schema.json), [`manifest-v0.1`](/apm/specs/schemas/manifest-v0.1.schema.json) | `apm.yml`, earlier v0.1 revisions | Superseded | Still accepted. See [manifest schema](../../reference/manifest-schema/) for what they reject. |
 | [`manifest-source-replacements-v1`](/apm/specs/schemas/manifest-source-replacements-v1.schema.json) | `apm.yml` with source replacements | Proposed | Unratified opt-in proposal. |
-| [`lockfile-v0.1.68`](/apm/specs/schemas/lockfile-v0.1.68.schema.json) | `apm.lock.yaml`, `lockfile_version` 1, 2 and 4 | Current | The only lockfile schema that admits version 4, which a new lockfile carries once it records package hashes. |
+| [`lockfile-v0.1.68`](/apm/specs/schemas/lockfile-v0.1.68.schema.json) | `apm.lock.yaml`, `lockfile_version` 1, 2 and 4 | Current | The only lockfile schema that admits version 4, which a new lockfile carries once it records package hashes or local deployed-file hashes. |
 | [`lockfile-v0.1.60`](/apm/specs/schemas/lockfile-v0.1.60.schema.json), [`v0.1.46`](/apm/specs/schemas/lockfile-v0.1.46.schema.json), [`v0.1.41`](/apm/specs/schemas/lockfile-v0.1.41.schema.json), [`v0.1`](/apm/specs/schemas/lockfile-v0.1.schema.json) | `apm.lock.yaml`, `lockfile_version` 1 and 2 | Superseded | Valid for lockfiles at version 1 or 2. |
 | [`lockfile-source-replacements-v1`](/apm/specs/schemas/lockfile-source-replacements-v1.schema.json) | `apm.lock.yaml`, `lockfile_version` 3 | Proposed | Unratified opt-in proposal. |
 | [`policy-1.0.0-rc.2`](/apm/specs/schemas/policy-1.0.0-rc.2.schema.json) | `apm-policy.yml`, OpenAPM 1.0.0-rc.2 | Release candidate | Same constraints as `policy-v0.1.92`. |
 | [`policy-v0.1.92`](/apm/specs/schemas/policy-v0.1.92.schema.json) | `apm-policy.yml`, revision 0.1.92 | Current | Documents `$schema` and `schema_required`. APM reads it as `policy-v0.1`. |
-| [`policy-v0.1`](/apm/specs/schemas/policy-v0.1.schema.json) | `apm-policy.yml`, OpenAPM v0.1 | Current | The id APM error messages suggest. APM reads any `policy-v0.1.N` id as this one. |
+| [`policy-v0.1`](/apm/specs/schemas/policy-v0.1.schema.json) | `apm-policy.yml`, OpenAPM v0.1 | Current | The major-0 id APM error messages suggest. APM reads any `policy-v0.1.N` id as this one. |
 | [`requirements-v0.1`](/apm/specs/schemas/requirements-v0.1.schema.json) | The OpenAPM v0.1 [requirements manifest](/apm/specs/manifests/openapm-v0.1.requirements.yml) | Current | For conformance tooling. |
 
 - **Current:** the revision to pin today.
@@ -114,8 +114,8 @@ the error envelope; see [`apm audit`](../../reference/cli/audit/).
 
 ## Relationship to OpenAPM 1.0
 
-These files are the machine-readable half of the OpenAPM specification. The
-OpenAPM 1.0 specification is published alongside them and defines what each
-field means. If a schema and the specification prose disagree, the prose
+These files are the machine-readable half of the OpenAPM specification, which
+defines what each field means: [OpenAPM v0.1](../openapm-v01/) is published, and
+the 1.0 release-candidate notes are in the [editor's draft](../openapm-editors-draft/). If a schema and the specification prose disagree, the prose
 wins. [Compatibility guarantees](../../reference/compatibility-guarantees/)
 lists what APM 1.x keeps stable and the tests that enforce it.

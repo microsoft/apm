@@ -29,7 +29,7 @@ Name the harnesses whose files the team commits. Here, Copilot and Claude Code:
 ```bash frame="terminal"
 apm targets add copilot claude
 apm install
-git add apm.yml apm.lock.yaml .github .claude .agents
+git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents
 git commit -m "Share agent setup for Copilot and Claude Code"
 ```
 
@@ -57,8 +57,8 @@ apm install
 ```
 
 ```text frame="none"
-[+] Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)
-[i] Saved for this clone; the next install deploys to them
+Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)
+Saved for this clone; the next install deploys to them
 ```
 
 The install deploys the team's packages to Copilot, Claude Code and Cursor,
@@ -98,7 +98,7 @@ wrote for Chen and keeps any he edited.
 If Claude Code is not one of the team's harnesses, `apm compile` writes the
 team's instructions into an APM-marked section of `CLAUDE.local.md`. Your own
 lines outside the markers are kept, and the file stays out of git. Compile skips the file in a few cases and says why in
-one `[i]` line; other personal harnesses get no compiled file today. Details:
+one line; other personal harnesses get no compiled file today. Details:
 [personal instructions](../../reference/cli/targets/#personal-instructions).
 
 ## When a personal harness becomes the team's
@@ -108,7 +108,7 @@ When the team adopts Cursor, run the team command without `--local`:
 ```bash frame="terminal"
 apm targets add cursor
 apm install
-git add apm.yml apm.lock.yaml .cursor
+git add apm.yml apm.lock.yaml .gitattributes .cursor
 git commit -m "Share agent setup for Cursor"
 ```
 
@@ -121,7 +121,7 @@ lines. The files stay where they are, and the install records them in
 APM infers the team's harnesses: those `apm.lock.yaml` records plus the
 harness folders git tracks, such as `.claude/`. Every other harness folder in your clone stays personal. In a new
 repository with neither, `apm install` deploys to your folders as personal and
-prints one `[i]` line on how to share a harness: run
+prints an `[i]` note on how to share a harness: run
 `apm targets add <harness>` and `apm install`, then commit `apm.yml` and
 `apm.lock.yaml`.
 
