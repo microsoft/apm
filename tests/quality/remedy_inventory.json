@@ -2624,6 +2624,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/compilation/agents_md_check.py::root_context_compile_remedy | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "root-context-compile"
+      ]
+    },
+    {
       "id": "src/apm_cli/compilation/claude_agents_md.py::claude_agents_md_blocker_warning | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4353,14 +4361,6 @@
       ],
       "step": "J10:7",
       "outcome": "after the printed declaration (codex added to targets: in ~/.apm/apm.yml), the printed 'apm compile -g' writes ~/.codex/AGENTS.md with the installed instruction"
-    },
-    {
-      "id": "src/apm_cli/install/phases/finalize.py::_project_compile_hint | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "root-context-compile"
-      ]
     },
     {
       "id": "src/apm_cli/install/phases/integrate.py::_run_executable_approval_prompt | apm approve {package}",
