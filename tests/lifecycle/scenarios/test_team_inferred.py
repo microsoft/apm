@@ -444,28 +444,32 @@ _MCP_MANIFEST = (
 )
 
 
-@pytest.mark.parametrize("stated", [False, True], ids=["detected", "stated-target"])
+@pytest.mark.parametrize("shape", ["detected", "stated-target", "tracked-marker"])
 def test_an_empty_team_gives_a_personal_harness_no_shared_mcp_file(
-    tmp_path: Path, stated: bool
+    tmp_path: Path, shape: str
 ) -> None:
     """D4 (QL): with an empty inferred team, a detected personal claude gets the
     package's files but no shared .mcp.json and no team lock row, and the run says so.
-    Control: a stated --target claude selects claude, so its MCP config is written."""
+    Controls: a stated --target claude selects claude, and a new project's first install
+    whose claude is the team's (a git-tracked .claude/) still configures its MCP."""
     world = TeamWorld(tmp_path)
     ana = world.dev("ana")
     ana.write("apm.yml", _MCP_MANIFEST)
     ana.write(".apm/instructions/rule.instructions.md", "---\napplyTo: '**'\n---\n# rule\n")
-    ana.git("add", "apm.yml", ".apm")
+    if shape == "tracked-marker":
+        ana.write(".claude/settings.json", "{}\n")
+    ana.git("add", "-A")
     ana.git("commit", "--quiet", "-m", "team")
-    (ana.project / ".claude").mkdir()
+    (ana.project / ".claude").mkdir(exist_ok=True)
 
-    result = ana.apm("install", *(("--target", "claude") if stated else ()))
+    result = ana.apm("install", *(("--target", "claude") if shape == "stated-target" else ()))
 
     args = _args(ana, result)
     assert result.returncode == 0, args
     lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
-    if stated:
+    if shape != "detected":
         assert (ana.project / ".mcp.json").is_file(), args
+        assert "target: mcp" in lock, (lock, args)
         return
     assert not (ana.project / ".mcp.json").exists(), args
     assert "target: mcp" not in lock, (lock, args)
