@@ -253,7 +253,6 @@ def _report_uninstall_outcome(
     integration_cleanup_error: Exception | None,
     mcp_cleanup_error: Exception | None,
     lsp_cleanup_error: Exception | None,
-    mcp_cleanup_fatal: bool,
     consented_deletions: Iterable[str] = (),
     *,
     lock_saved: bool = True,
@@ -261,7 +260,8 @@ def _report_uninstall_outcome(
     """Render the final summary and return whether cleanup was incomplete.
 
     A reported package failure leaves the uninstall incomplete, so the command
-    exits non-zero instead of claiming success (#4703).
+    exits non-zero instead of claiming success (#4703); so does any MCP cleanup
+    error, whatever its type (#7111).
     """
     _report_consented_deletions(logger, consented_deletions)
     # Cleanup evidence warnings (#3701) name kept files before the outcome.
@@ -276,7 +276,7 @@ def _report_uninstall_outcome(
     elif package_failures:
         noun = "package" if package_failures == 1 else "packages"
         logger.error(f"Uninstall incomplete: {package_failures} {noun} failed (see above).")
-    elif not mcp_cleanup_fatal and lsp_cleanup_error is None and not integration_incomplete:
+    elif mcp_cleanup_error is None and lsp_cleanup_error is None and not integration_incomplete:
         if integration_cleanup_error is None:
             _report_complete_once_committed(logger, f"Uninstall complete: {summary}")
         else:
@@ -286,7 +286,7 @@ def _report_uninstall_outcome(
     return (
         not lock_saved
         or package_failures > 0
-        or mcp_cleanup_fatal
+        or mcp_cleanup_error is not None
         or lsp_cleanup_error is not None
         or integration_incomplete
         or integration_cleanup_error is not None
@@ -1798,7 +1798,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         from ...adapters.client.intellij import IntelliJConfigError
 
         mcp_cleanup_error = None
-        mcp_cleanup_fatal = False
         try:
             if _pre_uninstall_mcp_servers or (lockfile and lockfile.mcp_target_servers):
                 apm_package = APMPackage.from_apm_yml(manifest_path)
@@ -1822,7 +1821,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             # Only kept and released proven edits: the removal converged (QL ruling (1)).
             if not warn_released_only(cleanup_error, logger):
                 mcp_cleanup_error = cleanup_error
-                mcp_cleanup_fatal = True
                 # The remedies render here, uninstall's own (remedy inventory).
                 _report_mcp_cleanup_failure(
                     cleanup_error,
@@ -1893,7 +1891,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             integration_cleanup_error,
             mcp_cleanup_error,
             lsp_cleanup_error,
-            mcp_cleanup_fatal,
             deletion_evidence.take_consented_deletions(),
             lock_saved=lock_saved,
         )

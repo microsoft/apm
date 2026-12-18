@@ -85,7 +85,7 @@ def test_reported_package_failure_makes_uninstall_incomplete(
     cleanup = IntegrationCleanupOutcome({}, {}, [], 0, package_failures=reintegrated)
 
     incomplete = _report_uninstall_outcome(
-        logger, "removed 1 package", cleanup, None, None, None, False
+        logger, "removed 1 package", cleanup, None, None, None
     )
 
     assert incomplete is True

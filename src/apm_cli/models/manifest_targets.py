@@ -374,11 +374,21 @@ class ManifestTargetDeclaration:
                     self._raise_invalid_selection()
             return None
         names, _vendor = _split_vendor_targets(
-            parse_targets_field(data, allow_empty_singular=not strict)
+            parse_targets_field(self._singular_resolved(data), allow_empty_singular=not strict)
         )
         if self.empty_team:
             return []
         return names or None
+
+    def _singular_resolved(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A valid singular ``target:`` with aliases resolved as install resolves them.
+
+        The singular key still admits ``agents`` (OpenAPM 4.2.1), which the plural
+        vocabulary refuses, so its names go through :attr:`canonical` first (#7111).
+        """
+        if self.spelling != "target" or "targets" in data or not self._is_valid():
+            return data
+        return {"target": list(self.canonical)} if self.canonical else data
 
     def _raise_invalid_selection(self) -> None:
         from ..core.errors import TargetResolutionError
