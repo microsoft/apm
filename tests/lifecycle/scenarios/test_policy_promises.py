@@ -790,21 +790,18 @@ _LOCAL_SETTINGS_NOTE = (
             None,
             True,
             id="user-authored",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
         pytest.param(
             ".claude/settings.json",
             None,
             True,
             id="sibling-settings",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
         pytest.param(
             _LOCAL_SETTINGS,
             [".claude", _LOCAL_SETTINGS],
             True,
             id="named-by-policy",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
     ],
 )
