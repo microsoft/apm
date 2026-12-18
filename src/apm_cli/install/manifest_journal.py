@@ -307,7 +307,7 @@ class ManifestJournal:
         self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
         if not any(ref() is not None for ref in _OWNERS):
             forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
-        _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
+        _JOURNALED.setdefault(self.manifest_path, prior)  # a restore puts back only our bytes
         self._begun = False  # QL: no record (or marker) before the first write it names
         _ACTIVE = self
 
@@ -500,8 +500,10 @@ def restore_overwrites_user(path: Any) -> bool:
         return False  # not journaled here: the caller's own restore stands
     try:
         current = published_status(_resolved(named))
-        wrote = _WRITTEN.get(_write_token(current))  # a same-tick save: the hash decides (#6664)
-        return wrote is None or (held := _regular_or_none(named)) is None or _digest(held) != wrote
+        wrote, held = _WRITTEN.get(_write_token(current)), _regular_or_none(named)  # (#6664)
+        if wrote is None:  # never written here: a save only if it moved since the start
+            return held != _JOURNALED[named]
+        return held is None or _digest(held) != wrote
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
@@ -513,9 +515,9 @@ def restore_overwrites_user(path: Any) -> bool:
         return True
 
 
-# The apm.yml paths this process journals; each published one's write token -> the
-# sha256 of the bytes that write produced (#6649, #6664).
-_JOURNALED: set[Path] = set()
+# The apm.yml paths this process journals -> their bytes when the command began; each
+# published one's write token -> the sha256 of the bytes that write produced (#6649, #6664).
+_JOURNALED: dict[Path, bytes | None] = {}
 _WRITTEN: dict[tuple[int, ...], str] = {}
 
 
