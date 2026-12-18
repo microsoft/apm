@@ -816,6 +816,29 @@ def has_bundle_natives(deploy_root: Path, *, user_scope: bool) -> bool:
         return True
 
 
+def unadmitted_bundle_natives(
+    deploy_root: Path, allow_provider: Callable[[], Any], *, user_scope: bool
+) -> list[tuple[str, str]]:
+    """``(slug, reason)`` for each registration its key no longer grants, or apm.yml declares.
+
+    The one judgement install's retirement and ``apm audit --ci`` share. A receipt
+    that cannot be read or verified raises :class:`BundleNativeError`.
+    """
+    receipt = _Receipt.load(deploy_root, user_scope=user_scope)
+    receipt.verify(deploy_root, user_scope=user_scope)
+    found: list[tuple[str, str]] = []
+    allow = None
+    for slug, record in sorted(receipt.plugins.items()):
+        if _declared_natively(str(record["name"]), user_scope=user_scope):
+            found.append((slug, "apm.yml declares it"))
+        elif record.get("types"):
+            # A gate-off install recorded no key: once the gate is on, nothing grants it.
+            allow = allow_provider() if allow is None else allow
+            if not all(_approved(allow, record["key"], t) for t in record["types"]):
+                found.append((slug, "approval no longer granted"))
+    return found
+
+
 def retire_unadmitted_bundle_natives(
     deploy_root: Path,
     allow_provider: Callable[[], Any],
@@ -826,26 +849,12 @@ def retire_unadmitted_bundle_natives(
 ) -> None:
     """Retire a registration whose key no longer grants what it ships, or that apm.yml declares."""
     try:
-        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
-        receipt.verify(deploy_root, user_scope=user_scope)
+        unadmitted = unadmitted_bundle_natives(deploy_root, allow_provider, user_scope=user_scope)
     except BundleNativeError as exc:
         if logger is not None:
             logger.warning(_kept("local-bundle native plugins", exc))
         return
-    if not receipt.plugins:
-        return
-    allow = None
-    for slug, record in sorted(receipt.plugins.items()):
-        reason = None
-        if _declared_natively(str(record["name"]), user_scope=user_scope):
-            reason = "apm.yml declares it"
-        elif record.get("types"):
-            # A gate-off install recorded no key: once the gate is on, nothing grants it.
-            allow = allow_provider() if allow is None else allow
-            if not all(_approved(allow, record["key"], t) for t in record["types"]):
-                reason = "approval no longer granted"
-        if reason is None:
-            continue
+    for slug, reason in unadmitted:
         if dry_run:
             logger.dry_run_notice(f"Would retire native plugin from local bundle '{slug}'")
             continue

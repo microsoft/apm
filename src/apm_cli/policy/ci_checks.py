@@ -1610,13 +1610,49 @@ def _check_local_bundle_hooks(
         return CheckResult(name="local-bundle-hooks", passed=False, message=str(exc))
     if problems:
         return _bundle_hook_ownership_result(problems)
-    if not unadmitted and not canvas:
+    natives = _unadmitted_natives(deployment_root, allow_provider, user_scope=user_scope)
+    if not unadmitted and not canvas and not natives:
         return CheckResult(
             name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
         )
+    return _unadmitted_bundle_result(
+        {
+            "hooks": [f"{item.slug}: {item.reason}" for item in unadmitted],
+            "canvas extensions": [f"{item.slug}: canvas: {item.reason}" for item in canvas],
+            "native plugins": natives,
+        }
+    )
+
+
+def _lockless_natives(deployment_root: Path, manifest: APMPackage, user_scope, no_policy):
+    """:func:`_unadmitted_natives` for a scope with no lockfile (a native-only bundle)."""
+    from ..security.executables import resolve_project_exec_allow_map
+
+    def allow_provider():
+        return resolve_project_exec_allow_map(
+            deployment_root, manifest, no_policy=no_policy, user_scope=user_scope
+        )
+
+    return _unadmitted_natives(deployment_root, allow_provider, user_scope=user_scope)
+
+
+def _unadmitted_natives(deployment_root: Path, allow_provider, *, user_scope: bool) -> list[str]:
+    """Each native bundle registration its grant no longer admits: a deny retires nothing
+    until the next install, so audit judges the receipt itself (#6823)."""
+    from ..install.local_bundle_native import BundleNativeError, unadmitted_bundle_natives
+
+    try:
+        found = unadmitted_bundle_natives(deployment_root, allow_provider, user_scope=user_scope)
+    except BundleNativeError:
+        return []  # indeterminate, as an unreadable package is: install names it
+    return [f"{slug}: native plugin: {reason}" for slug, reason in found]
+
+
+def _unadmitted_bundle_result(found: dict[str, list[str]]) -> CheckResult:
+    """The failing ``local-bundle-hooks`` result, one count per unadmitted surface."""
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
-        for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))
+        for kind, items in found.items()
         if items
     ]
     return CheckResult(
@@ -1626,10 +1662,7 @@ def _check_local_bundle_hooks(
             f"{'; '.join(counts)}; {remediation.BUNDLE_HOOKS_UNADMITTED.clause()}, "
             f"or {remediation.BUNDLE_HOOKS_APPROVED.clause()}"
         ),
-        details=[
-            *(f"{item.slug}: {item.reason}" for item in unadmitted),
-            *(f"{item.slug}: canvas: {item.reason}" for item in canvas),
-        ],
+        details=[line for items in found.values() for line in items],
     )
 
 
@@ -1857,6 +1890,10 @@ def run_baseline_checks(
                     apm_yml_path, deployment_root, user_scope=user_scope, targets=resolved_targets
                 )
             )
+        if manifest is not None and (
+            natives := _lockless_natives(deployment_root, manifest, user_scope, no_policy)
+        ):  # a native-only bundle records nothing in a lockfile (#6823)
+            result.checks.append(_unadmitted_bundle_result({"native plugins": natives}))
         return result
 
     if lock is None or manifest is None:
