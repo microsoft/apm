@@ -5201,6 +5201,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Package-target authorization re-reads the raw manifest targets field.",
     ),
     MutationCase(
+        guard_id="registry-delegation-marketplace-catalog-policy",
+        rule_id="registry_delegation.marketplace_catalog_policy",
+        path="src/apm_cli/marketplace/client.py",
+        old="    refuse_denied_catalog(source)  # a cache written before the rule is not served\n",
+        new="",
+        intent="A cached marketplace catalog is served without judging marketplace.allow.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-mcp-effective-registries",
         rule_id="registry_delegation.mcp_effective_registries",
         path="src/apm_cli/policy/install_preflight.py",

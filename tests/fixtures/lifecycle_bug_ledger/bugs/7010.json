@@ -1,0 +1,22 @@
+{
+  "issue": 7010,
+  "pr": 7010,
+  "fixed_in": "Unreleased",
+  "summary": "Under an org policy whose marketplace.allow does not name a marketplace, apm fetched and cached that marketplace's catalog (install resolution, marketplace update and browse, search, view, outdated) before the install gate refused it, and served a catalog cached before the rule. One owner, marketplace/catalog_policy.refuse_denied_catalog, now judges the registered origin before any catalog request, cache read or cache write.",
+  "failure_modes": [
+    "outcome",
+    "cache"
+  ],
+  "properties": [
+    "outcome.local_refusal_before_network"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_denied_marketplace_is_refused_and_its_index_judged",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_denied_marketplace_is_never_refreshed_or_browsed",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_locked_plugin_from_a_now_denied_marketplace_reads_no_catalog",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_locked_plugin_from_a_denied_marketplace_is_refused_on_replay",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_listing_a_denied_marketplace_reads_no_catalog"
+  ],
+  "why_missed": "the marketplace.allow oracle judged only the install gate's verdict and the deployed state, never egress or the catalog cache: the gate runs after resolution, which had already called fetch_or_cache, and the marketplace commands (update, browse, search, view, outdated) read catalogs with no policy check (red-first at 4d9f370a on RC2 478f611d: 7 cells)",
+  "negative_control": "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_an_allowed_marketplace_still_resolves_and_caches (an allowed marketplace still resolves and caches); the architecture MutationCase registry-delegation-marketplace-catalog-policy drops the owner call from _cached_catalog and the guard turns red"
+}

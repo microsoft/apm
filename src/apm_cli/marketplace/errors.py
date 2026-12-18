@@ -221,6 +221,20 @@ class MarketplaceEgressRefusedError(MarketplaceFetchError):
     """
 
 
+class MarketplacePolicyRefusedError(MarketplaceEgressRefusedError):
+    """Raised before any request or cache read when org policy ``marketplace.allow``
+    does not admit a catalog's origin. A policy refusal: no cached copy is served."""
+
+    RETRY_HINT = (
+        "Remove the marketplace, or ask your org admin to add its origin to "
+        "marketplace.allow ('apm policy status' shows the active policy)."
+    )
+
+    def __init__(self, name: str, reason: str = ""):
+        super().__init__(name, reason, retry_hint=self.RETRY_HINT)
+        self.args = (f"Marketplace '{name}' is blocked by org policy: {reason}. {self.RETRY_HINT}",)
+
+
 class MarketplaceFreshnessError(MarketplaceFetchError):
     """Raised when an explicit refresh cannot revalidate a marketplace catalog.
 
