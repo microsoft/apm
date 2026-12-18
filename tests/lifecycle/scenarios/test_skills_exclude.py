@@ -452,3 +452,39 @@ def test_uninstalling_another_dependency_keeps_an_exclusion_selection(
     assert row["skill_subset"] == kept["skill_subset"] == ["build", "review"]
     again = driver.run(world, ("install", "--frozen"))
     assert again.returncode == 0, (again.stdout, again.stderr)
+
+
+def test_manifestless_agent_folder_bundle_replays_an_exclusion_frozen(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    bundle = world.project.parent / "npx-layout"
+    for name in ("fmt", "lint", "review"):
+        _skill_at(bundle / ".agents" / "skills" / name, name)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest["dependencies"] = {"apm": [{"path": "../npx-layout", "skills": {"exclude": ["lint"]}}]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+
+    first = driver.run(world, ("install",))
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    assert _deployed(world) == ["fmt", "review"]
+    installed = _snapshot(world)
+
+    frozen = driver.run(world, ("install", "--frozen"))
+    assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
+    assert _deployed(world) == ["fmt", "review"], "frozen must not widen the deployment"
+    assert _snapshot(world) == installed
+
+    manifest["dependencies"]["apm"][0]["skills"] = {"exclude": ["typo"]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    bad = driver.run(world, ("install", "--frozen"))
+    assert bad.returncode != 0
+    assert "typo" in bad.stdout + bad.stderr
+
+
+def _skill_at(folder, name: str) -> None:
+    folder.mkdir(parents=True)
+    text = f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n"
+    (folder / "SKILL.md").write_text(text, encoding="ascii")
