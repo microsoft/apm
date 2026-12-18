@@ -28,9 +28,7 @@ def _copy_extension_map(value: object) -> dict[str, Any]:
     return {str(key): item for key, item in value.items()}
 
 
-def _replayed_skill_subset(
-    skill_subset: list[str], skill_exclude: list[str] | None
-) -> list[str] | None:
+def _replayed(skill_subset: list[str], skill_exclude: list[str] | None) -> list[str] | None:
     """The resolved skills a replay deploys; an exclusion that left none is explicit zero."""
     from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
 
@@ -39,8 +37,35 @@ def _replayed_skill_subset(
     return [SKILL_SELECT_NONE] if skill_exclude else None
 
 
+def _locked_skill_fields(source: Any) -> dict[str, list[str] | None]:
+    """``skill_subset`` and ``skill_exclude`` of a lock row built from *source*.
+
+    *source* is a parsed lock mapping or a ``DependencyReference``. The explicit-zero
+    sentinel of an exclusion that removed every skill is never recorded.
+    """
+    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+
+    get = source.get if isinstance(source, dict) else lambda key: getattr(source, key, None)
+    subset = get("skill_subset")
+    kept = [n for n in sorted(subset or ()) if n != SKILL_SELECT_NONE]
+    exclude = get("skill_exclude")
+    if isinstance(source, dict):
+        return {"skill_subset": list(subset or []), "skill_exclude": _exclude_list(exclude)}
+    return {"skill_subset": kept, "skill_exclude": _exclude_list(exclude, sort=True)}
+
+
+def _exclude_list(value: Any, *, sort: bool = False) -> list[str] | None:
+    """A copy of a recorded or declared ``skills: {exclude}`` list; ``None`` when not an exclusion."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    return sorted(value) if sort else list(value)
+
+
 def _replay_pairing(
-    skill_subset: list[str], target_subset: list[str], records: Any
+    skill_subset: list[str],
+    target_subset: list[str],
+    records: Any,
+    skill_exclude: list[str] | None = None,
 ) -> SkillTargetSelection | None:
     """Return the exact pairing a lock entry replays, or ``None`` for a product.
 
@@ -48,7 +73,8 @@ def _replay_pairing(
     deployed); audit and frozen install reject them via ``selection()``.
     """
     try:
-        pairing = SkillTargetSelection.from_lock_fields(skill_subset, target_subset, records)
+        skills = _replayed(skill_subset, skill_exclude)
+        pairing = SkillTargetSelection.from_lock_fields(skills, target_subset, records)
     except ValueError:
         return None
     return None if pairing.is_product else pairing

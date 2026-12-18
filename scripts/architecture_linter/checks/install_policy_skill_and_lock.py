@@ -228,7 +228,7 @@ _CLASS_BOUNDARY = re.compile(r"^class ")
 # ``self.skill_subset``, so separate needles would pass with ``skill_subset=None``.
 _LOCKED_SUBSET_NEEDLES = (
     "DependencyReference(",
-    "skill_subset=_replayed_skill_subset(self.skill_subset, self.skill_exclude)",
+    "skill_subset=_replayed(self.skill_subset, self.skill_exclude)",
 )
 
 

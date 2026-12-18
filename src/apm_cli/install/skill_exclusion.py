@@ -7,6 +7,7 @@ this produces, while ``skill_exclude`` stays on the reference as recorded intent
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
@@ -14,6 +15,32 @@ from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
 
 class SkillExclusionError(ValueError):
     """``skills: {exclude: [...]}`` cannot be resolved against the package's skills."""
+
+
+def exclusion_candidates(package_info: Any) -> dict[str, frozenset[str]] | None:
+    """``{deployed folder: names that identify it}`` for ``skills: {exclude}``.
+
+    ``None`` when the package is one native skill or a Codex compatibility bundle,
+    which an exclusion cannot filter.
+    """
+    from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    enforce_agent_plugin_deployment_boundary(package_info)
+    package_path = package_info.install_path
+    if (package_path / "SKILL.md").is_file():
+        return None
+    if getattr(getattr(package_info, "package", None), "codex_plugin", None) is not None:
+        return None
+    found: dict[str, frozenset[str]] = {}
+    for folder, path in SkillIntegrator.skill_source_paths(
+        package_path, package_info.package_type, package_info
+    ).items():
+        keys = {folder}
+        with contextlib.suppress(ValueError):
+            keys.add(path.relative_to(package_path).as_posix())
+        found[folder] = frozenset(keys)
+    return found
 
 
 def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
@@ -27,9 +54,7 @@ def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
     exclude = getattr(dep_ref, "skill_exclude", None)
     if exclude is None or getattr(dep_ref, "skill_exclusion_resolved", False):
         return
-    from apm_cli.integration.skill_integrator import SkillIntegrator
-
-    folders = SkillIntegrator.exclusion_candidates(package_info)
+    folders = exclusion_candidates(package_info)
     if folders is None:
         raise SkillExclusionError(
             f"{dep_ref.get_unique_key()}: skills: {{exclude: {sorted(exclude)}}} cannot apply to a "
