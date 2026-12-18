@@ -43,7 +43,7 @@ from .local_bundle_native_inventory import (  # the executable inventory's owner
     _LSP,
     _MCP,
     _executables,
-    _hooks_file,
+    _hook_files,
     _json,
     _markdown_hooks,
     _native_servers,
@@ -598,18 +598,19 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
     from apm_cli.utils.sealed_probe import verified_bytes
 
     manifest = _json(source / ".claude-plugin" / "plugin.json") or {}
-    hooks_file = _hooks_file(plan.files, manifest)
+    hook_files = _hook_files(plan.files, manifest)
     withheld_files: set[str] = set()
     if _HOOKS in plan.withheld:
         withheld_files.update(_markdown_hooks(source, plan.files))
-        if hooks_file is not None:
-            withheld_files.add(hooks_file)
+        withheld_files.update(hook_files)  # every configuration Claude would load
+        if hook_files:
             retained = json.dumps(
                 {t: v for t, v in _executables(source, plan.files, manifest).items() if t != _HOOKS}
             )
             withheld_files.update(
                 script
-                for script in _scripts(_json(source / hooks_file), plan.files)
+                for relative in hook_files
+                for script in _scripts(_json(source / relative), plan.files)
                 if _unshared(script, retained)
             )
     if _MCP in plan.withheld:

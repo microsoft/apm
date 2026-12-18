@@ -348,3 +348,42 @@ def test_an_lsp_servers_file_path_is_read_and_withheld_with_lsp(tmp_path: Path) 
     _project(_plan(digests, withheld={"lsp"}), source, staging, slug="s")
     assert not (staging / "lsp-config.json").exists()
     assert "lspServers" not in json.loads((staging / ".claude-plugin" / "plugin.json").read_text())
+
+
+_HOOK_DOC = json.dumps(
+    {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}
+)
+
+
+@pytest.mark.parametrize(
+    ("declared", "files"),
+    [
+        pytest.param(
+            "./custom.json",
+            {"custom.json": _HOOK_DOC, "hooks/hooks.json": _HOOK_DOC},
+            id="custom-path-plus-default",
+        ),
+        pytest.param(
+            ["./extra-hooks/start.json"],
+            {"extra-hooks/start.json": _HOOK_DOC},
+            id="list-of-paths",
+        ),
+    ],
+)
+def test_withheld_hooks_leave_every_hook_config_claude_loads_out(
+    tmp_path: Path, declared: object, files: dict[str, str]
+) -> None:
+    """#6847 Copilot (local_bundle_native:651, :292): Claude loads the default
+    hooks/hooks.json beside a custom `hooks` path, and every path of a `hooks` list. Each
+    one is in the hooks inventory, and withholding hooks copies none of them."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+
+    manifest = {"name": "rh-pack", "hooks": declared}
+    source = tmp_path / "bundle"
+    digests = _write(source, {".claude-plugin/plugin.json": json.dumps(manifest), **files})
+
+    assert "hooks" in _executables(source, digests, manifest)
+    staging = tmp_path / "staging"
+    _project(_plan(digests, withheld={"hooks"}), source, staging, slug="s")
+    copied = sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*.json"))
+    assert copied == [".claude-plugin/plugin.json"], copied

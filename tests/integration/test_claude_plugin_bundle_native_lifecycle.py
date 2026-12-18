@@ -627,3 +627,43 @@ def test_frozen_and_audit_replay_a_native_registration_without_refusing(
     after = _state(scope)
     changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
     assert changed == [], f"a replay churned {changed}: {_evidence(frozen)}"
+
+
+def _rehash(bundle: Path, *relatives: str) -> None:
+    """Re-seal edited bundle files in pack.bundle_files (the edit apm pack would refuse)."""
+    lock_path = bundle / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    for relative in relatives:
+        digest = hashlib.sha256((bundle / relative).read_bytes()).hexdigest()
+        lock["pack"]["bundle_files"][relative] = digest
+    dump_yaml(lock, lock_path)
+
+
+@_SCOPES
+def test_withheld_hooks_leave_out_every_hook_config_claude_would_load(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#6847 Copilot (:651, :292): Claude loads the default hooks/hooks.json beside a
+    manifest `hooks` list. Without a hooks grant, neither ships in the native plugin."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+    (config,) = [p for p in bundle.rglob("*.json") if "SessionStart" in p.read_text("utf-8")]
+    (bundle / "hooks").mkdir(exist_ok=True)
+    (bundle / "hooks" / "hooks.json").write_bytes(config.read_bytes())
+    (bundle / "extra").mkdir()
+    (bundle / "extra" / "start.json").write_bytes(config.read_bytes())
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["hooks"] = ["./extra/start.json"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, "hooks/hooks.json", "extra/start.json", ".claude-plugin/plugin.json")
+    scope.grant(None)
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(result)
+    hooked = [p.relative_to(plugin).as_posix() for p in plugin.rglob("*.json")]
+    assert not [p for p in hooked if "SessionStart" in (plugin / p).read_text("utf-8")], hooked
+    assert "hooks" not in json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())

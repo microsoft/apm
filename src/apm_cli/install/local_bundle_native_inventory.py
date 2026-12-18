@@ -23,15 +23,21 @@ def _json(path: Path) -> Any:
         return None
 
 
-def _hooks_file(files: dict[str, str], manifest: dict) -> str | None:
+def _hook_files(files: dict[str, str], manifest: dict) -> list[str]:
+    """Every hook configuration Claude loads from the plugin (#6847 :651, :292).
+
+    The default ``hooks/hooks.json`` (and a root ``hooks.json``) load beside any
+    manifest ``hooks`` path, given as a string or a list of strings; each one in
+    the bundle's sealed file set is listed once.
+    """
     declared = manifest.get("hooks")
-    if isinstance(declared, str):
-        relative = declared.removeprefix("./")
-        return relative if relative in files else None
-    for candidate in ("hooks/hooks.json", "hooks.json"):
-        if candidate in files:
-            return candidate
-    return None
+    paths = [declared] if isinstance(declared, str) else declared
+    found = [candidate for candidate in ("hooks/hooks.json", "hooks.json") if candidate in files]
+    for path in paths if isinstance(paths, list) else ():
+        relative = path.removeprefix("./") if isinstance(path, str) else None
+        if relative in files and relative not in found:
+            found.append(relative)
+    return found
 
 
 def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[str, Any]:
@@ -41,12 +47,12 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
     the plugin would run them as hooks too.
     """
     present: dict[str, Any] = {}
-    hooks_file = _hooks_file(files, manifest)
     inline = manifest.get("hooks") if isinstance(manifest.get("hooks"), dict) else None
-    if inline:
-        present[_HOOKS] = inline
-    elif hooks_file is not None:  # an empty inline map declares nothing; read the file
-        present[_HOOKS] = _json(source / hooks_file)
+    documents = ([inline] if inline else []) + [
+        _json(source / relative) for relative in _hook_files(files, manifest)
+    ]  # an empty inline map declares nothing
+    if documents:
+        present[_HOOKS] = documents[0] if len(documents) == 1 else documents
     if _HOOKS not in present and _markdown_hooks(source, files):
         present[_HOOKS] = {}
     servers, unmodeled = _native_servers(source, manifest)
