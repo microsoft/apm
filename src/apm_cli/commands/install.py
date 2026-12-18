@@ -1801,6 +1801,10 @@ def _install_apm_packages(ctx, outcome):
     )
 
     has_any_apm_deps = bool(apm_deps) or bool(dev_apm_deps)
+    if any(getattr(dep, "source", None) == "oci" for dep in (*apm_deps, *dev_apm_deps)):
+        from ..install.oci_wiring import require_valid_oci_settings
+
+        require_valid_oci_settings()  # a bad oci.yml exits 2 before any fetch (#6989)
 
     from apm_cli.install.service import InstallService
 

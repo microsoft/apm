@@ -30,7 +30,6 @@ from typing import Any
 
 import click
 
-RECEIPTS_FILE = "oci-receipts.jsonl"
 OUTCOMES_FILE = "oci-outcomes.json"
 OCI_OPTIONS_META_KEY = "apm.oci.options"
 _lock = threading.Lock()
@@ -70,6 +69,17 @@ def requested_overrides(ctx: click.Context | None = None) -> tuple[Any, ...]:
 # --------------------------------------------------------------------------- settings
 
 
+def require_valid_oci_settings() -> None:
+    """Exit 2 (usage) when ``$APM_HOME/oci.yml`` is invalid; called only if an oci:// dep is declared."""
+    from ..deps.oci.config import load_oci_settings
+    from ..deps.oci.outcomes import OciError
+
+    try:
+        load_oci_settings(offline=True)  # reads configuration only: never contacts anything
+    except OciError as exc:
+        raise click.UsageError(f"{exc.outcome.value}: {exc.detail}") from None
+
+
 def _settings(ctx: Any):
     """Settings for this install, built once per context."""
     cached = getattr(ctx, "_oci_settings", None)
@@ -96,23 +106,19 @@ def _local_state(ctx: Any) -> Path:
 
 
 def write_receipt(ctx: Any, record: dict[str, Any], *, fail_code: Any = None) -> None:
-    """Append one audit receipt; when *fail_code* is set, refuse (raise) if it cannot be written."""
+    """Record one audit receipt through the ledger's owner; with *fail_code*, refuse if it fails."""
+    from ..core.deployment_audit_receipts import record_audit_receipt
     from ..deps.oci.outcomes import OciError
 
-    path = _local_state(ctx) / RECEIPTS_FILE
-    line = json.dumps(record, sort_keys=True) + "\n"
+    root = Path(getattr(ctx, "project_root", None) or Path.cwd())
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _lock, open(path, "a", encoding="utf-8") as fh:  # sealed-source-exempt: receipt append
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
+        record_audit_receipt(root, record)
     except OSError as exc:
         if fail_code is None:
             return
         raise OciError(
             fail_code,
-            f"the override was not applied: cannot write its audit receipt to {path} "
+            f"the override was not applied: cannot write its audit receipt under {root} "
             f"({exc.__class__.__name__}); nothing was installed",
         ) from None
 
@@ -205,25 +211,8 @@ def stage_oci_dependency(
     return replacement_path
 
 
-def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> Path:
-    """Fetch, verify, record and materialize one oci:// dependency.
-
-    Raises ``OciError`` on refusal; the resolve callback's failure path turns
-    it into one ``[x]`` line naming the outcome code. Nothing is written into
-    *replacement_path* unless every check passed.
-    """
-    from ..deps.oci.install import fetch_verified, materialize
-    from ..deps.oci.outcomes import OciError, OciOutcome
-
-    ref = oci_reference_of(dep_ref)
-    try:
-        fetched = fetch_verified(ref, _settings(ctx))
-    except OciError as exc:
-        status = getattr(exc, "status", None)
-        record_outcome(
-            ctx, outcome_record(dep_ref, ref.digest, exc.outcome.value, exc.detail, status)
-        )
-        raise
+def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
+    """Record the override (required) and any mirror fetch; return the override object."""
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     override = None
     if fetched.override is not None:
@@ -258,6 +247,30 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
                 "when": now,
             },
         )
+    return override
+
+
+def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> Path:
+    """Fetch, verify, record and materialize one oci:// dependency.
+
+    Raises ``OciError`` on refusal; the resolve callback's failure path turns
+    it into one ``[x]`` line naming the outcome code. Nothing is written into
+    *replacement_path* unless every check passed.
+    """
+    from ..deps.oci.install import fetch_verified, materialize
+    from ..deps.oci.outcomes import OciError, OciOutcome
+
+    ref = oci_reference_of(dep_ref)
+    fetched = None
+    try:
+        fetched = fetch_verified(ref, _settings(ctx))
+        override = _write_receipts(ctx, ref, fetched)  # before anything is activated
+    except OciError as exc:
+        status = getattr(exc, "status", None) or getattr(fetched, "status", None)
+        record_outcome(
+            ctx, outcome_record(dep_ref, ref.digest, exc.outcome.value, exc.detail, status)
+        )
+        raise
     materialize(fetched.artifact, Path(replacement_path))
     outcome = OciOutcome.OVERRIDE_RECORDED if fetched.override else OciOutcome.OK
     record_outcome(

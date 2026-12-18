@@ -106,7 +106,8 @@ apm install --override withdrawn --digest sha256:... --reason "reproduce run 42"
 ```
 
 APM records who, when, which digest and why in
-`.apm-local/oci-receipts.jsonl`, before installing. The override never goes
+`.apm-local/audit-receipts.jsonl`, before installing; if that write fails,
+nothing is installed. `apm audit` lists these receipts. The override never goes
 into `apm.yml` or the lockfile.
 
 ## Outcome codes
