@@ -291,3 +291,60 @@ def test_an_empty_inline_hooks_map_without_a_hook_file_keeps_native_detection(
 
     assert list(present["mcp"]) == ["s"]
     assert ("hooks" in present) is markdown_hooks, present
+
+
+def test_a_first_install_never_deletes_an_unowned_plugin_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6847 Copilot (local_bundle_native:544): a pre-existing .agents/bundle-plugins/<name>
+    that no receipt owns was replaced and its contents discarded. It is refused before any
+    write, and the user's file keeps its bytes."""
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text('{"enabledPlugins": {}}\n', "utf-8")
+    mine = project / BUNDLE_PLUGINS_RELATIVE / "rh-pack" / "NOTES.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"my notes\n")
+    source = tmp_path / "bundle"
+    digests = _bundle(source)
+    before = _state(project, home)
+    logger = _Logger()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_or_refuse(
+            _plan(digests, approved={"mcp"}),
+            SimpleNamespace(source_dir=source),
+            deploy_root=project,
+            user_scope=False,
+            logger=logger,
+        )
+
+    assert mine.read_bytes() == b"my notes\n"
+    assert _state(project, home) == before
+    assert len(logger.errors) == 1 and "no local-bundle receipt owns it" in logger.errors[0]
+
+
+def test_an_lsp_servers_file_path_is_read_and_withheld_with_lsp(tmp_path: Path) -> None:
+    """#6847 Copilot (local_bundle_native:316): plugin.json `"lspServers": "./lsp-config.json"`
+    raised ValueError in dict(...) and aborted native detection. The path is read through
+    the plugin parser's LSP reader, and withholding LSP also leaves that file out."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+
+    manifest = {"name": "rh-pack", "lspServers": "./lsp-config.json"}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            "lsp-config.json": json.dumps({"py": {"command": "${CLAUDE_PLUGIN_ROOT}/ls"}}),
+            "ls": "#!/bin/sh\n",
+        },
+    )
+
+    assert list(_executables(source, digests, manifest)["lsp"]) == ["py"]
+    staging = tmp_path / "staging"
+    _project(_plan(digests, withheld={"lsp"}), source, staging, slug="s")
+    assert not (staging / "lsp-config.json").exists()
+    assert "lspServers" not in json.loads((staging / ".claude-plugin" / "plugin.json").read_text())

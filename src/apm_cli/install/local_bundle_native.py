@@ -314,7 +314,11 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
     servers, unmodeled = _native_servers(source, manifest)
     if servers or unmodeled:
         present[_MCP] = {name: server["spec"] for name, server in servers.items()}
-    lsp = dict(manifest.get("lspServers") or {}) if isinstance(manifest, dict) else {}
+    lsp: dict[str, Any] = {}
+    if isinstance(manifest.get("lspServers"), (dict, str)):
+        from apm_cli.deps.plugin_parser import _extract_lsp_servers
+
+        lsp.update(_extract_lsp_servers(source, manifest))  # a str is a file path (#6847)
     if ".lsp.json" in files:
         document = _json(source / ".lsp.json")
         if isinstance(document, dict):
@@ -536,10 +540,13 @@ def publish_bundle_native(
         )
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
     fresh = not (root / plan.name).exists()
+    owned = receipt.plugins.get(plan.slug, {}).get("name") == plan.name
     staging = Path(tempfile.mkdtemp(prefix="apm-bundle-native-"))
     try:
         _project(plan, Path(bundle_info.source_dir), staging, slug=plan.slug)
         fingerprint = compute_native_plugin_hash(staging)
+        if not (fresh or owned):
+            _refuse_unowned(root / plan.name, fingerprint, compute_native_plugin_hash)
         deployment = deploy_plugin(
             root, plan.name, staging, fingerprint, compute_native_plugin_hash
         )
@@ -560,6 +567,16 @@ def publish_bundle_native(
         f"Registered native plugin '{plan.name}' from local bundle '{plan.slug}' "
         f"for Claude ({shipped})",
         symbol="check",
+    )
+
+
+def _refuse_unowned(target: Path, fingerprint: str, digest: Callable[[Path], str]) -> None:
+    """A plugin folder no receipt owns is replaced only by its own bytes, never discarded."""
+    if target.is_dir() and not target.is_symlink() and digest(target) == fingerprint:
+        return
+    raise BundleNativeError(
+        f"{BUNDLE_PLUGINS_RELATIVE}/{target.name} already exists and no local-bundle receipt "
+        "owns it; move it aside, then install again. Nothing was written."
     )
 
 
@@ -662,6 +679,8 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
         withheld_files.add(".mcp.json")
     if _LSP in plan.withheld:
         withheld_files.add(".lsp.json")
+        if isinstance(manifest.get("lspServers"), str):
+            withheld_files.add(manifest["lspServers"].removeprefix("./"))
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")
     try:
         for relative in sorted(plan.files):
