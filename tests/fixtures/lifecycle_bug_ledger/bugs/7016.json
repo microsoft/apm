@@ -1,0 +1,20 @@
+{
+  "issue": 7016,
+  "pr": 6970,
+  "fixed_in": "Unreleased",
+  "summary": "The journey runner's designed-remedy check (I7 designed partial progress) ran a later step's hint advice without its values, so a remedy such as J32 step 4's 'apm install <packages>' ran as 'apm install <packages>' literally; twelve hinted steps (J09, J10, J12, J28, J32, P03) carried a placeholder. The runner now fills the hint's values through the same owner the step's own hint uses, and refuses any remedy argv with a '<' token.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "transaction.failed_command_progress_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/test_journey_designed_advice.py::test_j32_step_4_runs_its_remedy_with_the_hint_values",
+    "tests/unit/test_journey_designed_advice.py::test_no_designed_remedy_runs_a_placeholder",
+    "tests/unit/test_journey_designed_advice.py::test_a_designed_remedy_never_runs_an_unfilled_placeholder"
+  ],
+  "component_only": "oracle: the defect was in the journey runner's own remedy argv; the cells pin the runner and every catalogued journey hint",
+  "why_missed": "the designed-remedy runner executed hint['advice'] without hint['values'], and no oracle checked the argv",
+  "negative_control": "tests/unit/test_journey_designed_advice.py::test_control_a_filled_designed_remedy_runs_its_values; mutation: drop the '<' assert in designed_remedy_argv -> test_a_designed_remedy_never_runs_an_unfilled_placeholder fails, and drop the _hint_filled call in designed_advice -> test_j32_step_4_runs_its_remedy_with_the_hint_values fails ('apm install <packages>')"
+}

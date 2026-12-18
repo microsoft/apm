@@ -463,6 +463,14 @@ def designed_advice(journey: Mapping, n: int) -> str:
     return advice
 
 
+def designed_remedy_argv(journey: Mapping, n: int) -> tuple[str, ...]:
+    """The argv step *n*'s designed remedy runs; never one with a '<placeholder>' token."""
+    argv = tuple(shlex.split(designed_advice(journey, n))[1:])
+    unfilled = [token for token in argv if "<" in token]
+    assert not unfilled, f"designed remedy for step {n} runs unfilled {unfilled}"
+    return argv
+
+
 def _promise_catalog() -> frozenset[str]:
     catalog = HERE.parents[1] / "quality" / "promise-catalog.json"
     return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["promises"])
@@ -960,8 +968,8 @@ class JourneyRun:
         The advice runs twice in place, as the remedy predicate needs, then the world
         is put back, so the later step still runs it on the failed step's state.
         """
-        advice = designed_advice(self.journey, step["n"])
-        if not advice or command.result.returncode == 0:
+        argv = designed_remedy_argv(self.journey, step["n"])
+        if not argv or command.result.returncode == 0:
             return {}
 
         def project() -> dict[str, str]:
@@ -976,7 +984,7 @@ class JourneyRun:
         try:
             with restored(self.world.root):
                 remedy: RemedyRun | None = run_remedy(
-                    tuple(shlex.split(advice)[1:]),
+                    argv,
                     run=lambda argv: self._execute(shlex.join(("apm", *argv))).result,
                     snapshot=project,
                 )
