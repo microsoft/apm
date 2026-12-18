@@ -131,6 +131,11 @@ class TightenNote(UserWarning):
     """A counter is under its budget by more than the slack."""
 
 
+class SelfRecordNote(UserWarning):
+    """apm's own dist-info RECORD bytes the build identity hashed: reported on every
+    row, passing or not, since they no longer count toward fs.hashed_bytes (#7011)."""
+
+
 # Each journey's in-process ref listings that ran git instead, by reason: not a
 # budget row, named in an over-budget message so a +1 ls-remote says why.
 _FALLBACKS: dict[str, dict[str, int]] = {}
@@ -1042,6 +1047,7 @@ def _assert_within_budget(
         load_budgets().get(journey, {}),
         readers=getattr(observed, "readers", ()),
     )
+    warnings.warn(self_record, SelfRecordNote, stacklevel=1)  # visible on green runs
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
     fallbacks = _FALLBACKS.get(journey)
