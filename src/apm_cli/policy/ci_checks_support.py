@@ -244,7 +244,8 @@ def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None
         return f"declared skills exclude {sorted(declared)} != lockfile skill_exclude {sorted(recorded)}"
     from types import SimpleNamespace
 
-    from ..install.skill_exclusion import exclusion_candidates
+    from ..install.skill_exclusion import SkillExclusionError, kept_skills
+    from ..models.dependency.subsets import SKILL_SELECT_NONE
     from ..models.validation import PackageType
 
     dep_ref = locked_dep.to_dependency_ref()
@@ -253,16 +254,15 @@ def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None
         info = SimpleNamespace(
             install_path=dep_ref.get_install_path(modules_root), package_type=package_type
         )
-        found = exclusion_candidates(info)
+        expected = kept_skills(locked_dep.get_unique_key(), recorded, info)
+    except SkillExclusionError as exc:
+        return str(exc)
     except (OSError, RuntimeError, ValueError):
         return "skills exclusion unverified -- the package tree could not be read"
-    if found is None:
-        return "skills exclude cannot apply to a package that is a single skill"
-    excluded = set(recorded)
-    expected = sorted(f for f, keys in found.items() if not excluded & keys)
-    if expected != sorted(locked_dep.skill_subset or ()):
+    locked_skills = [n for n in sorted(locked_dep.skill_subset or ()) if n != SKILL_SELECT_NONE]
+    if expected != locked_skills:
         return (
             f"skills exclude {sorted(recorded)} keeps {expected} != lockfile skill_subset "
-            f"{sorted(locked_dep.skill_subset or ())}"
+            f"{locked_skills}"
         )
     return None

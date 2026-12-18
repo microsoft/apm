@@ -511,3 +511,26 @@ def test_pack_accepts_an_install_whose_every_skill_was_excluded(lifecycle_world:
     assert packed.returncode == 0, text
     assert "stale or partial" not in text
     assert [p for p in (world.project / "build").rglob("SKILL.md")] == []
+
+
+def test_audit_rejects_a_typo_in_a_matching_manifest_and_lock_exclusion(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _installed(world, "{exclude: []}")
+    assert driver.run(world, ("audit", "--ci")).returncode == 0
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"][0]["skills"] = {"exclude": ["typo"]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    lock = _lock(world)
+    for row in lock["dependencies"]:
+        if "lib" in str(row.get("local_path", "")):
+            row["skill_exclude"] = ["typo"]
+    (world.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="ascii")
+
+    install = driver.run(world, ("install",))
+    assert install.returncode != 0 and "typo" in install.stdout + install.stderr
+    audit = driver.run(world, ("audit", "--ci"))
+    text = audit.stdout + audit.stderr
+    assert audit.returncode != 0, text
+    assert "typo" in text, text
