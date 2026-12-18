@@ -215,6 +215,11 @@ def test_prospective_parse_can_opt_out_explicitly(tmp_path, capsys):
             "handler in this APM version; nothing is deployed for it.",
             id="vendor-target",
         ),
+        pytest.param(
+            "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-1.1.0.schema.json\n",
+            "targets OpenAPM 1.1.0, newer than OpenAPM",
+            id="newer-openapm",
+        ),
     ],
 )
 def test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_parse(
@@ -227,9 +232,11 @@ def test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_p
     manifest = tmp_path / "apm.yml"
     manifest.write_text(f"name: demo\nversion: 1.0.0\n{body}", encoding="utf-8")
     _authored_mcp_servers(manifest)
-    assert capsys.readouterr().err == ""
+    muted = capsys.readouterr()
+    assert muted.out + muted.err == ""
 
     _parse(manifest, body)
     _parse(manifest, body)
 
-    assert _flat(capsys.readouterr().err).count(_flat(warning)) == 1
+    shown = capsys.readouterr()
+    assert _flat(shown.out + " " + shown.err).count(_flat(warning)) == 1

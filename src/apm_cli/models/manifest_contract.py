@@ -143,6 +143,18 @@ def announce_newer_manifest_contract(data: dict, manifest_path: Path) -> bool:
     return True
 
 
+@contextmanager
+def newer_contract_announcements_unrecorded() -> Iterator[None]:
+    """A silent probe parse records no newer-OpenAPM notice as shown, so the
+    command's own parse still prints it once (#6660's <VAR> probe)."""
+    shown = set(_ANNOUNCED)
+    try:
+        yield
+    finally:
+        _ANNOUNCED.clear()
+        _ANNOUNCED.update(shown)
+
+
 _UNKNOWN_FIELDS_IGNORED: ContextVar[bool] = ContextVar(
     "apm_manifest_unknown_fields_ignored", default=False
 )

@@ -48,19 +48,26 @@ def declares_removed_placeholders(project_root: Path) -> bool:
 def _authored_mcp_servers(manifest: Path) -> list[Any]:
     """The manifest's prod and dev MCP servers; none when it is absent or does not parse.
 
-    A silent, side-effect-free probe: uncached, and recording no once-only warning,
-    so the command's own parse still prints the manifest's notices, once.
+    A silent, side-effect-free probe: uncached, and recording no once-only warning
+    (MCP passthrough, manifest-key deprecations, the newer-OpenAPM notice), so the
+    command's own parse still prints the manifest's notices, once.
     """
     from apm_cli.install.fast_output import quiet
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.mcp import passthrough_warnings_unrecorded
+    from apm_cli.models.manifest_contract import newer_contract_announcements_unrecorded
     from apm_cli.models.manifest_io import load_manifest
     from apm_cli.models.manifest_targets import manifest_key_warnings_unrecorded
 
     if not manifest.is_file():
         return []
     try:
-        with quiet(), passthrough_warnings_unrecorded(), manifest_key_warnings_unrecorded():
+        with (
+            quiet(),
+            passthrough_warnings_unrecorded(),
+            manifest_key_warnings_unrecorded(),
+            newer_contract_announcements_unrecorded(),
+        ):
             data = load_manifest(manifest)
             if not isinstance(data, dict):
                 return []

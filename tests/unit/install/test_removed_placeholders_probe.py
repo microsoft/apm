@@ -153,3 +153,73 @@ def test_the_narrowed_probe_refuses_every_authored_surface(
     assert "MCP server 's' in apm.yml uses '<K>'" in errors[0]
     assert f" in {field}" in errors[0], errors[0]
     assert "${K}" in errors[0]
+
+
+def _once_only_registries() -> dict[str, set]:
+    """Every module-level once-only warning registry APM has loaded, by qualified name."""
+    import re
+    import sys
+
+    named = re.compile(r"warn|announc|emitted", re.IGNORECASE)
+    return {
+        f"{module_name}.{name}": value
+        for module_name, module in list(sys.modules.items())
+        if module_name.startswith("apm_cli") and module is not None
+        for name, value in list(vars(module).items())
+        if isinstance(value, set) and named.search(name)
+    }
+
+
+_ONCE_ONLY_TRIGGERS = {
+    "newer-openapm": (
+        "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-1.1.0.schema.json\n",
+        "",
+    ),
+    "target-key": ("target: claude\n", ""),
+    "vendor-target": ("targets: [claude, x-acme-tool]\n", ""),
+    "mcp-passthrough": ("", "      x-{server}-extra: 1\n"),
+}
+
+
+@pytest.mark.parametrize("trigger", sorted(_ONCE_ONLY_TRIGGERS))
+def test_the_probe_records_nothing_in_any_once_only_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    """S79 class (#6660): whatever once-only notice the project manifest triggers, the
+    probe leaves every module-level once-only registry APM has loaded empty, so the
+    command's own parse prints each notice once. A registry added later is covered too."""
+    from apm_cli.install.removed_placeholders import _authored_mcp_servers
+
+    top, server_extra = _ONCE_ONLY_TRIGGERS[trigger]
+
+    def write(root: Path, top: str, server_extra: str) -> Path:
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = root / "apm.yml"
+        manifest.write_text(
+            f"{top}name: p\nversion: 1.0.0\ndependencies:\n  mcp:\n"
+            "    - name: probed\n      command: echo\n" + server_extra.format(server="probed"),
+            encoding="utf-8",
+        )
+        return manifest
+
+    clear_apm_yml_cache()
+    # A plain manifest loads every module (so every registry) the probe reaches.
+    _authored_mcp_servers(write(tmp_path / "warm", "", ""))
+    project = tmp_path / "project"
+    manifest = write(project, top, server_extra)
+    monkeypatch.chdir(project)  # manifest-key notices fire for the consumer manifest
+    registries = _once_only_registries()
+    saved = {name: set(registry) for name, registry in registries.items()}
+    for registry in registries.values():
+        registry.clear()
+    try:
+        servers = _authored_mcp_servers(manifest)
+        recorded = {name: sorted(map(str, r)) for name, r in registries.items() if r}
+    finally:
+        for name, registry in registries.items():
+            registry.clear()
+            registry.update(saved[name])
+        clear_apm_yml_cache()
+
+    assert [server.name for server in servers] == ["probed"]
+    assert recorded == {}
