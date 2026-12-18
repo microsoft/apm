@@ -1,7 +1,7 @@
 {
   "issue": 4864,
   "fixed_in": "Unreleased",
-  "summary": "A refused MCP deselection dropped the lockfile's claim on the deselected runtime when another runtime newly claimed the server, leaving the user-edited entry unowned forever. The refusal now marks that runtime's machine-local write receipt unowned, and a later complete install retires the entry only when the receipt proves it is exactly what APM last wrote there (config and native key) and no claimed server deploys to that destination; a masked fingerprint or an edited entry is kept and reported, and apm audit --ci reports both from the same evidence. No lockfile format change. Uninstall or prune of a package whose MCP entry the user edited refused but kept the lock claim, so every later install failed until the user deleted their own edit; the refusal now releases the claim and receipt, so the edit is the user's and the next install converges.",
+  "summary": "A refused MCP deselection dropped the lockfile's claim on the deselected runtime when another runtime newly claimed the server, leaving the user-edited entry unowned forever. The refusal now marks that runtime's machine-local write receipt unowned, and a later complete install retires the entry only when the receipt proves it is exactly what APM last wrote there (config and native key) and no claimed server deploys to that destination; a masked fingerprint or an edited entry is kept and reported, and apm audit --ci reports both from the same evidence. No lockfile format change. Uninstall or prune of a package whose MCP entry the user edited refused but kept the lock claim, so every later install failed until the user deleted their own edit; the refusal now releases the claim and receipt, so the edit is the user's and the next install converges. An install retiring such a leftover claim (a partial uninstall that also hit a write failure) releases it the same way.",
   "failure_modes": [
     "ownership",
     "cleanup"
@@ -16,10 +16,13 @@
     "tests/unit/install/test_mcp_write_receipts.py::test_an_unowned_leftover_its_record_proves_is_retired",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_masked_fingerprint_keeps_and_reports_even_a_matching_leftover",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_claimed_leftover_or_destination_is_never_retired",
-    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges",
+    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_releases_it_and_converges",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_uninstall_keeps_a_server_the_user_edited",
-    "tests/integration/test_native_mcp_collision_lifecycle.py::test_package_uninstall_preserves_user_modified_connection"
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_package_uninstall_preserves_user_modified_connection",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_keeps_refusing_an_unverifiable_leftover_claim",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_never_releases_a_still_declared_edited_server"
   ],
   "pr": 6997,
-  "why_missed": "the R-U contracts pinned the refusal and asserted the retained claim as intended, and no cell ran an install after that uninstall, so the non-converging remedy (delete your own edit) was never observed"
+  "why_missed": "the R-U contracts pinned the refusal and asserted the retained claim as intended, and no cell ran an install after that uninstall, so the non-converging remedy (delete your own edit) was never observed; and no cell left a partial uninstall's claim (a kept edit plus a write failure elsewhere) for install to retire, so install's own refusal never released it"
 }

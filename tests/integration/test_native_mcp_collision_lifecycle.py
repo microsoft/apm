@@ -351,7 +351,10 @@ def test_managed_connection_user_edits_block_replay_and_removal(
     removed = scenario.install(targets=modified_target)
     assert removed.returncode != 0, removed.stdout + removed.stderr
     assert scenario.path(modified_target).read_bytes() == before
-    assert scenario.lock().mcp_target_servers == {modified_target: ["notes"]}
+    # The proven edit is released, never deleted: the next install converges (#4864 M1).
+    assert scenario.lock().mcp_target_servers == {}
+    _success(scenario.install(targets=modified_target))
+    assert scenario.path(modified_target).read_bytes() == before
 
 
 @pytest.mark.parametrize("foreign_target", ["claude", "codex"])
@@ -478,10 +481,9 @@ def test_partial_install_retains_deferred_names_in_active_target(
     apm_binary_path: Path,
     target: str,
 ) -> None:
-    """A user-edited recorded claim refuses before any write, then retires cleanly (#4741).
-
-    The later refused retirement records the entry it wrote, so APM owns it
-    and the final removal retires it (#4792).
+    """A user-edited recorded claim refuses before any write (#4741); once its server is
+    no longer declared, the proven edit is released to the user and every other stale
+    server is still retired, so the next install converges (#4792, #4864 M1).
     """
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     scenario.declare([{**_http(), "name": "old"}, _http()])
@@ -495,31 +497,23 @@ def test_partial_install_retains_deferred_names_in_active_target(
     assert result.returncode == 1, result.stdout + result.stderr
     assert scenario.path(target).read_bytes() == config_before
     assert (scenario.root / "apm.lock.yaml").read_bytes() == lock_before
-    # The refusal kept the edited claim, so retiring it preserves the entry.
+    # The refusal kept the edited claim, so retiring it releases the entry.
     scenario.declare([{**_http(), "name": "new"}])
     kept = scenario.install(targets=target)
     assert kept.returncode == 1, kept.stdout + kept.stderr
     kept_output = " ".join((kept.stdout + kept.stderr).split())
-    assert "Preserved MCP connection(s) notes" in kept_output, kept_output
-    assert set(scenario.servers(target)) == {"new", "notes", "old"}
+    assert f"Kept your edited MCP server 'notes' entry in the {target} config" in kept_output
+    assert set(scenario.servers(target)) == {"new", "notes"}
     assert scenario.servers(target)["notes"] == personal
     # The refused retirement still records the entry it wrote (#4792).
-    assert scenario.lock().mcp_target_servers == {target: ["new", "notes", "old"]}
-    path = scenario.path(target)
-    if target == "claude":
-        document = json.loads(path.read_text(encoding="utf-8"))
-        document["mcpServers"].pop("notes")
-        path.write_text(json.dumps(document), encoding="utf-8")
-    else:
-        document = tomlkit.parse(path.read_text(encoding="utf-8"))
-        document["mcp_servers"].pop("notes")
-        path.write_text(tomlkit.dumps(document), encoding="utf-8")
+    assert scenario.lock().mcp_target_servers == {target: ["new"]}
     _success(scenario.install(targets=target))
-    assert set(scenario.servers(target)) == {"new"}
+    assert set(scenario.servers(target)) == {"new", "notes"}
+    assert scenario.servers(target)["notes"] == personal
     assert scenario.lock().mcp_target_servers == {target: ["new"]}
     scenario.declare([])
     _success(scenario.install(targets=target))
-    assert scenario.servers(target) == {}
+    assert scenario.servers(target) == {"notes": personal}
     assert scenario.lock().mcp_target_servers == {}
 
 
@@ -529,12 +523,12 @@ def test_a_refused_retirement_records_the_entry_it_wrote(
     apm_binary_path: Path,
     target: str,
 ) -> None:
-    """A preserved edit stops retirement after a write; the lock still claims it (#4792).
+    """A proven edit stops retirement after a write; the lock records the write (#4792).
 
-    The install writes ``new``, then refuses to retire the user-edited ``notes``.
-    The lockfile records ``new`` as APM's and keeps the ``notes`` claim it did
-    not remove, so once the user resolves ``notes`` the next install converges
-    and a later removal retires ``new`` too.
+    The install writes ``new``, then refuses once to retire the user-edited ``notes``,
+    which its recorded hash proves the user changed: the entry is released to the
+    user (#4864 M1), so the next install converges with it untouched and a later
+    removal retires ``new`` alone.
     """
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     scenario.declare([_http()])
@@ -547,27 +541,19 @@ def test_a_refused_retirement_records_the_entry_it_wrote(
 
     output = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, output
-    assert "Preserved MCP connection(s) notes" in output, output
+    assert f"Kept your edited MCP server 'notes' entry in the {target} config" in output, output
     assert set(scenario.servers(target)) == {"new", "notes"}
     assert scenario.servers(target)["notes"] == personal
-    assert scenario.lock().mcp_target_servers == {target: ["new", "notes"]}
+    assert scenario.lock().mcp_target_servers == {target: ["new"]}
 
-    path = scenario.path(target)
-    if target == "claude":
-        document = json.loads(path.read_text(encoding="utf-8"))
-        document["mcpServers"].pop("notes")
-        path.write_text(json.dumps(document), encoding="utf-8")
-    else:
-        document = tomlkit.parse(path.read_text(encoding="utf-8"))
-        document["mcp_servers"].pop("notes")
-        path.write_text(tomlkit.dumps(document), encoding="utf-8")
     _success(scenario.install(targets=target))
-    assert set(scenario.servers(target)) == {"new"}
+    assert set(scenario.servers(target)) == {"new", "notes"}
+    assert scenario.servers(target)["notes"] == personal
     assert scenario.lock().mcp_target_servers == {target: ["new"]}
 
     scenario.declare([])
     _success(scenario.install(targets=target))
-    assert scenario.servers(target) == {}
+    assert scenario.servers(target) == {"notes": personal}
     assert scenario.lock().mcp_target_servers == {}
 
 
@@ -577,9 +563,9 @@ def test_a_refused_legacy_cleanup_keeps_the_runtime_it_did_not_clean(
 ) -> None:
     """A lock without per-target ownership cleans claude, then codex's edit refuses (#4792).
 
-    Recording ``new`` gives the lock ownership, which ends legacy cleanup, so
-    the codex retirement that did not run stays claimed: once the user
-    restores APM's entry, the next install retires it.
+    Recording ``new`` gives the lock ownership, which ends legacy cleanup; the
+    codex edit its recorded hash proves is released to the user (#4864 M1), so
+    the next install converges and leaves it untouched.
     """
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if scenario.user_scope:
@@ -599,13 +585,14 @@ def test_a_refused_legacy_cleanup_keeps_the_runtime_it_did_not_clean(
 
     output = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, output
-    assert "Preserved MCP connection(s) notes" in output, output
+    assert "Kept your edited MCP server 'notes' entry in the codex config" in output, output
     assert "notes" not in scenario.servers("claude")
-    assert scenario.lock().mcp_target_servers["codex"] == ["new", "notes"]
+    assert scenario.lock().mcp_target_servers["codex"] == ["new"]
+    kept = scenario.servers("codex")["notes"]
 
-    scenario.edit("codex", "notes", written)
     _success(scenario.install())
-    assert set(scenario.servers("codex")) == {"new"}
+    assert set(scenario.servers("codex")) == {"new", "notes"}
+    assert scenario.servers("codex")["notes"] == kept
     assert scenario.lock().mcp_target_servers == {"claude": ["new"], "codex": ["new"]}
 
 
@@ -1976,9 +1963,9 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
 ) -> None:
-    """Gate C (e): with no MCP dependency left, the retirement of an edited entry is refused
-    with the one kept-entry remedy frozen install and audit print (G1 rule R), never
-    "retry the same command"; the printed remedy converges."""
+    """Gate C (e): with no MCP dependency left, the retirement of an entry its recorded hash
+    proves the user edited is refused once, naming it, never "retry the same command";
+    the entry is released to the user, so the next install converges (#4864 M1)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     scenario.declare([_http()])
     _success(scenario.install())
@@ -1989,6 +1976,9 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
 
     output = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, output
-    assert "confirm no kept MCP entry remains" in output, output
+    assert "Kept your edited MCP server 'notes' entry in the claude config" in output, output
     assert "retry the same command" not in output, output
+    assert scenario.servers("claude")["notes"]["url"] == _PERSONAL
+    assert scenario.lock().mcp_target_servers == {}
+    _success(scenario.install())
     assert scenario.servers("claude")["notes"]["url"] == _PERSONAL
