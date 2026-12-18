@@ -293,6 +293,51 @@ def guarded_servers(
     return loose, [*servers, *native]
 
 
+def guarded_lsp_servers(
+    servers: list[Any],
+    bundle_info: Any,
+    targets: list[Any],
+    *,
+    bundle_arg: str,
+    user_scope: bool,
+    logger: Any,
+) -> tuple[list[Any], list[Any]]:
+    """``(loose LSP servers, every LSP server the pending record names)`` (#6847).
+
+    The loose route never gets a plugin-root server; a native-eligible bundle ships
+    it in its plugin, so the record names it for ``apm approve`` and a Claude-only
+    install names no skip.
+    """
+    from apm_cli.install.bundle_route import refuse_plugin_root_servers
+
+    loose = refuse_plugin_root_servers(
+        servers,
+        bundle_arg=bundle_arg,
+        archive=bundle_info.is_archive,
+        logger=guard_logger(bundle_info, targets, logger, user_scope=user_scope),
+        kind="LSP",
+        user_scope=user_scope,
+    )
+    if not native_eligible(bundle_info, targets, user_scope=user_scope):
+        return loose, loose
+    named = {server.name for server in servers}  # inline manifest servers too (#6847 :138)
+    return loose, [*servers, *(s for s in _native_lsp(bundle_info) if s.name not in named)]
+
+
+def _native_lsp(bundle_info: Any) -> list[Any]:
+    """The LSP servers the native plugin would start, as dependencies."""
+    from apm_cli.deps.plugin_parser import lsp_servers_to_apm_deps
+    from apm_cli.models.dependency.lsp import LSPDependency
+
+    source = Path(bundle_info.source_dir)
+    manifest = _json(source / ".claude-plugin" / "plugin.json")
+    present = _executables(
+        source, _bundle_files(bundle_info) or {}, manifest if isinstance(manifest, dict) else {}
+    )
+    specs = lsp_servers_to_apm_deps(present.get(_LSP) or {}, source, warn_on_invalid=False)
+    return [LSPDependency.from_dict(spec) for spec in specs]
+
+
 def _declaration(server: Any) -> tuple[Any, ...]:
     return (server.name, server.transport, server.url, server.command)
 

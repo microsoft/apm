@@ -795,3 +795,74 @@ def test_an_unreadable_claude_settings_file_leaves_no_plugin_copy(
     assert result.returncode != 0, _evidence(result)
     assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
     assert not scope.receipt().exists(), _evidence(result)
+
+
+@_SCOPES
+def test_the_printed_approve_command_grants_a_native_plugin_root_lsp_server(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#6847 Copilot (handler:216, native:138): the loose guard dropped the plugin-root
+    LSP server before the pending record was staged, so 'apm approve <key>' could not
+    grant it and every reinstall withheld it. The record names it; approving ships it,
+    and a Claude-only install names no loose skip for it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["lspServers"] = {
+        "py": {"command": f"{_VARIABLE}/scripts/start.sh", "extensionToLanguage": {".py": "python"}}
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, ".claude-plugin/plugin.json")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    scope.grant(None)
+    first = scope.install(bundle)
+    assert first.returncode == 0, _evidence(first)
+    assert "Skipped LSP server" not in _text(first), _evidence(first)
+
+    approved = scope.apm("approve", *scope.flags, key)
+
+    assert approved.returncode == 0, _evidence(approved)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+    shipped = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert "py" in shipped.get("lspServers", {}), shipped
+
+
+def test_the_printed_approve_command_grants_inline_manifest_hooks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6847 Copilot (native:138): hooks declared inline in plugin.json are withheld
+    natively, but the pending record named only hook files and Markdown, so
+    'apm approve <key>' could not grant them. The record names them; approving ships them."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    hooks_file = bundle / manifest["hooks"].removeprefix("./")
+    manifest["hooks"] = json.loads(hooks_file.read_text(encoding="utf-8"))["hooks"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    hooks_file.unlink()
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    del lock["pack"]["bundle_files"][hooks_file.relative_to(bundle).as_posix()]
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    _rehash(bundle, ".claude-plugin/plugin.json")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    scope.grant(None)
+    assert scope.install(bundle).returncode == 0
+
+    approved = scope.apm("approve", key)
+
+    assert approved.returncode == 0, _evidence(approved)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+    shipped = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert shipped.get("hooks"), shipped

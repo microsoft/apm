@@ -548,3 +548,86 @@ def test_a_settings_file_that_cannot_be_snapshot_leaves_no_plugin_copy(
 
     assert not (project / BUNDLE_PLUGINS_RELATIVE).exists()
     assert not list(home.glob("bundle-native/*"))
+
+
+def _lsp_bundle(root: Path) -> SimpleNamespace:
+    manifest = {
+        "name": "rh-pack",
+        "mcpServers": {"m": {"command": "${CLAUDE_PLUGIN_ROOT}/srv.sh"}},
+        "lspServers": {"py": {"command": "${CLAUDE_PLUGIN_ROOT}/ls"}},
+    }
+    return _claude_bundle(
+        root,
+        {".claude-plugin/plugin.json": json.dumps(manifest), "srv.sh": "#!/bin/sh\n", "ls": "x"},
+    )
+
+
+class _Warnings:
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, **_kwargs: object) -> None:
+        self.warnings.append(message)
+
+
+def test_a_native_plugin_root_lsp_server_is_recorded_and_its_skip_names_only_the_loose_route(
+    tmp_path: Path,
+) -> None:
+    """#6847 Copilot (handler:216, :226): the loose guard drops a plugin-root LSP server
+    before the pending record is staged, so `apm approve <key>` could never grant the
+    LSP the native plugin withholds; a Claude-only install also printed a skip for a
+    server the plugin ships. The record judges every LSP server, and the skip is named
+    only when a loose target remains."""
+    from apm_cli.install.local_bundle_native import guarded_lsp_servers
+    from apm_cli.models.dependency.lsp import LSPDependency
+
+    info = _lsp_bundle(tmp_path / "bundle")
+    server = LSPDependency.from_dict(
+        {
+            "name": "py",
+            "command": "${CLAUDE_PLUGIN_ROOT}/ls",
+            "extensionToLanguage": {".py": "python"},
+        }
+    )
+    claude, cursor = SimpleNamespace(name="claude"), SimpleNamespace(name="cursor")
+
+    quiet = _Warnings()
+    loose, recorded = guarded_lsp_servers(
+        [server], info, [claude], bundle_arg="b", user_scope=True, logger=quiet
+    )
+    assert loose == [] and [s.name for s in recorded] == ["py"]
+    assert quiet.warnings == []
+
+    mixed = _Warnings()
+    loose, recorded = guarded_lsp_servers(
+        [server], info, [claude, cursor], bundle_arg="b", user_scope=True, logger=mixed
+    )
+    assert loose == [] and [s.name for s in recorded] == ["py"]
+    assert len(mixed.warnings) == 1 and "Skipped LSP server 'py'" in mixed.warnings[0]
+
+
+@pytest.mark.parametrize(
+    "hooks",
+    [
+        {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]},
+        ["./extra/start.json"],
+    ],
+    ids=["inline", "path-list"],
+)
+def test_manifest_hooks_are_a_declared_executable_type(tmp_path: Path, hooks: object) -> None:
+    """#6847 Copilot (local_bundle_native:138): plugin.json hooks (inline, or a list of
+    paths) are withheld natively, but the pending record named only hook files and
+    Markdown, so `apm approve <key>` could not grant them."""
+    from apm_cli.install.local_bundle_paths import declared_bundle_exec_types
+
+    doc = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}})
+    info = _claude_bundle(
+        tmp_path / "bundle",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "rh-pack", "hooks": hooks}),
+            "extra/start.json": doc,
+        },
+    )
+    info.format = "claude-plugin"
+
+    assert "hooks" in declared_bundle_exec_types(info, [], [], create_config=False)

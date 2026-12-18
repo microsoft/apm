@@ -32,9 +32,8 @@ from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from ..utils.diagnostics import printable_ascii_text
-from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
-from .local_bundle_native import guarded_servers, plan_native_route
+from .local_bundle_native import guarded_lsp_servers, guarded_servers, plan_native_route
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -215,22 +214,22 @@ def install_local_bundle(  # noqa: PLR0913
             user_scope=global_,
             logger=logger,
         )
-        bundle_lsp_deps = refuse_plugin_root_servers(
+        bundle_lsp_deps, recorded_lsp = guarded_lsp_servers(
             _parse_bundle_lsp_servers(bundle_info.source_dir)
             if bundle_info.source_dir is not None
             else [],
+            bundle_info,
+            targets,
             bundle_arg=bundle_arg,
-            archive=bundle_info.is_archive,
-            logger=logger,
-            kind="LSP",
             user_scope=global_,
+            logger=logger,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
             bundle_info,
             str(alias or bundle_info.package_id),
             bundle_approval_key,
-            (bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps, bundle_lsp_deps),
+            (bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps, recorded_lsp),
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
