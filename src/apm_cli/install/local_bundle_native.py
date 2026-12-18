@@ -86,6 +86,8 @@ class NativeBundlePlan:
     files: dict[str, str] = field(default_factory=dict)
     source: Path | None = None
     """The bundle directory the projection reads (preflight and publication alike)."""
+    staged: tuple[Path, str] | None = None
+    """The verified projection and its fingerprint, built before any write (#6826)."""
 
 
 # -- planning ----------------------------------------------------------------
@@ -113,10 +115,12 @@ def plan_bundle_native(
     allow_executables: Any,
     user_scope: bool,
     logger: Any,
+    deploy_root: Path,
 ) -> NativeBundlePlan | None:
     """Decide whether *bundle_info* goes native for Claude; None keeps today's route.
 
-    Runs after ``admit_bundle``: a refused bundle never reaches it.
+    Runs after ``admit_bundle``: a refused bundle never reaches it. *deploy_root* is the
+    install's own root (the handler's), where publication writes.
     """
     from apm_cli.native_plugins.record import is_safe_plugin_name
 
@@ -149,8 +153,8 @@ def plan_bundle_native(
         return NativeBundlePlan(
             slug, name, approval_key, frozenset(), frozenset(), loose, True, files
         )
-    _refuse_rebound_alias(slug, name, user_scope=user_scope, logger=logger)
-    _warn_loose_hooks(slug, targets, user_scope=user_scope, logger=logger)
+    _refuse_rebound_alias(slug, name, deploy_root, user_scope=user_scope, logger=logger)
+    _warn_loose_hooks(slug, targets, deploy_root, user_scope=user_scope, logger=logger)
     approved = frozenset(t for t in present if _approved(allow_executables, approval_key, t))
     withheld = frozenset(present) - approved
     if approval_key is not None:
@@ -161,15 +165,44 @@ def plan_bundle_native(
                 f"Skipped bundle {exec_type.upper()} from {slug} in native plugin '{name}'. "
                 + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
             )
-    return NativeBundlePlan(
+    plan = NativeBundlePlan(
         slug, name, approval_key, approved, withheld, loose, False, files, Path(source)
     )
+    _stage_or_refuse(plan, deploy_root, user_scope=user_scope, logger=logger)
+    return plan
 
 
-def _refuse_rebound_alias(slug: str, name: str, *, user_scope: bool, logger: Any) -> None:
+def _stage_or_refuse(
+    plan: NativeBundlePlan, deploy_root: Path, *, user_scope: bool, logger: Any
+) -> None:
+    """Every native refusal, before the loose route writes anything (#6826 Nu6H, Law C):
+    an unusable receipt, another bundle's claim on the name, an unverified projection
+    and an unowned plugin folder. The verified projection is kept for publication.
+
+    cost: the projection publication built anyway, moved earlier; nothing more.
+    """
+    import weakref
+
+    try:
+        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
+        receipt.verify(deploy_root, user_scope=user_scope)
+        _refuse_claimed(receipt, plan)
+        staging, fingerprint = _staged_projection(plan, plan.source)
+        weakref.finalize(plan, shutil.rmtree, str(staging), True)  # a run that never publishes
+        plan.staged = (staging, fingerprint)
+        target = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE / plan.name
+        owned = receipt.plugins.get(plan.slug, {}).get("name") == plan.name
+        if target.exists() and not owned:
+            _refuse_unowned(target, fingerprint, _native_digest())
+    except _native_errors() as exc:
+        _refused(plan, logger, exc)
+
+
+def _refuse_rebound_alias(
+    slug: str, name: str, root: Path, *, user_scope: bool, logger: Any
+) -> None:
     """Refuse, before any write, an ``--as`` name already registering another plugin:
     its receipt row is that plugin's only uninstall and revocation evidence (#6826)."""
-    root = Path.home() if user_scope else Path.cwd()
     bound = _Receipt.load(root, user_scope=user_scope).plugins.get(slug, {}).get("name")
     if bound is not None and bound != name:
         from apm_cli.install.errors import InstallFailureAlreadyRendered
@@ -205,7 +238,9 @@ def uninstall_by_name_remedy(*, user_scope: bool) -> Any:
     return LOCAL_BUNDLE_UNINSTALL_BY_NAME
 
 
-def _warn_loose_hooks(slug: str, targets: list[Any], *, user_scope: bool, logger: Any) -> None:
+def _warn_loose_hooks(
+    slug: str, targets: list[Any], root: Path, *, user_scope: bool, logger: Any
+) -> None:
     """Name an earlier loose install's Claude hooks: with the native plugin they load twice.
 
     Retiring them on this transition is a carry-over (#6823); until then one
@@ -214,7 +249,6 @@ def _warn_loose_hooks(slug: str, targets: list[Any], *, user_scope: bool, logger
     from apm_cli.install.local_bundle_hook_trust import deployed_bundle_hook_keys
 
     claude = [target for target in targets if getattr(target, "name", None) == _CLAUDE]
-    root = Path.home() if user_scope else Path.cwd()
     try:
         loose = slug in deployed_bundle_hook_keys(root, claude)
     except (OSError, ValueError):
@@ -497,25 +531,15 @@ def publish_bundle_native(
                 reason="apm.yml declares it",
             )
         return
-    claimed = sorted(
-        slug
-        for slug, record in receipt.plugins.items()
-        if record.get("name") == plan.name and slug != plan.slug
-    )
-    if claimed:
-        raise BundleNativeError(
-            f"native plugin '{plan.name}' is already registered from local bundle "
-            f"'{claimed[0]}'; uninstall that bundle first. Nothing was written."
-        )
+    _refuse_claimed(receipt, plan)
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
     fresh = not (root / plan.name).exists()
     owned = receipt.plugins.get(plan.slug, {}).get("name") == plan.name
     # The rollback snapshot comes first: a settings file it cannot read deploys nothing.
     undo = _Undo(receipt, root, plan.name, deploy_root=deploy_root, user_scope=user_scope)
-    staging = Path(tempfile.mkdtemp(prefix="apm-bundle-native-"))
+    staging, fingerprint = plan.staged or _staged_projection(plan, Path(bundle_info.source_dir))
+    plan.staged = None
     try:
-        _project(plan, Path(bundle_info.source_dir), staging, slug=plan.slug)
-        fingerprint = compute_native_plugin_hash(staging)
         if not (fresh or owned):
             _refuse_unowned(root / plan.name, fingerprint, compute_native_plugin_hash)
         deployment = deploy_plugin(
@@ -569,6 +593,51 @@ def native_projected_writes(
     return tuple(rel for rel in found if rel is not None)
 
 
+def _native_errors() -> tuple[type[BaseException], ...]:
+    from apm_cli.native_plugins.layout import NativeLayoutError
+    from apm_cli.native_plugins.settings import NativeSettingsError
+
+    return (BundleNativeError, NativeLayoutError, NativeSettingsError, OSError)
+
+
+def _native_digest() -> Callable[[Path], str]:
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    return compute_native_plugin_hash
+
+
+def _refused(plan: NativeBundlePlan, logger: Any, exc: BaseException) -> None:
+    """Name the refusal once; the install fails with it already rendered."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+    logger.error(f"Native plugin '{plan.name}' from local bundle '{plan.slug}': {exc}")
+    raise InstallFailureAlreadyRendered(str(exc)) from exc
+
+
+def _refuse_claimed(receipt: _Receipt, plan: NativeBundlePlan) -> None:
+    claimed = sorted(
+        slug
+        for slug, record in receipt.plugins.items()
+        if record.get("name") == plan.name and slug != plan.slug
+    )
+    if claimed:
+        raise BundleNativeError(
+            f"native plugin '{plan.name}' is already registered from local bundle "
+            f"'{claimed[0]}'; uninstall that bundle first. Nothing was written."
+        )
+
+
+def _staged_projection(plan: NativeBundlePlan, source: Path | None) -> tuple[Path, str]:
+    """The verified projection in a fresh staging folder, and its fingerprint."""
+    staging = Path(tempfile.mkdtemp(prefix="apm-bundle-native-"))
+    try:
+        _project(plan, Path(source or "."), staging, slug=plan.slug)
+        return staging, _native_digest()(staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
 def _refuse_unowned(target: Path, fingerprint: str, digest: Callable[[Path], str]) -> None:
     """A plugin folder no receipt owns is replaced only by its own bytes, never discarded."""
     if target.is_dir() and not target.is_symlink() and digest(target) == fingerprint:
@@ -600,17 +669,12 @@ def publish_or_refuse(
                 slug, deploy_root=deploy_root, user_scope=user_scope, logger=logger, reason=reason
             )
         return
-    from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.native_plugins.layout import NativeLayoutError
-    from apm_cli.native_plugins.settings import NativeSettingsError
-
     try:
         publish_bundle_native(
             plan, bundle_info, deploy_root=deploy_root, user_scope=user_scope, logger=logger
         )
-    except (BundleNativeError, NativeLayoutError, NativeSettingsError, OSError) as exc:
-        logger.error(f"Native plugin '{plan.name}' from local bundle '{plan.slug}': {exc}")
-        raise InstallFailureAlreadyRendered(str(exc)) from exc
+    except _native_errors() as exc:
+        _refused(plan, logger, exc)
     if not user_scope and not plan.declared:
         from apm_cli.install.local_bundle_handler import _bootstrap_project_manifest
 

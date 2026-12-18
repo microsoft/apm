@@ -1085,3 +1085,167 @@ def test_a_deny_on_a_withheld_file_never_refuses_the_native_install(
     plugin = _registered(scope.settings)
     assert plugin is not None, _evidence(result)
     assert not (plugin / ".mcp.json").exists()
+
+
+# A bundle file changes after the native projection sealed the verified image: the
+# projection refuses it (verified bytes only). The bundle lives outside every watched root.
+_CHANGED_AFTER_SEAL = """
+from pathlib import Path
+import apm_cli.utils.sealed_files as _sealed
+
+_seal = _sealed.seal_image
+
+
+def _seal_then_change(source, *args, **kwargs):
+    sealed = _seal(source, *args, **kwargs)
+    if str(kwargs.get("key", "")).startswith("native-bundle:"):
+        script = Path(source) / "scripts" / "start.sh"
+        script.write_bytes(script.read_bytes() + b"# changed after the seal\\n")
+    return sealed
+
+
+_sealed.seal_image = _seal_then_change
+"""
+
+
+def _private_temp(scope: _Scope, tmp_path: Path) -> Path:
+    """A temp folder of the scope's own, so a staged projection left behind is visible."""
+    temp = tmp_path / "apm-temp"
+    temp.mkdir()
+    scope.world.env["TMPDIR"] = str(temp)
+    return temp
+
+
+def _refusal_lines(result) -> list[str]:
+    return [
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if line.startswith("[x] Native plugin")
+    ]
+
+
+class _DriverWorld:
+    """The lifecycle driver's view of a project scope: its Law C oracle watches the
+    project, HOME and APM_HOME of every command it runs."""
+
+    def __init__(self, scope: _Scope) -> None:
+        self.project = scope.root
+        self.env = scope.world.env
+        self.home = scope.world.home
+        self.apm_home = Path(scope.world.env["APM_HOME"])
+
+
+@pytest.mark.parametrize(
+    ("refusal", "named"),
+    [
+        ("claimed", "is already registered from local bundle"),
+        ("unowned", "no local-bundle receipt owns it"),
+        ("unverified", "changed after it was verified"),
+    ],
+)
+def test_a_native_refusal_in_a_mixed_target_install_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, refusal: str, named: str
+) -> None:
+    """#6826 Nu6H (QL ruling A): a refusal the native route raises comes before the loose
+    deploy, so a claude+copilot install that refuses leaves every root unchanged (Law C).
+    Its --dry-run previews the same refusal, and neither leaves a staged projection."""
+    import shutil
+
+    from tests.lifecycle import driver
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    (scope.root / ".github").mkdir()
+    temp = _private_temp(scope, tmp_path)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    targets = ("--no-policy", "--target", "claude,copilot")
+    alias: tuple[str, ...] = ()
+    if refusal == "claimed":  # the plugin is registered from another local bundle
+        first = scope.apm("install", *targets, str(bundle))
+        assert first.returncode == 0, _evidence(first)
+        alias = ("--as", "other")
+    elif refusal == "unowned":  # a plugin folder no receipt owns
+        foreign = scope.root / ".agents" / "bundle-plugins" / _PLUGIN
+        foreign.mkdir(parents=True)
+        (foreign / "notes.md").write_text("mine\n", encoding="utf-8")
+    # A tamper, not a fault: the change after verification is the refusal's cause.
+    preload = _CHANGED_AFTER_SEAL if refusal == "unverified" else None
+    # The tamper persists, so the preview runs on a copy of the bundle.
+    previewed = shutil.copytree(bundle, tmp_path / "preview" / bundle.name)
+    preview = (*alias, "--dry-run", str(previewed if preload else bundle))
+
+    dry = driver.run(_DriverWorld(scope), ("install", *targets, *preview), preload=preload)
+    result = driver.run(
+        _DriverWorld(scope), ("install", *targets, *alias, str(bundle)), preload=preload
+    )
+
+    assert dry.returncode == 1, _evidence(dry)
+    assert result.returncode == 1, _evidence(result)
+    assert named in " ".join((result.stdout + result.stderr).split()), _evidence(result)
+    assert _refusal_lines(dry) == _refusal_lines(result) != [], _evidence(dry)
+    assert sorted(temp.glob("apm-bundle-native-*")) == []
+
+
+_CATALOG_WRITE_FAILS = """
+import apm_cli.native_plugins.layout as _layout
+
+
+def _full_disk(*_args, **_kwargs):
+    raise OSError(28, "No space left on device")
+
+
+_layout.write_catalog = _full_disk
+"""
+
+
+def test_a_fault_mid_native_publish_converges_on_the_next_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Nu6H (QL ruling B, I7): the disk fills while the native catalog is written,
+    after every check passed. The rerun registers the plugin, and the install after it
+    changes nothing."""
+    from tests.lifecycle import driver, law_c
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    (scope.root / ".github").mkdir()
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    world = _DriverWorld(scope)
+    install = ("install", "--no-policy", "--target", "claude,copilot", str(bundle))
+    failed = driver.run(world, install, preload=_CATALOG_WRITE_FAILS, fault=True)
+    assert failed.returncode != 0, _evidence(failed)
+    assert "No space left on device" in _text(failed), _evidence(failed)
+
+    rerun = driver.run(world, install)
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(rerun)
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file()
+    roots = law_c.world_roots(world)
+    converged = law_c.capture(roots)
+    again = driver.run(world, install)
+    assert again.returncode == 0, _evidence(again)
+    assert law_c.unexempt(converged, law_c.capture(roots), result=again) == []
+
+
+def test_a_native_dry_run_and_install_leave_no_staged_projection(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The projection is staged before any write: a passing --dry-run (which never
+    publishes) and the install that publishes both remove it (#6826, QL condition 2)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    temp = _private_temp(scope, tmp_path)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    args = ("install", "--no-policy", "--target", "claude", str(bundle))
+
+    dry = scope.apm(*args[:-1], "--dry-run", str(bundle))
+
+    assert dry.returncode == 0, _evidence(dry)
+    assert _registered(scope.settings) is None
+    assert sorted(temp.glob("apm-bundle-native-*")) == []
+    installed = scope.apm(*args)
+    assert installed.returncode == 0, _evidence(installed)
+    assert _registered(scope.settings) is not None
+    assert sorted(temp.glob("apm-bundle-native-*")) == []
