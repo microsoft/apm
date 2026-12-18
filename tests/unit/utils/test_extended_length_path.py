@@ -65,3 +65,31 @@ def test_a_cache_tree_past_max_path_copies_on_windows(tmp_path: Path) -> None:
 
     copied = Path(extended_length_path(target / ("d" * 120) / ("e" * 120) / "asset.md"))
     assert copied.read_text(encoding="utf-8") == "body\n"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows MAX_PATH wiring")
+def test_a_windows_copy_failing_past_max_path_raises_the_actionable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wiring (#7056, H1c): robust_copy_entry itself turns the issue's shutil.Error
+    at a 270-character path into ENAMETOOLONG naming the fix. The failure is injected
+    at the stdlib copy boundary, never in the owner; runs in the long-paths-off job."""
+    import errno
+
+    source = tmp_path / "a.md"
+    source.write_text("body\n", encoding="utf-8")
+    long_source = "C:\\apm-repro\\" + "c" * 256 + "\\a.md"
+
+    def copy2(src, dst, *, follow_symlinks: bool = True):
+        raise shutil.Error([(long_source, str(dst), "[WinError 3] path not found")])
+
+    monkeypatch.setenv("APM_NO_REFLINK", "1")
+    monkeypatch.setattr("shutil.copy2", copy2)
+    with pytest.raises(OSError) as raised:
+        robust_copy_entry(source, tmp_path / "copy.md")
+
+    message = str(raised.value)
+    assert raised.value.errno == errno.ENAMETOOLONG, message
+    assert f"a path of {len(long_source)} characters" in message
+    for fix in ("MAX_PATH", "LongPathsEnabled", "APM_CACHE_DIR"):
+        assert fix in message, message

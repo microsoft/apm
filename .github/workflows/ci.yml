@@ -449,6 +449,11 @@ jobs:
       shell: pwsh
       run: ./scripts/windows_long_paths_repro.ps1
 
+    - name: Prove the long-path copy cells with long paths disabled
+      run: >-
+        uv run --frozen --extra dev pytest -p no:cacheprovider -v
+        tests/unit/utils/test_extended_length_path.py
+
   # Separate the two unchanged workloads so setup and cleanup fit each cap.
   # The contract corpus grew past 5 minutes; a job that hits its cap ends as
   # "cancelled", hiding the ratchet result, so the cap keeps ample headroom.
