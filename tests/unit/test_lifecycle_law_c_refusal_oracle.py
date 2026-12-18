@@ -10,6 +10,9 @@ red on it, and silent on the per-process files and git internals it exempts.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -657,3 +660,63 @@ def test_the_driver_and_the_oracles_exempt_the_same_closed_list(
 
     assert driver_judges is (switch not in law_c.FAULT_SWITCHES)
     assert (oracle_found is not None and len(oracle_found) == 1) is driver_judges, oracle_found
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["switched-off", "on"])
+def test_switching_law_c_off_stops_the_driver_and_the_oracles_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: bool
+) -> None:
+    """One predicate honours APM_LIFECYCLE_LAW_C=0 on every path (QL #6999 item 8)."""
+    if off:
+        monkeypatch.setenv(law_c.ENV, "0")
+    else:
+        monkeypatch.delenv(law_c.ENV, raising=False)
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(name="install", command="install")
+
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert law_c.judges(result, {}) is not off
+    assert (found is None) is off, found
+
+
+_COLLECT = ("--collect-only", "tests/lifecycle/test_partial_progress.py")
+
+
+@pytest.mark.parametrize("switch", ["0", None], ids=["law-off", "control"])
+def test_ci_with_a_lifecycle_law_switched_off_fails_the_run(
+    tmp_path: Path, switch: str | None
+) -> None:
+    """A silent law-off in CI is false credit: the lifecycle session refuses to start."""
+    repo = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(law_c.LAW_ENV_PREFIX)}
+    env["CI"] = "true"
+    if switch is not None:
+        env[law_c.ENV] = switch
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:xdist",
+            *_COLLECT,
+        ],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    output = run.stdout + run.stderr
+    assert (run.returncode != 0) is (switch is not None), output
+    assert (f"lifecycle laws switched off in CI: {law_c.ENV}" in output) is (switch is not None)
