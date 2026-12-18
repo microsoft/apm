@@ -7,6 +7,7 @@ real clone and judges Law A around it (``law_a.guard``), so the red is the law's
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -19,6 +20,7 @@ from tests.lifecycle.team_world import TeamWorld
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5")]
 
+_PROFILE_SKILL = b"---\nname: my-notes\ndescription: Notes\n---\nNotes.\n"
 _RULE = '---\napplyTo: "**"\ndescription: Team rule\n---\nWrite the failing test first.\n'
 
 
@@ -104,3 +106,30 @@ def test_a_record_unreadable_mid_command_keeps_the_kept_files_exclude_line(
     law_a.guard(world, "pull-risk publish", publish)
 
     assert (repo / kept).is_file()
+
+
+@pytest.mark.parametrize(("edited", "red"), [(False, False), (True, True)], ids=["copy", "edited"])
+def test_a_profile_reset_owns_only_the_copies_its_record_proves(
+    tmp_path: Path, edited: bool, red: bool
+) -> None:
+    """J28 fallout: a copy a profile's checkout record proves is personal (reset may
+    remove it); an edited copy is the user's (Law A, A1)."""
+    project = tmp_path / "p"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    rel = ".claude/skills/my-notes/SKILL.md"
+    (project / rel).parent.mkdir(parents=True)
+    (project / rel).write_bytes(_PROFILE_SKILL + (b"my edit\n" if edited else b""))
+    record = {
+        "profiles": {
+            "notes": {"state": "applied", "files": {rel: "sha256:" + law_a._digest(_PROFILE_SKILL)}}
+        }
+    }
+    (project / ".git" / "apm").mkdir()
+    (project / ".git" / "apm" / "personal-skills.json").write_text(json.dumps(record))
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
+    before = law_a.observe(world)
+    (project / rel).unlink()
+
+    found = law_a.judge(before, law_a.observe(world), ("profile", "reset", "notes"))
+
+    assert bool(found) is red, found

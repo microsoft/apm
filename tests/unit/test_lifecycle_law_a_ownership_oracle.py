@@ -428,26 +428,3 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
 )
 def test_a_write_its_writer_owns_is_silent(before, after, args) -> None:
     assert law_a.judge(before, after, args) == []
-
-
-@pytest.mark.parametrize(("edited", "red"), [(False, False), (True, True)], ids=["copy", "edited"])
-def test_a_profile_reset_owns_only_the_copies_its_record_proves(tmp_path, edited, red) -> None:
-    import json
-    import subprocess
-    from types import SimpleNamespace
-
-    project = tmp_path / "p"
-    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
-    rel = ".claude/skills/my-notes/SKILL.md"
-    (project / rel).parent.mkdir(parents=True)
-    (project / rel).write_bytes(_TEAM + (b"my edit\n" if edited else b""))
-    record = {"profiles": {"notes": {"state": "applied", "files": {rel: "sha256:" + _sha(_TEAM)}}}}
-    (project / ".git" / "apm").mkdir()
-    (project / ".git" / "apm" / "personal-skills.json").write_text(json.dumps(record))
-    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
-    before = law_a.observe(world)
-    (project / rel).unlink()
-
-    found = law_a.judge(before, law_a.observe(world), ("profile", "reset", "notes"))
-
-    assert bool(found) is red, found
