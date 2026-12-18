@@ -451,7 +451,8 @@ jobs:
     - name: Report a head that predates the long-path repro
       if: github.event_name == 'pull_request' && hashFiles('scripts/windows_long_paths_repro.ps1') == ''
       shell: pwsh
-      run: Write-Output "::notice::scripts/windows_long_paths_repro.ps1 is absent at this head (it predates #7056); the long-path cells are skipped."
+      run: |
+        Write-Output "::notice::scripts/windows_long_paths_repro.ps1 is absent at this head (it predates #7056); the long-path cells are skipped."
 
     - name: Install a dependency whose cache checkout passes MAX_PATH
       if: github.event_name != 'pull_request' || hashFiles('scripts/windows_long_paths_repro.ps1') != ''
