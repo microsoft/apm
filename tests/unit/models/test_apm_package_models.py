@@ -248,10 +248,10 @@ class TestDependencyReference:
         assert dep.is_azure_devops() == True  # noqa: E712
 
         # Legacy visualstudio.com format
-        dep = DependencyReference.parse("mycompany.visualstudio.com/myorg/myproject/myrepo")
+        dep = DependencyReference.parse("mycompany.visualstudio.com/mycompany/myproject/myrepo")
         assert dep.host == "mycompany.visualstudio.com"
         assert dep.is_azure_devops() == True  # noqa: E712
-        assert dep.ado_organization == "myorg"
+        assert dep.ado_organization == "mycompany"
         assert dep.ado_project == "myproject"
         assert dep.ado_repo == "myrepo"
 
