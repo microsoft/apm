@@ -1,5 +1,6 @@
 {
-  "issue": 0,
+  "issue": 7030,
+  "pr": 7030,
   "fixed_in": "Unreleased",
   "summary": "A -g write through a user's link could land outside the file its verdict judged: the link was judged, then re-resolved by path for the write, the hook merge read, cleanup and journal replay; each now binds to the judged file's directory by descriptor (fstatat identity and owner checked) or refuses naming the link",
   "failure_modes": [
