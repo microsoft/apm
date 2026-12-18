@@ -21,7 +21,10 @@
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_package_uninstall_preserves_user_modified_connection",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_keeps_refusing_an_unverifiable_leftover_claim",
-    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_never_releases_a_still_declared_edited_server"
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_install_never_releases_a_still_declared_edited_server",
+    "tests/integration/test_intellij_mcp_config_lifecycle.py::test_a_stale_recorded_claim_edited_only_in_the_obsolete_file_is_kept",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_edited_legacy_copy_the_owner_view_hides_is_preserved",
+    "tests/unit/install/test_mcp_retirement_scope.py::test_only_stale_runs_enter_the_release_scope"
   ],
   "pr": 6997,
   "why_missed": "the R-U contracts pinned the refusal and asserted the retained claim as intended, and no cell ran an install after that uninstall, so the non-converging remedy (delete your own edit) was never observed; and no cell left a partial uninstall's claim (a kept edit plus a write failure elsewhere) for install to retire, so install's own refusal never released it"
