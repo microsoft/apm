@@ -1,9 +1,0 @@
-{
-  "id": "team-onboarding",
-  "summary": "A teammate whose machine runs another harness clones the team project and installs: today a project marker for one harness selects only that harness, so the teammate's harness gets no team skill.",
-  "properties": [
-    "team.harness_receives"
-  ],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_onboarding.py::test_a_teammate_on_another_harness_onboards",
-  "next_decision": "Ship the team model (personal harness overlay); the onboarding cell then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
-}
