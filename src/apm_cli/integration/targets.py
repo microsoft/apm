@@ -1926,10 +1926,8 @@ def resolve_audit_targets(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import get_workspace_deploy_root
-    from apm_cli.core.target_detection import (
-        read_manifest_target,
-        resolve_audit_target_decision,
-    )
+    from apm_cli.core.target_detection import read_manifest_target, resolve_audit_target_decision
+    from apm_cli.core.team_inputs import audit_team_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
     lock = lockfile if lockfile is not None else LockFile.read(get_lockfile_path(project_root))
@@ -1942,13 +1940,13 @@ def resolve_audit_targets(
         if lock is not None
         else ()
     )
-    manifest_target = read_manifest_target(project_root)
-    if include_recorded and manifest_target and recorded:
-        manifest_target = sorted({*manifest_target, *recorded})
-    decision = resolve_audit_target_decision(
-        manifest_target=manifest_target,
-        recorded_targets=recorded,
-    )
+    declared = read_manifest_target(project_root)
+    if include_recorded and declared and recorded:
+        declared = sorted({*declared, *recorded})
+    decision = resolve_audit_target_decision(manifest_target=declared, recorded_targets=recorded)
+    decision = audit_team_decision(project_root, decision, recorded, user_scope=user_scope)
+    if decision.value == []:
+        return []  # a declared or inferred empty team: no harness root to audit (#6968)
     for name in decision.canonical_targets or ():
         profile = KNOWN_TARGETS.get(name)
         if (
