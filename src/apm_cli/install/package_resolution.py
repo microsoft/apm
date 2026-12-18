@@ -514,10 +514,12 @@ def effective_dependency_selection(
         return EffectiveDependencySelection(None, None)
     if not receives_cli_skill_overlay(dep_ref, ctx):
         ctx = None  # the CLI --skill overlay targets the named packages only
-    if package_info is not None and getattr(dep_ref, "skill_exclude", None) is not None:
-        from apm_cli.install.skill_exclusion import resolve_skill_exclusion
+    if getattr(dep_ref, "skill_exclude", None) is not None:
+        from apm_cli.install.skill_exclusion import refuse_cli_overlay, resolve_skill_exclusion
 
-        resolve_skill_exclusion(dep_ref, package_info)
+        refuse_cli_overlay(dep_ref, ctx)
+        if package_info is not None:
+            resolve_skill_exclusion(dep_ref, package_info)
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
         cli_subset=getattr(ctx, "skill_subset", None),

@@ -412,3 +412,17 @@ def test_user_scope_applies_the_exclusion(lifecycle_world: World) -> None:
         p.parent.name for p in world.root.rglob("SKILL.md") if ".claude/skills" in p.as_posix()
     )
     assert deployed == ["build", "review"], deployed
+
+
+@pytest.mark.parametrize("flag", ["lint", "*"])
+def test_cli_skill_without_a_package_is_refused_on_an_exclusion_manifest(
+    lifecycle_world: World, flag: str
+) -> None:
+    world = lifecycle_world
+    _installed(world)
+    before = _snapshot(world)
+    result = driver.run(world, ("install", "--skill", flag))
+    text = result.stdout + result.stderr
+    assert result.returncode != 0, text
+    assert "exclude" in text and "apm.yml" in text, text
+    assert _snapshot(world) == before
