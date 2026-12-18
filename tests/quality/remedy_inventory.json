@@ -3969,11 +3969,6 @@
       "outcome": "the edited deployed skill is restored to its locked content (SKILL.md lacks the local note); apm audit --ci then exits 0"
     },
     {
-      "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install <bundle-path>",
       "command": "apm install <bundle-path>",
       "placeholders": [
@@ -4216,7 +4211,7 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4224,7 +4219,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install -g",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
@@ -6378,6 +6373,14 @@
       "placeholders": [],
       "catalog": [
         "kept-mcp-entries"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/kept_mcp_audit.py::pending_mcp_retirements.checked | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-row-unclaimed"
       ]
     },
     {

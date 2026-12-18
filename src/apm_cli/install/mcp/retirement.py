@@ -225,6 +225,7 @@ def record_refused_retirement(
         if _baseline_can_stand(name, pending, managed_target_servers, old_target_servers, configs)
     }
     dropped: dict[str, builtins.set] = {}
+    pending_rows: dict[str, builtins.set] = {}
     for runtime, names in pending.items():
         # The lockfile holds one declaration per server: the refused baseline
         # stays only where APM itself wrote it on every runtime claiming the
@@ -234,9 +235,16 @@ def record_refused_retirement(
             if name in old_hashes.get(runtime, {}):
                 new_hashes.setdefault(runtime, {})[name] = old_hashes[runtime][name]
         # Also undo a claim retain_deferred_mcp_claims restored for an inactive runtime.
+        # The fingerprint APM recorded there stays as a pending retirement, outside
+        # the runtime's claims, so any machine can retire the entry once it is
+        # APM's again (#4864); without one the entry is left unowned.
         for name in names - keep_baseline:
-            dropped.setdefault(runtime, set()).add(name)
             managed_target_servers.get(runtime, set()).discard(name)
+            dropped.setdefault(runtime, set()).add(name)
+            if name in old_hashes.get(runtime, {}):
+                pending_rows.setdefault(runtime, set()).add(name)
+                new_hashes.setdefault(runtime, {})[name] = old_hashes[runtime][name]
+                continue
             new_hashes.get(runtime, {}).pop(name, None)
         if runtime in managed_target_servers and not managed_target_servers[runtime]:
             del managed_target_servers[runtime]
@@ -261,6 +269,7 @@ def record_refused_retirement(
         logger=logger,
         fail_on_write_error=True,
         stamp_version=stamp_version,
+        pending_retirements=pending_rows,
     )
     return dropped
 

@@ -391,6 +391,63 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     assert commit_mismatches(lifecycle_world) == problems
 
 
+def test_the_commit_oracle_reads_a_scenario_s_own_roots(lifecycle_world, tmp_path: Path) -> None:
+    """Negative control (Copilot _kit:856): a user-scope scenario keeps its lock and its
+    deployed files outside the project. With the planted mismatch moved to such roots,
+    the oracle reads them and names it; the project's default roots, now empty, would
+    have checked nothing."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    key = ".agents/skills/g-tags/SKILL.md"
+    deployed = lifecycle_world.project / key
+    deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
+    manifest_root, deploy_root = tmp_path / "manifest", tmp_path / "deploy"
+    manifest_root.mkdir()
+    deploy_root.mkdir()
+    shutil.move(lifecycle_world.project / "apm.lock.yaml", manifest_root / "apm.lock.yaml")
+    shutil.move(lifecycle_world.project / ".agents", deploy_root / ".agents")
+    roots = {"manifest_root": manifest_root, "deploy_root": deploy_root}
+
+    problems = commit_mismatches(lifecycle_world, **roots)
+
+    assert len(problems) == 1 and key in problems[0], problems
+    assert commit_mismatches(lifecycle_world) == []  # the project's roots hold nothing
+    # (a) No lock and no receipt for these roots: the skills there are a user's own.
+    lock = (manifest_root / "apm.lock.yaml").read_bytes()
+    (manifest_root / "apm.lock.yaml").unlink()
+    assert commit_mismatches(lifecycle_world, **roots) == []
+    (manifest_root / "apm.lock.yaml").write_bytes(lock)
+    (manifest_root / "apm.lock.yaml").write_text("{not: [yaml\n", encoding="utf-8")
+    problems = commit_mismatches(lifecycle_world, **roots)
+    assert len(problems) == 1 and "cannot be read" in problems[0], problems
+
+
+def test_the_commit_oracle_fails_apm_s_skills_left_without_a_lock(lifecycle_world) -> None:
+    """Negative control (QL r9, false credit): after a correct install the lock is
+    gone while a deployment receipt still records g-tags' skill. APM deployed those
+    bytes and no lock speaks for them: the oracle fails instead of passing them as a
+    user's own; declared as a user step's write, they pass."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    (lifecycle_world.project / "apm.lock.yaml").unlink()
+    key = ".agents/skills/g-tags/SKILL.md"
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert any(p.startswith(key) and "deployed by APM but no lock" in p for p in problems), problems
+    deployed = lifecycle_world.project / key
+    users = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (lifecycle_world.project / ".agents/skills").rglob("*")
+        if path.is_file()
+    }
+    assert commit_mismatches(lifecycle_world, users) == [], deployed
+
+
 def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycle_world) -> None:
     """Negative control (Copilot commit_oracle:54): a deployed file the lock records for
     g-tags that its locked commit does not hold (a stale file a deploy left behind) is
