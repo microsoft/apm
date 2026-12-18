@@ -279,6 +279,7 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
         # A CI clone keeps no per-clone state: the hint is printed, never claimed (Law C).
         assert not (project / ".git" / "apm").exists(), output
         assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
+        assert not (project / ".cursor").exists(), output
         assert not (project / "apm.lock.yaml").exists(), output
         return
     assert result.returncode == 1, output
