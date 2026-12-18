@@ -658,6 +658,35 @@ def _finishes(action, seconds: float = 5.0):
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file"
+)
+def test_an_unreadable_file_is_printed_by_its_metadata_and_never_aborts(tmp_path) -> None:
+    """A regular file a cell made unreadable (``chmod 0``) never aborts a snapshot taken
+    around a command: world_bytes prints its metadata, the file stays PRESENT, and a
+    write to it while unreadable still shows as changed (Law A and Law C keep judging)."""
+    from tests.utils.artifact_snapshot import ArtifactSnapshot, world_bytes
+
+    held = tmp_path / "SKILL.md"
+    held.write_text("one\n", encoding="utf-8")
+    held.chmod(0)
+    try:
+        first = ArtifactSnapshot.capture(tmp_path)
+        walked = law_a._walk(tmp_path)
+        printed = world_bytes(held)
+        held.chmod(0o200)
+        held.write_text("two, longer\n", encoding="utf-8")
+        held.chmod(0)
+        second = ArtifactSnapshot.capture(tmp_path)
+    finally:
+        held.chmod(0o600)
+
+    assert printed.startswith(b"unreadable:"), printed
+    assert walked["SKILL.md"] == printed
+    assert {e.relative_path for e in first.entries} == {"SKILL.md"}
+    assert first.diff(second).changed == {"SKILL.md"}
+
+
 def test_a_fifo_is_observed_by_its_type_and_never_read(tmp_path) -> None:
     """A FIFO in a watched tree (the [sidecar-fifo] and FIFO-config tampers) is never
     opened: opening one with no writer blocks the run forever. Every oracle reader goes

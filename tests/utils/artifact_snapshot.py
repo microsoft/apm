@@ -22,18 +22,32 @@ def special_print(mode: int) -> str:
     return f"special:{stat.S_IFMT(mode):o}"
 
 
+def unreadable_print(status: os.stat_result) -> str:
+    """The print of a regular file this process may not read (a cell's ``chmod 0``):
+    its metadata, so a write to it still changes the print."""
+    return (
+        f"unreadable:{status.st_size}:{status.st_mtime_ns}:{status.st_ctime_ns}:"
+        f"{stat.S_IMODE(status.st_mode):o}"
+    )
+
+
 def world_bytes(path: Path | str) -> bytes:
     """The bytes an oracle sees at a world path, followed through a link.
 
     Every oracle that reads a world path reads through here. A regular file gives its
     bytes; a FIFO, socket or device gives ``special:<mode>`` and is NEVER opened
-    (opening a FIFO with no writer blocks forever: the W1 owner-surface hang). Only a
-    missing path raises OSError, so a special file is never mistaken for an absent one.
+    (opening a FIFO with no writer blocks forever: the W1 owner-surface hang). A regular
+    file the process may not read gives ``unreadable:<metadata>``, so a snapshot taken
+    around a command never aborts the cell that made it unreadable. Only a missing path
+    raises OSError, so a special file is never mistaken for an absent one.
     """
-    mode = os.stat(path).st_mode
-    if not stat.S_ISREG(mode):
-        return special_print(mode).encode()
-    return Path(path).read_bytes()
+    status = os.stat(path)
+    if not stat.S_ISREG(status.st_mode):
+        return special_print(status.st_mode).encode()
+    try:
+        return Path(path).read_bytes()
+    except PermissionError:
+        return unreadable_print(status).encode()
 
 
 @dataclass(frozen=True)
