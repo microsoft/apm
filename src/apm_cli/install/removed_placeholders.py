@@ -20,6 +20,8 @@ def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
 
     manifest = get_manifest_path(scope)
     servers = _authored_mcp_servers(manifest)
+    if not any(server.removed_placeholders() for server in servers):
+        return
     where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
     refuse_removed_placeholder_servers(servers, where=where, logger=logger)
 
@@ -55,11 +57,25 @@ def _authored_mcp_servers(manifest: Path) -> list[Any]:
             if not isinstance(data, dict):
                 return []
             package = APMPackage.from_mapping(
-                data, package_path=manifest.parent, manifest_path=manifest, create_config=False
+                _mcp_only(data),
+                package_path=manifest.parent,
+                manifest_path=manifest,
+                create_config=False,
             )
     except Exception:
         return []
     return package.get_all_mcp_dependencies()
+
+
+def _mcp_only(data: dict) -> dict:
+    """The manifest with only its MCP dependency groups: the probe reads servers, and
+    leaves resolving every other dependency (a realpath each) to the command's parse."""
+    trimmed = dict(data)
+    for key in ("dependencies", "devDependencies"):
+        group = data.get(key)
+        if isinstance(group, dict):
+            trimmed[key] = {"mcp": group["mcp"]} if "mcp" in group else {}
+    return trimmed
 
 
 def refuse_removed_placeholder_servers(dependencies: Any, *, where: str, logger: Any) -> None:

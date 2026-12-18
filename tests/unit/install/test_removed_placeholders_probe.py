@@ -50,3 +50,40 @@ def test_the_probe_never_consumes_a_once_only_mcp_warning(
     out = capsys.readouterr().out
     clear_apm_yml_cache()
     assert out.count("MCP dependency 'probe-srv': unknown key(s) preserved") == 1, out
+
+
+@pytest.mark.parametrize("token", ["${API_KEY}", "<API_KEY>"])
+def test_the_probe_resolves_no_apm_dependency_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    """The probe reads only the MCP groups: it never pays the per-dependency realpath
+    the command's own parse already pays (install floor table, CLI validation phase),
+    and it still sees every authored server's placeholder."""
+    import os
+
+    clear_apm_yml_cache()
+    plugins = [tmp_path / "plugins" / f"p{index}" for index in range(3)]
+    for plugin in plugins:
+        plugin.mkdir(parents=True)
+    apm_lines = "".join(f"    - {plugin.as_posix()}\n" for plugin in plugins)
+    (tmp_path / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ndependencies:\n  apm:\n"
+        + apm_lines
+        + "  mcp:\n    - name: s\n      registry: false\n      transport: stdio\n"
+        + f"      command: x\n      env:\n        API_KEY: '{token}'\n",
+        encoding="utf-8",
+    )
+    resolved: list[str] = []
+    real = os.path.realpath
+
+    def counting_realpath(path, *args, **kwargs):
+        resolved.append(str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counting_realpath)
+
+    declared = declares_removed_placeholders(tmp_path)
+
+    clear_apm_yml_cache()
+    assert resolved == []
+    assert declared is (token == "<API_KEY>")
