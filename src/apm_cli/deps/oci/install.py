@@ -246,6 +246,27 @@ def _open_first(
     raise OciError(code, "; ".join(failures) or "no endpoint")
 
 
+def resolve_tag(ref: OciReference, tag: str, settings: OciSettings) -> str:
+    """The digest *tag* names now, from the first endpoint that answers (HEAD; no download).
+
+    Read-only and never a trust decision: the digest it returns is installed only
+    through :func:`fetch_verified`, which verifies it in full.
+    """
+    failures: list[str] = []
+    outcomes: set[OciOutcome] = set()
+    for authority in endpoints_for(ref, settings):
+        source = _source_for(authority, ref, settings)
+        try:
+            return source.client.resolve_tag(tag)
+        except OciError as exc:
+            if exc.outcome in (OciOutcome.INVALID_REFERENCE, OciOutcome.INSECURE_TRANSPORT):
+                raise
+            failures.append(f"{authority}: {exc}")
+            outcomes.add(exc.outcome)
+    code = outcomes.pop() if len(outcomes) == 1 else OciOutcome.NETWORK
+    raise OciError(code, "; ".join(failures) or "no endpoint")
+
+
 def fetch_verified(
     ref: OciReference, settings: OciSettings, *, now: datetime | None = None
 ) -> OciFetch:
