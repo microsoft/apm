@@ -2836,12 +2836,19 @@ def _seed_record(repo: Path, rel: str) -> None:
 
 
 def _records_name(repo: Path, rel: str) -> bool:
-    """Whether this clone's deployment records on disk (APM home) still name *rel*."""
-    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    """Whether this clone's deployment records on disk (APM home) hold a record keyed *rel*."""
+    from apm_cli.core.deployment_ledger import (
+        DeploymentLedgerCodec,
+        materialization_evidence_paths,
+    )
     from apm_cli.core.scope import InstallScope
 
     records = materialization_evidence_paths(repo, InstallScope.PROJECT)[0]
-    return records.is_file() and rel in records.read_text(encoding="utf-8")
+    if not records.is_file():
+        return False
+    rows = json.loads(records.read_text(encoding="utf-8"))["records"]
+    ledger = DeploymentLedgerCodec.from_rows(rows)
+    return rel in {record.locator.value for record in ledger.records.values()}
 
 
 def _records_folder(repo: Path) -> Path:
