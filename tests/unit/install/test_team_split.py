@@ -90,7 +90,8 @@ def test_an_inferred_run_names_the_team_and_yours_apart() -> None:
     )
 
 
-def test_an_inferred_team_only_run_keeps_todays_line() -> None:
+def test_an_inferred_team_only_run_names_the_inferred_provenance() -> None:
+    """I9: the line names the source the team notice names, never a detection."""
     from apm_cli.core.target_detection import ResolvedTargets
     from apm_cli.install.harness_overlay import selection_line
 
@@ -98,7 +99,7 @@ def test_an_inferred_team_only_run_keeps_todays_line() -> None:
 
     line = selection_line(resolved, _inferred_ctx(()))
 
-    assert line == "Targets: claude  (source: auto-detect from .claude/)"
+    assert line == "Targets: claude  (source: apm.lock.yaml (team))"
 
 
 def test_user_scope_has_no_team_set_even_with_a_declared_manifest(tmp_path: Path) -> None:

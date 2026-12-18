@@ -436,3 +436,98 @@ def test_a_named_config_target_with_an_empty_team_installs_as_yours(tmp_path: Pa
     assert result.returncode == 0, args
     oracles.harness_receives(ana, "cursor", ["review"], args=args)
     assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
+
+
+def _first_install_hint(world: TeamWorld) -> tuple[Dev, str]:
+    """Ana's new project: her first install runs before anything is committed, so her
+    claude stays hers, and the install prints how to share it with the team."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    first = ana.apm("install")
+    assert first.returncode == 0, _args(ana, first)
+    hints = [line for line in first.stdout.splitlines() if "stays yours" in line]
+    assert len(hints) == 1, _args(ana, first)
+    return ana, hints[0]
+
+
+def test_the_share_hint_run_as_printed_converges_the_team_lock(tmp_path: Path) -> None:
+    """O8a: every command the share hint prints, run as printed, then the commit it
+    names: CI's frozen install passes, and the next install on any clone is a no-op."""
+    import re
+
+    world = TeamWorld(tmp_path)
+    ana, hint = _first_install_hint(world)
+    commands = re.findall(r"'(apm [^']+)'", hint)
+    assert commands, hint
+    for command in commands:
+        ran = ana.apm(*command.split()[1:])
+        assert ran.returncode == 0, (hint, _args(ana, ran))
+    ana.commit_push("team setup")
+    lock_before = world.lock_bytes(ana)
+
+    ci = world.ci()
+    frozen = ci.apm("install", "--frozen")
+
+    assert frozen.returncode == 0, (hint, _args(ci, frozen))
+    again = ana.apm("install")
+    assert again.returncode == 0, _args(ana, again)
+    assert world.lock_bytes(ana) == lock_before, (hint, _args(ana, again))
+    assert ana.status() == [], (hint, ana.status(), _args(ana, again))
+    bob = world.dev("bob", harness="claude")
+    joined = bob.apm("install")
+    assert joined.returncode == 0, _args(bob, joined)
+    assert world.lock_bytes(bob) == lock_before, (hint, _args(bob, joined))
+    assert bob.status() == [], (hint, bob.status(), _args(bob, joined))
+
+
+def test_an_inferred_run_names_its_team_provenance_once(tmp_path: Path) -> None:
+    """I9: the run's one Targets line names the inferred team's provenance, the same one
+    the team notice names; it never adds a contradicting auto-detect source."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK
+
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    output = f"{result.stdout}\n{result.stderr}".splitlines()
+    targets = [line for line in output if "Targets:" in line]
+    assert targets == [f"[i] Targets: claude  (source: {INFERRED_FROM_LOCK})"], args
+    assert not [line for line in output if "auto-detect" in line], args
+    ci = world.ci()
+    frozen = ci.apm("install", "--frozen")
+    ci_args = _args(ci, frozen)
+    assert frozen.returncode == 0, ci_args
+    ci_output = f"{frozen.stdout}\n{frozen.stderr}".splitlines()
+    ci_targets = [line for line in ci_output if "Targets:" in line]
+    assert ci_targets == [f"[i] Targets: claude  (source: {INFERRED_FROM_LOCK})"], ci_args
+
+
+def test_a_frozen_refusal_never_advises_deleting_a_committed_team_file(tmp_path: Path) -> None:
+    """Law A: Ana commits her claude folder with the lock her first install wrote, so
+    CI's frozen install refuses the unconverged lock. The committed skill is the team's
+    file: the refusal names recording it, never deleting it."""
+    world = TeamWorld(tmp_path)
+    ana, _hint = _first_install_hint(world)
+    ana.git("add", "--force", ".claude", "CLAUDE.md")
+    ana.commit_push("team setup")
+    ci = world.ci()
+
+    frozen = ci.apm("install", "--frozen")
+
+    args = _args(ci, frozen)
+    assert frozen.returncode == 1, args
+    output = frozen.stdout + frozen.stderr
+    kept = [line for line in output.splitlines() if "Kept .claude/skills/review/SKILL.md" in line]
+    assert len(kept) == 1, args
+    assert "move it aside" not in kept[0].lower(), args
+    assert "'apm install --no-frozen'" in kept[0], args
