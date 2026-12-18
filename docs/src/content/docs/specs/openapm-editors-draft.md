@@ -7,6 +7,14 @@ sidebar:
 
 Editor's draft, not a published version, no guarantee.
 
+> **OpenAPM 1.0.0 is published** at [/apm/specs/openapm-v100/](/apm/specs/openapm-v100/)
+> (exact URL `/spec/v1.0.0`). It was cut on 2026-12-18 from OpenAPM v0.1 and the
+> amendments this page marks adopted for 1.0.0, plus 0.1.87, 0.1.89, 0.1.91,
+> 0.1.92, 0.1.94 to 0.1.96, 0.1.99, 0.1.100 and 0.1.103 (see the 1.0.0 row of its
+> Appendix D). 0.1.88, 0.1.97 and 0.1.98 were not adopted. The entries below are
+> kept as the record of that cut. New amendments are numbered against the next
+> version and published only in a later version.
+
 This page collects amendments proposed after OpenAPM v0.1 was frozen. Under
 the versioning decision on issue #6299
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7741872899),
