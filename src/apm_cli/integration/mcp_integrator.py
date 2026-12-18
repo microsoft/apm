@@ -85,7 +85,10 @@ def _report_skipped_runtimes(message: str) -> None:
     runtimes; a line already printed in this invocation is only logged.
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.mcp.mcp_destinations import resolving_quietly
 
+    if resolving_quietly():  # a read-only judgment announces nothing, nor marks it said
+        return
     printed = invocation_memo("mcp-skipped-runtimes")
     if printed is not None:
         if message in printed:
@@ -1487,6 +1490,7 @@ class MCPIntegrator:
         logger: CommandLogger | None = None,
         fail_on_write_error: bool = False,
         stamp_version: bool = False,
+        pending_retirements: builtins.dict[str, builtins.set] | None = None,
     ) -> None:
         """Update the lockfile with the current set of APM-managed MCP server names.
 
@@ -1541,6 +1545,12 @@ class MCPIntegrator:
             lockfile.mcp_servers = sorted(mcp_server_names)
             if mcp_configs is not None:
                 lockfile.mcp_configs = mcp_configs
+            from apm_cli.core._deployment_legacy import mark_pending_mcp_retirements
+
+            # A refused deselection's claim, kept by its fingerprint only (#4864).
+            mark_pending_mcp_retirements(
+                lockfile, pending_retirements or {}, claimed=mcp_target_servers
+            )
             if mcp_target_servers is not None:
                 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
@@ -1843,6 +1853,7 @@ class MCPIntegrator:
             UnknownTargetError,
             declares_empty_team,
         )
+        from apm_cli.install.mcp.mcp_destinations import resolving_quietly
         from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
         from apm_cli.models.manifest_targets import manifest_target_restriction
 
@@ -1876,11 +1887,12 @@ class MCPIntegrator:
                 EmptyTargetsListError,
                 UnknownTargetError,
             ) as exc:
-                _rich_error(
-                    "Skipping all MCP config writes -- apm.yml 'targets' field is invalid.",
-                    symbol="error",
-                )
-                _rich_error(str(exc), symbol="error")
+                if not resolving_quietly():  # a read-only judgment announces nothing
+                    _rich_error(
+                        "Skipping all MCP config writes -- apm.yml 'targets' field is invalid.",
+                        symbol="error",
+                    )
+                    _rich_error(str(exc), symbol="error")
                 _log.debug(
                     "manifest target declaration invalid; failing closed (no MCP writes)",
                     exc_info=True,

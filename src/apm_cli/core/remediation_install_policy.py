@@ -204,6 +204,7 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     before="undo your edit to each entry or remove the entry",
 )
 KEPT_MCP_CLAIM_STALE = _entry("kept-mcp-claim-stale", "apm install", "update apm.lock.yaml")
+MCP_ROW_UNCLAIMED = _entry("mcp-row-unclaimed", "apm install", "rewrite apm.lock.yaml")
 # The user-scope step an MCP skip notice prints (#6673); the call site binds the
 # command with its flags (mcp_env_reference.user_scope_remedy owns which shape).
 MCP_USER_SCOPE_INSTALL = _entry(

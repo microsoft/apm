@@ -833,6 +833,18 @@ journeys:
     oracles:
     - O6
     - O9
+  - n: 6
+    cmd: an MCP lock row no claim covers; apm audit --ci, then its printed apm install
+    kind: edit
+    exit: 1
+    key_lines:
+    - MCP server 'stray' (claude) ... no claim and no pending retirement covers
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml loses the stray row
+    oracles:
+    - O5
+    - O8a
 - id: J07
   persona: consumer
   title: Update and upgrade

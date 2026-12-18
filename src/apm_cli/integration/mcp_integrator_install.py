@@ -1831,6 +1831,9 @@ def run_mcp_install(  # noqa: PLR0913
             console=console,
         )
     ).runtime_list()
+    from apm_cli.install.mcp.mcp_destinations import record_mcp_write_set
+
+    record_mcp_write_set(target_runtimes)  # the held-entry guard reads this one resolution
     if target_runtimes is None:
         return _no_mcp_runtime(target_decision, fail_on_write_error)
 

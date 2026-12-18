@@ -62,6 +62,12 @@ class ClaimVerdict:
     stale: list[tuple[str, str]] = field(default_factory=list)
     unreadable: list[tuple[str, str, str, str]] = field(default_factory=list)
     user_scope: bool = False
+    # The lockfile's pending retirements present in their configs (#4864):
+    # (runtime, name, config, proven), from pending_retirement.pending_mcp_verdicts.
+    pending: list[tuple[str, str, str, bool]] = field(default_factory=list)
+    # runtimes -> the destinations a current claim or declaration holds (#6655):
+    # this machine's write records never report an entry there as retirable.
+    held: Any = None
 
     @property
     def kept_names(self) -> set[str]:
@@ -193,11 +199,8 @@ def _judge(
     project_root: Path,
     user_scope: bool,
 ) -> None:
-    from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.factory import ClientFactory
     from apm_cli.install.mcp.ownership import _native_config_key
-    from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
-    from apm_cli.utils.paths import lexists_or_unreadable
 
     try:
         client = ClientFactory.create_client(
@@ -211,13 +214,11 @@ def _judge(
         verdict.unreadable.extend((runtime, name, runtime, reason) for name in names)
         return
     shown = _display(config, project_root)
-    if not config.exists():
-        if lexists_or_unreadable(config) is not False:
-            # A dangling or looping link, or a path that cannot be read, is not an
-            # absent config: it proves nothing either way (#6265).
-            reason = "its path is a broken or looping link, or cannot be read"
-            verdict.unreadable.extend((runtime, name, shown, reason) for name in names)
-            return
+    state, value = read_mcp_config(client, config)
+    if state == UNREADABLE:
+        verdict.unreadable.extend((runtime, name, shown, value) for name in names)
+        return
+    if state == ABSENT:
         if not user_scope and config.is_relative_to(project_root.absolute()):
             # A project file is part of the checkout: absent means the entry is gone.
             verdict.stale.extend((runtime, name) for name in names)
@@ -225,6 +226,36 @@ def _judge(
             # A user-wide file absent from this environment (a CI runner) proves nothing.
             verdict.kept.extend(KeptMcpEntry(name, runtime, shown) for name in names)
         return
+    entries = value
+    for name in names:
+        key = _native_config_key(client, name, stored_config=(lock.mcp_configs or {}).get(name))
+        if key in entries:
+            verdict.kept.append(KeptMcpEntry(name, runtime, shown))
+        else:
+            verdict.stale.append((runtime, name))
+
+
+ABSENT, UNREADABLE, TABLE = "absent", "unreadable", "table"
+
+
+def read_mcp_config(client: Any, config: Path) -> tuple[str, Any]:
+    """Read *client*'s MCP config at *config* for a read-only judgment (one owner, #4864).
+
+    ``(ABSENT, None)`` when no file is there; ``(UNREADABLE, reason)`` when one is
+    but cannot be judged (a broken or looping link, an unreadable path, a document
+    that does not parse or whose server table is not an object), which proves
+    nothing either way and is never read as absence; else ``(TABLE, entries)``.
+    """
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
+    from apm_cli.utils.paths import lexists_or_unreadable
+
+    if not config.exists():
+        if lexists_or_unreadable(config) is not False:
+            # A dangling or looping link, or a path that cannot be read, is not an
+            # absent config: it proves nothing either way (#6265).
+            return UNREADABLE, "its path is a broken or looping link, or cannot be read"
+        return ABSENT, None
     try:
         # None: the adapter refused the document (#5596); never an empty table.
         raw = client.get_current_config()
@@ -241,15 +272,8 @@ def _judge(
     except Exception as exc:
         entries, problem = None, str(exc) or type(exc).__name__
     if problem is not None or entries is None:
-        reason = problem or "unreadable"
-        verdict.unreadable.extend((runtime, name, shown, reason) for name in names)
-        return
-    for name in names:
-        key = _native_config_key(client, name, stored_config=(lock.mcp_configs or {}).get(name))
-        if key in entries:
-            verdict.kept.append(KeptMcpEntry(name, runtime, shown))
-        else:
-            verdict.stale.append((runtime, name))
+        return UNREADABLE, problem or "unreadable"
+    return TABLE, entries
 
 
 def _display(config: Path, project_root: Path) -> str:

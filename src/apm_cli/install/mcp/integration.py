@@ -585,15 +585,15 @@ def run_mcp_integration(  # noqa: PLR0913
     mcp_count = 0
     new_mcp_servers: builtins.set = builtins.set()
     new_mcp_configs: builtins.dict = {}
-    mcp_apm_config: dict = {"scripts": apm_package.scripts or {}}
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.models.apm_package import (
-        canonical_package_target_config,
-        package_target_declaration,
-    )
+    from apm_cli.install.mcp.mcp_destinations import mcp_write_inputs
+    from apm_cli.models.apm_package import package_target_declaration
 
     try:
-        mcp_apm_config.update(canonical_package_target_config(apm_package))
+        inputs = mcp_write_inputs(
+            apm_package, target_decision, project_root, user_scope, record=True
+        )
+        mcp_apm_config: dict = inputs.apm_config
         package_target_declaration(apm_package).validate_for_install()
     except TargetResolutionError as exc:
         logger.error(str(exc), symbol="error")
@@ -987,7 +987,9 @@ def run_mcp_integration(  # noqa: PLR0913
             target_decision=target_decision,
         )
         if pre_install_lock is not None and not frozen and runtime is None and not targeted:
-            retire_unowned_mcp_writes(lock_path, configs, project_root, user_scope, exclude, logger)
+            retire_unowned_mcp_writes(
+                lock_path, configs, project_root, user_scope, exclude, logger, target_decision
+            )
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
         lockfile = LockFile.read(lock_path)
