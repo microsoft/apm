@@ -45,11 +45,12 @@ def _authored_mcp_servers(manifest: Path) -> list[Any]:
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.mcp import passthrough_warnings_unrecorded
     from apm_cli.models.manifest_io import load_manifest
+    from apm_cli.models.manifest_targets import manifest_key_warnings_unrecorded
 
     if not manifest.is_file():
         return []
     try:
-        with quiet(), passthrough_warnings_unrecorded():
+        with quiet(), passthrough_warnings_unrecorded(), manifest_key_warnings_unrecorded():
             data = load_manifest(manifest)
             if not isinstance(data, dict):
                 return []
