@@ -287,13 +287,13 @@ def _dropped_instruction_lines(primitives: PrimitiveCollection) -> list[str]:
 
     Compile keeps the first declared dependency's instruction and skips a later
     one of the same name (PrimitiveCollection.conflicts); install names the same
-    choice for the files it deploys. The project's own instruction overrides a
-    dependency's on purpose and is not named, as in install.
+    choice for the files it deploys, in the same words (the fix is the package
+    author's rename, so the line names no command). The project's own instruction
+    overrides a dependency's on purpose and is not named, as in install.
 
     cost: none beyond the recorded conflicts (no file read).
     """
     from ..core.invocation_memo import invocation_memo
-    from ..core.remediation import COMPILE_SAME_NAME_INSTRUCTION
     from ..utils.diagnostics import printable_ascii_text
 
     named = invocation_memo("compile-dropped-instructions")
@@ -312,8 +312,8 @@ def _dropped_instruction_lines(primitives: PrimitiveCollection) -> list[str]:
             name = printable_ascii_text(conflict.primitive_name)
             lines.append(
                 f"{kept} and {skipped} both ship an instruction named '{name}'; kept "
-                f"{kept}'s (declared first), skipped {skipped}'s. "
-                f"{COMPILE_SAME_NAME_INSTRUCTION.sentence()}"
+                f"{kept}'s (declared first), skipped {skipped}'s. Rename one of the "
+                "instruction files."
             )
     return lines
 

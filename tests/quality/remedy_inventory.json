@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 875,
+  "unmapped_ceiling": 874,
   "ceiling_history": [
     {
       "from": 848,
@@ -26,11 +26,6 @@
       "from": 877,
       "to": 892,
       "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
-    },
-    {
-      "from": 874,
-      "to": 875,
-      "reason": "G-COMPILE-CONFLICT-NAMED: compile names a same-name instruction it skipped (catalog compile-same-name-instruction); the installed CLI prints it in test_claude_agents_md_pack_lifecycle.py::test_compile_names_the_instruction_a_same_name_winner_dropped; no journey step runs it yet"
     }
   ],
   "unrendered_catalog": [
@@ -2626,14 +2621,6 @@
       "placeholders": [],
       "catalog": [
         "nested-repository-skipped"
-      ]
-    },
-    {
-      "id": "src/apm_cli/compilation/agents_compiler.py::_dropped_instruction_lines | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "compile-same-name-instruction"
       ]
     },
     {

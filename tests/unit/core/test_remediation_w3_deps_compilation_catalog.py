@@ -48,9 +48,6 @@ _RANGE_CONFLICT = (
 )
 
 COMPONENT_ONLY: dict[str, str] = {
-    "compile-same-name-instruction": "needs two packages shipping a same-name instruction; "
-    "the installed CLI prints it in tests/integration/test_claude_agents_md_pack_lifecycle.py"
-    "::test_compile_names_the_instruction_a_same_name_winner_dropped",
     "same-repo-child-unpinned": "needs a remote package whose fetch records no full commit and "
     "no lock row; every git fetch the installed CLI makes records one; covered by "
     "tests/unit/deps/test_same_repo_pin.py::test_a_same_repo_file_with_no_knowable_commit_is_refused",

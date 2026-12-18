@@ -1329,12 +1329,6 @@ UPDATE_JSON_PROJECT_REQUIRED = _entry(
 # -- W3 deps-compilation --
 # Advice printed by src/apm_cli/deps and src/apm_cli/compilation.
 
-COMPILE_SAME_NAME_INSTRUCTION = _entry(
-    "compile-same-name-instruction",
-    "apm compile",
-    "compile both",
-    before="rename one of the instruction files",
-)
 ROOT_INSTRUCTIONS_HAND_AUTHORED = _entry(
     "root-instructions-hand-authored",
     "apm compile",

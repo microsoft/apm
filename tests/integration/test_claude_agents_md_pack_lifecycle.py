@@ -531,8 +531,7 @@ def test_compile_names_the_instruction_a_same_name_winner_dropped(
     output = " ".join((compiled.stdout + compiled.stderr).split())
     line = (
         "guard-kit and python-kit both ship an instruction named 'guard'; kept guard-kit's "
-        "(declared first), skipped python-kit's. Rename one of the instruction files, then "
-        "run 'apm compile' to compile both."
+        "(declared first), skipped python-kit's. Rename one of the instruction files."
     )
     assert line in output, output
     assert output.count("both ship an instruction named 'guard'") == 1, output
