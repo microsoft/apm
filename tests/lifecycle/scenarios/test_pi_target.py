@@ -1048,6 +1048,93 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
 
 
+def _leftover_edited_claim(scene: PiWorld, config: Path) -> bytes:
+    """Install the package, edit its server, then drop the package from the manifest by
+    hand: the state a partial uninstall leaves (the claim stays, nothing declares it)."""
+    _seed(config)
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"][MCP_SERVER]["command"] = "my-own-launcher"
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return config.read_bytes()
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1: a claim no declaration backs, on an entry its recorded hash proves the
+    user edited, is kept and released by install: refused once and named, then the
+    next install converges with the entry untouched and unclaimed."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+
+    first = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{first.stdout}\n{first.stderr}".split())
+    assert first.returncode == 1, output
+    assert f"Kept your edited MCP server '{MCP_SERVER}'" in output, output
+    second = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{second.stdout}\n{second.stderr}".split())
+    assert second.returncode == 0, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_keeps_refusing_an_unverifiable_leftover_claim(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 control: without a recorded native hash nothing proves the edit, so the
+    leftover claim is never released: every install refuses and the claim stays."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    document = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for row in document.get("deployments") or []:
+        if row.get("target") == "mcp":
+            row["content_hash"] = None
+    lock_path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+    for _ in range(2):
+        result = driver.run(lifecycle_world, ("install",), scope=scope)
+        output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert result.returncode == 1, output
+        assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_never_releases_a_still_declared_edited_server(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 control: deselecting pi retires a still-declared package's server there,
+    outside the release scope, so the user's edit is refused and stays claimed."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    scene.set_targets("pi", "claude")
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"][MCP_SERVER]["command"] = "my-own-launcher"
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    edited = config.read_bytes()
+    scene.set_targets("claude")
+
+    result = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 1, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_name_that_pi_treats_as_an_existing_server_is_refused(
     lifecycle_world: World, scope: str
