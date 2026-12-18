@@ -86,13 +86,14 @@ class TeamSetChangedError(OSError):
 class _Rendered:
     """One team-set edit rendered from one read of apm.yml."""
 
-    def __init__(self, path: Path, read: bytes | None, update) -> None:
+    def __init__(self, path: Path, read: bytes | None, update, *, sealed: bool = True) -> None:
         from apm_cli.models.manifest_io import check_manifest_text
         from apm_cli.utils.yaml_io import load_yaml_roundtrip_str, sealed_bytes
 
-        # The edit parses the bytes a failed command restores (a sealed manifest is
-        # parsed from its verified bytes, as manifest_io.read_manifest_text does).
-        source = sealed_bytes(path) or read
+        # The stage parses the bytes a failed command restores (a sealed manifest is
+        # parsed from its verified bytes, as manifest_io.read_manifest_text does); the
+        # publish re-read parses the user's save it just saw (sealed=False).
+        source = (sealed_bytes(path) if sealed else None) or read
         data = (
             load_yaml_roundtrip_str(check_manifest_text(path, source.decode("utf-8")))
             if source is not None
@@ -153,7 +154,7 @@ def publish_team_set(publish: TeamSetPublish) -> None:
     rendered = staged
     if now != staged.read:
         try:
-            rendered = _Rendered(path, now, publish.update)
+            rendered = _Rendered(path, now, publish.update, sealed=False)
         except Exception as exc:
             raise TeamSetChangedError(f"{path.name} changed while this command ran") from exc
         if (rendered.current, rendered.spelling) != (staged.current, staged.spelling):
