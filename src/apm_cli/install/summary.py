@@ -112,6 +112,10 @@ def render_post_install_summary(
     Returns:
         Structured completion state for the command adapter.
     """
+    if apm_diagnostics is None:
+        # No package pipeline ran (an MCP-only install): the MCP policy gate recorded
+        # its findings on the logger's collector, the one the pipeline uses (#6587).
+        apm_diagnostics = getattr(logger, "diagnostics", None)
     if apm_diagnostics and apm_diagnostics.has_diagnostics:
         apm_diagnostics.render_summary()
     else:

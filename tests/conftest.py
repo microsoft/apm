@@ -94,6 +94,15 @@ _APP_DATA_VARIABLES = ("LOCALAPPDATA", "APPDATA")
 _SESSION_APP_DATA = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
+# A lifecycle law switched off in CI credits nothing; read before CI is dropped below.
+try:  # a copied mini-tree without the lifecycle laws (a mutation harness) has none to arm
+    from tests.lifecycle.law_c import disabled_in_ci as _laws_off_in_ci
+except ModuleNotFoundError as missing:
+    if missing.name not in ("tests.lifecycle", "tests.lifecycle.law_c"):
+        raise  # a broken law, never a silently disarmed one
+    _LAWS_OFF_IN_CI: list[str] = []
+else:
+    _LAWS_OFF_IN_CI = _laws_off_in_ci(os.environ)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
 # The session's home roots; a broader fixture that moves them owns them (#5425).
@@ -203,6 +212,24 @@ def _state_leak_baseline() -> dict[str, frozenset[str]]:
     from tests.utils import state_leaks
 
     return state_leaks.load_baseline()
+
+
+@pytest.fixture(autouse=True)
+def _reset_secret_registry():
+    """Forget the credential values a test resolved (#6768), before and after it.
+
+    The registry is process-global, so a value one test registers would mask
+    text in every later test on the worker. Never imports the registry itself.
+    """
+    import sys
+
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
+    yield
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
 
 
 @pytest.fixture(autouse=True)
@@ -752,6 +779,12 @@ _REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 def pytest_configure(config: pytest.Config) -> None:
     """Enforce KnownFailure signatures on every strict known cell (tests/lifecycle/known.py)."""
     from tests.lifecycle import known
+
+    if _LAWS_OFF_IN_CI:
+        raise pytest.UsageError(
+            f"lifecycle laws switched off in CI: {', '.join(_LAWS_OFF_IN_CI)}. Unset them: "
+            "a law that does not run credits nothing."
+        )
 
     if not config.pluginmanager.has_plugin(_KNOWN_CELLS_PLUGIN):
         config.pluginmanager.register(known, _KNOWN_CELLS_PLUGIN)

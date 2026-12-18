@@ -249,7 +249,7 @@ def test_frozen_manifest_identity_guard_rejects_helper_bypass(old: str, new: str
             "def nested_materialization_pairs_disabled(",
         ),
         (
-            "src/apm_cli/deps/apm_resolver.py",
+            "src/apm_cli/deps/root_declarations.py",
             "nested = nested_materialization_pairs(",
             "nested = list(",
         ),

@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-> **Normative reference:** This page describes the CLI's v0.2 working draft. [OpenAPM v0.1, Section 5](../../specs/openapm-v01/#5-lockfile-format-apmlockyaml) defines the normative contract; its unratified 0.1.46 and 0.1.60 amendments select [`lockfile-v0.1.60.schema.json`](/apm/specs/schemas/lockfile-v0.1.60.schema.json), adding manifest extensions and per-edge subset pairings without changing earlier schema bytes. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Contract:** this page states the `apm.lock.yaml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` is the pinned record of every resolved dependency and every
 file APM deployed into the workspace. It is the source of truth for
@@ -20,7 +20,7 @@ APM keeps using the recorded commits until you run `apm update`, `apm lock
 
 ## Purpose
 
-This is a **Working Draft**. A new or promoted lockfile whose packages record a
+A new or promoted lockfile whose packages record a
 `content_hash` uses version `"4"`; otherwise ordinary projects use `"1"` (plain Git projects)
 or `"2"` (projects with at least one registry-sourced dependency or Git
 semver-resolved dependency). The bump is opportunistic; see
@@ -99,7 +99,7 @@ for target-owned files.
 
 ```yaml
 lockfile_version: "4"
-apm_version: "0.37.0"
+apm_version: "1.0.0"
 dependencies:
   - repo_url: https://github.com/acme-corp/security-baseline
     resolved_commit: a1b2c3d4e5f6789012345678901234567890abcd
@@ -161,9 +161,9 @@ lsp_target_servers:
 lsp_config_provenance:
   pyright: "project:."
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
+  .agents/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
 deployments:
   - kind: project-relative
     target: copilot
@@ -308,7 +308,7 @@ on the next lockfile write. No new fields are added for this.
 | `virtual_path` | string | no | Subpath inside the repo for virtual packages (monorepo subpaths). |
 | `is_virtual` | bool | no | `true` when the entry is a virtual subpath package. |
 | `depth` | int | no | Position in the dependency tree. `0` is the project itself, `1` is a direct dep, higher is transitive. Defaults to `1`. |
-| `resolved_by` | string | no | `repo_url` of the parent that pulled this transitive dep. Absent for direct deps. Rewritten by `apm uninstall` when a rescued transitive dependency's original parent is removed, so the entry stays keyed on a genuine surviving parent -- this never changes the entry's identity or lock key, only which parent it points to. |
+| `resolved_by` | string | no | `repo_url` of the parent that pulled this transitive dep. Absent for direct deps. When several ranges reach the package, it names the nearest parent whose range bounds the selected release, and `constraint` records that parent's range. Rewritten by `apm uninstall` when a rescued transitive dependency's original parent is removed, so the entry stays keyed on a genuine surviving parent -- this never changes the entry's identity or lock key, only which parent it points to. |
 | `package_type` | string | no | Kind of package: `apm_package`, `skill_bundle`, `claude_skill`, `hook_package`, `hybrid`, `agent_plugin`, `marketplace_plugin`. Drives target placement. |
 | `skill_subset` | list of strings | no | For dependencies that expose selectable skills: the sorted union of the skill names every declaring edge selected (the project's `apm.yml` and any parent package). Empty means "all"; one declaration without `skills:` makes it "all". |
 | `target_subset` | list of strings | no | Sorted union of the canonical target names every declaring edge selected with `targets:` (`vscode` is recorded as `copilot`; older lockfiles that recorded `vscode` read as `copilot`). Empty means "all active install targets"; one declaration without `targets:` makes it "all". |
@@ -324,7 +324,7 @@ on the next lockfile write. No new fields are added for this.
 | `resolved_url` | string | registry only | Fully-qualified download URL recorded at resolution. Advisory on replay: APM fetches it only through a registry declared in `apm.yml` that serves it; otherwise it fetches the locked version from the configured registry. Either way the bytes must match `resolved_hash`. |
 | `resolved_hash` | string | registry only | SHA-256 digest of the registry archive bytes, verified on every install. |
 | `local_path` | string | no | Original path from `apm.yml` for local deps, relative to project root. |
-| `content_hash` | string | no | SHA-256 of the materialized package tree, excluding `carried_licenses` copies. In version `"4"` each file in sorted relative-path order contributes its path, a NUL byte and the SHA-256 of its raw bytes; versions `"1"` to `"3"` keep the earlier path-and-bytes stream. Dependency checkouts pin `core.autocrlf=false` and `core.eol=lf`, so LF-committed `text` / `text=auto` content is not rewritten as CRLF on any platform. Explicit `.gitattributes` `eol=` requests, binary files and bytes committed as CRLF keep their repository-defined bytes. For remote dependencies it verifies that downloaded or cached content still matches the lock; for local path dependencies it detects source-tree changes. |
+| `content_hash` | string | no | SHA-256 of the materialized package tree, excluding `carried_licenses` copies. In version `"4"` each file in sorted relative-path order contributes its path, a NUL byte and the SHA-256 of its raw bytes; versions `"1"` to `"3"` keep the earlier path-and-bytes stream. Dependency checkouts pin `core.autocrlf=false` and `core.eol=lf`, so LF-committed `text` / `text=auto` content is not rewritten as CRLF on any platform. Explicit `.gitattributes` `eol=` requests, binary files and bytes committed as CRLF keep their repository-defined bytes. For remote dependencies it verifies that downloaded or cached content still matches the lock; for local path dependencies it detects source-tree changes. A row that `apm init --discover --apply` pins in place records `content_hash` for the skill folder, computed with the byte stream its `lockfile_version` names ([req-lk-016](../../specs/openapm-v01/#req-lk-016)), and no `package_type` or `deployed_files`; the first install that deploys it adds both. |
 | `is_dev` | bool | no | `true` when the dep was declared under `devDependencies`. |
 | `discovered_via` | string | no | Marketplace name that surfaced this package (provenance). |
 | `marketplace_plugin_name` | string | no | Plugin name as listed in that marketplace. |
@@ -603,11 +603,11 @@ dependencies:
       - code-review
       - test-writing
     deployed_files:
-      - .github/skills/code-review/SKILL.md
-      - .github/skills/test-writing/SKILL.md
+      - .agents/skills/code-review/SKILL.md
+      - .agents/skills/test-writing/SKILL.md
     deployed_file_hashes:
-      .github/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-      .github/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+      .agents/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      .agents/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 mcp_servers:
   - github
 mcp_configs:
@@ -616,9 +616,9 @@ mcp_configs:
     command: docker
     args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server"]
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
+  .agents/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
 ```
 
 ## See also

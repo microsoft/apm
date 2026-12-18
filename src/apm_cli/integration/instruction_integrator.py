@@ -10,7 +10,6 @@ Content transforms are selected by the ``format_id`` field in
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -20,6 +19,7 @@ import yaml
 from apm_cli.core.remediation import INSTRUCTION_FRONTMATTER_REJECTED
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.body_description import body_description
 from apm_cli.integration.targets import RULE_FORMATS
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -100,8 +100,12 @@ class InstructionIntegrator(BaseIntegrator):
     # Deploys via write_text_lf -> compare adopt candidates in LF mode.
     _LF_NORMALIZED_DEPLOY = True
 
-    def __init__(self):
+    def __init__(self, *, lock_held: frozenset[str] | None = None):
         super().__init__()
+        # ``--frozen`` verifies the committed lock: the deployed files it records
+        # stay, so a rule a later compile carries is retired only by an install
+        # that rewrites the lock (R1). ``None``: this install may retire.
+        self._lock_held = lock_held
         self._prepared_rule_plans: dict[
             tuple[str, str, str, str, str],
             dict[Path, tuple[Path, str, int]],
@@ -733,6 +737,7 @@ class InstructionIntegrator(BaseIntegrator):
             claude_agents_md_blocker_warning,
             routes_to_agents_md,
         )
+        from apm_cli.compilation.root_context_protection import declares_claude_only_team
         from apm_cli.core.scope import InstallScope, get_deploy_root, is_user_scope
 
         if target.compile_family != "claude" or is_user_scope(scope):
@@ -744,6 +749,10 @@ class InstructionIntegrator(BaseIntegrator):
             else getattr(package_info, "root_local_project_root", None) or project_root
         )
         if live_root.resolve() == get_deploy_root(InstallScope.USER).resolve():
+            return instruction_files
+        if not all_routed and declares_claude_only_team(live_root):
+            # A declared Claude-only team keeps every rule: its AGENTS.md leaves out
+            # what the lock records here, so the rule is Claude's one copy (#7014).
             return instruction_files
         apply_tos = {
             source: self._parse_frontmatter(prepared_instructions[source].content)[0].get("applyTo")
@@ -789,6 +798,9 @@ class InstructionIntegrator(BaseIntegrator):
                 # a compile in between is not drift (#5343).
                 recorded = getattr(package_info, "replay_recorded_files", frozenset())
                 if rule.is_file() and portable_relpath(rule, live_root) in recorded:
+                    continue
+            elif self._lock_held is not None and rule.is_file():
+                if portable_relpath(rule, live_root) in self._lock_held:
                     continue
             elif rule.is_file():
                 self.agents_md_carried[rule] = agents_md
@@ -943,15 +955,9 @@ class InstructionIntegrator(BaseIntegrator):
         raw_description = metadata.get("description")
         description = "" if raw_description is None else str(raw_description).strip()
 
-        # Generate description from first content sentence if missing
+        # Derive a missing description from the body through its one owner.
         if not description:
-            for line in body.splitlines():
-                stripped = line.strip().lstrip("#").strip()
-                if stripped:
-                    # End the sentence at a period followed by a space or the
-                    # line end, so "package.json" and "3.12" stay whole.
-                    description = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
-                    break
+            description = body_description(body)
 
         # Build Cursor Rules frontmatter
         parts = ["---"]

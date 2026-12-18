@@ -1,0 +1,6 @@
+{
+  "id": "outcome.policy_refusal_parity",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A dependency org policy refuses is refused alike by install and update, and every refusal names the dependency and the reason."
+}

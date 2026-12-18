@@ -449,6 +449,39 @@ def test_aq006_lifecycle_world_fixture_drives_the_installed_cli(tmp_path: Path) 
     assert f"tests/test_no_driver.py:1: {RULE_AQ006}" in result.stderr
 
 
+def test_aq006_team_world_drives_the_installed_cli_but_never_excuses_cli_runner(
+    tmp_path: Path,
+) -> None:
+    """TeamWorld runs every developer command through tests/lifecycle/driver.py, so it
+    counts as a driver; an in-process CliRunner beside it is still flagged."""
+    root = tmp_path / "repo"
+    _write_test(
+        root,
+        _E2E + "from tests.lifecycle.team_world import TeamWorld\n\n"
+        "def test_team(tmp_path):\n"
+        "    result = TeamWorld(tmp_path).dev('ana').apm('install')\n"
+        "    assert result.returncode == 0\n",
+    )
+    _write_test(
+        root,
+        _E2E + "from click.testing import CliRunner\n"
+        "from tests.lifecycle.team_world import TeamWorld\n\n"
+        "def test_shortcut(tmp_path):\n"
+        "    TeamWorld(tmp_path)\n"
+        "    result = CliRunner().invoke(None)\n"
+        "    assert result.exit_code == 0\n",
+        "test_team_shortcut.py",
+    )
+    baseline = root / "baseline.json"
+    _write_baseline(baseline, {})
+
+    result = _run(root, baseline)
+
+    assert "tests/test_sample.py:1" not in result.stderr
+    assert result.returncode != 0, result.stderr
+    assert f"tests/test_team_shortcut.py:1: {RULE_AQ006}" in result.stderr
+
+
 def test_update_refuses_growth_without_writing(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     _write_test(root, "def test_sample():\n    assert False\n")

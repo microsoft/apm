@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import click
 
+from apm_cli.utils import interactive
+
 
 @click.group(help="Manage the local package cache")
 def cache() -> None:
@@ -83,7 +85,7 @@ def clean(force: bool, yes: bool) -> None:
         raise SystemExit(1) from exc
 
     if not force and not yes:
-        confirmed = click.confirm(f"Remove all cache content in {root}?", default=False)
+        confirmed = interactive.confirm(f"Remove all cache content in {root}?", default=False)
         if not confirmed:
             logger.progress("Aborted.")
             return

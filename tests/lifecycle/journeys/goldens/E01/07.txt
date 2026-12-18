@@ -38,8 +38,7 @@ Options:
                                   source that cannot load fails the audit.
   --no-cache                      Force fresh policy fetch (skip cache).
   --no-policy                     Skip org policy discovery and enforcement.
-                                  Overridden when --policy is passed
-                                  explicitly.
+                                  Not valid with --policy.
   --no-fail-fast                  Run all checks even after a failure
                                   (default: stop at first failure).
   --no-drift                      Skip the install-replay drift check. Reduces

@@ -1,0 +1,6 @@
+{
+  "id": "outcome.transport_parity",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "One commit installed through git, a proxy zip or a registry zip or tar.gz lands the same package: the same outcome class, deployed bytes, executable bits and content_hash, and no filesystem link."
+}

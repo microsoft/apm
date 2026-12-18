@@ -30,7 +30,9 @@ from scripts.architecture_linter.checks.install_policy_deployment_and_ref import
 )
 from scripts.architecture_linter.checks.install_policy_explicit_source import (
     RULE_EXPLICIT_POLICY_SOURCE,
+    RULE_USER_POLICY_SOURCE_SCOPE,
     check_explicit_policy_source_owner,
+    check_user_policy_source_scope,
 )
 from scripts.architecture_linter.checks.install_policy_gitlab_and_bundle import (
     RULE_GITLAB_ADAPTER,
@@ -88,6 +90,10 @@ from scripts.architecture_linter.checks.install_policy_skill_and_lock import (
 from scripts.architecture_linter.checks.install_policy_violation_subjects import (
     RULE_POLICY_VIOLATION_SUBJECTS,
     check_policy_violation_subjects,
+)
+from scripts.architecture_linter.checks.install_pre_install_deferral import (
+    RULE_PRE_INSTALL_DEFERRAL,
+    check_pre_install_deferral,
 )
 from scripts.architecture_linter.models import Rule
 
@@ -175,6 +181,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
         check=check_policy_violation_subjects,
     ),
     Rule(
+        id=RULE_PRE_INSTALL_DEFERRAL,
+        group=GROUP,
+        guard_ids=(RULE_PRE_INSTALL_DEFERRAL,),
+        description=(
+            "pre-install fires through core/lifecycle_scripts.py's deferral owner "
+            "(update consent, install root checks)."
+        ),
+        check=check_pre_install_deferral,
+    ),
+    Rule(
         id=RULE_POLICY_VIOLATION_ATTRIBUTION,
         group=GROUP,
         guard_ids=(RULE_POLICY_VIOLATION_ATTRIBUTION,),
@@ -199,6 +215,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "policy/explicit_source.py."
         ),
         check=check_explicit_policy_source_owner,
+    ),
+    Rule(
+        id=RULE_USER_POLICY_SOURCE_SCOPE,
+        group=GROUP,
+        guard_ids=(RULE_USER_POLICY_SOURCE_SCOPE,),
+        description=(
+            "User-scope commands read the policy-source key, and discovery picks a "
+            "scope's source, only through policy/selected_source.py."
+        ),
+        check=check_user_policy_source_scope,
     ),
     _semantic_rule(
         RULE_LOCAL_BUNDLE_PREFLIGHT,

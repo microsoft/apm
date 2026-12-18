@@ -23,6 +23,7 @@ def refuse_unmanaged_files(
     dry_run: bool,
     source: str | None = None,
     projected_writes: Sequence[str] = (),
+    personal_files: Sequence[str] = (),
 ) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
@@ -40,6 +41,7 @@ def refuse_unmanaged_files(
         lockfile,
         policy.unmanaged_files,
         projected_writes=projected_writes,
+        personal_files=personal_files,
     )
     from .commit_gate import _report_install_policy_checks
 
@@ -57,7 +59,9 @@ def warn_unmanaged_files(
     logger: Any, policy: Any, check: Any, *, source: str | None = None
 ) -> None:
     """Report a passing ``unmanaged_files: warn`` result, which blocks nothing."""
-    if logger is None or policy.unmanaged_files.effective_action != "warn":
+    # Routed by the result (#7084): a deny chain whose parent floor warns still warns.
+    hits = getattr(check, "rule_hits", ()) or ()
+    if logger is None or not check.passed or not any(h.entry == "warn" for h in hits):
         return
     from apm_cli.policy.install_preflight import emit_passed_check_warnings
 

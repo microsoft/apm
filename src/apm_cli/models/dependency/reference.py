@@ -50,6 +50,7 @@ from .identity import (
     deny_identity_prefix_segments,
     effective_policy_host,
     is_case_insensitive_package_identity,
+    legacy_visualstudio_path,
     normalise_local_path_separators,
     normalize_package_repo_url,
 )
@@ -111,6 +112,14 @@ class DependencyReference(ProviderCoordinateMixin):
     pinned_by_parent: bool = field(default=False, repr=False, compare=False)
     # #5525: update fetches at this commit, the one its same-repo children got.
     fetch_commit: str | None = field(default=None, repr=False, compare=False)
+    # #6797 (req-rs-001): a version-range diamond's pick, the highest release every
+    # reachable range admits, and the forcing chain's range and parent to record.
+    range_pick: str | None = field(default=None, repr=False, compare=False)
+    range_constraint: str | None = field(default=None, repr=False, compare=False)
+    range_parent: "DependencyReference | None" = field(default=None, repr=False, compare=False)
+    # The picked release's concrete tag and commit: materialization fetches exactly these.
+    range_tag: str | None = field(default=None, repr=False, compare=False)
+    range_sha: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
 
@@ -1440,7 +1449,7 @@ class DependencyReference(ProviderCoordinateMixin):
             if presentation_path_parts[-1].endswith(".git"):
                 presentation_path_parts[-1] = presentation_path_parts[-1][:-4]
         path = "/".join(path_parts)
-        had_git_marker = "_git" in path_parts
+        git_index = path_parts.index("_git") if "_git" in path_parts else None
         if "_git" in path_parts:
             git_idx = path_parts.index("_git")
             path_parts = path_parts[:git_idx] + path_parts[git_idx + 1 :]
@@ -1456,7 +1465,10 @@ class DependencyReference(ProviderCoordinateMixin):
             # *.visualstudio.com encodes org in the subdomain; URL path is proj/repo (2 parts).
             # dev.azure.com encodes org as the first path segment; URL path is org/proj/repo (3 parts).
             is_vs_legacy = is_visualstudio_legacy_hostname(hostname)
-            inject_visualstudio_org = is_vs_legacy and (had_git_marker or len(path_parts) == 2)
+            path_parts, org_in_path = legacy_visualstudio_path(
+                hostname, path_parts, git_index=git_index
+            )
+            inject_visualstudio_org = is_vs_legacy and not org_in_path
             min_ado_parts = 2 if inject_visualstudio_org else 3
             if len(path_parts) < min_ado_parts:
                 raise ValueError(

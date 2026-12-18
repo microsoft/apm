@@ -353,3 +353,64 @@ class TestRemovePluginErrors:
         yml = _write_yml(tmp_path, _BASIC_YML)
         with pytest.raises(MarketplaceYmlError, match="not found"):
             remove_plugin_entry(yml, "nonexistent")
+
+
+_COMMENTED_YML = """\
+name: test-marketplace
+description: Test marketplace
+version: 1.0.0
+owner:
+  name: Test Owner
+packages:
+  - name: first  # first-only note
+    source: acme/first
+    version: ">=1.0.0"
+  # between: guidance the team keeps
+  - name: second
+    source: acme/second
+    version: ">=1.0.0"
+  # --- user notes below ---
+  # keep me
+"""
+
+
+class TestRemoveKeepsUserComments:
+    """P03 (#6993): ruamel stores the comment lines after a packages[] item on that
+    item, so `del packages[i]` deleted the user's text (the scaffold's 16-line
+    "# Local-path entry" guidance with it). Only the entry's own lines go."""
+
+    def test_removing_the_first_keeps_the_comment_between_entries(self, tmp_path):
+        yml = _write_yml(tmp_path, _COMMENTED_YML)
+
+        remove_plugin_entry(yml, "first")
+
+        text = yml.read_text(encoding="utf-8")
+        assert "# between: guidance the team keeps" in text, text
+        assert "# --- user notes below ---" in text and "# keep me" in text, text
+        assert "first-only note" not in text, text  # the entry's own note goes with it
+        assert [p["name"] for p in yaml.safe_load(text)["packages"]] == ["second"]
+
+    def test_removing_the_last_keeps_the_trailing_comment_block(self, tmp_path):
+        yml = _write_yml(tmp_path, _COMMENTED_YML)
+
+        remove_plugin_entry(yml, "second")
+
+        text = yml.read_text(encoding="utf-8")
+        assert "# --- user notes below ---" in text and "# keep me" in text, text
+        assert "# between: guidance the team keeps" in text, text
+        assert [p["name"] for p in yaml.safe_load(text)["packages"]] == ["first"]
+
+    def test_emptying_the_list_keeps_every_user_comment(self, tmp_path):
+        yml = _write_yml(tmp_path, _COMMENTED_YML)
+
+        remove_plugin_entry(yml, "first")
+        remove_plugin_entry(yml, "second")
+
+        text = yml.read_text(encoding="utf-8")
+        assert yaml.safe_load(text)["packages"] == [], text
+        for line in (
+            "# between: guidance the team keeps",
+            "# --- user notes below ---",
+            "# keep me",
+        ):
+            assert line in text, text

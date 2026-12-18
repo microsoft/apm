@@ -450,6 +450,42 @@ def _requires_disposition(index: object, function: str) -> bool:
     return False
 
 
+# req-lk-018 (a truthy CI freezes the lockfile): one predicate owner, and both of its
+# writers ask it, so the rule cannot drift between install and the init pin (#6550).
+_CI_FREEZE_OWNER = "src/apm_cli/install/ci_frozen.py"
+_CI_FREEZE_EDGES = (
+    ("src/apm_cli/install/service.py", "resolve_frozen"),
+    ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
+)
+
+
+def _ci_freeze_delegation(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    owner, failures = _facts_for(provider, _CI_FREEZE_OWNER, rule_id)
+    findings: list[Violation] = list(failures)
+    if not failures and not (
+        _present_re(owner, re.compile(r"^def ci_selects_frozen\("))
+        and _present_re(owner, re.compile(r"^def ci_freezes_lockfile\("))
+    ):
+        findings.append(
+            _summary(rule_id, _CI_FREEZE_OWNER, "ci_frozen.py must own the CI-freeze predicates")
+        )
+    for path, function in _CI_FREEZE_EDGES:
+        facts, edge_failures = _facts_for(provider, path, rule_id)
+        findings.extend(edge_failures)
+        if edge_failures:
+            continue
+        body = _awk_body(facts, re.compile(rf"^def {function}\("), re.compile(r"^def "))
+        if not _body_has(body, "ci_freezes_lockfile("):
+            findings.append(
+                _summary(
+                    rule_id,
+                    path,
+                    f"{function} must delegate the CI freeze to ci_frozen.ci_freezes_lockfile",
+                )
+            )
+    return findings
+
+
 def check_frozen_flag_reader(provider: FactsProvider) -> tuple[Violation, ...]:
     """Only InstallService reads the install ``frozen`` flag (closed world, #4012).
 
@@ -465,6 +501,7 @@ def check_frozen_flag_reader(provider: FactsProvider) -> tuple[Violation, ...]:
         findings.append(
             _summary(rule_id, _FROZEN_OWNER, "InstallService must own frozen_disposition")
         )
+    findings.extend(_ci_freeze_delegation(provider, rule_id))
     for path, function in _FROZEN_DISPOSITION_CONSUMERS:
         _, consumer_failures = _facts_for(provider, path, rule_id)
         findings.extend(consumer_failures)

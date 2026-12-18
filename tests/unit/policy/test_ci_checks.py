@@ -1439,6 +1439,7 @@ class TestRunBaselineChecks:
             "lockfile-exists",
             "ref-consistency",
             "deployment-ledger-owners",
+            "lockfile-mirror-consistent",
             "deployed-files-present",
             "no-orphaned-packages",
             "lockfile-targets-current",

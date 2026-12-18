@@ -18,7 +18,7 @@ from pathlib import Path
 
 import click
 
-from apm_cli.core.scope import manifest_file
+from apm_cli.core.scope import is_user_workspace, manifest_file
 
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import (
@@ -1202,7 +1202,9 @@ def _audit_ci_gate(
                         policy_fetch=replay_fetch,
                     )
                     _echo_replay_summary(cfg.verbose)
-                drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)
+                drift_findings = stale_renders.add_checks(
+                    ci_result, drift_check, drift_findings, is_user_workspace(cfg.project_root)
+                )
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1212,7 +1214,9 @@ def _audit_ci_gate(
             err=True,
         )
 
-    _add_generated_marking_check(ci_result, cfg.project_root)
+    from .audit_ci_checks import add_ci_report_checks
+
+    add_ci_report_checks(ci_result, cfg.project_root, agents_md=not fail_fast or ci_result.passed)
 
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
@@ -1610,7 +1614,9 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
-                drift_findings = stale_renders.warn_stale_files(drift_findings)
+                drift_findings = stale_renders.warn_stale_files(
+                    drift_findings, is_user_workspace(project_root)
+                )
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
@@ -1754,37 +1760,6 @@ def _audit_content_scan(
 # -- Command --------------------------------------------------------
 
 
-def _add_generated_marking_check(ci_result: "CIAuditResult", project_root: Path) -> None:
-    """The --ci report's one advisory check for .gitattributes block drift (#3207 GA14)."""
-    from ..core.scope import is_user_workspace
-    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
-    from ..policy.models import CheckResult
-
-    reason = None if is_user_workspace(project_root) else marking_drift(project_root)
-    if reason:
-        ci_result.checks.append(
-            CheckResult(
-                name=GENERATED_MARKING_CHECK,
-                passed=True,
-                warned=True,
-                advisory=True,
-                message=reason,
-            )
-        )
-
-
-def _warn_generated_marking_drift(project_root: Path) -> None:
-    """One WARN-level check (#3207 GA14): the .gitattributes block vs the lock.
-
-    Warn only: it never changes the exit code, and stderr keeps --ci reports clean.
-    """
-    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
-
-    reason = marking_drift(project_root)
-    if reason:
-        _rich_warning(f"{GENERATED_MARKING_CHECK}: {reason}", symbol="warning", err=True)
-
-
 @click.command(
     help="Scan installed primitives for hidden Unicode, drift, and lockfile/policy violations",
     short_help="Scan for hidden Unicode, drift, and policy violations",
@@ -1859,9 +1834,7 @@ def _warn_generated_marking_drift(project_root: Path) -> None:
     "--no-policy",
     "no_policy",
     is_flag=True,
-    help=(
-        "Skip org policy discovery and enforcement. Overridden when --policy is passed explicitly."
-    ),
+    help=("Skip org policy discovery and enforcement. Not valid with --policy."),
 )
 @click.option(
     "--no-fail-fast",
@@ -2016,11 +1989,20 @@ def audit(  # noqa: PLR0913 -- Click handler
             "(those modes do not run drift detection)"
         )
 
+    from ._helpers import exit_if_policy_bypass_refused, refuse_policy_with_no_policy
+
+    # A required admin policy file refuses every bypass, in every audit mode,
+    # whatever else is passed (#6724 R2): --policy only adds a layer. In --format json
+    # the refusal is the JSON error document too (#6724 U1).
+    with _json_error_envelope(output_format):
+        exit_if_policy_bypass_refused(bool(no_policy))
+    refuse_policy_with_no_policy(policy_source, bool(no_policy))
+
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
         from ._helpers import refuse_no_policy_with_selected_source
 
-        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
+        refuse_no_policy_with_selected_source(bool(no_policy))
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:
@@ -2068,7 +2050,9 @@ def audit(  # noqa: PLR0913 -- Click handler
         if not file_path:
             _reject_invalid_manifest(project_root, logger)
             if not strip and not is_user_workspace(project_root):
-                _warn_generated_marking_drift(project_root)
+                from .audit_ci_checks import warn_generated_marking_drift
+
+                warn_generated_marking_drift(project_root)
             _warn_claude_marketplace_policy(project_root)
             _report_shared_marketplace(project_root)
         _audit_content_scan(

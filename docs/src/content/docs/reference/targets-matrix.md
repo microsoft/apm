@@ -67,7 +67,8 @@ priority:
 
 1. `--target` / `--all` on the command line.
 2. `targets:` in `apm.yml`.
-3. `apm install` only: the saved `apm config set target` default.
+3. `apm install` only: the saved `apm config set target` default (deprecated; use
+   `apm targets add <harness> --local`).
 4. Auto-detection from filesystem signals (table below).
 
 For MCP installation, the equivalent explicit legacy `--runtime` flag also
@@ -201,8 +202,9 @@ Claude Code.
   Claude Code at the project root (or `/cd` there). See
   [Start Claude Code at the project root](../../consumer/install-plugins/#start-claude-code-at-the-project-root).
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
-  beside each that imports `@AGENTS.md`. A Claude-only compile omits
-  instructions already under `.claude/rules/`. A hand-authored root
+  beside each that imports `@AGENTS.md`. With declared `targets:`,
+  `AGENTS.md` keeps every instruction; without them, a Claude-only compile
+  omits instructions already under `.claude/rules/`. A hand-authored root
   `CLAUDE.md` without `@AGENTS.md` keeps every instruction in
   `.claude/rules/`. User scope keeps every instruction in
   `~/.claude/rules/`. See
@@ -563,7 +565,7 @@ Most targets with a `skills` primitive deploy to
 `.agents/skills/<name>/SKILL.md`. Claude, Grok Build, Kiro, and experimental
 Grok Cloud keep target-native skill directories; Hermes and Pi do at user scope.
 
-To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
+To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported. At user scope it never deletes through a link: a legacy skill folder that is a symlink or junction, or sits below one, stays untouched with its target, and one `Kept ...: it is a link to ...` line names the folder and its link target.
 
 ### User-scope skill folders
 
@@ -590,7 +592,7 @@ MCP is not a `TargetProfile` primitive; it is wired by a separate
 integrator that writes per-client config files (e.g.
 `.mcp.json` for Copilot and Claude, `.cursor/mcp.json`, `.claude.json`, `.kiro/settings/mcp.json`) for every
 target in the active set that has an MCP client adapter. Active set
-follows the same `--target` > `targets:` > `apm config set target` >
+follows the same `--target` > `targets:` > `apm config set target` (deprecated) > inferred team >
 auto-detect chain as `apm install`: a runtime with an adapter but outside the active set
 is skipped and APM emits an `[i] Skipped MCP config for X  (active
 targets: Y)` line so the gate decision is observable. The matrix

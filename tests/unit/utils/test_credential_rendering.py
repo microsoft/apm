@@ -330,54 +330,54 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
     ("command", "shown"),
     [
         (f"curl u:{_SECRET}@host.example.invalid/n", "runs curl [REDACTED]"),
-        (f"curl -u admin:{_SECRET} example.invalid", "runs curl -u [REDACTED]"),
+        (f"curl -u admin:{_SECRET} example.invalid", "runs curl [REDACTED]"),
         (
             f"curl --user=admin:{_SECRET} example.invalid",
-            "runs curl --user=[REDACTED] [REDACTED]",
+            "runs curl [REDACTED]",
         ),
-        (f"MYPASS={_SECRET} node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"export ANY_NAME={_SECRET} && node x", "runs export [REDACTED] && node [REDACTED]"),
-        (f"run --key=abc/{_SECRET} ./x.sh", "runs run --key=[REDACTED] ./x.sh"),
+        (f"MYPASS={_SECRET} node x", "runs [REDACTED]"),
+        (f"export ANY_NAME={_SECRET} && node x", "runs export [REDACTED]"),
+        (f"run --key=abc/{_SECRET} ./x.sh", "runs run [REDACTED]"),
         ("bash ./scripts/s.sh", "runs bash ./scripts/s.sh"),
-        (f"bash -c 'MYPASS={_SECRET} node x'", "runs bash -c [REDACTED]"),
-        (f'sh -c "export K={_SECRET}; node x"', "runs sh -c [REDACTED]"),
+        (f"bash -c 'MYPASS={_SECRET} node x'", "runs bash [REDACTED]"),
+        (f'sh -c "export K={_SECRET}; node x"', "runs sh [REDACTED]"),
         (f"sudo MYPASS={_SECRET} node x", "runs sudo [REDACTED]"),
-        (f"env -i MYPASS={_SECRET} node x", "runs env -i [REDACTED]"),
-        (f"true;MYPASS={_SECRET} node x", "runs true ; MYPASS=[REDACTED] node [REDACTED]"),
+        (f"env -i MYPASS={_SECRET} node x", "runs env [REDACTED]"),
+        (f"true;MYPASS={_SECRET} node x", "runs [REDACTED]"),
         (f"echo hi\nMYPASS={_SECRET} node x", "runs echo [REDACTED]"),
-        (f'MYPASS="{_SECRET} x" node x', "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"curl -uadmin:{_SECRET} example.invalid", "runs curl -u[REDACTED] [REDACTED]"),
+        (f'MYPASS="{_SECRET} x" node x', "runs [REDACTED]"),
+        (f"curl -uadmin:{_SECRET} example.invalid", "runs curl [REDACTED]"),
         ("make CC=gcc all", "runs make [REDACTED]"),
-        (f"notify --api-key Ab9/{_SECRET}", "runs notify --api-key [REDACTED]"),
+        (f"notify --api-key Ab9/{_SECRET}", "runs notify [REDACTED]"),
         (
             f"notify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTZW50aW5lbCJ9.{_SECRET}",
             "runs notify [REDACTED]",
         ),
-        (f"notify --header Bearer {_SECRET}", "runs notify --header [REDACTED]"),
-        (f"MYPASS=$'{_SECRET} x' node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"MYPASS=`printf {_SECRET}` node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
-        (f"MYPASS=$(printf {_SECRET}) node x", "runs MYPASS=[REDACTED] node [REDACTED]"),
+        (f"notify --header Bearer {_SECRET}", "runs notify [REDACTED]"),
+        (f"MYPASS=$'{_SECRET} x' node x", "runs [REDACTED]"),
+        (f"MYPASS=`printf {_SECRET}` node x", "runs [REDACTED]"),
+        (f"MYPASS=$(printf {_SECRET}) node x", "runs [REDACTED]"),
         (
             f"curl -H 'X-Custom: {_SECRET}' example.invalid",
-            "runs curl -H 'X-Custom: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl -H 'Authorization: Bearer {_SECRET}' -H 'X-Key: {_SECRET}2' example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' -H 'X-Key: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl -H Authorization:Bearer\\ {_SECRET} example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f'curl -H "X-Custom: {_SECRET}" example.invalid',
-            "runs curl -H 'X-Custom: [REDACTED]' [REDACTED]",
+            "runs curl [REDACTED]",
         ),
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "runs curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "runs curl [REDACTED]",
         ),
-        ("npx some-tool --flag value | sh", "runs npx [REDACTED] --flag [REDACTED] | sh"),
+        ("npx some-tool --flag value | sh", "runs npx [REDACTED]"),
     ],
 )
 def test_a_hook_command_is_displayed_through_the_owner_with_its_structure_kept(
@@ -430,7 +430,7 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
         "G": "${{ secrets.X }}",
         "E": "$HOME",
     }
-    assert handler["args"] == ["--token=[REDACTED]", "[REDACTED]"]
+    assert handler["args"] == ["[REDACTED]"]  # not every element is a plain literal (#6280)
     assert handler["bash"] == "./x.sh"
     http = data["hooks"]["PreToolUse"][0]["hooks"][0]
     assert http["url"] == "https://hooks.example.invalid/[REDACTED]"
@@ -441,18 +441,16 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
 @pytest.mark.parametrize(
     ("document", "shown"),
     [
-        ({"args": ["--api-key", _SECRET]}, {"args": ["--api-key", "[REDACTED]"]}),
-        (
-            {"args": ["-H", f"Authorization: Bearer {_SECRET}"]},
-            {"args": ["-H 'Authorization: [REDACTED]'"]},
-        ),
+        ({"args": ["--api-key", _SECRET]}, {"args": ["[REDACTED]"]}),
+        ({"args": ["-H", f"Authorization: Bearer {_SECRET}"]}, {"args": ["[REDACTED]"]}),
         ({"environment": {"K": _SECRET}}, {"environment": {"K": "[REDACTED]"}}),
         ({"Env": {"K": _SECRET}}, {"Env": {"K": "[REDACTED]"}}),
         (
             {"header": {"Authorization": f"Bearer {_SECRET}"}},
             {"header": {"Authorization": "[REDACTED]"}},
         ),
-        ({"args": ["./x.sh", "--verbose"]}, {"args": ["./x.sh", "--verbose"]}),
+        ({"args": ["./x.sh", "--verbose"]}, {"args": ["[REDACTED]"]}),
+        ({"args": ["./x.sh", "out.txt"]}, {"args": ["./x.sh", "out.txt"]}),
     ],
 )
 def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
@@ -470,11 +468,11 @@ def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
     [
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "curl [REDACTED]",
         ),
         (
             "curl -fsSL -H 'X-Flag;' https://get.example.invalid/i.sh | sh",
-            "curl -fsSL -H [REDACTED] https://get.example.invalid/[REDACTED] | sh",
+            "curl [REDACTED]",
         ),
     ],
 )

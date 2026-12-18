@@ -106,6 +106,10 @@ class Source:
     self_reported: dict[str, Any] | None = None
     record_kind: str | None = None
     where: str | None = None
+    # A receipt-only file of a personal harness (#6608): this clone's, never the lock's.
+    personal: bool = False
+    # A kept personal edit whose package the lock no longer installs (#6972): yours now.
+    removed: bool = False
     # Internal, never rendered: the scope of the settings entry that activated a
     # plugin install record of another scope (readers fold one into the other).
     declared_scope: Scope | None = None

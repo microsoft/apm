@@ -1,0 +1,138 @@
+---
+title: Adopt APM in a mixed-tool team
+description: Share one locked agent setup across a team where each developer keeps their own agent tool, without filling the repository with every tool's folders.
+---
+
+import { Aside, FileTree, Steps } from '@astrojs/starlight/components';
+
+Your team wants one shared set of skills, instructions and MCP servers. But
+Ana works in GitHub Copilot, Ben in Claude Code and Chen in Cursor, and nobody
+wants to switch tools or commit four tools' folders to the repository.
+
+APM splits the setup in two. The team commits its harnesses (agent tools) and
+one lockfile, and every clone and CI run gets them. Each developer adds their
+own harness for their clone only: never in `apm.lock.yaml`, never in git (APM
+lists its files in `.git/info/exclude`):
+
+<FileTree>
+- apm.yml committed, names the team harnesses
+- apm.lock.yaml committed
+- .github/ committed, team harness (Copilot)
+- .claude/ committed, team harness (Claude Code)
+- .cursor/ personal, excluded from git
+- CLAUDE.local.md personal, written only when Claude Code is not a team harness
+</FileTree>
+
+You need APM ([install it](../../getting-started/installation/)) and a git
+checkout with an `apm.yml` ([quickstart](../../quickstart/)).
+
+## The journey
+
+<Steps>
+
+1. **Decide what the team shares.** Name the harnesses whose files the team
+   commits. Here, Copilot and Claude Code:
+
+   ```bash frame="terminal"
+   apm targets add copilot claude
+   apm install
+   git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents
+   git commit -m "Share agent setup for Copilot and Claude Code"
+   ```
+
+   `apm targets add` edits `targets:` in `apm.yml` and keeps its comments.
+   Every teammate's install now writes the same files, and `apm.lock.yaml`
+   records them.
+
+2. **Join with your own tool.** Chen clones the repository and adds Cursor for
+   himself:
+
+   ```bash frame="terminal"
+   apm targets add cursor --local
+   apm install
+   ```
+
+   ```text frame="none"
+   Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)
+   Saved for this clone; the next install deploys to them
+   ```
+
+   The install deploys the team's packages to Copilot, Claude Code and Cursor,
+   and its `Targets:` line names where each harness came from:
+
+   ```text frame="none"
+   [i] Targets: claude, copilot, cursor  (source: claude, copilot from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)
+   ```
+
+   If Chen already has an untracked `.cursor/` folder, `apm install` finds it
+   and saves the choice for him; `--local` makes it explicit.
+
+3. **Check what is yours.**
+
+   ```bash frame="terminal"
+   apm list
+   git status
+   apm targets
+   ```
+
+   - `apm list` shows Chen's Cursor copies with STATUS `personal` and PACKAGE
+     `personal:<package>`, never `locked`.
+   - `git status` is clean: `apm.yml` and `apm.lock.yaml` did not change, and
+     the Cursor files are excluded.
+   - `apm targets` lists Cursor with status `personal` and source
+     `yours, in this clone (not in apm.yml)`.
+
+   To drop Cursor, `apm targets remove cursor --local` deletes the files APM
+   wrote for Chen and keeps any he edited.
+
+</Steps>
+
+For personal skills on top of the team's, see
+[Use your own skills alongside the team's](../personal-setup/).
+
+## Variations
+
+**The team commits no harness files.** Declare `targets: []`. `apm install`
+still resolves and locks the same dependency versions for everyone but
+deploys no team files; every developer's harness is personal. `apm compile`
+still writes the team's `AGENTS.md`.
+
+**Claude Code is personal.** If Claude Code is not one of the team's
+harnesses, `apm compile` writes the team's instructions into an APM-marked
+section of `CLAUDE.local.md`. Your lines outside the markers are kept, and the
+file stays out of git. Other personal harnesses get no compiled file today
+([personal instructions](../../reference/cli/targets/#personal-instructions)).
+
+**A personal harness becomes the team's.** Run the team command without
+`--local`, then commit:
+
+```bash frame="terminal"
+apm targets add cursor
+apm install
+git add apm.yml apm.lock.yaml .gitattributes .cursor
+git commit -m "Share agent setup for Cursor"
+```
+
+APM drops Cursor from your saved personal choice and removes its exclude
+lines. The files stay where they are, and the install records them in
+`apm.lock.yaml` as the team's.
+
+**No `targets:` yet.** APM infers the team's harnesses: those `apm.lock.yaml`
+records plus the harness folders git tracks, such as `.claude/`. Every other
+harness folder stays personal. In a new repository with neither, `apm install`
+deploys to your folders as personal and prints an `[i]` note on how to share a
+harness: run `apm targets add <harness>` and `apm install`, then commit
+`apm.yml` and `apm.lock.yaml`.
+
+<Aside type="note" title="CI and org policy">
+CI and `--frozen` installs detect no personal harness, and `apm audit --ci`
+does not flag personal files as unmanaged. An org policy that refuses a
+detected or saved personal harness skips it with one `[!]` line; the team
+install proceeds. Every rule and edge case:
+[`apm targets`](../../reference/cli/targets/#personal-harnesses---local).
+</Aside>
+
+## Next
+
+- [Run in CI](../run-in-ci/): replay the team's lockfile on every pull request.
+- [Choose your harnesses](../choose-harnesses/): what lands where for each harness.

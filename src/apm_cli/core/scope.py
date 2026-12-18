@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import contextvars
 import os
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -442,3 +444,78 @@ def warn_unsupported_user_scope(targets) -> str:
     if not skipped:
         return ""
     return "User scope does not deploy these primitives: " + "; ".join(skipped)
+
+
+# The unfinished-install marker in a workspace's apm_modules (#6383). It is written by
+# install/unfinished_marker.py; every reader asks workspace_marked() (#6649).
+UNFINISHED_MARKER = ".apm-install-unfinished"
+
+
+def apm_modules_linked(workspace: Path) -> bool:
+    """*workspace*'s ``apm_modules`` is a link (a shared store, or a loop): never written
+    through by the marker, and counted as marked (#6649). Raises when it cannot be probed."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    status = status_or_none(Path(os.path.abspath(workspace)) / "apm_modules")
+    return status is not None and is_link_stat(status)
+
+
+def manifest_referent_workspace(folder: Path) -> Path | None:
+    """The folder a linked ``apm.yml`` in *folder* names, else ``None`` (#6649).
+
+    An install run there marks that folder, not *folder*, so a reader through the link
+    checks it too. Cost: one lstat of the apm.yml; a realpath only for a link.
+    """
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    manifest = Path(os.path.abspath(folder)) / "apm.yml"
+    try:
+        status = status_or_none(manifest)
+    except OSError:
+        return None  # an apm.yml no command can read: the command reports it
+    if status is None or not is_link_stat(status):
+        return None
+    referent = Path(os.path.realpath(manifest)).parent
+    return None if referent == Path(os.path.realpath(manifest.parent)) else referent
+
+
+# The parameter names a command's -g/--global flag parses to: the one list of them.
+USER_SCOPE_FLAGS = ("global_", "global", "global_scope")
+
+
+def reads_user_workspace(verb: str | None, params: Mapping[str, Any] | None) -> bool:
+    """Whether an invocation may read the user workspace (#6649), from its parameters as
+    Click parsed them for the invoked command: ``-g``/``--global`` or ``--all``, and the
+    commands that read it without ``-g`` (``list`` outside CI, ``lifecycle``, ``approve``,
+    ``deny``, and ``compile``, whose pre-compile scripts read the user apm.yml). A token
+    after ``--``, an option's value or a group's flag never counts, so ``apm list -- -g``
+    in CI reads no APM home (#6342 review). ``None``: Click cannot parse the arguments
+    and the command reads nothing. A project-only command never probes APM home.
+    """
+    if verb in ("lifecycle", "approve", "deny", "compile"):
+        return True
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return True
+    if params is None:
+        return False
+    return any(params.get(flag) for flag in USER_SCOPE_FLAGS) or bool(params.get("show_all"))
+
+
+def workspace_marked(workspace: Path) -> bool:
+    """Whether an install of *workspace* may have left a journal: the one reader check
+    (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
+    says no, a path that cannot be probed says yes. Cost: one lstat for a workspace with
+    no ``apm_modules``, two with one; no import of the marker or journal owners (#6649)."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    modules = Path(os.path.abspath(workspace)) / "apm_modules"
+    try:
+        status = status_or_none(modules)
+        if status is None:
+            return False  # no apm_modules can hold no marker
+        return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
+    except OSError:
+        return True  # it cannot be ruled out: the reader stops on what it can read

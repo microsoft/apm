@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import verdict
@@ -67,6 +67,18 @@ class ApmLayer:
     roots: tuple[str, ...] = field(default_factory=tuple)
     mcp: tuple[McpClaim, ...] = ()
     plugins: tuple[PluginClaim, ...] = ()
+    in_place: tuple[InPlaceClaim, ...] = ()
+
+
+@dataclass(frozen=True)
+class InPlaceClaim:
+    """A local dependency the lock records at its own folder: managed in place (#6550)."""
+
+    path: str
+    source: Source
+    evidence_source: str
+    pin: bool = False  # an init pin of a skill folder: listed even if no reader saw it
+    linked: bool = False  # its path crosses a link: never followed, never verified
 
 
 @dataclass(frozen=True)
@@ -607,7 +619,7 @@ def _folder_evidence(
 
     folder = entry.base.joinpath(*entry.item_parts)
     if entry.base.is_symlink() or has_symlink_component(entry.base, folder):
-        return "unverifiable", "path crosses a symlink, which is not followed", True
+        return "unverifiable", _LINK_REASON, True
     present = os.path.isdir(folder)
     if not present:
         exists = os.path.lexists(folder)
@@ -681,7 +693,9 @@ def _location_evidence(
 def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
     from ..utils.diagnostics import printable_ascii_text
 
-    dependency = lockfile.dependencies.get(owner) if owner not in {".", "local-bundle"} else None
+    if lockfile is None or owner in {".", "local-bundle"}:  # a receipt-only item (#6608)
+        return None
+    dependency = lockfile.dependencies.get(owner)
     if dependency is None:
         return None
 
@@ -798,6 +812,7 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         roots=tuple(sorted({str(entry.base) for entry in entries})),
         mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in),
         plugins=_plugin_claims(lockfile, scope_ctx, str(lock_path), declared_in),
+        in_place=_in_place_claims(lockfile, scope_ctx, str(lock_path), declared_in),
     )
 
 
@@ -878,6 +893,103 @@ def _plugin_claims(
         if CLAUDE in own.activated
     ]
     return tuple(sorted(claims, key=lambda claim: claim.plugin_id))
+
+
+def _in_place_claims(
+    lockfile, ctx: ScopeContext, lock_path: str, declared_in: str
+) -> tuple[InPlaceClaim, ...]:
+    """Project folders a lock row records as its own ``local_path`` (an init pin, #6550).
+
+    Only a path confined to the project counts; user scope pins nothing in place.
+    """
+    if ctx.scope != "project":
+        return ()
+    claims = []
+    for key, dependency in lockfile.dependencies.items():
+        local_path = getattr(dependency, "local_path", None)
+        # A transitive row's local_path is relative to the package that declared it,
+        # never to the project root (deps/path_anchoring.py): it claims no root folder.
+        if getattr(dependency, "resolved_by", None) or not isinstance(local_path, str):
+            continue
+        parts = _confined_parts(local_path)
+        if parts:
+            from apm_cli.deps.lockfile_pins import is_init_pin
+
+            from ..utils.path_security import has_symlink_component
+
+            folder = ctx.deploy_root.joinpath(*parts)
+            # Checked before any probe: a folder swapped for a link is never followed.
+            linked = folder.is_symlink() or has_symlink_component(ctx.deploy_root, folder)
+            claims.append(
+                InPlaceClaim(
+                    path=str(folder),
+                    source=_apm_source(lockfile, key, ctx.scope, declared_in),
+                    evidence_source=lock_path,
+                    pin=is_init_pin(dependency, lockfile)
+                    and (linked or (folder / "SKILL.md").is_file()),
+                    linked=linked,
+                )
+            )
+    return tuple(sorted(claims, key=lambda claim: claim.path))
+
+
+def in_place_item(claim: InPlaceClaim, cwd: str | None, harnesses: tuple) -> Item:
+    """An init-pinned skill folder no native reader emitted (a nested one, #6550)."""
+    path = Path(claim.path)
+    evidence = Evidence(
+        declared="yes",
+        present="yes" if claim.linked or path.is_dir() else "no",
+        content="unverifiable" if claim.linked else "not-checked",
+        evidence_source=claim.evidence_source,
+        reason=_LINK_REASON if claim.linked else _IN_PLACE_REASON,
+    )
+    where = None
+    if cwd is not None and path.parent.is_relative_to(cwd):
+        where = path.parent.relative_to(cwd).as_posix()
+    location = Location(
+        path=claim.path, entry=None, harnesses=harnesses, targets=(), evidence=evidence
+    )
+    return Item(
+        kind="skill",
+        name=_printable(path.name),
+        scope="project",
+        source=replace(claim.source, where=where),
+        state=verdict.state(evidence),
+        locations=(location,),
+    )
+
+
+_IN_PLACE_REASON = "recorded in place by init; no install has recorded its files yet"
+_LINK_REASON = "path crosses a symlink, which is not followed"
+
+
+def not_followed(evidence: Evidence) -> bool:
+    """Whether *evidence* refused a path for crossing a symlink: nothing under it is opened."""
+    return evidence.reason == _LINK_REASON
+
+
+def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
+    """A native folder its lock row records in place: that package's, edits not tracked.
+
+    The row's fingerprint is not an install's integrity record, so the bytes are not
+    compared (``unverifiable``) until an install records the files (#6550).
+    """
+    source = replace(claim.source, where=item.source.where)
+    locations = tuple(
+        replace(
+            location,
+            evidence=replace(
+                location.evidence,
+                declared="yes",
+                content="unverifiable" if claim.linked else "not-checked",
+                evidence_source=claim.evidence_source,
+                reason=_LINK_REASON if claim.linked else _IN_PLACE_REASON,
+            ),
+        )
+        for location in item.locations
+    )
+    state = verdict.item_state(verdict.state(location.evidence) for location in locations)
+    return replace(item, source=source, locations=locations, state=state)
 
 
 def _root_present(root: Path) -> Present:

@@ -421,16 +421,15 @@ class TestCopilotEnvVarTranslationInHeaders(unittest.TestCase):
         )
         self.assertEqual(result, "Bearer ${MY_TOKEN:-anon}")
 
-    def test_legacy_angle_translates_with_warning(self):
-        """``<VAR>`` legacy APM syntax translates to ``${VAR}`` and is
-        recorded for the post-install deprecation warning."""
+    def test_registry_angle_text_translates_without_a_deprecation(self):
+        """A registry ``<UPPER>`` value still translates to ``${VAR}`` (#6297,
+        QL ruling B); apm.yml ``<VAR>`` is refused before an adapter runs."""
         adapter = self._adapter()
-        adapter._last_legacy_angle_vars = set()
         result = adapter._resolve_env_variable(
             "Authorization", "Bearer <MY_TOKEN>", env_overrides=None
         )
         self.assertEqual(result, "Bearer ${MY_TOKEN}")
-        self.assertIn("MY_TOKEN", adapter._last_legacy_angle_vars)
+        self.assertFalse(hasattr(adapter, "_last_legacy_angle_vars"))
 
     def test_input_syntax_is_not_resolved(self):
         """``${input:...}`` is VS Code-only; passthrough untouched."""

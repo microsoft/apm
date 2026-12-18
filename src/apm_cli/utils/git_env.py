@@ -33,7 +33,7 @@ from apm_cli.utils import git_config_once as _config_once
 from apm_cli.utils.credential_rendering import (
     FREE_TEXT_USERINFO,
     gitlab_token_pattern,
-    mask_scp_userinfo,
+    mask_diagnostic_userinfo,
 )
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = mask_scp_userinfo(without_url_secrets)
+    without_userinfo = mask_diagnostic_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
@@ -1991,6 +1991,8 @@ def git_resolve_commit(
         subprocess.CalledProcessError: Nothing in the repository has that name.
     """
     git = (get_git_executable(), "--git-dir" if bare else "-C", str(worktree))
+    from apm_cli.utils.git_exact_ref import _listed_commit, _peeled_commit, exact_named_commit
+
     child_env = git_subprocess_env(env)
     if ref == "HEAD":
         commit = _peeled_commit(git, child_env, ref)
@@ -2010,67 +2012,10 @@ def git_exact_ref_commit(
     env: dict[str, object] | None = None,
 ) -> str | None:
     """The commit the full *refname* names, or ``None``; never a rev-parse name expansion."""
+    from apm_cli.utils.git_exact_ref import _listed_commit
+
     git = (get_git_executable(), "-C", str(worktree))
     return _listed_commit(git, (refname,), git_subprocess_env(env))
-
-
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-
-
-def _git_out(git: Sequence[str], env: dict[str, str], *args: str) -> str:
-    result = run_git_text(
-        [*git, *args],
-        capture_output=True,
-        timeout=30,
-        env=env,
-        stdin=subprocess.DEVNULL,
-    )
-    return (result.stdout or "").strip() if result.returncode == 0 else ""
-
-
-def _peeled_commit(git: Sequence[str], env: dict[str, str], oid: str) -> str | None:
-    sha = _git_out(git, env, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}").lower()
-    return sha if _FULL_SHA_RE.match(sha) else None
-
-
-def _listed_commit(git: Sequence[str], names: Sequence[str], env: dict[str, str]) -> str | None:
-    """The commit of the first of *names* that exists exactly as a ref."""
-    listing = _git_out(git, env, "for-each-ref", "--format=%(objectname) %(refname)", *names)
-    found = {}
-    for line in listing.splitlines():
-        oid, _, refname = line.partition(" ")
-        found[refname] = oid
-    for name in names:
-        if name in found:
-            return _peeled_commit(git, env, found[name])
-    return None
-
-
-def exact_named_commit(git: Sequence[str], ref: str, env: dict[str, str]) -> str | None:
-    """Resolve *ref* exactly in the repository *git* (a command prefix) addresses.
-
-    A full commit resolves as itself. Any other name resolves as
-    ``refs/heads/<ref>`` then ``refs/tags/<ref>`` (or a fully spelled
-    ``refs/heads/`` or ``refs/tags/`` name), as Git prefers a ref; only when
-    no such ref exists does a hex name expand as a unique commit
-    abbreviation. Never a ``rev-parse`` name expansion, so a ref in another
-    namespace cannot answer for *ref*.
-    """
-    if not ref:
-        return None
-    if _HEX_RE.match(ref) and len(ref) == 40:
-        return _peeled_commit(git, env, ref.lower())
-    if ref.startswith(("refs/heads/", "refs/tags/")):
-        return _listed_commit(git, (ref,), env)
-    if ref.startswith("refs/"):
-        return None
-    commit = _listed_commit(git, (f"refs/heads/{ref}", f"refs/tags/{ref}"), env)
-    if commit is not None or not _HEX_RE.match(ref):
-        return commit
-    matches = _git_out(git, env, "rev-parse", f"--disambiguate={ref.lower()}").split()
-    commits = [oid for oid in matches if _git_out(git, env, "cat-file", "-t", oid) == "commit"]
-    return commits[0].lower() if len(commits) == 1 else None
 
 
 def git_current_branch(

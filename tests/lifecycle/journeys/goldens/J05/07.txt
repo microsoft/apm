@@ -2,7 +2,7 @@
 $ apm list
 [exit 0]
 --- stdout
-Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude, codex One harness, e.g.: apm list -t claude   One name, e.g.: apm list commit-commands
+Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude One harness, e.g.: apm list -t claude   One name, e.g.: apm list commit-commands
 
 ./.claude/settings.json (1 copy)
   NAME             KIND    SCOPE    STATUS                           PACKAGE@PIN

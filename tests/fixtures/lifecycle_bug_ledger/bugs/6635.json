@@ -1,0 +1,20 @@
+{
+  "issue": 6635,
+  "pr": 6635,
+  "fixed_in": "Unreleased",
+  "summary": "#6609 (T12): In a v4 lock, an edit to only the legacy deployed_file_hashes / local_deployed_file_hashes mirror passed `apm audit --ci`, because audit verified the canonical deployments ledger and never compared the mirror. The new lockfile-mirror-consistent check fails and names the file and both hashes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "audit.lock_integrity_detects_tamper"
+  ],
+  "regression_tests": [
+    "tests/integration/test_audit_lock_mirror_lifecycle.py::test_audit_fails_when_only_the_legacy_hash_mirror_is_edited",
+    "tests/unit/policy/test_lock_mirror_check.py::test_a_local_mirror_that_disagrees_with_its_deployments_fails",
+    "tests/unit/policy/test_lock_mirror_check.py::test_the_mirror_remedy_names_a_command_that_rewrites_it",
+    "tests/unit/policy/test_lock_mirror_check.py::test_the_json_report_carries_the_mirror_remedy"
+  ],
+  "why_missed": "audit's integrity oracle only ever tampered the canonical ledger records, never the legacy mirror; verification read only the canonical ledger; and the remedy was only run outside CI: under CI a plain apm install resolves frozen and never rewrites the mirror, so a frozen context now prints apm install --no-frozen then commit apm.lock.yaml (J12:9-10 run it under CI=true).",
+  "negative_control": "tests/integration/test_audit_lock_mirror_lifecycle.py::test_audit_passes_a_lock_whose_mirror_matches_its_deployments (a consistent v4 lock exits 0) and tests/unit/policy/test_lock_mirror_check.py::test_a_lock_without_a_deployments_ledger_is_not_compared (a pre-v4 lock is unchanged from main)"
+}

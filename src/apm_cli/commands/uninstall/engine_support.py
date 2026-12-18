@@ -22,6 +22,17 @@ if TYPE_CHECKING:
     pass
 
 
+class KeptEditedMcpEntries(RuntimeError):
+    """User-edited MCP entries a removal kept in their file and released (#4864)."""
+
+    def __init__(self, runtime: str, entries: set[tuple[str, str]]) -> None:
+        from apm_cli.install.mcp.retirement import kept_edits_note
+
+        #: The one [!] Kept line a converged removal prints (QL ruling (1)).
+        self.note = kept_edits_note(runtime, entries)
+        super().__init__(self.note.rstrip("."))
+
+
 class MCPUninstallCleanupError(RuntimeError):
     """Aggregate target-specific MCP cleanup failures."""
 
@@ -29,10 +40,27 @@ class MCPUninstallCleanupError(RuntimeError):
         self.failures = tuple(failures)
         #: Every failure already names its one remedy (a kept entry's), so the
         #: caller adds none of its own (#4864 R-U).
-        self.remedied = all(_names_kept_remedy(error) for _runtime, error in failures)
+        #: Every failure is a user-edited entry kept and released (#4864): the removal
+        #: converged, so the caller names each once and exits 0 (QL ruling (1)).
+        self.released_only = bool(failures) and all(
+            isinstance(error, KeptEditedMcpEntries) for _runtime, error in failures
+        )
+        self.remedied = self.released_only or all(
+            _names_kept_remedy(error) for _runtime, error in failures
+        )
         noun = "target" if len(failures) == 1 else "targets"
         details = "; ".join(f"{runtime}: {error}" for runtime, error in failures)
         super().__init__(f"MCP cleanup failed for {len(failures)} {noun}: {details}")
+
+
+def warn_released_only(error: BaseException, logger: CommandLogger) -> bool:
+    """A removal that only kept and released proven user edits converged (QL (1)):
+    name each once as a warning and report True; any other failure returns False."""
+    if not getattr(error, "released_only", False):
+        return False
+    for _runtime, kept in error.failures:
+        logger.warning(kept.note)
+    return True
 
 
 def _names_kept_remedy(error: Exception) -> bool:

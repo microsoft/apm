@@ -15,7 +15,7 @@
     "tests/integration/test_dependency_bot_update_lifecycle.py::test_bot_update_is_verified_by_a_fresh_clone",
     "tests/integration/test_dependency_bot_update_lifecycle.py::test_dependabot_main_lock_flow_keeps_old_deployed_rows",
     "tests/integration/test_dependency_bot_update_lifecycle.py::test_renovate_plain_install_stays_frozen_and_its_tip_works",
-    "tests/integration/test_recorded_target_fallback_lifecycle.py::test_ambiguous_harness_keeps_exit_two",
+    "tests/integration/test_recorded_target_fallback_lifecycle.py::test_several_root_harnesses_deploy_to_each_not_the_recorded_targets",
     "tests/integration/test_recorded_target_fallback_lifecycle.py::test_clean_checkout_installs_to_the_recorded_targets",
     "tests/integration/test_recorded_target_fallback_lifecycle.py::test_fallback_on_an_unreadable_lockfile_exits_one",
     "tests/integration/test_recorded_target_fallback_lifecycle.py::test_frozen_and_ci_paths_use_the_same_fallback",

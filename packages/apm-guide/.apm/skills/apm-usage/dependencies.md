@@ -81,21 +81,22 @@ have no declaring package, so they must be absolute or `~/...`; relative
 ones are rejected. Links inside a local package must stay inside it.
 
 Remote-cloned packages may declare a relative `path:` only when it resolves
-inside the same remote repository, at the commit the declaring package
-resolved to. APM expands that path to the parent's remote host/repo and
-fetches the sibling from the same origin at the commit the parent resolved at;
-the lockfile pins it to that commit. When neither the parent's fetch nor its
-lock row records a full commit, the sibling is refused rather than fetched at a
-moving branch (`apm update` resolves the parent's ref and pins both). If that
+inside the same remote repository, at the commit the declaring package resolved
+to. APM expands that path to the parent's remote host/repo and fetches the
+sibling from the same origin at the commit the parent resolved at; the lockfile
+pins it to that commit. When neither the parent's fetch nor its lock row
+records a full commit, the sibling is refused rather than fetched at a moving
+branch (`apm update` resolves the parent's ref and pins both). If that
 resolution fails on authentication, the auth error is reported; if the origin
-is unreachable, the refusal says so. Absolute paths, paths that escape the repo
-root, and cross-repo local paths are rejected, as is every `path:` a registry
-package declares. Whether a package may name local paths is decided by how it
-was fetched (the root project and local packages may; git packages only inside
-their repo), never by its metadata. A refusal names the path, the package and a
-reason code such as `(reason: outside-repository)`, never a location on your
-machine, and the refusal fails the install with exit 1 before anything is
-committed.
+is unreachable, the refusal says so. `apm install --frozen` refuses a sibling
+the lockfile records at another commit than its parent, naming both. Absolute
+paths, paths that escape the repo root, and cross-repo local paths are
+rejected, as is every `path:` a registry package declares. Whether a package
+may name local paths is decided by how it was fetched (the root project and
+local packages may; git packages only inside their repo), never by its
+metadata. A refusal names the path, the package and a reason code such as
+`(reason: outside-repository)`, never a location on your machine, and the
+refusal fails the install with exit 1 before anything is committed.
 
 Individual-file dependencies, including inherited `git: parent` references,
 can recover from confirmed GitHub API throttling through sparse Git. A separate
@@ -118,6 +119,13 @@ privileges and the `content_hash` is the same on every platform. Links that
 escape the repository, are broken or loop fail the install with an error
 naming the link. See [Install packages: when things go
 wrong](https://microsoft.github.io/apm/consumer/install-packages/#when-things-go-wrong).
+
+Archives from `PROXY_REGISTRY_URL` or a registry (`zip` or `tar.gz`, tar
+hard links included) follow the same rule: a link that stays inside the
+archive installs as a copy, and an absolute, escaping, broken or looping link
+fails the install. Copies count toward the archive size and entry limits. A
+`path:` dependency resolves only the links inside that subdirectory.
+Bundles (`apm install ./bundle`) still refuse links.
 
 ### Line endings in dependency checkouts
 
@@ -620,6 +628,12 @@ Routing rules when a default registry is active:
 | `- git:` object | Git (explicit override) |
 | `- path:` object | Local filesystem |
 
+A project's `registries.default` routes only that manifest's own
+shorthand dependencies; a transitive shorthand uses the registry only if
+its intermediate package's `apm.yml` declares `registries.default`, or a
+user-scope default (`apm config set registry.<name>.default true`) is
+set, which applies to direct and transitive dependencies alike.
+
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
 registry -- a semver version selector is always required. Non-semver refs
 (labels, `v`-prefixed tags, branch names) are also rejected for registry
@@ -806,7 +820,7 @@ dependencies:
         #                            Gemini: kept as ${VAR}; Gemini expands it.
         #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
-        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            is exactly KEY: ${KEY} (or ${env:KEY})
         #                            becomes env_vars = ["KEY"], read from the
         #                            environment that launches Codex and never
         #                            written. Any other env reference cannot be
@@ -827,7 +841,9 @@ dependencies:
         #                            and reinstall with the same scope/targets.
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
-        #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        #   <VAR>                 -> removed in v1.0.0: install fails and names
+        #                            the ${VAR} fix; a dependency's server is
+        #                            held back with one warning
         # A server a DEPENDENCY declares with a value starting with "!" is not
         # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
@@ -1039,9 +1055,13 @@ fail with both dependency paths and requested refs; unequal ref strings alone
 are not a conflict when they resolve to the same commit. Align the root or
 parent manifest refs, then run `apm install` to regenerate the lockfile.
 `--frozen` rejects locked commits that drop an immutable transitive requirement.
-Semver ranges keep the release the shallowest declaration selects; when that
-release misses another declared range, install and `--frozen` fail naming both
-chains. APM does not search for a release that satisfies every range.
+Semver ranges keep the release the shallowest declaration selects when it
+satisfies every range; otherwise install takes the highest release that
+satisfies them all, and a deeper range that excludes a selected release makes
+APM select that package again, only lower (a locked release that a new range
+excludes is selected fresh once, which can be higher). No common release fails naming each
+range and chain; `--frozen` keeps the locked release and fails if a range
+misses it.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
 use recorded commits without ref discovery, including moved or deleted tags.
 New named refs may need a Git lookup to establish equivalence.

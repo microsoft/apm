@@ -65,3 +65,36 @@ def test_o11_on_a_manual_step_checks_the_deployed_plugin_tree(
     assert problems == expected
     # A step with no command has no CLI result to anchor a receipt: never credited.
     assert not _credited(_MANUAL, "O11")
+
+
+_DECLARED = {"n": 4, "run": [], "exit": 0, "vendor_files": [_MARKETPLACE, _PLUGIN]}
+
+
+@pytest.mark.parametrize(
+    ("present", "missing"),
+    [
+        ((_MARKETPLACE, _PLUGIN), []),
+        ((_PLUGIN,), [_MARKETPLACE]),
+        ((_MARKETPLACE,), [_PLUGIN]),
+    ],
+    ids=["catalog-and-plugin-tree", "catalog-missing", "plugin-tree-missing"],
+)
+def test_o11_requires_every_vendor_file_the_step_declares(
+    tmp_path: Path, present: tuple[str, ...], missing: list[str]
+) -> None:
+    """#6839 review: a valid plugin.json without the catalog, or the catalog without the
+    plugin tree, never credits O11; each declared vendor file must exist (J05:4)."""
+    payload = {_PLUGIN: {"name": "commit-commands"}, _MARKETPLACE: _CATALOG}
+    for relative in present:
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(json.dumps(payload[relative]), encoding="utf-8")
+    stub = SimpleNamespace(world=SimpleNamespace(project=tmp_path))
+
+    problems = JourneyRun._o11(stub, _StepFacts(_DECLARED, [], [], None, None))
+
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.json")) == sorted(
+        present
+    )
+    assert problems == [
+        f"{r}: the step declares this vendor file, but it is missing" for r in missing
+    ]

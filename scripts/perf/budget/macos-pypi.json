@@ -1,0 +1,5 @@
+{
+  "population": "pypi",
+  "gated": {},
+  "reported": ["tree-10/install-cold-auth/30", "tree-10/install-noop/30"]
+}

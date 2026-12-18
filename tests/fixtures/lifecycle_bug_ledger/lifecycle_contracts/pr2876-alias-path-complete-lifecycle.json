@@ -554,6 +554,14 @@
         "generated-global-aliased"
       ]
     },
+    "targets add": {
+      "disposition": "semantic_na",
+      "reason": "Edits the team set in a project apm.yml; this fixture's lifecycle declares no team targets."
+    },
+    "targets remove": {
+      "disposition": "semantic_na",
+      "reason": "Edits the team set in a project apm.yml; this fixture's lifecycle declares no team targets."
+    },
     "uninstall": {
       "disposition": "applicable",
       "reason": "Removes globally owned bytes, permits clean audit and fresh reinstall.",

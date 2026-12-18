@@ -58,6 +58,12 @@ def printable_ascii_text(value: str) -> str:
     return "".join("?" if ord(char) < 0x20 or ord(char) == 0x7F else char for char in ascii_only)
 
 
+def shown_name(value: str, limit: int = 200) -> str:
+    """*value* as one short, printable diagnostic field: escaped, then truncated."""
+    text = printable_ascii_text(value)
+    return text if len(text) <= limit else f"{text[:limit]}...({len(value)} chars)"
+
+
 def terminal_safe_text(value: str, *, multiline: bool = False) -> str:
     """*value* with each control character shown as a visible ``\\xNN`` escape (#5990).
 
@@ -97,6 +103,7 @@ class DiagnosticCollector:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
+        self._named_elsewhere: frozenset[str] = frozenset()
         self._warned_once: set[tuple[str, str]] = set()
         self._grouped: dict[str, tuple[int, list[str]]] = {}
         self._lock = threading.Lock()
@@ -108,6 +115,8 @@ class DiagnosticCollector:
     def skip(self, path: str, package: str = "") -> None:
         """Record a collision skip (file exists, not managed by APM)."""
         with self._lock:
+            if self._covers(path):
+                return
             self._diagnostics.append(
                 Diagnostic(
                     message=path,
@@ -115,6 +124,33 @@ class DiagnosticCollector:
                     package=package,
                 )
             )
+
+    def retract_skips(self, paths) -> None:
+        """Withdraw collision skips for files another line already names (#6608 R8b).
+
+        A skip for a kept path, or for the skill folder holding it, is dropped now
+        and refused later in the run, so the generic skipped-files count never
+        names that file a second time.
+        """
+        kept = {str(path).replace("\\", "/") for path in paths}
+        if not kept:
+            return
+        with self._lock:
+            self._named_elsewhere = self._named_elsewhere | kept
+            self._diagnostics = [
+                d
+                for d in self._diagnostics
+                if d.category != CATEGORY_COLLISION or not self._covers(d.message)
+            ]
+
+    def named_elsewhere(self, path: str) -> bool:
+        """Whether another line already names *path* (a pull-risk warning, #6972)."""
+        return str(path).replace("\\", "/") in self._named_elsewhere
+
+    def _covers(self, path: str) -> bool:
+        folder = path.replace("\\", "/").rstrip("/")
+        named = self._named_elsewhere
+        return folder in named or any(kept.startswith(f"{folder}/") for kept in named)
 
     def overwrite(self, path: str, package: str = "", detail: str = "") -> None:
         """Record a sub-skill or file overwrite."""

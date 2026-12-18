@@ -56,8 +56,11 @@ APM does not recognise turns strict mode on and prints a warning.
 
 A token for one kind of host is never sent to another: a `GITHUB_TOKEN` set
 in CI never reaches GitLab. APM sends credentials as an HTTPS header, never
-in a URL, and does not store them. A git request that carries a credential
-follows a moved repository only on the same host (one retry at the new URL);
+in a URL, and does not store them. Every credential value APM resolves, from
+any source in the table, is masked in its output (console, logs, `--json` and
+Git diagnostics), including the encoded forms APM sends. A git request that
+carries a credential follows a moved repository only on the same host (one
+retry at the new URL);
 a move to another host fails, naming both hosts, whatever `followRedirects`
 your own Git config sets. Every variable:
 [Environment variables](../../reference/environment-variables/).
@@ -355,7 +358,8 @@ source each host used, for example `token from ADO_APM_PAT`.
   `APM_GITHUB_AUTH_FIRST=1`; see
   [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
-  default 60, maximum 180).
+  default 60, maximum 180). On a timeout APM stops git, the helper and any
+  process the helper started.
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.
 - **More:** [Install failures](../../troubleshooting/install-failures/).
 

@@ -16,6 +16,7 @@ Deny/require list semantics:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,9 @@ class UnmanagedFilesPolicy:
     action: str | None = None  # None | ignore | warn | deny
     directories: tuple[str, ...] | None = None  # None -> no opinion; () explicit
     exclude: tuple[str, ...] | None = None  # None -> no opinion; globs to suppress
+    # Each ancestor layer's own effective rule, in chain order (#7084): never authored,
+    # not a field (no YAML, cache or equality shape); only inheritance.with_floors sets it.
+    floors: ClassVar[tuple[UnmanagedFilesPolicy, ...]] = ()
 
     @property
     def effective_action(self) -> str:
@@ -320,3 +324,14 @@ class ApmPolicy:
     # ``executables:`` instead.
     bin_deploy: BinDeployPolicy = field(default_factory=BinDeployPolicy)
     executables: ExecutablesPolicy = field(default_factory=ExecutablesPolicy)
+
+
+def unmanaged_deny_refuses(policy: ApmPolicy | None) -> bool:
+    """Whether ``unmanaged_files: deny`` refuses (fails the install) under *policy*: only
+    with blocking enforcement. Under ``enforcement: warn`` a denied file is warned and
+    kept, never a failure (#6836 FWc8a); the one predicate every personal-edit site reads."""
+    return (
+        policy is not None
+        and policy.enforcement == "block"
+        and policy.unmanaged_files.effective_action == "deny"
+    )

@@ -31,6 +31,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
+from apm_cli.utils.paths import (
+    WINDOWS_LONG_PATH_THRESHOLD,
+    WINDOWS_MAX_PATH,
+    extended_length_path,
+)
 from apm_cli.utils.realpath_win import release_held
 from apm_cli.utils.user_link_policy import strict_user_links
 
@@ -604,7 +609,28 @@ def robust_copytree(
 
 
 def robust_copy_entry(src: Path, dst: Path) -> None:
-    """Copy one directory entry without following links; a link is copied as a link."""
+    """Copy one directory entry without following links; a link is copied as a link.
+
+    The one copy from the git cache into install staging (#7056). On Windows a
+    copy whose source or destination reaches 248 characters runs on
+    extended-length paths, so it succeeds with ``LongPathsEnabled`` off, as the
+    git checkout it copies did. Cost: on Windows only, one walk of the source
+    entry (its names, no file reads) per top-level entry of a package; POSIX
+    copies as before, with no walk.
+    """
+    if os.name == "nt" and _reaches_long_path(src, dst):
+        release_held(dst)  # holds are keyed by the plain spelling
+        src, dst = Path(extended_length_path(src)), Path(extended_length_path(dst))
+    try:
+        _copy_entry(src, dst)
+    except (OSError, shutil.Error) as exc:
+        longest = _longest_path(exc)
+        if os.name == "nt" and longest >= WINDOWS_MAX_PATH:
+            raise OSError(errno.ENAMETOOLONG, long_path_copy_message(longest)) from exc
+        raise
+
+
+def _copy_entry(src: Path, dst: Path) -> None:
     if src.is_symlink():
         release_held(dst)
         os.symlink(os.readlink(src), dst, target_is_directory=src.is_dir())
@@ -612,6 +638,41 @@ def robust_copy_entry(src: Path, dst: Path) -> None:
         robust_copytree(src, dst, symlinks=True)
     else:
         robust_copy2(src, dst)
+
+
+def _reaches_long_path(src: Path, dst: Path) -> bool:
+    """Whether a copy of *src* to *dst* touches a path of 248+ characters (Windows)."""
+    base = max(len(os.path.abspath(src)), len(os.path.abspath(dst)))
+    if base >= WINDOWS_LONG_PATH_THRESHOLD:
+        return True
+    if not src.is_dir() or src.is_symlink():
+        return False
+    root = extended_length_path(src)
+    for directory, subdirs, names in os.walk(root):
+        relative = len(directory) - len(root)
+        for name in (*subdirs, *names):
+            if base + relative + 1 + len(name) >= WINDOWS_LONG_PATH_THRESHOLD:
+                return True
+    return False
+
+
+def _longest_path(exc: BaseException) -> int:
+    """The longest path a failed copy names (``shutil.Error`` lists one tuple per file)."""
+    paths: list[str] = [p for p in (getattr(exc, "filename", None),) if isinstance(p, str)]
+    if isinstance(exc, shutil.Error) and exc.args and isinstance(exc.args[0], list):
+        for entry in exc.args[0]:
+            paths += [str(p) for p in entry[:2]] if isinstance(entry, tuple) else []
+    return max((len(p.removeprefix("\\\\?\\")) for p in paths), default=0)
+
+
+def long_path_copy_message(longest: int) -> str:
+    """Why a copy from the git cache failed at a long path, and how to clear it (#7056)."""
+    return (
+        f"a path of {longest} characters exceeds the Windows MAX_PATH limit "
+        f"({WINDOWS_MAX_PATH}). Enable long paths (set HKLM\\SYSTEM\\CurrentControlSet\\"
+        "Control\\FileSystem LongPathsEnabled to 1), or set APM_CACHE_DIR to a shorter "
+        "directory such as C:\\apm-cache, then run the command again."
+    )
 
 
 def robust_copy2(

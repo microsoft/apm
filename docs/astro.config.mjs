@@ -113,10 +113,14 @@ export default defineConfig({
 		'/troubleshooting/compile-zero-output-warning': '/apm/troubleshooting/common-errors/',
 		'/troubleshooting/policy-debugging': '/apm/enterprise/apm-policy/',
 		'/troubleshooting/migration': '/apm/getting-started/coming-from/',
-		// Stable OpenAPM shortlinks. Versioned URLs (/spec/v0.1) are immortal
-		// citation targets; /spec and /spec/latest alias the latest ratified version.
-		'/spec': '/apm/specs/openapm-v01/',
-		'/spec/latest': '/apm/specs/openapm-v01/',
+		// Stable OpenAPM shortlinks (#6299). Exact URLs (/spec/v1.0.0, /spec/v0.1) never
+		// move; /spec, /spec/latest, /spec/v1 and /spec/v1.0 are moving aliases of the
+		// newest published version of their range.
+		'/spec': '/apm/specs/openapm-v100/',
+		'/spec/latest': '/apm/specs/openapm-v100/',
+		'/spec/v1': '/apm/specs/openapm-v100/',
+		'/spec/v1.0': '/apm/specs/openapm-v100/',
+		'/spec/v1.0.0': '/apm/specs/openapm-v100/',
 		'/spec/v0.1': '/apm/specs/openapm-v01/',
 	},
 	integrations: [
@@ -224,6 +228,8 @@ export default defineConfig({
 					label: 'Use skills, plugins and MCP',
 					items: [
 						{ label: 'Overview', slug: 'consumer' },
+						{ label: 'Adopt APM in a mixed-tool team', slug: 'consumer/mixed-tool-teams' },
+						{ label: "Use your own skills alongside the team's", slug: 'consumer/personal-setup' },
 						{ label: 'Add and remove packages', slug: 'consumer/install-packages' },
 						{ label: 'Install from a marketplace', slug: 'consumer/installing-from-marketplaces' },
 						{ label: 'Install plugins', slug: 'consumer/install-plugins' },
@@ -253,6 +259,7 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'enterprise' },
 						{ label: 'Security model', slug: 'enterprise/security' },
 						{ label: 'Set an org policy', slug: 'enterprise/apm-policy' },
+						{ label: 'Enforce policy on every developer machine', slug: 'enterprise/govern-every-machine' },
 						{ label: 'Gate pull requests', slug: 'enterprise/enforce-in-ci' },
 						{ label: 'Control executables', slug: 'enterprise/control-executables' },
 						{ label: "Build your organization's marketplace", slug: 'enterprise/org-marketplace' },
@@ -275,6 +282,7 @@ export default defineConfig({
 						{ label: 'apm.lock.yaml', slug: 'reference/lockfile-spec' },
 						{ label: 'Compatibility', slug: 'reference/compatibility' },
 						{ label: 'Compatibility guarantees', slug: 'reference/compatibility-guarantees' },
+						{ label: 'Performance budget', slug: 'reference/performance-budget' },
 						{ label: 'apm-policy.yml', slug: 'reference/policy-schema' },
 						{ label: 'Targets matrix', slug: 'reference/targets-matrix' },
 						{ label: 'Primitive types', slug: 'reference/primitive-types' },
@@ -307,8 +315,9 @@ export default defineConfig({
 					label: 'Specification',
 					collapsed: true,
 					items: [
-						// Starlight strips dots from slugs: openapm-v0.1.md -> /specs/openapm-v01/.
-						{ label: 'OpenAPM v0.1', slug: 'specs/openapm-v01' },
+						// Starlight strips dots from slugs: openapm-v1.0.0.md -> /specs/openapm-v100/.
+						{ label: 'OpenAPM 1.0.0', slug: 'specs/openapm-v100' },
+						{ label: 'OpenAPM v0.1 (Working Draft)', slug: 'specs/openapm-v01' },
 						{ label: "Editor's draft", slug: 'specs/openapm-editors-draft' },
 						{ label: 'Conformance', slug: 'specs/conformance' },
 					],

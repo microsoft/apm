@@ -23,9 +23,11 @@ List the harnesses in `apm.yml`. Each value is a **target**:
 +  - codex
 ```
 
-`apm init --target copilot,claude,cursor,codex` writes the same list. Commit
-it: every teammate and CI run then writes the same files, and the lockfile
-records the same MCP ownership on every machine.
+This list is the team's harnesses. `apm init --target copilot,claude,cursor,codex`
+writes it, and `apm targets add <harness>` and `apm targets remove <harness>`
+edit it in an existing project. Commit it: every teammate and CI run then
+writes the same files, and `apm.lock.yaml` records them on every machine.
+`targets: []` declares that the team commits no harness files.
 
 To write for one harness in a single run, pass `--target` (comma-separated):
 
@@ -33,10 +35,11 @@ To write for one harness in a single run, pass `--target` (comma-separated):
 apm install --target claude
 ```
 
-APM picks targets in this order: `--target`, then `targets:` in `apm.yml`,
-then a saved default (`apm config set target claude`), then detection. When
-nothing is detected, `apm install` uses the targets `apm.lock.yaml` recorded and
-says so.
+APM picks the team's targets in this order: `--target`, then `targets:` in
+`apm.yml`, then, in a git checkout, the team inferred from git (below), then
+detection. In a git checkout, a `--target` harness outside `targets:` deploys
+as personal and never enters `apm.lock.yaml`. (`apm config set target` is
+deprecated: use `apm targets add <harness> --local`.)
 
 :::caution[Replace `target:` with `targets:`]
 The singular `target:` key is deprecated. APM warns once per run and prints
@@ -44,12 +47,17 @@ the exact replacement, for example `Replace 'target: claude' with 'targets:
 [claude]'`.
 :::
 
-## Why a fresh repo needs explicit targets
+## Why declare `targets:`
 
-With no `targets:`, APM looks for folders a harness already created
-(`.claude/`, `.cursor/`, `.codex/`, `.github/instructions/` and so on). A new
-repository has none and no `apm.lock.yaml`, so `apm install` stops before
-writing anything:
+Without `targets:`, a git checkout infers the team: the harnesses
+`apm.lock.yaml` records plus the harness folders git tracks (`.claude/`,
+`CLAUDE.md`, `.cursor/`, `.github/instructions/` and so on). Any other harness
+folder APM detects deploys as personal. `apm install` deploys to every harness
+it finds; several are never a reason to stop. In a brand-new repository (no
+`apm.lock.yaml` yet), a harness folder you created still gets the files, but
+as yours: `apm.lock.yaml` does not record it, and one line says how to share
+it. Run `apm targets add <harness>` to make a harness the team's. Only when APM finds no harness at all does `apm install`
+stop:
 
 ```text frame="none"
 Error: No harness detected
@@ -57,7 +65,8 @@ Error: No harness detected
 
 Detection can also guess wrong: a `CLAUDE.md` you wrote as documentation turns
 on Claude Code. Declare `targets:` to remove the guess. `apm targets` shows
-what detection finds on disk (it does not read `targets:`):
+the resolved harnesses: declared ones with source `apm.yml`, otherwise what
+detection finds on disk, plus yours with status `personal`:
 
 ```bash frame="terminal"
 apm targets
@@ -73,6 +82,12 @@ apm targets
   gemini       inactive   needs GEMINI.md                          .gemini/
 ...
 ```
+
+## Use a harness the team does not
+
+A harness only you use is personal: `apm targets add <harness> --local` deploys
+it for your clone, outside git and `apm.lock.yaml`. Walkthrough:
+[Adopt APM in a mixed-tool team](../mixed-tool-teams/).
 
 ## What lands where
 
@@ -134,25 +149,9 @@ To trace one file back to its package, run `apm find PATH`.
 
 ## Install for your user account
 
-`-g` installs into your home folder so the packages follow you into every
-project:
-
-```bash frame="terminal"
-apm install -g microsoft/apm-sample-package#v1.0.0 --target copilot,claude
-```
-
-APM keeps the user manifest and lockfile in `~/.apm/` (or `$APM_HOME`) and
-writes files where each harness reads user settings: `~/.copilot/`,
-`~/.claude/`, `~/.cursor/`, `~/.codex/`. Skills go to `~/.claude/skills/` for Claude Code
-and to `~/.agents/skills/` for GitHub Copilot, Codex and Cursor.
-Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
-`CODEX_HOME` or `PI_CODING_AGENT_DIR`; the value must be an absolute path. A selection with no
-harness that supports user scope exits 2 before changing anything. Details:
-[Environment variables](../../reference/environment-variables/#harness-home-variables).
-
-Your own primitives and hooks deploy at `-g` only from `~/.apm/` (for example
-`~/.apm/prompts/`, `~/.apm/agents/` or `~/.apm/hooks/`), never from files or a
-`hooks/` folder at the top level of your home folder.
+`apm install -g` installs into your home folder for every project. Where the
+files land and how to undo a change:
+[Install for every project](../personal-setup/#install-for-every-project).
 
 ## Compiled outputs
 
@@ -174,6 +173,12 @@ instructions. Commit the generated file and rerun `apm compile` when
 instructions change. `apm uninstall` and `apm prune` print a matching hint
 when a removed package's instructions are still in the root file. Flags:
 [`apm compile`](../../reference/cli/compile/).
+
+For a personal harness the team does not declare, compile writes the team's
+instructions only to that harness's own uncommitted file. Today only Claude
+Code has one (`CLAUDE.local.md`); other personal harnesses get no compiled
+instructions. See
+[personal instructions](../../reference/cli/targets/#personal-instructions).
 
 ## Verify
 

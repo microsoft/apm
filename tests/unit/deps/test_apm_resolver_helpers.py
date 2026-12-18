@@ -1046,6 +1046,25 @@ class TestRepositoryRelativeAnchorIdentity:
         assert portable_anchor_identity(home, app) == home.resolve().as_posix()
         assert portable_anchor_identity(above, app) == above.resolve().as_posix()
 
+    @pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+    def test_a_case_variant_home_spelling_whose_stat_fails_is_still_the_ceiling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+    ) -> None:
+        """#5500 (fail closed): a spelling of HOME or a HOME parent that differs only in
+        case, whose identity check raises (a permission change or deletion racing the
+        walk on a folding volume), is still home-or-above, never a project root."""
+        from apm_cli.utils.executable_exclusion import is_home_or_above as home_or_above
+
+        home = self._home(monkeypatch, tmp_path / "Users" / "Me").resolve()
+
+        def unexaminable(first, second) -> bool:
+            raise error(13, "cannot stat", os.fspath(first))
+
+        monkeypatch.setattr(os.path, "samefile", unexaminable)
+        assert home_or_above(tmp_path / "users" / "me", home)
+        assert home_or_above(tmp_path / "USERS", home)
+        assert not home_or_above(tmp_path / "users" / "other", home)  # no spelling match
+
     def test_a_case_variant_home_spelling_is_home_where_the_volume_folds(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

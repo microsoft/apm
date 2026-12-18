@@ -124,6 +124,8 @@ ENV_ALLOWLIST = (
     "PROXY_REGISTRY_URL",
     "PYTHONIOENCODING",
     "SOURCE_DATE_EPOCH",
+    # Keyed by value, not a miss (#6578): a hit runs no CLI and makes no TLS
+    # connection, and a record expires with the policy cache it was served from.
     "SSL_CERT_DIR",
     "TERM",
     "USER",
@@ -141,6 +143,11 @@ ENV_NOT_VERDICT = (
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
+    # Perf instrumentation (tests/fixtures/perf/counters.py): it counts a run and
+    # never changes its verdict or output, so a counted run can measure a hit (#6578).
+    "APM_PERF_SPAWN_LOG",
+    "APM_PERF_COUNT_FS",
+    "APM_PERF_COUNT_CALLS",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",
     "JENKINS_URL",
@@ -176,7 +183,6 @@ _NO_HIT_ENV = (
     "ARTIFACTORY_BASE_URL",
     "ARTIFACTORY_ONLY",
     "APM_NO_CACHE",
-    "SSL_CERT_DIR",  # a CA directory: its files are not keyed
 )
 
 # Project target roots: every file in them (listing and bytes) is a verdict input,
@@ -240,9 +246,20 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 # W3d A2 (allowlist): a full install attests only when every warning-or-error
 # line it printed is a notice the attested hit re-judges and prints live.
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
-_LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
+
+
+# The one empty-policy banner text (core/command_logger emits it). A hit re-runs the
+# policy gate and prints its outcome live, so the whole line is a live notice (#6616).
+EMPTY_POLICY_BANNER = "Org policy at {src} is present but empty; no enforcement applied"
+_BANNER_HEAD, _, _BANNER_TAIL = EMPTY_POLICY_BANNER.partition("{src}")
+_LIVE_NOTICES = (
+    re.compile(r"^\s*\[!\] Parked MCP server '"),
+    re.compile(rf"^\s*\[!\] {re.escape(_BANNER_HEAD)}.+{re.escape(_BANNER_TAIL)}\s*$"),
+)
 _ELAPSED = "\x00elapsed\x00"
-_ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
+# The one elapsed stamp a verified no-op prints: the up-to-date line, or the summary a
+# converged native plugin row renders, as the full run does (core/command_logger.py).
+_ELAPSED_RE = re.compile(r"(up to date in |\d APM dependenc(?:y|ies) in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|min|sec|seconds|minutes|hours|days) (?:ago|left|remaining)\b|expires in"
 )
@@ -407,8 +424,15 @@ def _inputs(
     deployed: frozenset[str],
     notice: str,
     policy_files: list[str],
+    home_roots: list[str],
+    *,
+    lock: Any,
 ) -> None:
-    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
+    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state.
+
+    *lock* is the parsed form of *lock_text* (the MAC'd bytes): what the lock holds is
+    read from it, never from a byte search a YAML escape could spell around.
+    """
     if os.path.lexists(os.path.join(root, ".apm")):
         raise ValueError("root .apm sources")  # not verdict inputs: never recorded, never a hit
     digest.put("version", str(RECORD_VERSION).encode())
@@ -444,6 +468,11 @@ def _inputs(
     user = Path(os.path.expanduser("~"))
     for rel in _USER_SURFACES:
         digest.file(f"user:{rel}", user / rel)
+    from apm_cli.install import verdict_inputs
+
+    for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
+        digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
+    digest.put("team-git", verdict_inputs.team_git_inputs(root))  # what inference reads
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).
@@ -469,7 +498,9 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_policy_files(digest, policy_files)
-    from apm_cli.install import verdict_inputs
+    from apm_cli.install import verdict_inputs, verdict_policy
+
+    verdict_policy._key_admin_policy(digest)
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
     for name in _GOVERNED_DIRS:
@@ -479,6 +510,10 @@ def _inputs(
             here = f"{name}/{rel}" if rel else name
             listing = [entry.name for entry in files] + ["/", *dirs]
             digest.put(f"listing:{here}", "\x00".join(listing).encode("utf-8", "surrogateescape"))
+            if here == _NATIVE_ROOTS or here.startswith(f"{_NATIVE_ROOTS}/"):
+                from apm_cli.install.verdict_native import key_modes
+
+                key_modes(digest, here, files)
             for entry in files:
                 if f"{here}/{entry.name}" in deployed and not entry.is_symlink():
                     continue  # its bytes are judged against the MAC'd lock (_deployed_intact)
@@ -489,6 +524,40 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+    native = [
+        row
+        for row in (lock.get("dependencies") or [] if isinstance(lock, dict) else [])
+        if isinstance(row, dict) and row.get("native_plugin") is not None
+    ]
+    if native or not isinstance(lock, dict):
+        from apm_cli.install import verdict_native
+
+        verdict_native.key_native_rows(digest, native, str(root), lock=lock)  # #6332
+
+
+# native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
+# record owner costs a hit more than the whole replay.
+_NATIVE_ROOTS = ".agents/plugins"
+
+
+def governs_outside_target_roots(directories) -> bool:
+    """Whether an ``unmanaged_files.directories`` list reaches past the keyed target
+    roots (#6724 T2, N1). The scanner resolves an entry, so ``.github/../custom`` is
+    ``custom/``: any entry that is not already canonical (``..``, ``.``, empty
+    segments) or absolute in any flavour (a leading ``/`` or ``\\``, a drive, UNC,
+    ``~``: M1) counts as outside, never recorded."""
+    for entry in directories:
+        text = str(entry)
+        parts = text.strip("/").split("/")
+        if (
+            "\\" in text
+            or ":" in text
+            or text.startswith(("/", "~"))
+            or any(part in ("", ".", "..") for part in parts)
+            or parts[0] not in _GOVERNED_DIRS
+        ):
+            return True
+    return False
 
 
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
@@ -648,19 +717,15 @@ class _Miss(Exception):
     """The record does not prove this run; the message (if any) is the trace reason."""
 
 
-def load_lock(lock_text: bytes) -> Any:
-    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
-    import yaml
-
-    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
-
-
 def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> Any:
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
-    return projected if projected is not None else load_lock(lock_text)
+    try:
+        projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    except lock_projection.Stale:
+        raise _Miss("record version") from None
+    return projected if projected is not None else lock_projection.load_lock(lock_text)
 
 
 def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> tuple[dict, str]:
@@ -684,7 +749,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_text = _read_nofollow(root / "apm.lock.yaml")
     run_env, surfaces = record.get("run_env"), record.get("surfaces")
     git_system, notice = record.get("git_system"), record.get("notice")
-    policy_files = record.get("policy_files")
+    policy_files, home_roots = record.get("policy_files"), record.get("home_roots")
     if (record.get("kind") == ATTESTED) is not attested:
         raise _Miss("")  # an attested record has no output: only the engine consumes it
     if (
@@ -692,7 +757,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         or record.get("v") != RECORD_VERSION
         or int(record.get("exit", 1)) != 0
         or not (_names(run_env) and _names(surfaces) and _names([git_system, notice]))
-        or not _names(policy_files)
+        or not (_names(policy_files) and _names(home_roots))
     ):
         raise _Miss("")
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
@@ -701,25 +766,47 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
-    digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(
-        digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice, policy_files
-    )
-    if attested:
-        digest.put("disposition", str(record.get("disposition")).encode())
-    _body(digest, record)
+
+    def live(tagged: bool) -> Any:
+        digest = _Digest(key, tagged=tagged)
+        _inputs(
+            digest,
+            root,
+            keyed,
+            lock_text,
+            run_env,
+            surfaces,
+            git_system,
+            rels,
+            notice,
+            policy_files,
+            home_roots,
+            lock=lock,
+        )
+        if attested:
+            digest.put("disposition", str(record.get("disposition")).encode())
+        _body(digest, record)
+        return digest
+
+    digest = live(tagged=False)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
     if now > expires or now < issued - _CLOCK_SKEW:
         raise _Miss("expired")
     if not hmac.compare_digest(digest.hexdigest(), str(record.get("mac", ""))):
         old = dict(record.get("tags") or [])
-        changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+        # Only a miss re-reads its inputs to name the ones that changed (#6578).
+        changed = sorted(t for t, h in live(tagged=True).tags if old.get(t) != h)
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    refusal = personal_replay_refusal
+    if why := refusal(root, None, policy_constrains=bool(policy_files), probe_home=False):
+        raise _Miss(why)  # the overlay owner proves the personal deploy (#6608)
     from apm_cli.install import verdict_policy
 
     return record, verdict_policy._render_ages(str(record.get("stdout", "")))
@@ -767,6 +854,7 @@ def note_frozen(replay: bool) -> bool:
 def replay(argv: list[str]) -> bool:
     """Print the recorded no-op and return True, or return False to run the CLI."""
     started = time.perf_counter()
+    _forget_enforced_admin()
     if not _served(argv) or not _hits_allowed():
         return False
     try:
@@ -818,6 +906,12 @@ def unknown(reason: str) -> None:
         _UNKNOWN.append(reason)
 
 
+def _forget_enforced_admin() -> None:
+    """A new run enforces its own admin bytes (T1); never imported here if unloaded."""
+    if (admin := sys.modules.get("apm_cli.policy.admin_source")) is not None:
+        admin.forget_enforced_admin_identity()
+
+
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI; after a verified engine no-op with exit 0, record its output.
@@ -839,6 +933,7 @@ def recording(argv: list[str]) -> Iterator[None]:
     ):
         state.clear()
     _ENV_READS.clear()
+    _forget_enforced_admin()
     entry = (_env_snapshot(), _presentation())
     _RUN_ENTRY.append(entry)
     _ENTRY_FILES[:] = [_entry_bytes("apm.yml"), _entry_bytes("apm.lock.yaml")]
