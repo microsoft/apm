@@ -258,3 +258,19 @@ def test_lock_records_the_exclusion_beside_the_resolved_selection() -> None:
     assert LockedDependency.from_dict(data).skill_exclude == ["lint"]
     old = LockedDependency.from_dict({"repo_url": "acme/bundle", "skill_subset": ["a"]})
     assert old.skill_exclude is None and "skill_exclude" not in old.to_dict()
+
+
+@pytest.mark.req("req-rs-018")
+def test_an_exclusion_that_left_no_skill_is_recorded_so_an_older_reader_cannot_widen_it() -> None:
+    """Amendment 0.1.87: the lock keeps a name no consumer without skill_exclude can match."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+
+    ref = DependencyReference(
+        repo_url="acme/bundle", skill_exclude=["a", "b"], skill_subset=[SKILL_SELECT_NONE]
+    )
+    written = LockedDependency.from_dependency_ref(ref, 1, None, None).to_dict()
+    assert written["skill_exclude"] == ["a", "b"]
+    assert written["skill_subset"] == [SKILL_SELECT_NONE]
+    assert LockedDependency.from_dict(written).selection().skill_subset == (SKILL_SELECT_NONE,)
