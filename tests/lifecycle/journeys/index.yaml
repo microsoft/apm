@@ -2212,18 +2212,38 @@ journeys:
     - O5
     - O7
   - n: 5
-    cmd: claude-only repo with .claude/skills/<s>/ equal to package output; apm install <pkg> --target claude
+    cmd: no team recorded; .claude/skills/<s>/ equal to package output; apm install <pkg> --target claude (a personal deploy)
     kind: edit
     exit: 0
     key_lines:
-    - adopted
+    - '|-- 1 personal file -> .claude/skills/p-skill/SKILL.md'
     forbidden_lines:
+    - adopted
     - 1 file skipped
     files: []
     oracles:
     - O4
     - O6
   - n: 6
+    cmd: apm targets add claude; apm install (the team adopts the identical copy)
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '|-- 1 skill(s) adopted -> .claude/skills/'
+    forbidden_lines:
+    - 1 file skipped
+    files: []
+    oracles:
+    - O4
+    - O6
+  - n: 7
     cmd: apm audit
     argv:
     - - apm
@@ -2236,7 +2256,7 @@ journeys:
     files: []
     oracles:
     - I3
-  - n: 7
+  - n: 8
     cmd: rewrite apm.lock.yaml as a v0.8.6-v0.31 lock (lockfile_version '1', legacy hash stream)
     kind: shell
     exit: 0
@@ -2246,7 +2266,7 @@ journeys:
     - apm.lock.yaml
     oracles:
     - O9
-  - n: 8
+  - n: 9
     cmd: new skill folder; apm init --discover --apply --yes over the legacy lock
     argv:
     - - apm
@@ -2265,7 +2285,7 @@ journeys:
     - O5
     - O6
     - O8a
-  - n: 9
+  - n: 10
     cmd: apm init --discover --apply --yes (after the step-8 advice, apm install)
     argv:
     - - apm
@@ -2282,7 +2302,7 @@ journeys:
     oracles:
     - O6
     - O9
-  - n: 10
+  - n: 11
     cmd: git init ../bob; cd ../bob (a teammate's own clone)
     kind: shell
     exit: 0
@@ -2290,7 +2310,7 @@ journeys:
     forbidden_lines: []
     files: []
     oracles: []
-  - n: 11
+  - n: 12
     cmd: write a team project with a tracked .cursor/mcp.json; apm install
     kind: edit
     exit: 0
@@ -2299,7 +2319,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 12
+  - n: 13
     cmd: commit; apm targets add cursor --local
     argv:
     - - apm
@@ -2314,7 +2334,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 13
+  - n: 14
     cmd: codex appears in the home folder; apm install
     kind: edit
     exit: 0
@@ -2324,8 +2344,8 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 14
-    cmd: apm targets add codex --local (step 13's hint, as printed)
+  - n: 15
+    cmd: apm targets add codex --local (step 14's hint, as printed)
     argv:
     - - apm
       - targets
@@ -2339,8 +2359,8 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 15
-    cmd: apm targets add cursor (step 13's hint, as printed)
+  - n: 16
+    cmd: apm targets add cursor (step 14's hint, as printed)
     argv:
     - - apm
       - targets
@@ -2353,7 +2373,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 16
+  - n: 17
     cmd: git init ../carol; chdir ../carol
     kind: shell
     exit: 0
@@ -2362,7 +2382,7 @@ journeys:
     files: []
     oracles:
     - O9
-  - n: 17
+  - n: 18
     cmd: apm init --discover --apply --yes (pins Carol's hand-copied skill)
     argv:
     - - apm
@@ -2377,7 +2397,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 18
+  - n: 19
     cmd: apm audit --ci under CI (fails, names --no-frozen)
     argv:
     - - apm
@@ -2392,8 +2412,8 @@ journeys:
     - O3
     - O6
     - O9
-  - n: 19
-    cmd: apm install --no-frozen (step 18's printed remedy) under CI; apm audit --ci
+  - n: 20
+    cmd: apm install --no-frozen (step 19's printed remedy) under CI; apm audit --ci
     argv:
     - - apm
       - install

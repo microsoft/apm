@@ -21,10 +21,12 @@ Domain (QL rulings i and ii): generated worlds are ACYCLIC (edges point only to 
 identities) and their root edges name DISTINCT identities. Outside it:
 - Cycles: the explicit seeds keep self-edges (``_AB``: a@2 requires a ``<2.0.0``),
   and the cycle rule is pinned by
-  test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install
-  (a named residual: detection runs on the final pass's traversal tree).
-- Aliased roots (one identity declared twice at the root): the same residual cell, and
-  the root-literal cells in tests/lifecycle/scenarios/test_graph_version.py.
+  test_immutable_requirement_conflicts.py::test_a_cycle_in_the_selected_graph_refuses
+  and ::test_a_cycle_among_root_declared_identities_refuses_the_install.
+- Aliased roots (one identity declared twice at the root):
+  test_immutable_requirement_conflicts.py::test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses
+  (#6891 removed the losing-duplicate residual), and the root-literal cells in
+  tests/lifecycle/scenarios/test_graph_version.py.
 """
 
 from __future__ import annotations

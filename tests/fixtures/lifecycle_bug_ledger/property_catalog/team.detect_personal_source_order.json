@@ -3,6 +3,5 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "A developer's own harness comes from the first source that names one: the saved choice for this clone, the harness session the command runs in, harness folders in the home directory, then harness folders in the repository that git does not track.",
-  "forward": "#5955",
   "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:270 replace 'if session:' with 'if False:' in detected_choice -> tests/integration/test_detect_engine_rows.py::test_detect_personal_source_order 'assert world.personal() == overlay.PersonalChoice((\"claude\",), overlay.SOURCE_SESSION)' fails (home wins over the session)"
 }

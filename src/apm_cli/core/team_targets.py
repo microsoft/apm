@@ -149,19 +149,26 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
             n for n in added if n in current
         ]
 
-    from apm_cli.install.harness_overlay import promote_personal
+    from apm_cli.install.harness_overlay import promote_personal, retire_promoted_instructions
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     def promote() -> None:  # R6: a promoted harness leaves the overlay
         try:
-            promote_personal(project_root, added, stash=True)
+            promote_personal(project_root, added, stash=True, instructions=False)
         except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
             name_unreadable(error)
 
     from apm_cli.install.overlay_state import personal_state_restored
 
     with personal_state_restored(project_root):  # neither half lands alone (FSN2O)
-        return _write(project_root, update, promote)
+        result = _write(project_root, update, promote)
+    # Only once apm.yml names the harness does its personal section go (#6761 review);
+    # if this fails, the next install's promotion retires it.
+    try:
+        retire_promoted_instructions(project_root, added)
+    except OverlayStateUnreadable as error:
+        name_unreadable(error)
+    return result
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:

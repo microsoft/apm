@@ -696,16 +696,27 @@ class ImmutableRequirements:
         """
         if node is None:
             return None, None
+        if getattr(node.dependency_ref, "resolved_reference", None) is None:
+            # An unfetched winner (a re-sorted literal) is checked against the release
+            # this install materialized, never its own tag (#6891).
+            fetched = self._materialized(node, key)
+            if fetched is not None:
+                return fetched
         selected = self._selected_release(node.dependency_ref)
         if selected is not None:
             return node, selected
+        return self._materialized(node, key) or (node, None)
+
+    def _materialized(self, node, key: str) -> tuple[Any, tuple[SemVer, str]] | None:
+        """The downloaded node of *key* with its release: the one whose live id is no
+        longer its admission id (its download rewrote it)."""
         for admitted_id, other in self._admitted.items():
             dep = other.dependency_ref
-            if dep.get_unique_key() == key and other.get_id() != admitted_id:
+            if other is not node and dep.get_unique_key() == key and other.get_id() != admitted_id:
                 recovered = self._selected_release(dep)
                 if recovered is not None:
                     return other, recovered
-        return node, None
+        return None
 
     def _selected_release(self, dep: DependencyReference) -> tuple[SemVer, str] | None:
         reference = dep.reference

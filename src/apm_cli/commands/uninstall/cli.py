@@ -372,7 +372,6 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
-        _retire_personal_outputs(lockfile, lockfile_path, logger)
     return _LockPersistence(saved=saved)
 
 
@@ -388,6 +387,20 @@ def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> 
         return
     for note in notes:
         logger.warning(note)
+
+
+def _retire_personal_after_commit(lockfile, lockfile_path, logger: CommandLogger) -> bool:
+    """Retire personal copies once the survivor lock is committed, outside every rollback
+    (I7, FU-6853b): a failure is named and fails the command; the uninstall stands."""
+    try:
+        _retire_personal_outputs(lockfile, lockfile_path, logger)
+    except Exception as exc:
+        logger.warning(
+            f"The uninstall is saved, but removing your personal harness files failed: {exc}. "
+            "Run the install again to retry."
+        )
+        return False
+    return True
 
 
 def _hold_native_registration(native_before, logger: CommandLogger) -> None:
@@ -476,6 +489,7 @@ def _persist_lock_then_resync_native(
         _undo_reanchor(exc, moved, modules_dir, still_needed_repairs, logger)
         raise
     discard_set_aside_copies(moved, modules_dir, logger)
+    retired = saved is None or _retire_personal_after_commit(lockfile, lockfile_path, logger)
     _resync_native_registration_after_uninstall(
         deploy_root=deploy_root,
         modules_dir=modules_dir,
@@ -485,6 +499,8 @@ def _persist_lock_then_resync_native(
         native_before=native_before,
         lockfile_path=lockfile_path,
     )
+    if not retired:
+        sys.exit(1)
 
 
 def _preflight_uninstall_writes(
@@ -1094,13 +1110,15 @@ def _finish_selected_profile_uninstall(
 ) -> None:
     """Persist selected-profile row removal when every package stays declared."""
     if lock_updated:
-        _persist_uninstall_lockfile(
+        persisted = _persist_uninstall_lockfile(
             lockfile,
             lockfile_path,
             logger,
             IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0),
             keep_empty=False,
         )
+        if persisted.saved and not _retire_personal_after_commit(lockfile, lockfile_path, logger):
+            sys.exit(1)
     _report_complete_once_committed(
         logger,
         f"Uninstall complete: removed {_count_noun(retained_count, 'package')} "
