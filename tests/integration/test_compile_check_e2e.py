@@ -88,3 +88,23 @@ def test_check_refuses_a_flag_that_selects_other_outputs(
 
     assert f"Cannot use --check together with {named}" in refused, refused
     assert not (project / "AGENTS.md").exists() and not (project / "out").exists()
+
+
+def test_an_unreadable_team_is_named_before_compile_falls_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No targets: in a checkout git cannot read: the team is unknown, so compile says
+    so once, as install does (targets.md), then compiles from this checkout's
+    folders. The fallback is never silent."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = scenario.isolated.work_root / "solo"
+    write(project / "apm.yml", "name: solo\nversion: 1.0.0\n")
+    write(project / ".apm/instructions/tests.instructions.md", _RULE)
+    write(project / ".git", f"gitdir: {tmp_path / 'missing-git-dir'}\n")
+
+    compiled = output(scenario.run("compile", cwd=project))
+
+    warning = "The team's harnesses could not be inferred (git could not run in this checkout)"
+    assert compiled.count(warning) == 1, compiled
+    assert compiled.index(warning) < compiled.index("Targets:"), compiled
+    assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
