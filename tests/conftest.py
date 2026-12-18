@@ -215,6 +215,24 @@ def _state_leak_baseline() -> dict[str, frozenset[str]]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_secret_registry():
+    """Forget the credential values a test resolved (#6768), before and after it.
+
+    The registry is process-global, so a value one test registers would mask
+    text in every later test on the worker. Never imports the registry itself.
+    """
+    import sys
+
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
+    yield
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
+
+
+@pytest.fixture(autouse=True)
 def _reset_console_state():
     """Reset APM and Rich console singletons before and after each test.
 

@@ -131,6 +131,7 @@ def test_export_writes_only_the_export_line_to_a_pipe(tmp_path: Path, apm_binary
     assert result.returncode == 0, stderr
     assert result.stdout == (_EXPORT_LINE + "\n").encode()
     assert "using credential from GITLAB_APM_PAT" in stderr
+    assert _TOKEN not in stderr  # the export line is the one place the value appears
 
 
 def test_export_prints_a_helper_credential_of_no_known_shape(tmp_path: Path, apm_binary_path: Path):
@@ -175,6 +176,7 @@ def test_export_writes_only_the_export_line_to_a_redirected_file(
 
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
     assert out.read_bytes() == (_EXPORT_LINE + "\n").encode()
+    assert _TOKEN.encode() not in result.stderr
 
 
 def _bash() -> str | None:
@@ -210,6 +212,7 @@ def test_eval_of_the_export_line_sets_the_exact_credential(tmp_path: Path, apm_b
 
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
     assert result.stdout == _TOKEN.encode()
+    assert _TOKEN.encode() not in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a native Windows console is Windows-only")
@@ -230,5 +233,6 @@ def test_export_prints_its_line_on_a_native_windows_console(tmp_path: Path, apm_
     assert "Windows error" not in err, err
     assert proc.returncode == 0, err
     assert "using credential from GITLAB_APM_PAT" in err
+    assert _TOKEN not in err
     console = screen_file.read_text(encoding="utf-8")
     assert _EXPORT_LINE in console.splitlines(), console

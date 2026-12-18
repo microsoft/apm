@@ -724,3 +724,312 @@ def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> No
         ["pkg/apm.yml", f"{kept[0].parent.parent.name}/.payload/apm.yml"]
     )
     assert _scan_installed_packages(tmp_path) == ["pkg"]
+
+
+def _zip_with_link(link: str) -> zipfile.ZipFile:
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pkg/sub/apm.yml", b"name: sub\n")
+        member = zipfile.ZipInfo(link)
+        member.create_system = 3
+        member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(member, "apm.yml")
+    return zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+
+
+@pytest.mark.parametrize(
+    "link", ["pkg/sub/alias.md", "pkg/sub", "pkg", "PKG/Sub/Alias.md", "./pkg/sub/x"]
+)
+def test_link_in_or_on_the_selected_subtree_still_refuses(tmp_path: Path, link: str) -> None:
+    """#3110: only links outside the selected subtree are left out."""
+    with pytest.raises(ArchiveError, match="Refusing to extract symlink"):
+        archive_mod.safe_extract_zip(
+            _zip_with_link(link),
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+        )
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("link", ["AGENTS.md", "pkg/subs/alias.md", "pkg/other", "other/pkg/sub"])
+def test_link_outside_the_selected_subtree_is_not_written(tmp_path: Path, link: str) -> None:
+    out = tmp_path / "out"
+    written = archive_mod.safe_extract_zip(
+        _zip_with_link(link),
+        out,
+        error_type=ArchiveError,
+        skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+    )
+
+    assert written == ["pkg/sub/apm.yml"]
+    assert not any(p.is_symlink() for p in out.rglob("*"))
+    assert not os.path.lexists(out / link)
+
+
+@pytest.mark.parametrize("link", ["../evil", "/abs/evil", "con/x:y"])
+def test_a_left_out_link_still_passes_the_name_checks(tmp_path: Path, link: str) -> None:
+    with pytest.raises(ArchiveError, match="Refusing to extract"):
+        archive_mod.safe_extract_zip(
+            _zip_with_link(link),
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def _linked_zip(files: dict[str, bytes], links: dict[str, str]) -> zipfile.ZipFile:
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+        for name, target in links.items():
+            member = zipfile.ZipInfo(name)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(member, target)
+    return zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+
+
+def test_link_bomb_counts_expanded_bytes_and_fails_closed(tmp_path: Path) -> None:
+    """#3110 / req-sc-004: ten links to one 1 MB file are 11 MB of content."""
+    zf = _linked_zip({"big.bin": b"x" * (1 << 20)}, {f"l{i}": "big.bin" for i in range(10)})
+    with pytest.raises(ArchiveError, match="size limit once its links are expanded"):
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            materialize_links=True,
+            max_uncompressed=5 << 20,
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_directory_link_fan_out_counts_expanded_entries(tmp_path: Path) -> None:
+    files = {f"d/f{i}.md": b"x" for i in range(20)}
+    zf = _linked_zip(files, {f"l{i}": "d" for i in range(10)})
+    with pytest.raises(ArchiveError, match="entries once its links are expanded"):
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True, max_entries=100
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_link_free_archive_extracts_the_same_with_materialization(tmp_path: Path) -> None:
+    """Negative control: materialization changes nothing for an archive without links."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    data = _zip_bytes({"apm.yml": b"name: x\n", "a/b.md": b"b\n", "a/c/d.md": b"d\n"})
+    roots = []
+    for flag in (False, True):
+        root = tmp_path / str(flag)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            archive_mod.safe_extract_zip(zf, root, error_type=ArchiveError, materialize_links=flag)
+        roots.append(root)
+    assert compute_package_hash(roots[0]) == compute_package_hash(roots[1])
+    assert sorted(p.relative_to(roots[0]) for p in roots[0].rglob("*")) == sorted(
+        p.relative_to(roots[1]) for p in roots[1].rglob("*")
+    )
+
+
+def test_bundle_extraction_still_refuses_links(tmp_path: Path) -> None:
+    zf = _linked_zip({"CLAUDE.md": b"# a\n"}, {"AGENTS.md": "CLAUDE.md"})
+    with pytest.raises(ArchiveError, match="Refusing to extract symlink"):
+        archive_mod.safe_extract_zip(zf, tmp_path / "out", error_type=ArchiveError)
+
+
+@pytest.mark.parametrize(
+    ("linkname", "refused"),
+    [
+        ("CLAUDE.md", None),
+        ("../../etc/passwd", "resolves outside the repository"),
+        ("/etc/passwd", "resolves outside the repository"),
+        ("d/../../x", "is not a tracked file"),
+    ],
+)
+def test_tar_hard_link_resolves_from_the_archive_root_wherever_the_process_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linkname: str, refused: str | None
+) -> None:
+    monkeypatch.chdir("/")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("CLAUDE.md")
+        info.size = 4
+        tf.addfile(info, io.BytesIO(b"# a\n"))
+        link = tarfile.TarInfo("sub/AGENTS.md")
+        link.type, link.linkname = tarfile.LNKTYPE, linkname
+        tf.addfile(link)
+    out = tmp_path / "out"
+    with tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf:
+        if refused:
+            with pytest.raises(ArchiveError, match=refused):
+                archive_mod.safe_extract_tar(
+                    tf, out, error_type=ArchiveError, materialize_links=True
+                )
+            assert not out.exists()
+            return
+        archive_mod.safe_extract_tar(tf, out, error_type=ArchiveError, materialize_links=True)
+    assert (out / "sub" / "AGENTS.md").read_bytes() == b"# a\n"
+    assert not (out / "sub" / "AGENTS.md").is_symlink()
+
+
+def test_a_duplicate_link_member_is_refused(tmp_path: Path) -> None:
+    import stat
+
+    buf = io.BytesIO()
+    with pytest.warns(UserWarning, match="Duplicate"), zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.md", b"a\n")
+        zf.writestr("b.md", b"b\n")
+        for target in ("a.md", "b.md"):
+            member = zipfile.ZipInfo("x.md")
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(member, target)
+    with (
+        zipfile.ZipFile(io.BytesIO(buf.getvalue())) as zf,
+        pytest.raises(ArchiveError, match="duplicate entry"),
+    ):
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_tar_link_copies_decompress_the_archive_once(tmp_path: Path) -> None:
+    """Fifty links to one member read that member from the archive once."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("big.bin")
+        info.size = 1 << 16
+        tf.addfile(info, io.BytesIO(b"x" * info.size))
+        for i in range(50):
+            link = tarfile.TarInfo(f"l{i}")
+            link.type, link.linkname = tarfile.SYMTYPE, "big.bin"
+            tf.addfile(link)
+    reads: list[str] = []
+    real = tarfile.TarFile.extractfile
+
+    def counted(self, member):
+        reads.append(getattr(member, "name", member))
+        return real(self, member)
+
+    with (
+        patch.object(tarfile.TarFile, "extractfile", counted),
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert reads == ["big.bin"]
+    assert (tmp_path / "out" / "l49").read_bytes() == b"x" * (1 << 16)
+
+
+def test_a_duplicate_tar_link_member_is_refused(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for target in ("a", "b"):
+            link = tarfile.TarInfo("x")
+            link.type, link.linkname = tarfile.SYMTYPE, target
+            tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError, match="duplicate entry"),
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_link_target_cannot_forge_an_output_line(tmp_path: Path) -> None:
+    zf = _linked_zip({"a.md": b"a\n"}, {"x.md": "\x1b[2K\n[+] Installed"})
+    with pytest.raises(ArchiveError) as refused:
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    message = str(refused.value)
+    assert "\x1b" not in message and "\n" not in message
+    assert "targets '?[2K?[+] Installed'" in message
+
+
+def test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused(tmp_path: Path) -> None:
+    """zipfile cuts a name at NUL; a link outside the subtree is judged by its stored name."""
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pkg/sub/apm.yml", b"name: sub\n")
+        member = zipfile.ZipInfo("other/aliasXsuffix")
+        member.create_system = 3
+        member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(member, "apm.yml")
+    data = buf.getvalue().replace(b"other/aliasXsuffix", b"other/alias\x00suffix")
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as zf,
+        pytest.raises(ArchiveError, match="null byte"),
+    ):
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+            materialize_links=True,
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_tar_link_target_longer_than_the_bound_is_refused_with_a_short_line(
+    tmp_path: Path,
+) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+        link = tarfile.TarInfo("x" * 300)
+        link.type, link.linkname = tarfile.SYMTYPE, "a/" * 200_000
+        tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError, match="longer than 4096 bytes") as refused,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert len(str(refused.value)) < 300
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_hard_link_refusal_names_the_hard_link_and_its_stored_target(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        link = tarfile.TarInfo("a/h")
+        link.type, link.linkname = tarfile.LNKTYPE, "../t"
+        tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError) as refused,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    message = str(refused.value)
+    assert "Hard link 'a/h' targets '../t', which resolves outside" in message
+    assert "Symlink" not in message and "../../t" not in message
+
+
+def test_a_traversal_refusal_cannot_forge_an_output_line(tmp_path: Path) -> None:
+    zf = _linked_zip({"pkg/sub/a.md": b"a\n"}, {"../x\n\x1b[2K[+] Installed": "a.md"})
+    with pytest.raises(ArchiveError, match="path-traversal") as refused:
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+            materialize_links=True,
+        )
+    message = str(refused.value)
+    assert "\x1b" not in message and "\n" not in message
+    assert "../x??[2K[+] Installed" in message
