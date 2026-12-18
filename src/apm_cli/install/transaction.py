@@ -498,10 +498,12 @@ class InstallTransaction:
                     # A trust "yes" is saved once the lockfile write lands (#6825 review).
                     after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
-                    cleanup_issues.extend(
-                        self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
-                    )
                     self._report_resolution_cleanup_issues(cleanup_issues)
+                    after_lockfile_commit(  # a dead run's backups are recovery data until then
+                        lambda: self._report_resolution_cleanup_issues(
+                            self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
+                        )
+                    )
                     self._publish_deploy_evidence()
                     self._settle_manifest_journal()
                 if (

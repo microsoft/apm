@@ -54,6 +54,13 @@ def _publish_no_clobber(staged: Path, destination: Path) -> None:
         raise OSError(code, os.strerror(code), str(destination))
 
 
+def _activity_lock(lock_path: Path) -> FileLock:
+    """Another run's activity lock: releasing it never removes its file (Windows unlinks)."""
+    if os.name == "nt":
+        return FileLock(str(lock_path), preserve_lock_file=True)
+    return FileLock(str(lock_path))
+
+
 def _identity(path: Path) -> tuple[int, int] | None:
     try:
         info = os.lstat(path)
@@ -633,7 +640,7 @@ class ResolutionStagingSession:
                 and not candidate.is_symlink()
                 and not candidate.with_suffix("").exists()
             ):
-                orphan_lock = FileLock(str(candidate))
+                orphan_lock = _activity_lock(candidate)
                 try:
                     orphan_lock.acquire(timeout=0)
                 except (OSError, Timeout):
@@ -670,19 +677,19 @@ class ResolutionStagingSession:
                 continue
             try:
                 ensure_path_within(lock_path, staging_parent)
-                candidate_lock = FileLock(str(lock_path))
+                candidate_lock = _activity_lock(lock_path)
                 candidate_lock.acquire(timeout=0)
             except (OSError, Timeout, ValueError):
                 continue
-            # A root whose backups stay keeps its activity lock: without it every later
-            # install would name it a legacy backup that may belong to a running one.
-            kept = False
+            # A root that stays (its backups needed, or its delete failed) keeps its activity
+            # lock: without it every later install would name it a legacy backup that may
+            # belong to a running one.
+            kept = True
             try:
                 backups = candidate / "backups"
                 if backups.exists() and not (
                     reclaim_redeployed and self._backups_obsolete(backups, live, locked)
                 ):
-                    kept = True
                     issues.append(
                         (
                             candidate,
@@ -691,6 +698,7 @@ class ResolutionStagingSession:
                     )
                     continue
                 safe_rmtree(candidate, staging_parent)
+                kept = False
             except (OSError, ValueError) as exc:
                 issues.append((candidate, f"could not remove backup: {exc}"))
                 continue
