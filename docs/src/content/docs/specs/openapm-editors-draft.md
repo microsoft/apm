@@ -2561,7 +2561,9 @@ with `source: oci` records:
 
 | Field | Value |
 |-------|-------|
-| `repo_url` | The host, lowercased, with `:443` omitted and any other port kept, then `/` and the repository, byte-exact |
+| `host` | The registry host, lowercased |
+| `port` | The registry port; absent when it is `443` |
+| `repo_url` | The repository, byte-exact |
 | `resolved_url` | `oci://<host>[:<port>]/<repository>@sha256:<hex>`, the canonical origin, never a mirror |
 | `resolved_hash` | The manifest digest, `sha256:<hex>` |
 | `depth`, `resolved_by`, `deployed_files`, `deployed_file_hashes` | As for any other entry |
@@ -2573,7 +2575,9 @@ already anchor integrity.
 
 <a id="req-oci-004"></a>
 **[req-oci-004]** A consumer providing the OCI source capability MUST
-use `repo_url` as the identity of an OCI entry for deduplication under
+use the canonical origin `host[:port]/repository` (the entry's `host`,
+`port` and `repo_url`, as for git and registry entries) as the identity
+of an OCI entry for deduplication under
 [req-rs-001](/apm/specs/openapm-v100/#req-rs-001), cache isolation under
 [req-rs-016](/apm/specs/openapm-v100/#req-rs-016) and ordering under
 [req-lk-005](/apm/specs/openapm-v100/#req-lk-005). Two entries with one
@@ -2774,9 +2778,12 @@ record, a bad signature, or a record signed by an authority not entitled
 to the state it asserts. A publisher's record can only withdraw. A
 remembered withdrawal persists until a fresh, valid record from an
 entitled authority restores the digest. When no current record is
-obtainable, including a stale one, the consumer MUST report `unknown`
-and MUST NOT report clear; policy (`on_unknown`) decides whether that
-warns or blocks.
+obtainable, including a stale, future-dated or malformed one, the
+consumer MUST report `unknown` and MUST NOT report clear; policy
+(`on_unknown`) decides whether that warns or blocks. A configured status
+source whose location the consumer's transport rules refuse blocks the
+install with no override; its outcome is `unknown`, or `withdrawn` when a
+withdrawal is remembered.
 
 <a id="req-oci-018"></a>
 **[req-oci-018]** A consumer providing the OCI source capability SHOULD
@@ -2840,7 +2847,7 @@ threats specific to this capability:
 
 | Resource | Schema |
 |----------|--------|
-| OCI source lock entries (Experimental, Appendix F) | `schemas/lockfile-oci-v1.schema.json`: the `source: oci` entry shape, over the 1.1 lockfile resource of amendment 1.1-03, with the `evidence` object |
+| OCI source lock entries (Experimental, Appendix F) | `schemas/lockfile-oci-v1.schema.json`: the `source: oci` entry shape and the `evidence` object, over `lockfile-v0.1.68` with `"5"` admitted; it is re-based on the 1.1 lockfile resource of amendment 1.1-03 when that resource is published |
 | OCI source policy block (Experimental, Appendix F) | `schemas/policy-oci-v1.schema.json`: types the top-level `oci` block |
 
 The published lockfile and policy resources are unchanged.
