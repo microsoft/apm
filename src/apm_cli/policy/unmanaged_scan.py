@@ -350,6 +350,7 @@ def floor_flags(
 
     found = FloorFindings()
     floor_refusals: dict[str, str] = {}  # refusal line -> strictest floor action
+    reported = set(scan.refused)  # the effective layer already reports these
     scans = {tuple(policy.directories or ()): scan}
     for floor in policy.floors:
         action = floor.effective_action
@@ -373,7 +374,7 @@ def floor_flags(
             if _SEVERITY[action] > _SEVERITY.get(found.files.get(rel, ""), 0):
                 found.files[rel] = action
         for line in layer.refused:
-            if line in scan.refused:
+            if line in reported:
                 continue
             if _SEVERITY[action] > _SEVERITY.get(floor_refusals.get(line, ""), 0):
                 floor_refusals[line] = action  # strictest across floors, as for files

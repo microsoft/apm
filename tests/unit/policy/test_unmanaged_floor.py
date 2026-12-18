@@ -197,3 +197,26 @@ def test_a_refusal_two_floors_share_keeps_the_strictest_action(tmp_path: Path) -
     assert result.passed is False, result
     assert "links outside the project" in result.message, result.message
     assert [hit.entry for hit in result.rule_hits] == ["deny"], result.rule_hits
+
+
+def test_two_floors_with_no_overlapping_finding_change_nothing(tmp_path: Path) -> None:
+    # Enterprise warns over docs, org denies over secrets, the repo adds nothing: each
+    # floor flags a different path and the repo's empty exclude hides neither, so the verdict, the
+    # details and the per-file actions equal the merged rule alone (main's behaviour).
+    from apm_cli.policy.inheritance import with_floors
+
+    root = _world(tmp_path, "docs/a.md", "secrets/key.txt")
+    merged = resolve_policy_chain(
+        [_layer("warn", ("docs",)), _layer("deny", ("secrets",)), _layer(exclude=())]
+    ).unmanaged_files
+    assert len(merged.floors) == 2
+
+    chained = _check_unmanaged_files(root, None, merged)
+    alone = _check_unmanaged_files(root, None, with_floors(merged, ()))
+
+    assert (chained.passed, chained.message, chained.details) == (
+        alone.passed,
+        alone.message,
+        alone.details,
+    )
+    assert [h.entry for h in chained.rule_hits] == [h.entry for h in alone.rule_hits]
