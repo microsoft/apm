@@ -635,3 +635,25 @@ def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     )
     for path, reason in issues:
         logger.warning(f"Deploy restore path {path}: {reason}")
+
+
+_SETTLED = "replay-settled-commit"
+
+
+def note_settled_commit() -> None:
+    """Record that this command's replay settled a committed journal (#7007)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SETTLED)
+    if memo is not None:
+        memo["settled"] = True
+
+
+def settled_interrupted_commit() -> bool:
+    """Whether this command's replay settled a killed run whose lockfile had committed
+    (#7007): its deployment stands, but its after-commit steps (the personal overlay
+    receipt, served harnesses and revision note) never ran, so the command must run its
+    install pass even when nothing else changed. cost: one memo read."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return bool((invocation_memo(_SETTLED) or {}).get("settled"))

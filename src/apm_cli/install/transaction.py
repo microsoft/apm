@@ -206,6 +206,10 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
             raise InstallFailureAlreadyRendered(str(exc)) from None
         if aborted:
             replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if outcome.settled:
+            from apm_cli.install.deploy_replay_state import note_settled_commit
+
+            note_settled_commit()
         if logger is None:
             return
         from apm_cli.core.remediation import kept_note
