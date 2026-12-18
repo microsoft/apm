@@ -134,3 +134,30 @@ def test_a_committed_team_change_changes_agents_md_the_same_way_on_every_clone(
         name: {path: len(body) for path, body in files.items()} for name, files in outputs.items()
     }
     assert outputs["codex-user"] != without, sorted(without)
+
+
+def test_outside_git_an_undeclared_project_keeps_the_released_rule_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No known team (outside git): the released single-user behaviour stays. A
+    Claude project whose .claude/rules/ already delivers an instruction leaves it out
+    of AGENTS.md, as the RC did; the other instructions are kept."""
+    from apm_cli.utils.paths import nearest_git_entry
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "solo"
+    root.mkdir()
+    (root / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    for relative, text in _SHAPED.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(text, encoding="utf-8")
+    for relative in ("src/a/x.py", "src/b/y.py"):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("x = 1\n", encoding="utf-8")
+    _personal_claude(root)
+    assert nearest_git_entry(root.resolve()) is None, "the cell needs a directory outside git"
+
+    text = b"".join(_agents_md(root, None).values()).decode("utf-8")
+
+    assert "Type every function." not in text, text
+    assert "Src rule." in text, text
