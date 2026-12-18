@@ -33,7 +33,8 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from ..utils.diagnostics import printable_ascii_text
 from .deployed_paths import log_bundle_deployed
-from .local_bundle_native import guarded_lsp_servers, guarded_servers, plan_native_route
+from .local_bundle_native import plan_native_route
+from .local_bundle_native_guards import guarded_lsp_servers, guarded_servers
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap

@@ -224,7 +224,7 @@ def _claude_bundle(root: Path, files: dict[str, str]) -> SimpleNamespace:
 
 def test_policy_judges_an_inline_manifest_server_the_plugin_would_start(tmp_path: Path) -> None:
     """A server only in plugin.json's inline mcpServers still reaches org policy."""
-    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.install.local_bundle_native_guards import guarded_servers
 
     manifest = {
         "name": "rh-pack",
@@ -397,7 +397,7 @@ def test_a_same_name_native_server_declared_twice_is_refused_before_policy(
     same-named inline stdio server both ship in the plugin, but policy judges one
     declaration per name, so an HTTP-only rule saw only HTTP. Two different declarations
     of one name are refused before policy, naming the server and the fix."""
-    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.install.local_bundle_native_guards import guarded_servers
     from apm_cli.models.dependency.mcp import MCPDependency
 
     manifest = {"name": "rh-pack", "mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}
@@ -429,7 +429,7 @@ def test_a_same_name_native_server_declared_twice_is_refused_before_policy(
 def test_the_same_server_declared_by_both_parsers_is_judged_once(tmp_path: Path) -> None:
     """Control: the loose parser and the native inventory read the same .mcp.json
     server; identical declarations are one subject, never a refusal."""
-    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.install.local_bundle_native_guards import guarded_servers
     from apm_cli.models.dependency.mcp import MCPDependency
 
     info = _claude_bundle(
@@ -579,7 +579,7 @@ def test_a_native_plugin_root_lsp_server_is_recorded_and_its_skip_names_only_the
     LSP the native plugin withholds; a Claude-only install also printed a skip for a
     server the plugin ships. The record judges every LSP server, and the skip is named
     only when a loose target remains."""
-    from apm_cli.install.local_bundle_native import guarded_lsp_servers
+    from apm_cli.install.local_bundle_native_guards import guarded_lsp_servers
     from apm_cli.models.dependency.lsp import LSPDependency
 
     info = _lsp_bundle(tmp_path / "bundle")
@@ -694,7 +694,7 @@ def test_same_name_native_servers_differing_only_in_settings_are_refused(
     """#6826 Copilot (native:342, round 2): two declarations of one name that differ only
     in args or env were treated as one, so the plugin kept conflicting settings policy
     never saw. They are refused like any other same-name conflict."""
-    from apm_cli.install.local_bundle_native import guarded_servers
+    from apm_cli.install.local_bundle_native_guards import guarded_servers
 
     command = "${CLAUDE_PLUGIN_ROOT}/x"
     manifest = {"name": "rh-pack", "mcpServers": {"s": {"command": command, **second}}}
