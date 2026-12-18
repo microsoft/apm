@@ -633,3 +633,27 @@ def test_an_injected_fault_is_judged_by_i7_not_law_c(tmp_path: Path, armed: bool
 
     assert any("changed the manifest" in violation.message for violation in i7_found)
     assert (law_c_found is None) is armed, law_c_found
+
+
+@pytest.mark.parametrize("switch", [*law_c.FAULT_SWITCHES, "APM_TEST_UNLISTED", None])
+def test_the_driver_and_the_oracles_exempt_the_same_closed_list(
+    tmp_path: Path, switch: str | None
+) -> None:
+    """QL (A), one predicate: driver.run (law_c.judges on the env) and the oracles
+    (Operation.injected_fault) exempt exactly the closed list; both still judge a
+    refusal under an unlisted switch or none."""
+    env = {switch: "1"} if switch else {}
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(
+        name="install", command="install", injected_fault=law_c.injected_fault(env)
+    )
+
+    driver_judges = law_c.judges(result, env)
+    oracle_found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert driver_judges is (switch not in law_c.FAULT_SWITCHES)
+    assert (oracle_found is not None and len(oracle_found) == 1) is driver_judges, oracle_found

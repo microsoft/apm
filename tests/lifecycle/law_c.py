@@ -91,7 +91,13 @@ def injected_fault(env: Mapping[str, str]) -> bool:
 
 def judges(result: CommandResult | None, env: Mapping[str, str]) -> bool:
     """Law C judges this run: it refused, and the test did not inject the failure."""
-    return refused(result) and not injected_fault(env)
+    return judged(result, injected_fault(env))
+
+
+def judged(result: CommandResult | None, injected: bool) -> bool:
+    """The one Law C predicate (QL ruling A), for the driver and the oracles alike: an
+    injected fault makes exit 1 a failure that I7 judges, never a refusal."""
+    return refused(result) and not injected
 
 
 def refused(result: CommandResult | None) -> bool:

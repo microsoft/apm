@@ -1749,9 +1749,9 @@ def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
     return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
 
 
-def refused(result: CommandResult | None) -> bool:
-    """Law C: the command refused (any exit code); see tests/lifecycle/law_c.py."""
-    return law_c.refused(result)
+def refused(result: CommandResult | None, injected_fault: bool = False) -> bool:
+    """Law C judges this command: it refused and no fault was injected (law_c.judged)."""
+    return law_c.judged(result, injected_fault)
 
 
 def _c_writes(
@@ -1816,9 +1816,7 @@ def _c_refusal_writes_nothing(
     before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
 ) -> list[Violation] | None:
     """Law C: a refusal writes nothing, whatever its exit code."""
-    if before is None or after is None or not refused(result) or op.edit_only:
-        return None
-    if op.injected_fault:
+    if before is None or after is None or not refused(result, op.injected_fault) or op.edit_only:
         return None
     writes = refusal_writes(before, after, result, op, model)
     return [Violation("C", _c_message(op.name, result, writes))] if writes else []
@@ -2024,7 +2022,7 @@ def check_obligation(
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
-    judged = single_command and not injected_fault and refused(result)
+    judged = single_command and refused(result, injected_fault)
     if judged and before is not None and after is not None:
         # Law C runs on every generated step too, not only on machine and row steps.
         op = _obligation_op(cell_id, result, actor_paths)
