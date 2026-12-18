@@ -72,6 +72,31 @@ if _LOG:
     # fs.hashed_bytes, so a PR that adds or resizes a src file does not move every
     # no-op row by its RECORD line (QL, RC2 step).
     _self = {}
+
+    def _own_record():
+        """The installed apm_cli dist-info RECORD, read once before any counter is on.
+
+        Matched by identity (byte-equal), never by content markers, so no other
+        buffer can hide in self_record_bytes (L1c).
+        """
+        for entry in sys.path:
+            try:
+                names = os.listdir(entry or ".")
+            except OSError:
+                continue
+            for name in names:
+                if not (name.startswith("apm_cli-") and name.endswith(".dist-info")):
+                    continue
+                try:
+                    with open(os.path.join(entry or ".", name, "RECORD"), "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                if b"apm_cli/__init__.py," in data:
+                    return data
+        return None
+
+    _SELF_RECORD = _own_record()
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -417,12 +442,13 @@ if _LOG:
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
         def _hashed(data):
-            # apm's own installed RECORD (its last line names itself): build-identity
-            # work, reported as self_record_bytes; every other byte is hashed_bytes.
+            # apm's own installed RECORD, byte-equal: build-identity work, reported as
+            # self_record_bytes; every other byte is hashed_bytes.
             if (
-                isinstance(data, (bytes, bytearray))
-                and b"apm_cli/__init__.py," in data
-                and b".dist-info/RECORD,," in data
+                _SELF_RECORD is not None
+                and isinstance(data, (bytes, bytearray, memoryview))
+                and len(data) == len(_SELF_RECORD)
+                and bytes(data) == _SELF_RECORD
             ):
                 _bump(_self, "self_record_bytes", len(data))
             else:
