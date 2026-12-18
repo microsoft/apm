@@ -1,0 +1,24 @@
+{
+  "issue": 7008,
+  "pr": 7008,
+  "fixed_in": "Unreleased",
+  "summary": "Three team-inference defects on the pre-tag train. (1) O8a: a new project's first install printed 'To share it with the team, commit the folder, or run apm targets add claude'. Either option alone left the committed lock without the team's records, so CI's frozen install exited 1 and the next plain install on any clone rewrote apm.lock.yaml. The hint now reads 'run apm targets add <harness>, then run apm install and commit apm.yml and apm.lock.yaml'. (2) I9: an inferred run whose detected harnesses equal the team printed 'Targets: claude (source: auto-detect from .claude/, CLAUDE.md)' next to 'Team harnesses inferred from apm.lock.yaml ... (team)'. The one selection line now names the inferred team's provenance, in CI too. (3) Law A: a frozen refusal advised deleting or moving aside a skill the team had committed. A git-tracked pre-existing file now stays in place under the refusal's record-and-commit tip.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges",
+    "outcome.diagnostics_once",
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_the_share_hint_run_as_printed_converges_the_team_lock",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_an_inferred_run_names_its_team_provenance_once",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_frozen_refusal_never_advises_deleting_a_committed_team_file[committed]",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_frozen_refusal_never_advises_deleting_a_committed_team_file[untracked]",
+    "tests/unit/install/test_team_split.py::test_an_inferred_team_only_run_names_the_inferred_provenance"
+  ],
+  "why_missed": "(1) The share hint's cell only checked that the line was printed once; no step ran its advice and then judged CI's frozen install, and the journey remedy rows for the hint mapped to J15:16, which runs a different hint. (2) A unit test pinned the team-only line to the detection source ('keeps today's line'), an anti-oracle, and no lifecycle cell compared the Targets line with the team notice. (3) The frozen-refusal cells kept only untracked pre-existing files, so the delete advice was never judged against a committed team file.",
+  "negative_control": "On RC2 478f611d (red commit 725356b2), all four new cells fail: CI --frozen exits 1 after the hint is run as printed; the Targets line reads 'source: auto-detect from .claude/, CLAUDE.md'; the committed skill's refusal reads 'delete or move it aside'; the unit line expects 'apm.lock.yaml (team)'. The untracked cell is the control that keeps today's delete-or-move-aside advice."
+}

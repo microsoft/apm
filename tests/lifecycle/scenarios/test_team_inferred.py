@@ -207,7 +207,7 @@ _UNCOMMITTED = "folder is not committed"
 
 def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path) -> None:
     """QL on #6616: no lock anywhere and an untracked .claude/: claude stays Ana's, and
-    one [i] says how to share it (commit the folder, or the catalog's targets add)."""
+    one [i] says how to share it (the catalog's targets add, then install and commit)."""
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -512,15 +512,21 @@ def test_an_inferred_run_names_its_team_provenance_once(tmp_path: Path) -> None:
     assert ci_targets == [f"[i] Targets: claude  (source: {INFERRED_FROM_LOCK})"], ci_args
 
 
-def test_a_frozen_refusal_never_advises_deleting_a_committed_team_file(tmp_path: Path) -> None:
-    """Law A: Ana commits her claude folder with the lock her first install wrote, so
-    CI's frozen install refuses the unconverged lock. The committed skill is the team's
-    file: the refusal names recording it, never deleting it."""
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
+def test_a_frozen_refusal_never_advises_deleting_a_committed_team_file(
+    tmp_path: Path, committed: bool
+) -> None:
+    """Law A: Ana commits CLAUDE.md with the lock her first install wrote, so CI's frozen
+    install refuses the unconverged lock. A committed skill is the team's file: the
+    refusal says to record it, never to delete it. An untracked copy keeps today's
+    advice (delete or move it aside)."""
     world = TeamWorld(tmp_path)
     ana, _hint = _first_install_hint(world)
-    ana.git("add", "--force", ".claude", "CLAUDE.md")
+    ana.git("add", "--force", *((".claude",) if committed else ()), "CLAUDE.md")
     ana.commit_push("team setup")
     ci = world.ci()
+    if not committed:
+        ci.write(".claude/skills/review/SKILL.md", _SKILL)
 
     frozen = ci.apm("install", "--frozen")
 
@@ -528,6 +534,12 @@ def test_a_frozen_refusal_never_advises_deleting_a_committed_team_file(tmp_path:
     assert frozen.returncode == 1, args
     output = frozen.stdout + frozen.stderr
     kept = [line for line in output.splitlines() if "Kept .claude/skills/review/SKILL.md" in line]
-    assert len(kept) == 1, args
-    assert "move it aside" not in kept[0].lower(), args
-    assert "'apm install --no-frozen'" in kept[0], args
+    tips = [line for line in output.splitlines() if "Tip:" in line]
+    assert len(tips) == 1 and "'apm install --no-frozen'" in tips[0], args
+    assert (ci.project / ".claude/skills/review/SKILL.md").read_text(encoding="utf-8") == _SKILL
+    if committed:
+        assert kept == [], args
+        assert "move it aside" not in output.lower(), args
+        assert ".claude/skills/review stays as it was" in tips[0], args
+    else:
+        assert len(kept) == 1 and "move it aside if it is not yours to keep" in kept[0], args

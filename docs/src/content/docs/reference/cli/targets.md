@@ -80,7 +80,8 @@ one in your clone) plus harness folders git tracks, such as `.claude/` or
 `CLAUDE.md`. Every other harness you use is personal, so a checkout with
 neither installs only your personal harnesses. In a new project (no
 `apm.lock.yaml` yet), a harness folder you have not committed stays yours,
-and one `[i]` line says how to share it. If the lock or git cannot be
+and one `[i]` line says how to share it: `apm targets add <harness>`, then
+`apm install`, and commit `apm.yml` and `apm.lock.yaml`. If the lock or git cannot be
 read, one `[!]` line says so and no personal file is written. Declare the
 team with `apm targets add <harness>`.
 
