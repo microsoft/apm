@@ -1,0 +1,18 @@
+{
+  "issue": 7092,
+  "pr": 7145,
+  "fixed_in": "Unreleased",
+  "summary": "With a refused MCP deselection's pending retirement restored and apm.yml retargeted to a harness that takes no MCP config (targets: [grok-build]) while an MCP declaration remained, apm audit --ci printed 'the next install removes it' and exited 0, while apm install refused before any cleanup ('no effective target can accept their configuration'). The runtime-set owner (mcp_runtime_selection) now answers UNRESOLVED_RUNTIMES, which promises no removal, when no selected target takes MCP and the audited declarations include MCP; audit_claims asks the owner with declares_mcp from its own view, and the empty-team exemption is one rule (refuses_without_mcp_runtime) that install's _no_mcp_runtime also reads.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_forecasts_install_s_refusal_when_no_target_takes_mcp",
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes"
+  ],
+  "why_missed": "The #6655 target-source axis of the audit/install agreement cell covered listed, empty and intellij targets, apm config target, auto-detect and nothing, but no target set whose harnesses take no MCP config while MCP is declared, the one case where install's MCP stage refuses; the audit's read-only resolution folded 'no MCP runtime' into an empty selection, so audit and install disagreed only there (law: audit --ci's forecast is what install then does).",
+  "negative_control": "On 03fe83c2 the [declared] cells (project, user) and the class cell's apm-yml-grok-build proven shape (project, user) are red: audit printed 'the next install removes it' while install exited 1. Mutation: mcp_runtime_selection ignores declares_mcp -> only those four cells fail; mutation: the read-only resolver ignores the empty-team exemption -> only the two project empty-team cells fail ([empty-team] and apm-yml-empty proven)."
+}
