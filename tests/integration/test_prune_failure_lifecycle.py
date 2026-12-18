@@ -249,6 +249,38 @@ def test_prune_mixed_failure_reconciles_only_successful_owners(tmp_path: Path) -
     assert LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",)) == recovered_state
 
 
+def test_an_incomplete_prune_names_its_remedy_after_the_failure(tmp_path: Path) -> None:
+    """#6993 (QL fold): a failed orphan removal prints the PRUNE_INCOMPLETE remedy after
+    its [x] line on stderr, as its continuation, never on stdout before it. Negative
+    control: the successful retry prints no failure remedy."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=os.environ)
+    environment = isolated.subprocess_env()
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer")
+    blocked = LocalPackageFactory(consumer.root / "apm_modules" / "orphan-org").create("blocked")
+    runner = _runner()
+
+    failed = runner.run(
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked.root, "blocked"),
+        scenario_id="prune-incomplete-remedy-order",
+    )
+
+    remedy = PRUNE_INCOMPLETE.sentence()
+    stderr = " ".join(failed.stderr.split())
+    evidence = (failed.returncode, failed.stdout, failed.stderr)
+    assert failed.returncode == 1, evidence
+    assert remedy not in " ".join(failed.stdout.split()), f"remedy before the failure: {evidence}"
+    failure = stderr.find("[x] Prune incomplete: removed 0 orphaned package(s)")
+    assert 0 <= failure < stderr.find(remedy), f"remedy not after the [x]: {evidence}"
+
+    retry = runner.run(
+        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-incomplete-retry"
+    )
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert remedy not in " ".join((retry.stdout + retry.stderr).split()), retry.stdout
+
+
 def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
     tmp_path: Path,
 ) -> None:
