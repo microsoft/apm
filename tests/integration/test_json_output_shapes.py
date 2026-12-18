@@ -335,7 +335,6 @@ LIST = {
             "missing": int,
             "orphaned": int,
             "edits_not_tracked": int,
-            "kept": int,
             "untracked": int,
             "not_checked": int,
             "project_scope": int,

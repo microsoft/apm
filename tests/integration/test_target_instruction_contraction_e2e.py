@@ -156,11 +156,4 @@ def test_narrowing_preserves_a_user_edited_cursor_instruction(
 
     assert (consumer / _CLAUDE_RULE).is_file()
     assert cursor_rule.read_text(encoding="utf-8") == edited
-    # The dropped harness's kept edit is no longer APM's: the lock releases its row and
-    # the user is told once, with the move-aside remedy (bugs/6979.json, #6973).
-    assert _CURSOR_RULE.as_posix() not in _deployed_files(consumer)
-    kept = (
-        f"[!] [../lifecycle-package] Kept {_CURSOR_RULE.as_posix()}: edited since APM "
-        "deployed it. Move it aside or restore it, or delete it if you no longer need it."
-    )
-    assert narrowed.stdout.splitlines().count(f"  {kept}") == 1, narrowed.stdout
+    assert _CURSOR_RULE.as_posix() in _deployed_files(consumer)

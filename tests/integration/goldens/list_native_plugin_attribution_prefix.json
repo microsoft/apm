@@ -840,7 +840,6 @@
       },
       "copies": {
         "edits_not_tracked": 0,
-        "kept": 0,
         "locked": 0,
         "missing": 0,
         "modified": 0,
