@@ -10,6 +10,7 @@ every request (egress oracle) and the cache tree is digested around each run.
 from __future__ import annotations
 
 import hashlib
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote
@@ -389,3 +390,75 @@ def test_a_locked_plugin_from_a_denied_marketplace_is_refused_on_replay(
     assert _catalog_requests(world) == [], _catalog_requests(world)
     assert _catalog_cache(world) == cache
     assert _project_state(world) == state
+
+
+def _fetch_failure_default(world: World, value: str) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("policy", {})["fetch_failure_default"] = value
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("variant", "failure_default"),
+    [("unreachable", "block"), ("hash-mismatch", None), ("chain-cycle", None)],
+    ids=["unreachable-block", "hash-mismatch", "incomplete-chain"],
+)
+def test_an_unusable_blocking_policy_reads_no_catalog(
+    lifecycle_world: World, variant: str, failure_default: str | None
+) -> None:
+    """A policy outcome that blocks an install blocks every catalog read too (fail closed):
+    zero requests to the catalog and the cache unchanged."""
+    world = lifecycle_world
+    cache, _state = _registered_then(world, variant)
+    if failure_default is not None:
+        _fetch_failure_default(world, failure_default)
+
+    result = driver.run(world, ["marketplace", "browse", "lifecycle-market"])
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "marketplace.allow is unusable" in output, output
+    assert _catalog_requests(world) == [], _catalog_requests(world)
+    assert _catalog_cache(world) == cache
+
+
+def test_an_unreachable_policy_under_warn_still_reads_the_catalog(lifecycle_world: World) -> None:
+    """Negative control: ``fetch_failure_default: warn`` (the default) proceeds as before."""
+    world = lifecycle_world
+    _registered_then(world, "unreachable")
+
+    result = driver.run(world, ["marketplace", "browse", "lifecycle-market"])
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "unusable" not in output, output
+    assert _catalog_requests(world), world.services.egress_log()
+
+
+def _plugin_requests(world: World, name: str) -> list[dict]:
+    return [e for e in world.services.egress_log() if f"/{name}" in unquote(str(e["path"]))]
+
+
+def test_a_cold_replay_of_a_plugin_from_a_now_denied_marketplace_fetches_nothing(
+    lifecycle_world: World,
+) -> None:
+    """A fresh clone (the lock present, apm_modules and every cache empty): the locked
+    plugin from a denied marketplace is refused before any clone, of the plugin or of
+    the catalog's repository (where a relative-source plugin lives)."""
+    world = lifecycle_world
+    _installed_then_denied(world)
+    shutil.rmtree(world.project / "apm_modules")
+    shutil.rmtree(_cache_root(world), ignore_errors=True)
+    world.services.reset()
+
+    result = driver.run(world, ["install"])
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "marketplace.allow" in output, output
+    assert _catalog_requests(world) == [], _catalog_requests(world)
+    assert _plugin_requests(world, "p-skill") == [], _plugin_requests(world, "p-skill")
+    assert not (world.project / "apm_modules").exists() or not any(
+        (world.project / "apm_modules").rglob("SKILL.md")
+    )
