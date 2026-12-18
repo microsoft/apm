@@ -512,6 +512,26 @@ def publish_established(ctx) -> None:
             note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
 
         _after_commit(ctx, note_revisions)
+    if getattr(ctx, "overlay_state_seen", False) and not getattr(ctx, "personal_routed", False):
+        from apm_cli.install.overlay_retire import retire_dead
+
+        ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
+        _after_commit(ctx, lambda: retire_dead(ctx))
+    publish_personal(ctx)
+
+
+def finish_settled_run(ctx) -> None:
+    """After this run's LAST personal publish: a settled run (#7007) is finished once
+    every personal action queued before it ran, so its marker clear is queued last,
+    through the same frozen-aware path (a frozen verdict, else the lockfile commit)."""
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
+
+    if not settled_commit_pending(ctx.apm_dir) or personal_writes_withheld(ctx):
+        return
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
+
+    apm_dir = ctx.apm_dir
+    _after_commit(ctx, lambda: clear_settled_commit(apm_dir))
     publish_personal(ctx)
 
 
@@ -597,30 +617,6 @@ def _name_import_withholds(ctx) -> None:
         )
 
 
-def name_kept_personal(ctx, kept: Iterable[str]) -> None:
-    """Name once each edited personal file an install's retirement left in place (#6608).
-
-    Uninstall and ``apm targets remove --local`` name theirs; an install that
-    stops deploying a file the developer changed says so the same way.
-    """
-    if not getattr(ctx, "logger", None):
-        return
-    if hasattr(kept, "unknown_lines"):  # a RetireResult: name what unknown tracking kept
-        for line in kept.unknown_lines():
-            ctx.logger.warning(line)
-        kept = kept.kept_edited
-    from apm_cli.core.remediation import kept_note
-
-    for path in kept:
-        ctx.logger.warning(
-            kept_note(
-                f"your edited personal file {path}",
-                "APM did not write its bytes",
-                "Delete it yourself if you no longer need it.",
-            )
-        )
-
-
 def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
@@ -688,6 +684,8 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
             "no --target names it now and it is not saved for this clone.",
         )
+    from apm_cli.install.overlay_retire import name_kept_personal
+
     name_kept_personal(ctx, retired)
 
 
@@ -765,11 +763,14 @@ def personal_replay_refusal(
 
 def _team_notice_due(project_root: Path, manifest) -> bool:
     """An inferred run whose clone has not printed its team-set line yet (#6616): one
-    full run per clone, once; a claimed notice costs one state-file read."""
+    full run per clone, once; a claimed notice costs one state-file read. CI never
+    claims it (a fresh clone each run), so a notice CI cannot show never blocks a
+    replay there (S111)."""
     from apm_cli.core.team_inputs import team_notice_pending
     from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
 
-    if is_previewing() or not team_notice_pending(project_root):
+    if is_previewing() or is_ci() or not team_notice_pending(project_root):
         return False
     if manifest is None:
         from apm_cli.core.scope import manifest_file

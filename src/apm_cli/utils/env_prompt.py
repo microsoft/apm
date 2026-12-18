@@ -32,6 +32,12 @@ def _is_tty(stream: IO[str] | None) -> bool:
         return False
 
 
+def ci_run(environ: Mapping[str, str] | None = None) -> bool:
+    """True when any CI marker is set (``CI``, ``JENKINS_URL``, ``BUILDKITE``, ...)."""
+    env = os.environ if environ is None else environ
+    return any(env.get(marker) for marker in CI_ENV_MARKERS)
+
+
 def ci_or_e2e_run(environ: Mapping[str, str] | None = None) -> bool:
     """True in a CI run or the E2E harness (a CI marker or ``APM_E2E_TESTS`` is set).
 
@@ -39,9 +45,7 @@ def ci_or_e2e_run(environ: Mapping[str, str] | None = None) -> bool:
     was asked for.
     """
     env = os.environ if environ is None else environ
-    return env.get("APM_E2E_TESTS", "").lower() in _TRUTHY or any(
-        env.get(marker) for marker in CI_ENV_MARKERS
-    )
+    return env.get("APM_E2E_TESTS", "").lower() in _TRUTHY or ci_run(env)
 
 
 def env_prompts_allowed(
@@ -101,11 +105,15 @@ def trust_prompt_allowed(
     """The one verdict every trust prompt reads: the question must reach a user.
 
     Both stdin and stdout are terminals (a piped stdout would hide the question
-    while the run waits on stdin, OpenAPM req-sc-014), and neither
-    ``APM_NON_INTERACTIVE`` nor ``CI`` is set. Each trust prompt site once kept its
-    own copy of this rule and they disagreed (#6825 review).
+    while the run waits on stdin, OpenAPM req-sc-014), ``APM_NON_INTERACTIVE`` is
+    unset and no CI marker is set: a runner that sets only ``JENKINS_URL`` or
+    ``BUILDKITE`` has nobody to answer either. The E2E switch stays apart, so the
+    harness can drive the question on a pseudo-terminal. Each trust prompt site
+    once kept its own copy of this rule and they disagreed (#6825 review).
+
+    cost: one environment read per marker.
     """
     env = os.environ if environ is None else environ
-    if env.get("CI"):
+    if ci_run(env):
         return False
     return stdout_is_interactive(env) and _is_tty(sys.stdin if stdin is None else stdin)

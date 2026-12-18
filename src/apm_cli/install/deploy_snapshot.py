@@ -385,11 +385,16 @@ class DeployJournal:
 
 @dataclass(frozen=True)
 class ReplayOutcome:
-    """What replay restored, the paths it kept because they changed, and where."""
+    """What replay restored, the paths it kept because they changed, and where.
+
+    *settled* counts journals whose lockfile had committed: their deployment stands,
+    but the killed run's after-commit steps (personal overlay state) never ran (#7007).
+    """
 
     restored: int = 0
     kept: tuple[tuple[str, str], ...] = ()
     retained: tuple[Path, ...] = ()
+    settled: int = 0
 
 
 class JournalReplayError(Exception):
@@ -832,9 +837,9 @@ def _replay_store(
             put_back, prior = _links.aborted_commit(header, abort, store)
             vouched = ledger(prior)
         elif _links.settles(header, marks, committed):
-            # The killed install's lockfile reached disk: its deployment is committed.
-            _modes.remove_store(store)
-            return ReplayOutcome()
+            if _links.settle_commit_marker(header):  # committed: its marker persists first
+                _modes.remove_store(store)
+            return ReplayOutcome(settled=1)
         else:
             vouched = ledger()
     except LedgerUnavailable as exc:
@@ -972,7 +977,7 @@ def replay_abandoned_journals(
     stores: list[Path] = []
     with contextlib.suppress(OSError):
         stores = sorted(store_parent.glob(f"{_STORE_PREFIX}*"))
-    restored, kept, retained = 0, [], []
+    restored, kept, retained, settled = 0, [], [], 0
     for store in stores:
         if not store.is_dir() or store.is_symlink() or os.path.lexists(store / _RETAINED_MARKER):
             continue
@@ -987,8 +992,9 @@ def replay_abandoned_journals(
         restored += outcome.restored
         kept += outcome.kept
         retained += outcome.retained
+        settled += outcome.settled
     # Leave no empty store parent behind, as a settled journal does.
     with contextlib.suppress(OSError):
         release_held(store_parent)
         store_parent.rmdir()
-    return ReplayOutcome(restored, tuple(kept), tuple(retained))
+    return ReplayOutcome(restored, tuple(kept), tuple(retained), settled)

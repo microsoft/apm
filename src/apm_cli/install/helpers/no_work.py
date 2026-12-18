@@ -148,11 +148,13 @@ def retained_local_work(
     """
     from apm_cli.core.receipt_orphans import receipt_cleanup_pending
     from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
     from apm_cli.install.overlay_pull_risk import personal_retirement_pending
 
     decision = ctx.target_decision
     return not lockfile_only and (
-        (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
+        settled_interrupted_commit()  # a killed run's after-commit steps are owed (#7007)
+        or (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
         # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
         or receipt_cleanup_pending(
             ctx.project_root, lockfile, target=getattr(ctx, "target_override", None)
@@ -185,6 +187,21 @@ def settle_dependency_free(project_root: Path, scope: object, package, logger) -
         report_lockless_leftovers(project_root, package, logger)
 
 
+def retire_after_settle(project_root: Path, scope: object, logger, *, held: bool) -> None:
+    """A dependency-free install retires the personal files of packages its lock no
+    longer installs (J34 S10), called once its service reconciliation settled, never in
+    CI or when the run withholds its writes (*held*: --frozen; nothing personal
+    changes there)."""
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.lens.ci_scope import is_ci
+
+    if held or is_user_scope(scope) or is_ci():
+        return
+    from apm_cli.install.overlay_retire import retire_dead_at
+
+    retire_dead_at(project_root, logger)  # one lstat when this clone has no overlay state
+
+
 def is_no_work_install(
     *,
     all_apm_deps: Collection[object],
@@ -197,8 +214,12 @@ def is_no_work_install(
     logger: InstallLogger | None = None,
 ) -> bool:
     """Return whether an install has no deployment, cleanup, or lock work."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
     if all_apm_deps or root_has_local_primitives or local_cleanup_pending or has_orphan_deps:
         return False
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: its after-commit steps are owed (#7007)
     if apm_dir is not None:
         write_empty_lockfile(
             apm_dir, apm_package=apm_package, logger=logger, lockfile_only=lockfile_only

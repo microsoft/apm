@@ -53,12 +53,19 @@ def remove_personal_target(
     section = retire_personal_instructions(project_root, removed)
     # Every field of both retirements: a file kept for any reason is named, and the
     # instruction cleanup counts as a removal (#6761 review).
-    merged = RetireResult(
-        deleted=retired.deleted + section.deleted,
-        kept_edited=retired.kept_edited + section.kept_edited,
-        kept_unknown=retired.kept_unknown + section.kept_unknown,
-        unknown=retired.unknown or section.unknown,
-        kept_moved=retired.kept_moved + section.kept_moved,
-        lock=retired.lock or section.lock,
-    )
-    return updated, unchanged, merged
+    return updated, unchanged, _merged(retired, section)
+
+
+def _merged(retired: RetireResult, section: RetireResult) -> RetireResult:
+    """Both retirements in one result, every field of each kept.
+
+    Derived from the dataclass fields, so a new kept reason (``kept_denied``,
+    FU-6865a) is never dropped on its way to the command's output.
+    """
+    from dataclasses import fields
+
+    values = {}
+    for field in fields(RetireResult):
+        first, second = getattr(retired, field.name), getattr(section, field.name)
+        values[field.name] = first + second if isinstance(first, tuple) else first or second
+    return RetireResult(**values)

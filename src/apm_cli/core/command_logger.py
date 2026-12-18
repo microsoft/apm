@@ -244,6 +244,22 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def dropped_target_hooks(self, changed: Sequence[str], root, *, user_scope: bool) -> int:
+        """Name each hook config or ownership sidecar a dropped harness's hook retirement
+        rewrote or removed, once (#6979, O6); return how many were named."""
+        from pathlib import Path
+
+        from apm_cli.utils.paths import portable_relpath
+
+        def shown_path(p) -> str:  # a -g root outside HOME stays absolute, never "~//..."
+            rel = portable_relpath(Path(p), root)
+            return f"~/{rel}" if user_scope and not Path(rel).is_absolute() else rel
+
+        shown = list(dict.fromkeys(shown_path(p) for p in changed))
+        for path in shown:
+            _rich_info(f"Disabled APM's hooks in {path}: its harness is no longer in targets")
+        return len(shown)
+
     def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
         """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
         return self._removed_paths(
