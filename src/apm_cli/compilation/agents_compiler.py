@@ -583,6 +583,7 @@ class AgentsCompiler:
             info=lambda msg: self._log("progress", msg, symbol="info"),
             warn=lambda msg: self._log("warning", msg),
             shape=getattr(self, "_agents_md_shape", config.target),
+            team_known=getattr(self, "_agents_md_team", None) is not None,
         )
 
         # Prepare configuration for distributed compilation

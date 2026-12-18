@@ -238,6 +238,7 @@ def dedup_rule_instructions(
     info: Callable[[str], None],
     warn: Callable[[str], None],
     shape: object,
+    team_known: bool,
 ) -> tuple[PrimitiveCollection, bool, str]:
     """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
 
@@ -249,7 +250,9 @@ def dedup_rule_instructions(
     package, so AGENTS.md never depends on install state (QL, #6981). A
     shape with any other AGENTS.md reader, and an empty or unknown team
     (``{"agents"}``), keeps every instruction. *skip_instructions* is set only when
-    every instruction is native (the AGENTS.md would carry none).
+    every instruction is native (the AGENTS.md would carry none). With no known team
+    (outside git, no declared targets), and for every other harness's rules directory
+    (antigravity's ``.agents/rules/``), the released check on disk still decides (#1730).
     """
     import copy
 
@@ -263,6 +266,19 @@ def dedup_rule_instructions(
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"
     dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
+    if not team_known or target_key != "copilot":
+        skip_instructions = _detect_deployed_instructions(
+            base_dir / rules_dir_rel,
+            base_dir,
+            warn,
+            expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+        )
+        if skip_instructions:
+            info(
+                f"Instructions already in {log_dep_dir} -- omitting from"
+                " AGENTS.md to avoid duplicate context"
+            )
+        return primitives, skip_instructions, dedup_coverage
     native_dir = (base_dir / rules_dir_rel).resolve()
     # A copy install deployed there shadows (or is shadowed by) its .apm/ or package
     # source under one name; a native file has no other source.
