@@ -106,7 +106,8 @@ def test_excluding_every_skill_is_a_deliberate_zero(lifecycle_world: World) -> N
     assert _deployed(world) == []
     row = _locked_lib(world)
     assert row["skill_exclude"] == ["build", "lint", "review"]
-    assert not row.get("skill_subset")
+    # Kept as a name no older APM can match, so it refuses the row instead of reading "all".
+    assert row["skill_subset"] == ["<no-skills>"]
     again = driver.run(world, ("install", "--frozen"))
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert _deployed(world) == []
@@ -318,7 +319,8 @@ def test_registry_route_applies_the_exclusion_and_replays_it(lifecycle_world: Wo
     assert not (world.project / _SKILLS / "p-kit").exists()
     (row,) = [d for d in _lock(world)["dependencies"] if d.get("source") == "registry"]
     assert row["skill_exclude"] == ["p-kit"]
-    assert not row.get("skill_subset")
+    # Kept as a name no older APM can match, so it refuses the row instead of reading "all".
+    assert row["skill_subset"] == ["<no-skills>"]
     frozen = driver.run(world, ("install", "--frozen"))
     assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
 

@@ -38,7 +38,6 @@ def test_deliberate_zero_replays_as_the_explicit_none_selection() -> None:
     row = _row(skill_exclude=["a", "b"], skill_subset=[])
     assert row.to_dependency_ref().skill_subset == [SKILL_SELECT_NONE]
     assert row.to_dict()["skill_exclude"] == ["a", "b"]
-    assert "skill_subset" not in row.to_dict()
 
 
 def test_a_lock_without_the_field_never_reads_as_zero() -> None:
@@ -61,3 +60,18 @@ def test_pack_filters_deployed_skills_by_the_resolved_subset_of_an_exclusion() -
     tokens = skill_subset_filter_tokens(row.skill_subset)
     kept = [p for p in row.deployed_files if _plugin_rel_for_deployed_path(p, tokens) is not None]
     assert kept == [".claude/skills/build/SKILL.md", ".claude/skills/review/SKILL.md"]
+
+
+def test_deliberate_zero_is_written_so_an_older_reader_refuses_instead_of_widening() -> None:
+    """An exclusion that removed every skill keeps a name no older APM can match (#7045 review)."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    ref = DependencyReference(
+        repo_url="acme/bundle", skill_exclude=["a", "b"], skill_subset=[SKILL_SELECT_NONE]
+    )
+    written = LockedDependency.from_dependency_ref(ref, 1, None, None).to_dict()
+    assert written["skill_exclude"] == ["a", "b"]
+    assert written["skill_subset"] == [SKILL_SELECT_NONE]
+    replayed = LockedDependency.from_dict(written)
+    assert replayed.to_dependency_ref().skill_subset == [SKILL_SELECT_NONE]
+    assert replayed.selection().skill_subset == (SKILL_SELECT_NONE,)
