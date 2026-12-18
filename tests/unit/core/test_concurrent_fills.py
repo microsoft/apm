@@ -615,3 +615,35 @@ def test_a_final_target_with_the_same_inode_but_another_owner_is_judged_afresh(
         second = path_security.user_owned_link(link)
     assert (first, second) == (True, False)
     assert len(judged) == 2
+
+
+def test_a_nested_apm_yml_parse_of_the_same_key_is_never_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parse of the same apm.yml asked from inside its own fill (here, at the file read)
+    returns its own result to the leader but never writes the parse cache; only the
+    leader's answer is stored."""
+    from apm_cli.models import apm_package as package_module
+
+    clear_apm_yml_cache()
+    path = _manifest(tmp_path, "1.0.0")
+    real = Path.read_text
+    seen: dict = {}
+
+    def read_text(self, *args, **kwargs):
+        data = real(self, *args, **kwargs)
+        nested_read = sys._getframe(1).f_code.co_name == "read_manifest_text"
+        if nested_read and self == path and "asked" not in seen:
+            seen["asked"] = True
+            seen["nested"] = APMPackage.from_apm_yml(path)  # same key, same worker
+            seen["stored"] = list(package_module._apm_yml_cache.values())
+        return data
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    try:
+        outer = APMPackage.from_apm_yml(path)
+        assert seen["stored"] == [], "a nested parse was stored while its fill was open"
+        assert seen["nested"] is not outer
+        assert APMPackage.from_apm_yml(path) is outer
+    finally:
+        clear_apm_yml_cache()
