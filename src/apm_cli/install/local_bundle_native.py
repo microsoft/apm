@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -789,6 +789,27 @@ def native_bundle_slugs(deploy_root: Path, *, user_scope: bool) -> frozenset[str
         return frozenset(_Receipt.load(deploy_root, user_scope=user_scope).plugins)
     except BundleNativeError:
         return None
+
+
+def checked_native_slugs(
+    deploy_root: Path, *, user_scope: bool
+) -> tuple[frozenset[str] | None, BundleNativeError | None]:
+    """:func:`native_bundle_slugs`, and why the receipt cannot back a retirement (#6826)."""
+    try:
+        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
+    except BundleNativeError as exc:
+        return None, exc
+    try:
+        receipt.verify(deploy_root, user_scope=user_scope)
+    except BundleNativeError as exc:
+        return frozenset(receipt.plugins), exc
+    return frozenset(receipt.plugins), None
+
+
+def report_kept_native(slugs: Iterable[str], exc: Exception, logger: Any) -> None:
+    """The [!] line :func:`retire_bundle_native` prints for each bundle it keeps."""
+    for slug in sorted(slugs):
+        logger.warning(_kept(f"the native plugin of local bundle '{slug}'", exc))
 
 
 def native_bundle_keys(deploy_root: Path, *, user_scope: bool) -> dict[str, str]:

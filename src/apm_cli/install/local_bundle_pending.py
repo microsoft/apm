@@ -382,6 +382,30 @@ def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> None:
     _write(scope_dir, bundles)
 
 
+# A retiring note, not an executable type: the bundle's native plugin is being retired.
+NATIVE_RETIRING = "native"
+
+
+def mark_native_retiring(scope_dir: Path, slugs: Iterable[str]) -> None:
+    """Note, before uninstall retires their native plugins, the bundles whose record it drops.
+
+    The receipt row goes with the plugin, so a retry after a failed
+    :func:`drop_bundle_record` finds the bundle by this note and finishes (#6826).
+    Raises ``ValueError`` when the record exists but cannot be read.
+    """
+    slugs = list(slugs)
+    if not slugs:
+        return
+    bundles = _read_strict(scope_dir)
+    noted = {
+        slug: {**entry, "retiring": sorted({*_retiring(entry), NATIVE_RETIRING})}
+        for slug in slugs
+        if isinstance(entry := bundles.get(slug), dict) and NATIVE_RETIRING not in _retiring(entry)
+    }
+    if noted:
+        _write(scope_dir, {**bundles, **noted})
+
+
 def retiring_bundle_slugs(scope_dir: Path, exec_type: str) -> set[str]:
     """Slugs whose uninstall began retiring *exec_type* and did not finish its record update."""
     return set(retiring_bundle_keys(scope_dir, exec_type))
