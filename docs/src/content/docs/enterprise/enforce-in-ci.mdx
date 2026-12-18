@@ -233,8 +233,8 @@ For dashboards or custom annotations, write the audit as JSON instead of SARIF:
   run: jq -r '.checks[] | select(.passed == false) | "::error::\(.name): \(.message)"' apm-audit.json
 ```
 
-The report validates against `audit-ci-output-v1`, a schema that stays stable
-for 1.x. See [Published JSON schemas](../../specs/schemas/) for the URL and the
+The report validates against `audit-ci-output-v1`, which stays stable for all
+of APM 1.x. [Published JSON schemas](../../specs/schemas/) gives its URL and the
 rules for reading it.
 
 ## When the check fails
