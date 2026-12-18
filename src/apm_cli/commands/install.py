@@ -198,6 +198,7 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 from ._helpers import (
     explicit_policy_option,
     oci_install_options,
+    pin_oci_tag_packages,
     trust_transitive_mcp_option,
 )
 
@@ -842,7 +843,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     help="Install APM, MCP, and LSP dependencies (supports APM packages, Claude skills (SKILL.md), and plugin collections (plugin.json); auto-creates apm.yml; use --allow-insecure for http:// packages)",
     short_help="Install APM, MCP, and LSP dependencies",
 )
-@click.argument("packages", nargs=-1)
+@click.argument("packages", nargs=-1, callback=pin_oci_tag_packages)
 @install_runtime_option
 @click.option("--exclude", help="Exclude one runtime from the resolved MCP/LSP target set")
 @click.option(

@@ -66,6 +66,53 @@ def requested_overrides(ctx: click.Context | None = None) -> tuple[Any, ...]:
     return (Override(OciOutcome(code), digest, reason.strip()),)
 
 
+# --------------------------------------------------------------------------- tag-only CLI argument
+
+
+def pin_oci_tag_arguments(packages: tuple[str, ...]) -> tuple[str, ...]:
+    """Pin each tag-only ``oci://reg/repo:<tag>`` CLI argument to the digest the tag names now.
+
+    Like ``uv add``: the tag is resolved once (read-only HEAD, mirrors first) and the
+    argument becomes ``oci://reg/repo:<tag>@sha256:<digest>``, which install writes
+    to apm.yml and then fetches and verifies by digest, never by tag. Only the
+    command line gets this; an apm.yml line without a digest is still refused.
+    """
+    from ..deps.oci.config import load_oci_settings
+    from ..deps.oci.install import resolve_tag
+    from ..deps.oci.outcomes import OciError
+    from ..deps.oci.reference import (
+        OCI_SCHEME,
+        InvalidOciReference,
+        format_oci_reference,
+        parse_oci_reference,
+    )
+    from ..utils.console import _rich_info
+
+    pinned: list[str] = []
+    settings = None
+    for package in packages:
+        if not package.lower().startswith(OCI_SCHEME) or "@" in package.rsplit("/", 1)[-1]:
+            pinned.append(package)
+            continue
+        try:
+            ref = parse_oci_reference(f"{package}@sha256:{'0' * 64}")  # grammar only
+        except InvalidOciReference as exc:
+            raise click.UsageError(f"{package}: {exc}") from None
+        if not ref.tag:
+            raise click.UsageError(f"{package}: name a tag or a digest (@sha256:...)")
+        try:
+            settings = settings or load_oci_settings()
+            digest = resolve_tag(ref, ref.tag, settings)
+        except OciError as exc:
+            raise click.ClickException(
+                f"cannot resolve {package} to a digest: {exc.outcome.value}: {exc.detail}"
+            ) from None
+        line = format_oci_reference(ref.host, ref.port, ref.repository, ref.tag, digest)
+        _rich_info(f"Pinned {package} to {digest}; it is verified before install", symbol="info")
+        pinned.append(line)
+    return tuple(pinned)
+
+
 # --------------------------------------------------------------------------- settings
 
 

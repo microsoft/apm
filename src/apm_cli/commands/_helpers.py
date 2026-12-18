@@ -860,3 +860,12 @@ def oci_install_options(func):
     ):
         func = opt(func)
     return func
+
+
+def pin_oci_tag_packages(_ctx: click.Context, _param: click.Parameter, packages):
+    """``packages`` callback: pin tag-only oci:// CLI arguments to their digest (#6989)."""
+    if not any(str(p).lower().startswith("oci:") for p in packages or ()):
+        return packages
+    from ..install.oci_wiring import pin_oci_tag_arguments
+
+    return pin_oci_tag_arguments(tuple(packages))

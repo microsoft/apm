@@ -945,6 +945,8 @@ def _validate_package_exists(
         if dep_ref is None:
             dep_ref = DependencyReference.parse(package)
 
+        if dep_ref.source == "oci":  # pinned by digest; install fetches and verifies it in full
+            return True
         # For local packages, validate directory exists and has valid package content
         if dep_ref.is_local and dep_ref.local_path:
             return _validate_local_package(dep_ref, logger)
