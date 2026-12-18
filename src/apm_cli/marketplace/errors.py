@@ -227,7 +227,7 @@ class MarketplacePolicyRefusedError(MarketplaceEgressRefusedError):
 
     RETRY_HINT = (
         "Remove the marketplace, or ask your org admin to add its origin to "
-        "marketplace.allow ('apm policy status' shows the active policy)."
+        "the org policy's marketplace.allow."
     )
 
     def __init__(self, name: str, reason: str = ""):
