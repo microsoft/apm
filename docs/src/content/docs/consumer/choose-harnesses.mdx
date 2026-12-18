@@ -54,9 +54,9 @@ Without `targets:`, a git checkout infers the team: the harnesses
 `CLAUDE.md`, `.cursor/`, `.github/instructions/` and so on). Any other harness
 folder APM detects deploys as personal. `apm install` deploys to every harness
 it finds; several are never a reason to stop. In a brand-new repository (no
-`apm.lock.yaml` yet), APM deploys to the harness folders it detects and prints
-one line on how to share them: run `apm targets add <harness>` to make a
-harness the team's. Only when APM finds no harness at all does `apm install`
+`apm.lock.yaml` yet), a harness folder you created still gets the files, but
+as yours: `apm.lock.yaml` does not record it, and one line says how to share
+it. Run `apm targets add <harness>` to make a harness the team's. Only when APM finds no harness at all does `apm install`
 stop:
 
 ```text frame="none"
