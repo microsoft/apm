@@ -15,5 +15,5 @@
     "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-copilot]",
     "tests/lifecycle/journeys/test_journeys.py::test_journey[J09]"
   ],
-  "negative_control": "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-cursor]: in the same cell a non-frozen install after the compile retires the rule and drops its lock row in one write, and the next --frozen passes with no change; J09 steps 12-13 replay it"
+  "negative_control": "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-cursor]: in the same cell a non-frozen install after the compile retires the rule and drops its lock row in one write, and the next --frozen passes with no change; J09 steps 15-16 replay it, and J09 steps 9-11 pin the remote-only control: with no local rule the frozen fast path verifies and changes nothing, before and after the fix"
 }

@@ -90,15 +90,16 @@ steps:
     key_lines:
       - "Disabled APM's hooks in .claude/settings.json: no team harness uses them now"
       - "Team targets in apm.yml: none (the team commits no harness files)"
-  # Steps 9-13 (R1): CI's --frozen after a committed compile verifies and changes
-  # nothing; only a non-frozen install retires the rule AGENTS.md now carries.
+  # Steps 9-16 (R1): CI's --frozen after a committed compile verifies and changes
+  # nothing. Steps 9-11 are remote-only (the frozen fast path); steps 12-14 add a local
+  # .apm/ rule, which frozen re-integrates; only a non-frozen install retires a rule
+  # AGENTS.md now carries (steps 12 and 15).
   - n: 9
     edit:
       - {replace: apm.yml, old: "targets: []\n", new: "targets:\n  - claude\n  - copilot\n  - cursor\n"}
-      - {append: .apm/instructions/team.instructions.md, text: "---\ndescription: Team rules\napplyTo: \"**\"\n---\nTEAM_RULE: keep diffs small.\n"}
     run: [apm install]
     exit: 0
-    files: [apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .cursor/rules/live.mdc, .github/instructions/live.instructions.md, .claude/rules/team.md, .cursor/rules/team.mdc, .github/instructions/team.instructions.md]
+    files: [apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .cursor/rules/live.mdc, .github/instructions/live.instructions.md]
     key_lines: ["[i] Targets: claude, copilot, cursor  (source: apm.yml)"]
   - n: 10
     run: [apm compile]
@@ -107,18 +108,34 @@ steps:
   - n: 11
     run: [apm install --frozen]
     exit: 0
-    note: frozen verifies the committed lock; it retires nothing a fresh compile carries
+    note: remote-only, frozen verifies the committed lock and retires nothing
     files: []
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
     forbidden_lines: [Retired .claude/rules/, is recorded in apm.lock.yaml but missing]
   - n: 12
+    edit:
+      - {append: .apm/instructions/team.instructions.md, text: "---\ndescription: Team rules\napplyTo: \"**\"\n---\nTEAM_RULE: keep diffs small.\n"}
     run: [apm install]
     exit: 0
-    files: [apm.lock.yaml, .claude/rules/live.md, .claude/rules/team.md]
-    key_lines:
-      - "[i] Retired .claude/rules/live.md: AGENTS.md now carries it for Claude Code."
-      - "[i] Retired .claude/rules/team.md: AGENTS.md now carries it for Claude Code."
+    files: [apm.lock.yaml, .claude/rules/live.md, .claude/rules/team.md, .cursor/rules/team.mdc, .github/instructions/team.instructions.md]
+    key_lines: ["[i] Retired .claude/rules/live.md: AGENTS.md now carries it for Claude Code."]
   - n: 13
+    run: [apm compile]
+    exit: 0
+    files: [AGENTS.md]
+  - n: 14
+    run: [apm install --frozen]
+    exit: 0
+    note: a local rule the fresh compile carries stays until a non-frozen install
+    files: []
+    key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+    forbidden_lines: [Retired .claude/rules/, is recorded in apm.lock.yaml but missing]
+  - n: 15
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, .claude/rules/team.md]
+    key_lines: ["[i] Retired .claude/rules/team.md: AGENTS.md now carries it for Claude Code."]
+  - n: 16
     run: [apm install --frozen]
     exit: 0
     files: []
@@ -137,6 +154,8 @@ harness_variants:
     # So the migration retires no pi-only rule: the cursor rule never existed here.
     8:
       files: [apm.yml, apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md]
-    # pi writes no per-file rule, so the re-added team lands without a pi rule.
+    # pi writes no per-file rule, so the re-added team and the local rule land without one.
     9:
-      files: [apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md, .claude/rules/team.md, .github/instructions/team.instructions.md]
+      files: [apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md]
+    12:
+      files: [apm.lock.yaml, .claude/rules/live.md, .claude/rules/team.md, .github/instructions/team.instructions.md]
