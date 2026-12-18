@@ -82,3 +82,45 @@ def test_a_changed_request_or_a_failed_fetch_fetches_again(
     retire_failed_pass(failed_ctx, [], {"lifecycle/g-u"})
     assert keeps_local_image(failed_ctx, _dep(*first), None, path, failed_session) is False
     assert failed_session.reselected == [path]
+
+
+def _resolved(version: str) -> SimpleNamespace:
+    """The resolution record the download callback writes for the release it fetched."""
+    return SimpleNamespace(resolved_version=version, resolved_sha=None)
+
+
+def _repick(tmp_path: Path):
+    """Pass 1 fetches pick A (1.0.0); pass 2 re-selects pick B (2.0.0) at the same
+    install path, through the reselection branch, and fetches B (PGM suspect: the
+    record keeps A because record_fetched_selector uses setdefault)."""
+    ctx, path = _ctx(), tmp_path / "g-u"
+    first, again = _dep(">=1.0.0", "1.0.0"), _dep(">=1.0.0", "2.0.0")
+    record_fetched_selector(ctx, first, path)
+    ctx.git_semver_resolutions["lifecycle/g-u"] = _resolved("1.0.0")  # A's bytes landed
+    session = _Session()
+    assert keeps_local_image(ctx, again, None, path, session) is False  # moved: re-fetch
+    record_fetched_selector(ctx, again, path)  # before B's fetch
+    ctx.git_semver_resolutions["lifecycle/g-u"] = _resolved("2.0.0")  # B's bytes landed
+    return ctx, path, first, again
+
+
+def test_a_restart_back_on_the_first_pick_never_reuses_the_repicked_bytes(
+    tmp_path: Path,
+) -> None:
+    """The copy at the path holds B: a restart that goes back to A must re-fetch, never
+    serve B's bytes as A (the wrong-content half of the suspect)."""
+    ctx, path, first, _again = _repick(tmp_path)
+    session = _Session()
+
+    assert keeps_local_image(ctx, first, None, path, session) is False
+    assert session.reselected == [path]
+
+
+def test_a_restart_on_the_repick_reuses_the_copy_it_just_fetched(tmp_path: Path) -> None:
+    """The copy at the path holds B: a restart that reaches B again reuses it (the
+    record names the request its bytes were fetched for)."""
+    ctx, path, _first, again = _repick(tmp_path)
+    session = _Session()
+
+    assert keeps_local_image(ctx, again, None, path, session) is True
+    assert session.reselected == []
