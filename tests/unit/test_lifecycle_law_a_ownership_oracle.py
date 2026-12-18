@@ -657,7 +657,6 @@ def _finishes(action, seconds: float = 5.0):
     return (not worker.is_alive()), (box[0] if box else None)
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file"
 )
@@ -693,6 +692,7 @@ def test_an_unreadable_file_is_printed_by_its_metadata_and_never_aborts(tmp_path
     assert second.diff(third).changed == {"apm.lock.yaml"}  # the snapshot still judges
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
 def test_a_fifo_is_observed_by_its_type_and_never_read(tmp_path) -> None:
     """A FIFO in a watched tree (the [sidecar-fifo] and FIFO-config tampers) is never
     opened: opening one with no writer blocks the run forever. Every oracle reader goes
