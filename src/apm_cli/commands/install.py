@@ -196,6 +196,7 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
     _rich_success,
 )
 from ._helpers import (
+    discover_project_manifest,
     explicit_policy_option,
     trust_transitive_mcp_option,
 )
@@ -837,6 +838,42 @@ def _handle_mcp_install(  # noqa: PLR0913
     logger.render_summary()
 
 
+@contextlib.contextmanager
+def _bare_install_root_redirect(
+    *,
+    global_: bool,
+    root: str | None,
+    packages: tuple[str, ...],
+    mcp_name: str | None,
+):
+    """Discover an ancestor apm.yml for bare project-scope ``apm install`` (#4545)."""
+    if global_ or root or packages or mcp_name is not None:
+        yield
+        return
+
+    manifest_path, _refused = discover_project_manifest()
+    if manifest_path is None:
+        yield
+        return
+
+    project_root = manifest_path.parent
+    original_cwd = Path.cwd()
+    if project_root == original_cwd.resolve():
+        yield
+        return
+
+    _rich_info(
+        f"Using apm.yml at {manifest_path} (project root: {project_root})",
+        symbol="info",
+    )
+    os.chdir(project_root)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.chdir(original_cwd)
+
+
 @click.command(
     help="Install APM, MCP, and LSP dependencies (supports APM packages, Claude skills (SKILL.md), and plugin collections (plugin.json); auto-creates apm.yml; use --allow-insecure for http:// packages)",
     short_help="Install APM, MCP, and LSP dependencies",
@@ -1260,7 +1297,12 @@ def install(  # noqa: PLR0913
     _source_root = Path.cwd()
     _root_redirect = install_root_redirect(root, dry_run=dry_run)
     _created_root = _root_redirect.__enter__()
+    _bare_redirect = None
     try:
+        _bare_redirect = _bare_install_root_redirect(
+            global_=global_, root=root, packages=packages, mcp_name=mcp_name
+        )
+        _bare_redirect.__enter__()
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
@@ -1720,6 +1762,8 @@ def install(  # noqa: PLR0913
             else InstallResult(disposition=InstallDisposition.FAILED, exit_code=1, error=e)
         )
     finally:
+        if _bare_redirect is not None:
+            _bare_redirect.__exit__(None, None, None)
         # Restore cwd before summary rendering, regardless of the exit path.
         # Always close the transaction even if root restoration fails.
         close_install_contexts(_root_redirect, transaction, _created_root, command_result)

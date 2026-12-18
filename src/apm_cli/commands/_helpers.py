@@ -611,8 +611,8 @@ def discover_project_manifest(
 ) -> tuple[Path | None, Path | None]:
     """``(apm.yml to use, apm.yml refused at or above $HOME)`` for ``start`` (or cwd).
 
-    The one project-root discovery owner for ``apm update`` and ``apm lock``
-    (``apm install`` reads only the working directory). Matches the npm /
+    The one project-root discovery owner for ``apm update``, ``apm lock``,
+    and bare ``apm install``. Matches the npm /
     cargo / poetry ergonomic: from a subdirectory of a project (``src/``,
     ``docs/``) the walk up finds the project's manifest.
 

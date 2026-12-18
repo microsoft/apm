@@ -424,10 +424,6 @@ def test_s16a_targets_inactive_shows_reasons(tmp_path):
     assert "no signal" in out_lower or "inactive" in out_lower
 
 
-@pytest.mark.xfail(
-    reason="#4545 install from a subdirectory does not discover the project root (after #888)",
-    strict=True,
-)
 def test_s16b_provenance_uses_project_root(tmp_path):
     """S16b: Closes #888 (partial) - provenance reflects project root, not cwd."""
     project = _setup(tmp_path, "s16b_provenance_cwd")
