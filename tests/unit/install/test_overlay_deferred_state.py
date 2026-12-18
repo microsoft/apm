@@ -29,10 +29,6 @@ def _state(root: Path) -> Path:
     return root / ".git" / "apm" / "harness-overlay.json"
 
 
-def _bytes(root: Path) -> bytes | None:
-    return _state(root).read_bytes() if _state(root).is_file() else None
-
-
 def test_an_install_records_its_harness_hints_only_once_it_commits(tmp_path: Path) -> None:
     from apm_cli.install.harness_overlay import PersonalChoice, publish_personal
     from apm_cli.install.overlay_hints import new_harness_hints
@@ -40,17 +36,16 @@ def test_an_install_records_its_harness_hints_only_once_it_commits(tmp_path: Pat
     root = _repo(tmp_path)
     detected = PersonalChoice(("cursor",), "a .cursor folder")
     new_harness_hints(root, (), ("claude",), detected)  # no install: written at once
-    direct = _bytes(root)
-    assert direct is not None
+    direct = _state(root).read_bytes()
     _state(root).unlink()
 
     ctx = SimpleNamespace(project_root=root, personal_publish=[])
     hints = new_harness_hints(root, (), ("claude",), detected, ctx=ctx)
 
     assert len(hints) == 1  # named now
-    assert _bytes(root) is None  # nothing written while the install may still be refused
+    assert not _state(root).exists()  # nothing written while the install may still be refused
     publish_personal(ctx)  # the install commits
-    assert _bytes(root) == direct
+    assert _state(root).read_bytes() == direct
 
 
 def test_an_install_prunes_promoted_claims_only_once_it_commits(tmp_path: Path) -> None:
@@ -62,10 +57,9 @@ def test_an_install_prunes_promoted_claims_only_once_it_commits(tmp_path: Path) 
         {"a.md": ("o/p", "sha256:1", (), 0), "b.md": ("o/q", "sha256:2", (), 0)},
         {"a.md": "claude", "b.md": "cursor"},
     )
-    stashed = _bytes(root)
-    assert stashed is not None
+    stashed = _state(root).read_bytes()
     promoted_claims(root, ["claude"])  # no install: pruned at once
-    direct = _bytes(root)
+    direct = _state(root).read_bytes()
     assert direct != stashed
     _state(root).write_bytes(stashed)
 
@@ -73,10 +67,10 @@ def test_an_install_prunes_promoted_claims_only_once_it_commits(tmp_path: Path) 
     claims = promoted_claims(root, ["claude"], defer=queued.append)
 
     assert set(claims) == {"a.md"}
-    assert _bytes(root) == stashed  # nothing written while the install may still be refused
+    assert _state(root).read_bytes() == stashed  # nothing written before the commit
     for action in queued:  # the install commits
         action()
-    assert _bytes(root) == direct
+    assert _state(root).read_bytes() == direct
 
 
 def test_a_refused_install_never_writes_its_pending_hint_or_prune(tmp_path: Path) -> None:
@@ -89,7 +83,7 @@ def test_a_refused_install_never_writes_its_pending_hint_or_prune(tmp_path: Path
 
     root = _repo(tmp_path)
     stash_promoted(root, {"b.md": ("o/q", "sha256:2", (), 0)}, {"b.md": "cursor"})
-    before = _bytes(root)
+    before = _state(root).read_bytes()
     ctx = SimpleNamespace(project_root=root, personal_publish=[])
 
     with pytest.raises(RuntimeError, match="refused"), held_until_released():
@@ -101,4 +95,4 @@ def test_a_refused_install_never_writes_its_pending_hint_or_prune(tmp_path: Path
         raise RuntimeError("refused by unmanaged_files: deny")  # check_before_release
 
     assert len(hints) == 1  # named to the developer, never recorded
-    assert _bytes(root) == before
+    assert _state(root).read_bytes() == before
