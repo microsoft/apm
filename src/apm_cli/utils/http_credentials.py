@@ -11,7 +11,12 @@ Two decisions live here:
   hop with ``allow_redirects=False`` and follows a redirect only when the
   normalized target keeps the configured scheme, host and effective port and
   stays under the configured base path. Credentials are re-sent only on those
-  in-bound hops, and ambient ``.netrc`` credentials never replace them.
+  in-bound hops, and ambient ``.netrc`` credentials never replace them. A
+  caller that must reach content off the origin (an OCI blob on a CDN) passes
+  an :class:`AnonymousCrossOriginFollow` policy: out-of-bound hops are then
+  followed without any credential, only over HTTPS (plain HTTP only to a
+  loopback host when the policy allows it) and only to hosts its
+  ``allow_host`` hook accepts.
 """
 
 from __future__ import annotations
@@ -20,7 +25,8 @@ import base64
 import contextlib
 import re
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import requests
@@ -43,6 +49,8 @@ REFUSED_USERINFO = "userinfo"
 REFUSED_UNSUPPORTED_LOCATION = "unsupported-location"
 REFUSED_METHOD_CHANGE = "method-change"
 REFUSED_HOP_LIMIT = "hop-limit"
+REFUSED_INSECURE_TRANSPORT = "insecure-transport"
+REFUSED_HOST_NOT_ALLOWED = "host-not-allowed"
 
 _REFUSAL_TEXT: Mapping[str, str] = {
     REFUSED_OUTSIDE_ORIGIN: "the target is on another origin",
@@ -53,6 +61,8 @@ _REFUSAL_TEXT: Mapping[str, str] = {
     REFUSED_UNSUPPORTED_LOCATION: "the target is not a valid HTTP(S) URL",
     REFUSED_METHOD_CHANGE: "only 307 and 308 may redirect this request method",
     REFUSED_HOP_LIMIT: f"more than {MAX_REDIRECT_HOPS} redirects",
+    REFUSED_INSECURE_TRANSPORT: "the target is not HTTPS",
+    REFUSED_HOST_NOT_ALLOWED: "the target host is not allowed by policy",
 }
 
 _METHOD_PRESERVING_STATUS: frozenset[int] = frozenset({307, 308})
@@ -118,9 +128,11 @@ class CredentialScopedSession(requests.Session):
 class RedirectRefusedError(requests.RequestException):
     """A redirect left the configured origin bounds and was not followed.
 
-    ``response`` is the unfollowed redirect response; ``origin`` is the
-    configured ``scheme://host[:port]`` the request was bound to. The message
-    never echoes the redirect target, which may carry signed query tokens.
+    ``response`` is the unfollowed redirect response (``None`` when an
+    :class:`AnonymousCrossOriginFollow` request is refused before its first
+    hop); ``origin`` is the configured ``scheme://host[:port]`` the request
+    was bound to. The message never echoes the redirect target, which may
+    carry signed query tokens.
     """
 
     def __init__(
@@ -129,11 +141,14 @@ class RedirectRefusedError(requests.RequestException):
         reason: str,
         origin: str,
         response: requests.Response | None = None,
+        target_origin: str | None = None,
     ) -> None:
         detail = _REFUSAL_TEXT.get(reason, reason)
         super().__init__(f"redirect from {origin} refused: {detail}", response=response)
         self.reason = reason
         self.origin = origin
+        # ``scheme://host[:port]`` of the refused target; never its path or query.
+        self.target_origin = target_origin
 
 
 def origin_root(url: str) -> str:
@@ -291,6 +306,52 @@ def origin_bound_refusal(url: str, *, base_url: str, bind_query: bool = False) -
     return None
 
 
+@dataclass(frozen=True)
+class AnonymousCrossOriginFollow:
+    """Follow redirects off the configured origin, always without credentials.
+
+    An out-of-bound hop is followed only over HTTPS (plain HTTP only to a
+    loopback host when *loopback_http* is set) and only to a host that
+    *allow_host* accepts. Its request carries no credential header and no
+    ambient credential, and every later hop stays anonymous. The initial
+    request URL must pass the same transport rule.
+    """
+
+    loopback_http: bool = False
+    allow_host: Callable[[str], bool] | None = None
+
+
+_LEGACY_ANONYMOUS_FOLLOW = AnonymousCrossOriginFollow()
+
+
+def insecure_transport_refusal(url: str, *, loopback_http: bool = False) -> str | None:
+    """Return why *url* may not carry a request, else ``None``.
+
+    HTTPS is always allowed; plain HTTP only to a loopback host and only when
+    *loopback_http* is set.
+    """
+    from apm_cli.utils.net import is_loopback_host
+
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme == "https":
+        return None
+    if scheme == "http" and loopback_http and is_loopback_host(parts.hostname):
+        return None
+    return REFUSED_INSECURE_TRANSPORT
+
+
+def _cross_origin_refusal(target: str, policy: AnonymousCrossOriginFollow) -> str | None:
+    """Return why an out-of-bound *target* may not be followed anonymously."""
+    refusal = insecure_transport_refusal(target, loopback_http=policy.loopback_http)
+    if refusal is not None:
+        return refusal
+    host = urllib.parse.urlsplit(target).hostname or ""
+    if policy.allow_host is not None and not policy.allow_host(host):
+        return REFUSED_HOST_NOT_ALLOWED
+    return None
+
+
 def _carries_credentials(headers: Mapping[str, str]) -> bool:
     names = {name.lower() for name in CREDENTIAL_HEADER_NAMES}
     return any(name.lower() in names for name in headers)
@@ -318,6 +379,7 @@ def origin_bounded_request(
     data: Any = None,
     max_hops: int = MAX_REDIRECT_HOPS,
     follow_cross_origin_without_credentials: bool = False,
+    cross_origin: AnonymousCrossOriginFollow | None = None,
     ambient_credentials: bool = True,
     bind_query: bool = False,
     **kwargs: Any,
@@ -341,6 +403,12 @@ def origin_bounded_request(
     follow: an out-of-bound HTTPS hop is followed with every credential header
     removed instead of being refused; later hops stay anonymous.
 
+    *cross_origin* (:class:`AnonymousCrossOriginFollow`) is the policy form of
+    that follow: the initial URL and every out-of-bound hop must pass its
+    transport rule and host hook, else :class:`RedirectRefusedError` with
+    reason ``insecure-transport`` or ``host-not-allowed`` is raised before
+    anything is sent to that URL (``response`` is ``None`` for the initial URL).
+
     ``bind_query`` also bounds every hop by *base_url*'s query (see
     :func:`origin_bound_refusal`). The returned response's ``history`` lists
     the redirect responses that were followed, oldest first.
@@ -348,7 +416,12 @@ def origin_bounded_request(
     for reserved in ("allow_redirects", "auth"):
         if reserved in kwargs:
             raise TypeError(f"origin_bounded_request owns {reserved!r}")
-    if data is not None and follow_cross_origin_without_credentials:
+    if follow_cross_origin_without_credentials and cross_origin is not None:
+        raise TypeError("pass either follow_cross_origin_without_credentials or cross_origin")
+    policy = cross_origin
+    if follow_cross_origin_without_credentials:
+        policy = _LEGACY_ANONYMOUS_FOLLOW
+    if data is not None and policy is not None:
         raise TypeError("a request body cannot follow redirects to another origin")
     method = method.upper()
     request_headers = dict(headers or {})
@@ -356,6 +429,12 @@ def origin_bounded_request(
     initial_refusal = origin_bound_refusal(url, base_url=base_url, bind_query=bind_query)
     if initial_refusal is not None:
         raise ValueError(f"request URL is outside {origin}: {_REFUSAL_TEXT[initial_refusal]}")
+    if cross_origin is not None:
+        transport = insecure_transport_refusal(url, loopback_http=cross_origin.loopback_http)
+        if transport is not None:
+            raise RedirectRefusedError(
+                reason=transport, origin=origin, target_origin=origin_label(url)
+            )
     if not ambient_credentials or _carries_credentials(request_headers):
         kwargs["auth"] = _NO_AMBIENT_CREDENTIALS
     if data is not None:
@@ -383,12 +462,16 @@ def origin_bounded_request(
         reason = origin_bound_refusal(target, base_url=base_url, bind_query=bind_query)
         if (
             reason in (REFUSED_OUTSIDE_ORIGIN, REFUSED_OUTSIDE_BASE_PATH, REFUSED_OUTSIDE_QUERY)
-            and follow_cross_origin_without_credentials
-            and urllib.parse.urlsplit(target).scheme.lower() == "https"
+            and policy is not None
         ):
-            request_headers = _without_credentials(request_headers)
-            kwargs["auth"] = _NO_AMBIENT_CREDENTIALS
-            reason = None
+            verdict = _cross_origin_refusal(target, policy)
+            if verdict is None:
+                request_headers = _without_credentials(request_headers)
+                kwargs["auth"] = _NO_AMBIENT_CREDENTIALS
+                reason = None
+            elif cross_origin is not None:
+                # The legacy boolean follow keeps its out-of-bound reason.
+                reason = verdict
         if (
             reason is None
             and response.status_code not in _METHOD_PRESERVING_STATUS
@@ -398,7 +481,9 @@ def origin_bounded_request(
         if reason is None and hops >= max_hops:
             reason = REFUSED_HOP_LIMIT
         if reason is not None:
-            raise RedirectRefusedError(reason=reason, origin=origin, response=response)
+            raise RedirectRefusedError(
+                reason=reason, origin=origin, response=response, target_origin=origin_label(target)
+            )
         _close_quietly(response)
         history.append(response)
         hops += 1

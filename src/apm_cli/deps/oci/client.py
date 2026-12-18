@@ -9,12 +9,13 @@ registry and verifies what it reads:
   with a Bearer token from the challenge realm, or Basic credentials, taken
   from a :class:`~apm_cli.deps.oci.credentials.CredentialProvider`. Tokens are
   cached per (registry origin, scope) for the life of the client.
-* Redirects (blob storage often lives on a CDN) are followed hop by hop, at
-  most :data:`MAX_REDIRECTS`. Each hop is sent through the origin-bounded HTTP
-  owner (``utils/http_credentials.origin_bounded_request``) with no automatic
-  follow; a hop must be HTTPS (plain HTTP only for loopback) and pass the
-  optional ``allow_host`` hook. Credentials go only to the registry origin,
-  compared with the owner's :func:`origin_key`.
+* Redirects (blob storage often lives on a CDN) are followed by the
+  origin-bounded HTTP owner (``utils/http_credentials.origin_bounded_request``)
+  under an :class:`~apm_cli.utils.http_credentials.AnonymousCrossOriginFollow`
+  policy, at most :data:`MAX_REDIRECTS`: every hop is HTTPS (plain HTTP only
+  for loopback) and every off-origin hop passes the optional ``allow_host``
+  hook. Credentials go only to the origin they were built for; once a redirect
+  leaves it, the rest of the chain is anonymous.
 
 Every failure raises :class:`~apm_cli.deps.oci.outcomes.OciError`. Nothing is
 printed, and no credential, token or redirect query ever reaches a message.
@@ -37,7 +38,10 @@ from datetime import UTC, datetime
 import requests
 
 from ...utils.http_credentials import (
-    REDIRECT_STATUS_CODES,
+    REFUSED_HOST_NOT_ALLOWED,
+    REFUSED_HTTPS_DOWNGRADE,
+    REFUSED_INSECURE_TRANSPORT,
+    AnonymousCrossOriginFollow,
     CredentialScopedSession,
     RedirectRefusedError,
     origin_bounded_request,
@@ -58,7 +62,9 @@ REQUEST_TIMEOUT_SECONDS = 30
 _MAX_TOKEN_RESPONSE_BYTES = 256 * 1024
 _MAX_REFERRER_PAGES = 16
 _CHUNK = 64 * 1024
-# OCI registry throttling (distribution-spec), not a GitHub API signal.
+# OCI registry throttling (distribution-spec), not a GitHub API signal. The
+# github_rate_limit owner classifies GitHub throttles only; its Retry-After
+# reader is private and seconds-only, while registries also send HTTP-dates.
 _RETRY_AFTER = "Retry-After"  # architecture-authority-exempt: oci-registry-throttle
 
 OCI_INDEX = "application/vnd.oci.image.index.v1+json"
@@ -136,17 +142,6 @@ def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _check_transport(url: str) -> None:
-    parts = urllib.parse.urlsplit(url)
-    scheme = parts.scheme.lower()
-    if scheme == "https" or (scheme == "http" and is_loopback_host(parts.hostname)):
-        return
-    raise OciError(
-        OciOutcome.INSECURE_TRANSPORT,
-        f"refusing a non-HTTPS hop to {origin_label(url) if scheme else 'a relative URL'}",
-    )
-
-
 def parse_challenges(header: str) -> dict[str, dict[str, str]]:
     """Parse ``WWW-Authenticate`` into ``{scheme-lowercase: {param: value}}``."""
     text = header or ""
@@ -218,13 +213,15 @@ class OciClient:
 
     # -- transport ---------------------------------------------------------
 
-    def _hop(
+    def _count_response(self, response: requests.Response, *_args: object, **_kw: object) -> None:
+        self.requests_made += 1
+
+    def _send(
         self, method: str, url: str, headers: Mapping[str, str], stream: bool
     ) -> requests.Response:
-        """Send exactly one HTTP request; never follow a redirect."""
+        """One request through the transport owner, redirects included."""
         if self._offline:
             raise OciError(OciOutcome.NETWORK, f"offline: refusing to contact {origin_label(url)}")
-        self.requests_made += 1
         try:
             return origin_bounded_request(
                 self._session,
@@ -232,15 +229,28 @@ class OciClient:
                 url,
                 base_url=origin_root(url),
                 headers=headers,
-                max_hops=0,
+                max_hops=MAX_REDIRECTS,
+                cross_origin=AnonymousCrossOriginFollow(
+                    loopback_http=True, allow_host=self._allow_host
+                ),
                 ambient_credentials=False,
                 timeout=REQUEST_TIMEOUT_SECONDS,
                 stream=stream,
+                hooks={"response": [self._count_response]},
             )
         except RedirectRefusedError as refused:
-            if refused.response is None:
-                raise OciError(OciOutcome.NETWORK, str(refused)) from None
-            return refused.response
+            if refused.response is not None:
+                _close(refused.response)
+            target = refused.target_origin or origin_label(url)
+            if refused.reason in (REFUSED_INSECURE_TRANSPORT, REFUSED_HTTPS_DOWNGRADE):
+                raise OciError(
+                    OciOutcome.INSECURE_TRANSPORT, f"refusing a non-HTTPS request to {target}"
+                ) from None
+            if refused.reason == REFUSED_HOST_NOT_ALLOWED:
+                raise OciError(
+                    OciOutcome.NETWORK, f"redirect to {target} is not allowed by policy"
+                ) from None
+            raise OciError(OciOutcome.NETWORK, str(refused)) from None
         except requests.exceptions.SSLError:
             raise OciError(OciOutcome.TLS, f"TLS failure talking to {origin_label(url)}") from None
         except (requests.RequestException, ValueError):
@@ -255,7 +265,7 @@ class OciClient:
         auth_origin: object,
         stream: bool = False,
     ) -> requests.Response:
-        """Follow redirects manually; *auth* goes only to *auth_origin* hops."""
+        """Send *url*; *auth* is attached only when *url* is on *auth_origin*."""
         return self._follow_final(method, url, headers, auth, auth_origin, stream)[0]
 
     def _follow_final(
@@ -268,29 +278,11 @@ class OciClient:
         stream: bool = False,
     ) -> tuple[requests.Response, str]:
         """:meth:`_follow`, also returning the URL that answered (the last hop)."""
-        current = url
-        _check_transport(current)
-        for hop in range(MAX_REDIRECTS + 1):
-            send = dict(headers)
-            if auth and origin_key(current) == auth_origin:
-                send.update(auth)
-            response = self._hop(method, current, send, stream)
-            location = response.headers.get("Location")
-            if response.status_code not in REDIRECT_STATUS_CODES or not location:
-                return response, current
-            _close(response)
-            if hop == MAX_REDIRECTS:
-                break
-            target = urllib.parse.urljoin(current, location)
-            _check_transport(target)
-            parts = urllib.parse.urlsplit(target)
-            if parts.username is not None or parts.password is not None:
-                raise OciError(OciOutcome.NETWORK, "a redirect target embeds credentials")
-            self._check_allowed(parts.hostname or "", "redirect")
-            current = target
-        raise OciError(
-            OciOutcome.NETWORK, f"more than {MAX_REDIRECTS} redirects from {origin_label(url)}"
-        )
+        send = dict(headers)
+        if auth and origin_key(url) == auth_origin:
+            send.update(auth)
+        response = self._send(method, url, send, stream)
+        return response, response.url or url
 
     def _check_allowed(self, host: str, what: str) -> None:
         if self._allow_host is not None and not self._allow_host(host):
@@ -415,7 +407,6 @@ class OciClient:
         )
 
     def _fetch_token(self, realm: str, service: str | None, scope: str) -> str:
-        _check_transport(realm)
         realm_parts = urllib.parse.urlsplit(realm)
         if realm_parts.username is not None or realm_parts.password is not None:
             raise OciError(OciOutcome.AUTH_REQUIRED, "token realm embeds credentials")
@@ -597,7 +588,7 @@ class OciClient:
         return found
 
     def get_document(self, url: str, cap: int = 256 * 1024) -> bytes | None:
-        """GET *url* with no credentials under the same per-hop rules; None on 404."""
+        """GET *url* with no credentials under the same transport rules; None on 404."""
         response = self._follow("GET", url, {"Accept": "application/json"}, {}, None, True)
         if response.status_code == 404:
             _close(response)
