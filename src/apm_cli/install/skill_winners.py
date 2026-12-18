@@ -515,6 +515,23 @@ def _deployed_skill(value: str, prefixes) -> str | None:
     return None
 
 
+def shadowed_skill_message(
+    name: str, shallower: tuple[str, ...], losers: list[str]
+) -> tuple[str, str]:
+    """The one line for a skill name a shallower package wins, and its detail (#7075)."""
+    kept = "', '".join(package_label(key) for key in shallower)
+    losers = [package_label(loser) for loser in losers]
+    skipped = ", ".join(f"'{loser}'" for loser in losers)
+    message = (
+        f"Skill '{name}': kept '{kept}' (declared at a shallower depth), "
+        f"skipped {len(losers)}: {skipped}."
+    )
+    detail = "\n".join(
+        f"'{loser}' also ships skill '{name}'; its copy is not deployed." for loser in losers
+    )
+    return message, detail
+
+
 def package_label(key: str) -> str:
     """*key* in the one local-path form APM prints: in CI an absolute local package is
     never named by its parent folders (``core/json_envelope.local_path_field``)."""
@@ -843,12 +860,13 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
         if winners.tie_loser(key, name):
             continue  # a same-depth loss is announced once, when the winner changes
         if diagnostics is not None:
-            shallower = "', '".join(winners.shallower_of(name))
-            diagnostics.warn_once(
-                f"Skill '{name}' not deployed: '{shallower}' also ships it, declared at a "
-                "shallower depth, and wins",
-                package=key,
-                key=f"shadowed-skill:{name}",
+            shallower = winners.shallower_of(name)
+            diagnostics.same_name_grouped(
+                f"shadowed-skill:{name}",
+                key,
+                lambda losers, name=name, shallower=shallower: shadowed_skill_message(
+                    name, shallower, losers
+                ),
             )
     if native_lost:
         # Only the root is contested: its uncontested children still deploy.

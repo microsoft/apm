@@ -20,7 +20,7 @@ from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.console import _rich_warning
+from apm_cli.utils.console import _rich_info, _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -1072,7 +1072,7 @@ class BaseIntegrator:
         already match the file (not *contested*) loses it silently: it never reports a
         path the winner holds, so a named install never moves the recorded owner (#6693).
         """
-        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claims_message
         from apm_cli.utils.diagnostics import printable_ascii_text
 
         gate = getattr(self, "_overwrite_gate", None)
@@ -1084,15 +1084,14 @@ class BaseIntegrator:
             return False
         if not contested:
             return True
-        message = lost_claim_message(
-            printable_ascii_text(rel_path),
-            printable_ascii_text(winner),
-            printable_ascii_text(gate.owner),
-        )
+        path, kept = printable_ascii_text(rel_path), printable_ascii_text(winner)
+        loser = printable_ascii_text(gate.owner)
         if diagnostics is not None:
-            diagnostics.warn(message)
+            diagnostics.same_name_grouped(
+                f"same-name:{path}", loser, lambda losers: lost_claims_message(path, kept, losers)
+            )
         else:
-            _rich_warning(message)
+            _rich_info(lost_claims_message(path, kept, [loser])[0])
         return True
 
     def _check_adopt_or_skip(

@@ -188,6 +188,40 @@ def test_same_name_skills_are_reported_in_the_summary_and_skipped(
     assert ".claude/skills/group-b/review" in lines[0]
 
 
+def test_several_same_name_skills_in_one_package_print_one_grouped_line(
+    lifecycle_world: World,
+) -> None:
+    """#7075: a package with two same-name skill pairs prints one counted line, not one
+    line per pair; each pair and its --skill remedy show only with --verbose."""
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+    for group in ("group-a", "group-b"):
+        folder = package / ".claude/skills" / group / "lint"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: lint\ndescription: {group} lint.\n---\n{group}\n", encoding="ascii"
+        )
+    _skill(package, ".claude/skills/fmt")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _deployed(world) == ["fmt"]
+    assert "appears more than once" not in output, output
+    grouped = [
+        line for line in output.splitlines() if "2 skill names appear more than once" in line
+    ]
+    assert len(grouped) == 1 and "[!]" in grouped[0], output
+
+    verbose = driver.run(world, ("install", "../npx-layout", "--verbose"))
+
+    told = verbose.stdout + verbose.stderr
+    assert verbose.returncode == 0, told
+    assert len([line for line in told.splitlines() if "appears more than once" in line]) == 2
+
+
 def test_the_printed_skill_hint_adds_that_skill_and_keeps_the_others(
     lifecycle_world: World,
 ) -> None:

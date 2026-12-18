@@ -31,6 +31,8 @@ CATEGORY_SECURITY = "security"
 CATEGORY_POLICY = "policy"
 CATEGORY_AUTH = "auth"
 CATEGORY_DRIFT = "drift"
+# Expected same-name dedup: one kept copy, the others skipped (#7075).
+CATEGORY_SAME_NAME = "same_name"
 CATEGORY_INFO = "info"
 
 # Drift severities: kinds of divergence from the lockfile-defined state.
@@ -48,6 +50,7 @@ _CATEGORY_ORDER = [
     CATEGORY_AGENT_LOSSY_COMPILATION,
     CATEGORY_WARNING,
     CATEGORY_ERROR,
+    CATEGORY_SAME_NAME,
     CATEGORY_INFO,
 ]
 
@@ -196,12 +199,51 @@ class DiagnosticCollector:
         The first call records ``render([item])``; each later new item re-renders
         the same warning in place, so N packages give one line, not N.
         """
+        self._record_grouped(
+            key, item, lambda items: (render(items), ""), category=CATEGORY_WARNING
+        )
+
+    def warn_grouped_detail(
+        self,
+        key: str,
+        item: str,
+        render: Callable[[list[str]], tuple[str, str]],
+        *,
+        package: str = "",
+    ) -> None:
+        """Like :meth:`warn_grouped`, where *render* returns ``(message, detail)``; the
+        detail (one line per item) shows only with ``--verbose`` (#7075)."""
+        self._record_grouped(key, item, render, category=CATEGORY_WARNING, package=package)
+
+    def same_name_grouped(
+        self, key: str, item: str, render: Callable[[list[str]], tuple[str, str]]
+    ) -> None:
+        """One ``[i]`` line per deployed path or skill name several packages ship (#7075).
+
+        Keeping one copy and skipping the others is the expected dedup, not a user
+        action, so it is informational; *render* returns ``(message, detail)`` and the
+        per-package detail shows only with ``--verbose``.
+        """
+        self._record_grouped(key, item, render, category=CATEGORY_SAME_NAME)
+
+    def _record_grouped(
+        self,
+        key: str,
+        item: str,
+        render: Callable[[list[str]], tuple[str, str]],
+        *,
+        category: str,
+        package: str = "",
+    ) -> None:
         with self._lock:
             index, items = self._grouped.get(key, (len(self._diagnostics), []))
             if item in items:
                 return
             items.append(item)
-            diagnostic = Diagnostic(message=render(list(items)), category=CATEGORY_WARNING)
+            message, detail = render(list(items))
+            diagnostic = Diagnostic(
+                message=message, category=category, package=package, detail=detail
+            )
             if key in self._grouped:
                 self._diagnostics[index] = diagnostic
             else:
@@ -493,6 +535,8 @@ class DiagnosticCollector:
                 self._render_warning_group(items)
             elif cat == CATEGORY_ERROR:
                 self._render_error_group(items)
+            elif cat == CATEGORY_SAME_NAME:
+                self._render_same_name_group(items)
             elif cat == CATEGORY_INFO:
                 self._render_info_group(items)
 
@@ -612,6 +656,20 @@ class DiagnosticCollector:
             _rich_warning(f"  [!] {pkg_prefix}{_shown_detail(d.message)}")
             if d.detail and self.verbose:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
+
+    def _render_same_name_group(self, items: list[Diagnostic]) -> None:
+        for d in items:
+            _rich_info(f"  [i] {_shown_detail(d.message)}")
+            if d.detail and self.verbose:
+                self._render_detail_lines(d.detail)
+        if not self.verbose and any(d.detail for d in items):
+            _rich_info("    Run with --verbose to see each skipped copy")
+
+    @staticmethod
+    def _render_detail_lines(detail: str) -> None:
+        # Escape first: splitlines() also breaks on \r, \x0b, \x0c, \x1c and \x85.
+        for line in _shown_detail(detail).split("\n"):
+            _rich_echo(f"    +- {line}", color="dim")
 
     def _render_lossy_agent_compilation_group(self, items: list[Diagnostic]) -> None:
         """Render per-agent losses and deduplicate their shared remediation."""

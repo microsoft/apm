@@ -894,9 +894,13 @@ def report_skill_discovery(
         return True
     found = package_skills(Path(package_info.install_path), package_info)  # type: ignore[attr-defined]
     tokens = skill_subset_filter_tokens(skill_subset)
+    for message in found.warnings:
+        diagnostics.warn(message, package=package)
+    for message in found.conflict_messages(install_spec, tokens):
+        diagnostics.warn_grouped_detail(  # type: ignore[attr-defined]
+            f"skill-conflicts:{package}", message, _conflicts_summary, package=package
+        )
     for message in (
-        *found.warnings,
-        *found.conflict_messages(install_spec, tokens),
         *found.shadow_messages(install_spec, tokens),
         *(found.shared_name_messages(install_spec) if tokens is None else ()),
     ):
@@ -908,6 +912,20 @@ def report_skill_discovery(
         diagnostics.error(refusal, package=package)
         return False
     return True
+
+
+def _conflicts_summary(messages: list[str]) -> tuple[str, str]:
+    """One line for a package's same-name skill conflicts (#7075): a single conflict keeps
+    its full line and remedy; several are counted, each named under ``--verbose``."""
+    if len(messages) == 1:
+        return messages[0], ""
+    return (
+        f"{len(messages)} skill names appear more than once in this package, so none of "
+        "those skills is installed. Run with --verbose to see each one and the --skill "
+        "selection that installs it.",
+        # The warning renderer prefixes the first detail line; the rest carry their own.
+        "\n    +- ".join(messages),
+    )
 
 
 def _selection_refusal(

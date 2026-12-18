@@ -139,7 +139,7 @@ def test_an_instruction_install_does_not_deploy_reaches_claude_through_agents_md
     markers = (*_MARKERS, "A_SHARED", "MINE.")
 
     installed = output(scenario.run("install", "--no-policy", cwd=project))
-    assert "kept pa's (declared first), skipped pb's" in installed, installed
+    assert "kept pa's (declared first), skipped pb." in installed, installed
     assert "not managed by APM" in installed, installed
     for step in ("compile", "install", "compile"):
         args = ("install", "--no-policy") if step == "install" else ("compile",)

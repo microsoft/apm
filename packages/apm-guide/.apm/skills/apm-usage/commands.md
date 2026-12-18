@@ -86,8 +86,8 @@ outside-constraint `Latest`.
 Same-named skills keep other packages' unique assets and personal files; the
 shallower declaration wins, and at the same depth the first declared package
 wins (one line announces a changed winner) in project and global scope. Same-name agents, prompts and
-instructions follow the same rule on every install (the loser is skipped with
-one warning). Use ordinary `apm install` after source or target changes; `--frozen`
+instructions follow the same rule on every install (losers are skipped; one `[i]`
+line per deployed path names them, `--verbose` lists each). Use ordinary `apm install` after source or target changes; `--frozen`
 keeps recorded ownership. Overwrite warnings name the previous owner when known.
 Fix unreadable sources before retrying, not by resetting the lockfile. See
 [shared-skill behavior](https://microsoft.github.io/apm/reference/cli/install/#behavior).

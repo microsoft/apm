@@ -409,7 +409,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **Shared skill assets.** When dependencies at different depths ship a skill
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
-  deeper copy is not written (one warning names both). When dependencies at the
+  deeper copy is not written (one `[i]` line per skill names the kept and
+  skipped packages; `--verbose` lists each skipped copy). When dependencies at the
   same depth ship a skill with the same name, the first declared one wins
   (manifest order, direct dependencies first, transitive ones in lockfile
   order, which sorts by depth and then repository URL, so a marketplace
@@ -432,8 +433,10 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **Same-name agents, prompts and instructions.** When two dependencies ship
   one that deploys to the same file, the same rule decides on every install:
   the shallower declaration wins, and at the same depth the first declared
-  one wins. The other package's copy is not written, one warning names both,
-  and `apm.lock.yaml` records the file under the winner only.
+  one wins. The other packages' copies are not written, and `apm.lock.yaml`
+  records the file under the winner only. Install prints one `[i]` line per
+  deployed path with the number of packages, the kept one and the skipped ones;
+  `--verbose` lists each skipped copy and the rename that would deploy both.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh

@@ -2170,7 +2170,7 @@ def _collisions(diagnostics) -> list[str]:
         item.message
         for items in diagnostics.by_category().values()
         for item in items
-        if "both ship an instruction named 'style'" in item.message
+        if "packages ship an instruction named 'style'" in item.message
     ]
 
 
