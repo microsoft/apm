@@ -20,7 +20,7 @@ APM keeps using the recorded commits until you run `apm update`, `apm lock
 
 ## Purpose
 
-This is a **Working Draft**. A new or promoted lockfile whose packages record a
+A new or promoted lockfile whose packages record a
 `content_hash` uses version `"4"`; otherwise ordinary projects use `"1"` (plain Git projects)
 or `"2"` (projects with at least one registry-sourced dependency or Git
 semver-resolved dependency). The bump is opportunistic; see

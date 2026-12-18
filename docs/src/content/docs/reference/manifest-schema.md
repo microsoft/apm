@@ -8,8 +8,7 @@ sidebar:
 > **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/). To validate a manifest, pick a schema from [Published JSON schemas](../../specs/schemas/).
 
 <dl>
-<dt>Version</dt><dd>0.3 (Working Draft)</dd>
-<dt>Date</dt><dd>2026-05-20</dd>
+<dt>Status</dt><dd>Stable for APM 1.x</dd>
 <dt>Editors</dt><dd>Daniel Meppiel (Microsoft)</dd>
 <dt>Repository</dt><dd>https://github.com/microsoft/apm</dd>
 <dt>Format</dt><dd>YAML 1.2</dd>
@@ -17,7 +16,7 @@ sidebar:
 
 ## Status of This Document
 
-This is a **Working Draft**. It may be updated, replaced, or made obsolete at any time. It is inappropriate to cite this document as other than work in progress.
+This page is stable for APM 1.x: changes within 1.x only add, as the [compatibility guarantees](../compatibility-guarantees/) describe.
 
 This specification defines the manifest format (`apm.yml`) used by the Agent Package Manager (APM). Feedback is welcome via [GitHub Issues](https://github.com/microsoft/apm/issues).
 
