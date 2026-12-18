@@ -43,3 +43,21 @@ def test_deliberate_zero_replays_as_the_explicit_none_selection() -> None:
 
 def test_a_lock_without_the_field_never_reads_as_zero() -> None:
     assert _row().to_dependency_ref().skill_subset is None
+
+
+def test_pack_filters_deployed_skills_by_the_resolved_subset_of_an_exclusion() -> None:
+    from apm_cli.bundle.plugin_exporter import _plugin_rel_for_deployed_path
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    row = _row(
+        skill_exclude=["lint"],
+        skill_subset=["build", "review"],
+        deployed_files=[
+            ".claude/skills/build/SKILL.md",
+            ".claude/skills/lint/SKILL.md",
+            ".claude/skills/review/SKILL.md",
+        ],
+    )
+    tokens = skill_subset_filter_tokens(row.skill_subset)
+    kept = [p for p in row.deployed_files if _plugin_rel_for_deployed_path(p, tokens) is not None]
+    assert kept == [".claude/skills/build/SKILL.md", ".claude/skills/review/SKILL.md"]
