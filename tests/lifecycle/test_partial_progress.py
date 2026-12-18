@@ -22,7 +22,10 @@ pytestmark = [
 _BEFORE = {"apm.yml": "a", "apm.lock.yaml": "l", ".agents/skills/lint/SKILL.md": "s", "x.md": "u"}
 _AFTER = {"apm.yml": "a", "apm.lock.yaml": "l", "x.md": "u"}  # the owned skill is gone
 _OWN = (".agents/skills/lint", "apm.yml", "apm.lock.yaml")
-_OUTPUT = "Filesystem cleanup may be partial. Run 'apm prune' to finish, then run 'apm audit'.\n"
+_OUTPUT = (
+    "[x] Failed to update apm.lock.yaml\n"
+    "Filesystem cleanup may be partial. Run 'apm prune' to finish, then run 'apm audit'.\n"
+)
 _CONVERGED = RemedyRun(("prune",), 0, 0, ())
 
 
@@ -76,17 +79,45 @@ def test_iii_a_remedy_that_fails_or_does_not_converge_is_red() -> None:
     ]
 
 
+_PRUNE_FAILURE = (
+    "[x] Failed to update apm.lock.yaml: Could not generate apm.lock.yaml\n"
+    "Package directories already removed: _local/lint.\n"
+    "Filesystem cleanup may be partial. Run 'apm prune' to finish, then run 'apm audit'.\n"
+)
+
+
 @pytest.mark.parametrize(
     ("output", "argv"),
     [
-        ("Run 'apm prune' to finish the filesystem cleanup, then run 'apm audit'.", ("prune",)),
-        ("run `apm install` to bring apm.lock.yaml back in sync", ("install",)),
-        ('Run "apm install --frozen" first', ("install", "--frozen")),
-        ("Run apm install", None),  # unquoted: not a named command
+        (_PRUNE_FAILURE, ("prune",)),  # named on a continuation line of the [x] block
+        ("[!] run `apm install` to bring apm.lock.yaml back in sync\n", ("install",)),
+        ('Error: Run "apm install --frozen" first\n', ("install", "--frozen")),
+        ("[x] Run apm install\n", None),  # unquoted: not a named command
     ],
 )
-def test_the_remedy_is_the_first_quoted_apm_command(output, argv) -> None:
+def test_the_remedy_is_the_first_quoted_apm_command_on_a_failure_line(output, argv) -> None:
     assert named_remedy(output) == argv
+
+
+def test_an_info_hint_before_the_failure_never_stands_in_for_its_remedy() -> None:
+    output = "[i] Run 'apm compile' to refresh AGENTS.md.\n" + _PRUNE_FAILURE
+    assert named_remedy(output) == ("prune",)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "[i] Run 'apm compile' to refresh AGENTS.md.\n[x] Install failed.\n",
+        "[x] Install failed: Permission denied.\n  |-- Run 'apm compile' to see the tree\n",
+        "[+] Installed 2 dependencies. Run 'apm audit' to check them.\n",
+    ],
+    ids=["info-hint-only", "tree-line-after-failure", "success-line"],
+)
+def test_a_remedy_named_outside_a_failure_report_credits_nothing(output) -> None:
+    assert named_remedy(output) is None
+    assert _check(failure_output=output) == [
+        "(ii) the failure output names no remedy command (Run 'apm ...')"
+    ]
 
 
 def test_run_remedy_runs_the_remedy_twice_and_records_the_second_diff() -> None:

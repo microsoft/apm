@@ -21,6 +21,7 @@ import yaml
 
 from apm_cli.install.harness_overlay import load_receipt, state_path
 from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -275,6 +276,50 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
     assert installed.returncode == 0, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(ci), who="ci", args=args)
     oracles.ci_team_only(before, ci.snapshot(), ["claude"], args=args)
+
+
+_SHARE_REMEDY_LEAVES_CI_RED = KnownFailure(
+    "#7008",
+    "following the printed share remedy leaves the CI frozen install red",
+    r"following the printed share remedy leaves CI frozen red",
+)
+
+
+@_SHARE_REMEDY_LEAVES_CI_RED.mark()
+def test_ci_frozen_passes_once_ana_follows_the_printed_share_remedy(tmp_path: Path) -> None:
+    """TEAM-INFERENCE remedy (D2, QL triage): Ana's first install runs before CLAUDE.md
+    is tracked, so claude stays hers and she is told to commit the folder to share it.
+    Once she does, a fresh CI install must pass frozen, name its source once, and never
+    tell CI to move aside a team file her own share remedy committed."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\nlicense: MIT\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    first = ana.apm("install")
+    assert first.returncode == 0 and "commit the folder" in first.stdout, _args(ana, first)
+    ana.git("add", "-f", ".claude")
+    ana.commit_push("team setup, sharing claude as the install advised")
+    ci = world.ci()
+
+    installed = ci.apm("install")
+
+    args = _args(ci, installed)
+    output = installed.stdout + installed.stderr
+    assert installed.returncode == 0, (
+        "following the printed share remedy leaves CI frozen red",
+        args,
+    )
+    assert "move it aside" not in output, args
+    sources = [
+        line for line in output.splitlines() if "Targets:" in line or "inferred from" in line
+    ]
+    assert len(sources) == 1, (sources, args)
 
 
 def test_ci_with_nothing_to_infer_names_the_team_declaration(tmp_path: Path) -> None:
