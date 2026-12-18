@@ -136,7 +136,8 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 
 # G8 cells that break the law on a triaged bug (QL triage deputy, 2026-12-17):
 # A update+overlay leaves only empty directories (#6403); B the rerun of an update
-# killed at its deploy commit never records the personal overlay receipt (#6982);
+# killed at its deploy commit never records the personal overlay receipt (#7007,
+# G-OVERLAY-CRASH-REPLAY);
 # C targets remove and D uninstall publish apm.yml before their lockfile commit, and
 # D's rerun refuses (#6966). Strict, never credited; the ceiling only shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
@@ -167,7 +168,7 @@ _EMPTY_A = KnownFailure(
     "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
 )
 _RECEIPT_B = KnownFailure(
-    "#6982", "a rerun never records the personal overlay receipt", _B_SIGNATURE
+    "#7007", "a crash-replayed update never writes the personal overlay receipt", _B_SIGNATURE
 )
 _REMOVE_C = KnownFailure(
     "#6966", "targets remove publishes apm.yml before its lockfile commit", _C_SIGNATURE
