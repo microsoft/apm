@@ -133,3 +133,5 @@ def test_a_profile_reset_owns_only_the_copies_its_record_proves(
     found = law_a.judge(before, law_a.observe(world), ("profile", "reset", "notes"))
 
     assert bool(found) is red, found
+    assert not (project / rel).exists()
+    assert rel in (project / ".git" / "apm" / "personal-skills.json").read_text()
