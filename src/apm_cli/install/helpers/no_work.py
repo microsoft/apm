@@ -185,14 +185,15 @@ def settle_dependency_free(project_root: Path, scope: object, package, logger) -
         report_lockless_leftovers(project_root, package, logger)
 
 
-def retire_after_settle(project_root: Path, scope: object, logger, *, settled: bool) -> None:
+def retire_after_settle(project_root: Path, scope: object, logger, *, held: bool) -> None:
     """A dependency-free install retires the personal files of packages its lock no
-    longer installs (J34 S10), only once its service reconciliation settled (*settled*),
-    never in CI or under --frozen (nothing personal changes there)."""
+    longer installs (J34 S10), called once its service reconciliation settled, never in
+    CI or when the run withholds its writes (*held*: --frozen; nothing personal
+    changes there)."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.lens.ci_scope import is_ci
 
-    if not settled or is_user_scope(scope) or is_ci():
+    if held or is_user_scope(scope) or is_ci():
         return
     from apm_cli.install.overlay_retire import retire_dead_at
 
