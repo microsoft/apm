@@ -166,6 +166,7 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
     hands_off = (
         set(lockfile.mcp_servers or ()) if not any(lockfile.mcp_target_servers.values()) else set()
     )
+    configs = lockfile.mcp_configs or {}
     for record in lockfile.deployment_ledger.records.values():
         locator = record.locator
         if (
@@ -174,10 +175,27 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
             and locator.runtime is not None
             and _is_mcp_entry_hash(record.content_hash) is fingerprinted
             and locator.value not in (lockfile.mcp_target_servers.get(locator.runtime) or ())
-            and locator.value not in hands_off
+            and not _authored_hands_off(locator.value, locator.runtime, hands_off, configs)
         ):
             pending.setdefault(locator.runtime, set()).add(locator.value)
     return pending
+
+
+def _authored_hands_off(
+    name: str, runtime: str, hands_off: set[str], configs: dict[str, Any]
+) -> bool:
+    """Whether an authored empty map leaves *name* on *runtime* alone.
+
+    Only where the lock's recorded declaration still deploys to *runtime*: a runtime it
+    no longer selects holds a refused retirement's leftover, the shape a narrowed
+    ``--target`` refusal writes, never an authored claim (#7126).
+    """
+    if name not in hands_off:
+        return False
+    from apm_cli.install.mcp.kept_verdict import declares_runtime
+
+    declaration = configs.get(name)
+    return declaration is None or declares_runtime(declaration, runtime)
 
 
 def _carry_pending_mcp_rows(

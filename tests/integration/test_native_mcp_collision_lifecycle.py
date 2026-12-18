@@ -3497,3 +3497,56 @@ def test_an_empty_map_still_retires_a_fingerprinted_row_the_lock_no_longer_lists
     assert "notes" not in scenario.servers("claude"), retired.stdout + retired.stderr
     _success(scenario.install())
     assert "notes" not in scenario.servers("claude")
+
+
+@pytest.mark.parametrize("restored", [True, False], ids=["restored", "still-edited"])
+def test_a_refusal_under_a_narrowed_target_stays_pending_on_another_machine(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    restored: bool,
+) -> None:
+    """#7126: the #4899 world installed with ``--target claude`` only. claude's edited
+    registry entry refuses its retirement, and no runtime of the run claims the codex-only
+    declaration, so the writer leaves the server listed beside an empty ownership map: the
+    shape an authored-empty map has. It is still APM's pending retirement. On a machine
+    without the write receipt, a complete install retires the restored entry, or keeps
+    an edited one with the remedy."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        _success(scenario.install())
+    original = scenario.servers("claude")["registered"]
+    edited = {**original, "url": "http://127.0.0.1:9/personal"}
+    scenario.edit("claude", "registered", edited)
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    scenario.declare(
+        [
+            {
+                **_http("http://127.0.0.1:8000/registered"),
+                "name": "io.example/registered",
+                "targets": ["codex"],
+            }
+        ]
+    )
+    refused = scenario.install(targets="claude")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert not any(scenario.lock().mcp_target_servers.values())
+    assert "io.example/registered" in scenario.lock().mcp_servers
+    if restored:
+        scenario.edit("claude", "registered", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    result = scenario.install()
+
+    output = " ".join((result.stdout + result.stderr).split())
+    if restored:
+        _success(result)
+        assert "registered" not in scenario.servers("claude"), output
+        assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
+        return
+    assert scenario.servers("claude")["registered"] == edited, output
+    assert "Kept MCP server" in output, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"io.example/registered"}
