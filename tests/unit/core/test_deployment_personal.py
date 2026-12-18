@@ -264,3 +264,45 @@ def test_outside_an_invocation_the_session_mark_still_names_deny() -> None:
 
     refusal = personal_edit_refusal(session, _RULE)
     assert refusal is not None and "unmanaged_files: deny" in refusal
+
+
+def _unrecorded_session(root: Path) -> SimpleNamespace:
+    """A session holding no ledger record (the empty-team migration's handoff), whose
+    ``record`` registers evidence as the real one does."""
+    from apm_cli.utils.realpath import resolve_path
+
+    session = _session(root, root / _RULE, None)
+    session._records, session._destinations, session._physical_keys = {}, {}, {}
+
+    def record(written, targets, owner, *, evidence_only=False):
+        for path, content_hash in written.items():
+            key = f"claude:{path.name}"
+            session._records[key] = SimpleNamespace(
+                active_owner=owner,
+                content_hash=content_hash,
+                locator=SimpleNamespace(target="claude"),
+            )
+            session._destinations[key] = str(path)
+            session._physical_keys[resolve_path(path).as_posix()] = key
+
+    session.record = record
+    return session
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+def test_an_unrecorded_personal_file_is_adopted_only_while_unedited(
+    tmp_path: Path, edited: bool
+) -> None:
+    # #6972 (J34 step 23): after the empty-team migration a personal copy has a receipt
+    # row but no ledger record. Bytes equal to the receipt prove it APM's own write, so
+    # it is adopted and bound (a later bump updates it); an edited one never is.
+    root, path, _record, digest = _world(tmp_path)
+    claims = _claim(path, digest, _LATER)
+    if edited:
+        path.write_bytes(b"rule\nmine\n")
+    session = _unrecorded_session(root)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert (_RULE in adopted) is not edited
+    assert (_RULE in session._claims) is not edited

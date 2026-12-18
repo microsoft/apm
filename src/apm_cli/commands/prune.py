@@ -660,6 +660,7 @@ def prune(ctx, dry_run):
                     f"forget {len(absent_staging)} stale local bundle staging record(s)"
                 )
             _preview_unclaimed(logger, unclaimed)
+            _preview_dead_personal(project_root, lockfile, logger)
             planned_owner_repairs = (
                 DeploymentLedgerCodec.owner_reference_violations(
                     lockfile,
@@ -854,8 +855,11 @@ def prune(ctx, dry_run):
                 project_root, lockfile, prior_lockfile, logger, unclaimed_targets
             )
         )
-        if pruned_keys and not (dry_run or failed_count or lsp_cleanup_error is not None):
-            _retire_personal_outputs(project_root, lockfile, logger)
+        # Dead owners come from the receipt vs the current lock, never from pruned_keys:
+        # after a pull the lock row is already gone (G9, J38).
+        _retire_personal_outputs(
+            project_root, lockfile, logger, skip=bool(dry_run or failed_count or lsp_cleanup_error)
+        )
 
         _resync_native_plugins(
             project_root,
@@ -978,13 +982,25 @@ def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
     logger.render_summary()
 
 
-def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
+def _preview_dead_personal(project_root: Path, lockfile, logger) -> None:
+    """The dry run names each personal file of a dropped package it would retire or keep."""
+    from ..install.overlay_retire import preview_dead_personal
+    from ..install.overlay_state_file import OverlayStateUnreadable
+
+    with contextlib.suppress(OverlayStateUnreadable):  # the real run names an unreadable one
+        for line in preview_dead_personal(project_root, lockfile):
+            logger.dry_run_notice(line)
+
+
+def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool = False) -> None:
     """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
-    from ..install.overlay_state import retire_uninstalled
+    from ..install.overlay_retire import retire_uninstalled
     from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
+    if skip:  # a dry run, or a failed removal: nothing personal changes either
+        return
     try:
-        notes = retire_uninstalled(project_root, lockfile)
+        notes = retire_uninstalled(project_root, lockfile, named=logger.progress)
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
