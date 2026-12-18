@@ -38,10 +38,10 @@ def _possible(phase: str, scenario: str, side: str, outcome: str) -> bool:
         return outcome == "faults"
     if scenario in NO_LOCKFILE_COMMIT:  # no lockfile commit to fail
         return outcome == "succeeds"
+    if outcome == "faults" and phase == TEAM_SET_WRITE and scenario == "targets-remove":
+        return False  # #6998: the removal publishes apm.yml inside the commit this replaces
     if outcome == "faults" and phase.endswith(".mark_commit"):
         return False  # mark_commit runs after the lockfile commit, which this outcome fails
-    if (phase, scenario, outcome) == (TEAM_SET_WRITE, "targets-remove", "faults"):
-        return False  # the removal publishes with the lockfile commit this outcome fails
     # The failing commit replaces the call: nothing runs after it.
     return not (phase == DEFERRED_COMMIT and side == "after" and outcome == "faults")
 
