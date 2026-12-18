@@ -17,37 +17,26 @@ _TEAM = b"---\nname: review\n---\nReview.\n"
 _MINE = b"# Our team rules\nWrite tests.\n"
 
 
-def _state(
-    files,
-    *,
-    tracked=(),
-    team=None,
-    applied=None,
-    personal=None,
-    manifest=None,
-    exclude=None,
-    mcp=None,
-    writes=(),
-    names=(),
-    record=None,
-    ledger=(),
-    team_dirs=(),
-):
-    return law_a.Ownership(
+def _state(files, **fields):
+    """An Ownership with *files* and only the given *fields* set."""
+    mcp = fields.pop("mcp", None) or {}
+    state = law_a.Ownership(
         files=dict(files),
-        tracked=frozenset(tracked),
-        team=dict(team or {}),
-        team_dirs=tuple(team_dirs),
-        applied=dict(applied or {}),
-        personal=dict(personal or {}),
-        manifest=manifest,
-        exclude=exclude,
-        mcp={(_CONFIG, k): v for k, v in (mcp or {}).items()},
-        mcp_writes=frozenset((_CONFIG, k) for k in writes),
-        mcp_names=frozenset(names),
-        record=record,
-        ledger=frozenset(ledger),
+        tracked=frozenset(fields.pop("tracked", ())),
+        team=dict(fields.pop("team", None) or {}),
+        team_dirs=tuple(fields.pop("team_dirs", ())),
+        applied=dict(fields.pop("applied", None) or {}),
+        personal=dict(fields.pop("personal", None) or {}),
+        manifest=fields.pop("manifest", None),
+        exclude=fields.pop("exclude", None),
+        mcp={(_CONFIG, k): v for k, v in mcp.items()},
+        mcp_writes=frozenset((_CONFIG, k) for k in fields.pop("writes", ())),
+        mcp_names=frozenset(fields.pop("names", ())),
+        record=fields.pop("record", None),
+        ledger=frozenset(fields.pop("ledger", ())),
     )
+    assert not fields, fields
+    return state
 
 
 def _sha(data: bytes) -> str:
