@@ -18,6 +18,7 @@ Covers error/edge branches not exercised by existing test suites:
 
 from __future__ import annotations
 
+import os
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -281,8 +282,9 @@ class TestResolveCredentialFromGit:
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_returns_none_on_timeout(self) -> None:
-        with patched_credential_run(
-            side_effect=subprocess.TimeoutExpired("git", 60),
+        with (
+            patch.dict(os.environ, {"APM_GIT_CREDENTIAL_TIMEOUT": "1"}),
+            patched_credential_run(side_effect=subprocess.TimeoutExpired("git", 60)),
         ):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 

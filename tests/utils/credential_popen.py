@@ -14,6 +14,7 @@ keeps ``call_args`` exactly as a ``subprocess.run`` fake had them. Every other
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -35,7 +36,19 @@ class _CredentialProcess:
         self.stdin = self.stdout = self.stderr = None
 
     def communicate(self, input: str | None = None, timeout: float | None = None):
-        result = self._handler(self.args, input=input, timeout=timeout, env=self._env)
+        # The runner reads in short slices (#6949): the handler answers once, and a
+        # TimeoutExpired answer is a child that never replies, each slice blocking.
+        if not hasattr(self, "_answer"):
+            try:
+                self._answer: Any = self._handler(
+                    self.args, input=input, timeout=timeout, env=self._env
+                )
+            except subprocess.TimeoutExpired as exc:
+                self._answer = exc
+        if isinstance(self._answer, subprocess.TimeoutExpired):
+            time.sleep(timeout or 0)
+            raise subprocess.TimeoutExpired(self.args, timeout or 0)
+        result = self._answer
         self.returncode = result.returncode
         return result.stdout, getattr(result, "stderr", "")
 

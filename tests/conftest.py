@@ -25,6 +25,7 @@
 import contextlib
 import functools
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -261,6 +262,20 @@ def _reset_config_cache():
     config._invalidate_config_cache()
     yield
     config._invalidate_config_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_credential_cancellation():
+    """Clear the credential interrupt latch around each test (#6949).
+
+    A test that drives APM's SIGINT/SIGTERM handler in-process sets the latch, which
+    a CLI run never clears (the interrupt ends the command); every later credential
+    fill on the worker would refuse.
+    """
+    yield
+    owner = sys.modules.get("apm_cli.core.token_manager")
+    if owner is not None:
+        owner._CREDENTIAL_CANCELLED.clear()
 
 
 @contextlib.contextmanager

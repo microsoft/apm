@@ -477,13 +477,17 @@ class TestCredentialTimeout:
             assert GitHubTokenManager._get_credential_timeout() == 60
 
     def test_timeout_used_in_subprocess(self):
-        mock_result = MagicMock(returncode=0, stdout="password=tok\n")
+        """The configured budget bounds the fill; the runner reads in short slices."""
+        import time
+
         with (
-            patch.dict(os.environ, {"APM_GIT_CREDENTIAL_TIMEOUT": "90"}, clear=True),
-            patched_credential_run(return_value=mock_result) as mock_run,
+            patch.dict(os.environ, {"APM_GIT_CREDENTIAL_TIMEOUT": "1"}, clear=True),
+            patched_credential_run(side_effect=subprocess.TimeoutExpired("git", 1)) as mock_run,
         ):
-            GitHubTokenManager.resolve_credential_from_git("github.com")
-            assert mock_run.call_args.kwargs["timeout"] == 90
+            start = time.monotonic()
+            assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
+            assert 1 <= time.monotonic() - start < 5
+            assert mock_run.call_args.kwargs["timeout"] <= 1
 
 
 class TestIsValidCredentialToken:

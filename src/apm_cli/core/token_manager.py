@@ -186,6 +186,16 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
 # hold the lock in run_credential_command when the signal lands.
 _LIVE_CREDENTIAL_CHILDREN: set[subprocess.Popen] = set()
 _LIVE_CREDENTIAL_LOCK = threading.RLock()
+# Set once by the interrupt sweep: the command is stopping, so no worker starts or
+# keeps waiting on a credential child after it (#6949). Never cleared in a CLI run.
+_CREDENTIAL_CANCELLED = threading.Event()
+# How often a running fill checks the latch; one wakeup per slice, no busy loop.
+_CANCEL_POLL_SECONDS = 0.2
+
+
+class CredentialFillCancelled(OSError):
+    """A ``git credential`` command refused or stopped because the command is
+    being interrupted; callers treat it as "no credential", like a failed fill."""
 
 
 def _kill_credential_process_tree(process: subprocess.Popen) -> None:
@@ -219,19 +229,71 @@ def _stop_credential_process_tree(process: subprocess.Popen) -> None:
     process.wait()
 
 
+def _kill_unreaped_tree(process: subprocess.Popen) -> None:
+    """Kill *process*'s tree only while its pid cannot be reused.
+
+    The runner that started the child alone reaps it: every reap in ``subprocess``
+    (``wait``, ``poll``, ``communicate``'s final wait) runs under the handle's
+    ``_waitpid_lock``. Holding that lock with ``returncode`` unset proves the pid is
+    still ours (alive or an unreaped zombie), so ``killpg`` cannot hit a reused pid.
+    A busy lock means the runner is reaping right now: skip it; the runner checks
+    the cancellation latch next. The sweep itself never reaps (no ``poll()``).
+    """
+    lock = getattr(process, "_waitpid_lock", None)
+    if lock is None:  # Windows handles pin the process; returncode alone decides
+        if process.returncode is None:
+            _kill_credential_process_tree(process)
+        return
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        if process.returncode is None:
+            _kill_credential_process_tree(process)
+    finally:
+        lock.release()
+
+
 def stop_live_credential_children() -> None:
     """Kill every live ``git credential`` tree; the one stop for an interrupt (#5490).
 
     APM's SIGINT/SIGTERM handlers call this on the main thread before the
     interrupt unwinds, so executor shutdown never waits out a worker's helper.
-    A child that already exited (``poll()`` set) is skipped, so a reused pid is
-    never signalled. Idempotent; the runner that started each child reaps it.
+    It first sets the cancellation latch (#6949): a worker never starts another
+    credential child after this sweep, and a running one stops waiting on pipes a
+    helper's escaped descendant still holds. Idempotent; it never reaps.
     """
     with _LIVE_CREDENTIAL_LOCK:
+        _CREDENTIAL_CANCELLED.set()
         live = list(_LIVE_CREDENTIAL_CHILDREN)
     for process in live:
-        if process.poll() is None:
-            _kill_credential_process_tree(process)
+        _kill_unreaped_tree(process)
+
+
+def _communicate_until_cancelled(
+    process: subprocess.Popen[str], args: list[str], input: str, timeout: float
+) -> tuple[str, str]:
+    """``communicate()`` in short slices, so the interrupt latch stops the wait.
+
+    Raises ``TimeoutExpired`` past *timeout* (as ``communicate`` would) and
+    :class:`CredentialFillCancelled` once the latch is set; the caller stops the
+    tree. A helper descendant holding the pipe open never holds the command.
+    """
+    import time
+
+    deadline = time.monotonic() + timeout
+    pending: str | None = input
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            return process.communicate(
+                pending, timeout=max(0.0, min(_CANCEL_POLL_SECONDS, remaining))
+            )
+        except subprocess.TimeoutExpired:
+            pending = None  # sent once; a retry only keeps reading
+            if _CREDENTIAL_CANCELLED.is_set():
+                raise CredentialFillCancelled("git credential: the command is stopping") from None
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(args, timeout) from None
 
 
 def run_credential_command(
@@ -252,6 +314,8 @@ def run_credential_command(
     """
     from apm_cli.cli import interrupts_deferred
 
+    if _CREDENTIAL_CANCELLED.is_set():  # interrupted: start nothing new (#6949)
+        raise CredentialFillCancelled("git credential: the command is stopping")
     process: subprocess.Popen[str] | None = None
     try:
         with interrupts_deferred():
@@ -266,8 +330,13 @@ def run_credential_command(
                 start_new_session=os.name != "nt",
             )
             with _LIVE_CREDENTIAL_LOCK:
+                # Atomic with the sweep: registered before it (so it is killed) or
+                # after it, and then the latch is already set.
                 _LIVE_CREDENTIAL_CHILDREN.add(process)
-        stdout, stderr = process.communicate(input, timeout=timeout)
+                cancelled = _CREDENTIAL_CANCELLED.is_set()
+            if cancelled:
+                raise CredentialFillCancelled("git credential: the command is stopping")
+        stdout, stderr = _communicate_until_cancelled(process, args, input, timeout)
     except BaseException:
         if process is not None:
             _stop_credential_process_tree(process)
