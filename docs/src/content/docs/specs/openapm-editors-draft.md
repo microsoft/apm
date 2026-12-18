@@ -7,6 +7,14 @@ sidebar:
 
 Editor's draft, not a published version, no guarantee.
 
+> **OpenAPM 1.0.0 is published** at [/apm/specs/openapm-v100/](/apm/specs/openapm-v100/)
+> (exact URL `/spec/v1.0.0`). It was cut on 2026-12-18 from OpenAPM v0.1 and the
+> amendments this page marks adopted for 1.0.0, plus 0.1.87, 0.1.89, 0.1.91,
+> 0.1.92, 0.1.94 to 0.1.96, 0.1.99, 0.1.100, 0.1.103, 0.1.104, 0.1.105, 0.1.107 and 0.1.108 (see the 1.0.0 row of its
+> Appendix D). 0.1.88, 0.1.97 and 0.1.98 were not adopted. The entries below are
+> kept as the record of that cut. New amendments are numbered against the next
+> version and published only in a later version.
+
 This page collects amendments proposed after OpenAPM v0.1 was frozen. Under
 the versioning decision on issue #6299
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7741872899),
@@ -452,7 +460,7 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 ### 0.1.93 (proposed): req-mf-016 local-path trust model
 
 Proposed amendment for accepted issue #2818 (scope record
-https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821).
 Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
 2026-12-16. Review panels are not run before 1.0, so no Section 9.3
 panel or public comment period was held for it. OpenAPM v0.1 keeps the
@@ -1790,19 +1798,23 @@ adopted in 1.0.0".
   closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
   closed), the clause (e) diagnostic and its non-zero exit on a refused
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
-  disclosure, so they carry no deviation text. Each conformance gap still
-  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  disclosure, and PR #6818 (landed) made a frozen install compare a
+  parent-pinned same-repository child's locked commit with its parent's
+  (clause (e)(2)), so they carry no deviation text. Each conformance gap
+  still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
-  - a frozen install does not compare a parent-pinned same-repository
-    child's locked commit with its parent's (clause (e)(2)), until PR
-    #6818 lands.
+  - a frozen install does not recompute a local entry's anchor from its
+    `local_path` and the source directory of its `declaring_parent` (or the
+    root manifest directory when that field is absent), or fail closed,
+    naming the entry, when the anchor cannot be recomputed or differs from
+    the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    #7048.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
   followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
-    (e)(3));
-  - frozen anchor recompute (clause (h)).
+    (e)(3)).
 
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
@@ -2375,3 +2387,64 @@ folded in from PR #6759, which closes unmerged):
 
 Each amendment's Appendix D row cites the same decision in place of a
 panel approval.
+
+### 0.1.108: unmanaged-file exclusions never suppress an ancestor layer's finding (#7084)
+
+Amendment for issue #7084 (scope record
+https://github.com/microsoft/apm/issues/7084#issuecomment-7845466003; maintainer
+decision, option B). Status: adopted for OpenAPM 1.0.0 final, before the tag.
+Review panels are not run before 1.0, so no Section 9.3 panel or public comment
+period was held for it. OpenAPM v0.1 keeps its bytes; the OpenAPM 1.0.0 cut
+carries this text. Class: substantive, not behavior-neutral (Section 9.2): it
+changes a specified evaluation. A child or explicit policy's
+`unmanaged_files.exclude` entries no longer suppress an ancestor layer's
+unmanaged-file finding; an ancestor's own exclusions still suppress, and a
+single-layer policy is unchanged. No requirement ID, keyword or statement
+count changes.
+
+Registry row:
+
+| Number | Issue | Class | Requirement IDs affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.108 | #7084 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) (`unmanaged_files.exclude` row), [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) (clauses (a) and (c) revised in place), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) (clause (a) clarified); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
+
+**Section 6.4, [req-pl-006](/apm/specs/openapm-v01/#req-pl-006)**, the `unmanaged_files.exclude` row reads, at the cut:
+
+| Field family                          | Merge rule |
+|---------------------------------------|------------|
+| `unmanaged_files.exclude`             | Union, deduplicated (byte-exact on each pattern's UTF-8 string), parent order preserved (additive: a child adds exclusions and cannot clear a parent's; `null` and `[]` both preserve the parent list). The union does not relax an ancestor: [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c) also evaluates every layer the policy extends under that layer's own effective unmanaged policy, so a child's exclusions never suppress an ancestor's finding. |
+
+**Section 6.3.5, [req-pl-015](/apm/specs/openapm-v01/#req-pl-015)**, clause (a) reads, at the cut:
+
+(a) It MUST surface every file under a managed primitive target
+directory that is neither recorded in `apm.lock.yaml` nor excluded
+under clause (c).
+
+Clause (c) reads, at the cut:
+
+(c) Each layer of the policy chain, from the root policy to the
+effective policy, is evaluated under its own effective unmanaged
+policy: its `unmanaged_files.action` escalated stricter-wins over
+itself and every layer it extends, and its `unmanaged_files.directories`
+and `unmanaged_files.exclude` each the union over itself and every
+layer it extends ([Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)). An
+explicit policy source ([req-pl-022](/apm/specs/openapm-v01/#req-pl-022)) is a layer that
+extends the discovered effective policy. A path matched by a layer's
+effective exclusions MUST NOT be surfaced for that layer, even when it
+also matches a deny pattern. A path is excluded only when every layer
+whose effective action is not `ignore` and whose effective directories
+cover it excludes it; otherwise it MUST be surfaced, and its result is
+the most severe effective action among the layers that surface it. For
+a policy with a single layer this is the evaluation of its own
+`unmanaged_files` block.
+
+and its closing paragraph's "remains governed by `unmanaged_files.action`
+per the merge table in Section 6.4" reads "audit result remains governed by the effective `unmanaged_files.action` of the layers that surface it, per clause (c) and [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules), so req-pl-015 is not an enforcement claim."
+
+**Section 6.1, [req-pl-022](/apm/specs/openapm-v01/#req-pl-022)** clause (a) reads "...can add constraints but never relax, remove, or replace a discovered one (its `unmanaged_files.exclude` entries never suppress a discovered layer's unmanaged finding, per [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c));".
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.108 | 2026-12-18 | Amendment for issue #7084 (maintainer decision, option B). Revised the [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) `unmanaged_files.exclude` merge row and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clauses (a) and (c) (Section 6.3.5, governance MUST) in place, and clarified [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) clause (a): every layer of the policy chain, an explicit policy source included, is also evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclusions unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-`ignore` action excludes it, and its result is the most severe action among the layers that surface it. A child's exclusions never suppress an ancestor's finding; a single-layer policy is unchanged. Adopted into OpenAPM 1.0.0 on 2026-12-18 (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
