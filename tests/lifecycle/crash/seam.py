@@ -488,7 +488,6 @@ def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
 
 
 _GUARD_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo g"}]}]}}
-_OVERLAY = ("targets", "add", "--local", "cursor")
 # G8: scenario -> (team targets, setup, command); a personal overlay needs a checkout.
 _COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = {
     "targets-remove-last": (("claude",), (("install",),), ("targets", "remove", "claude")),
