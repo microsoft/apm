@@ -94,7 +94,6 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    merge_config_target,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -1246,6 +1245,7 @@ class HookIntegrator(BaseIntegrator):
     # Shared JSON-merge implementation for Claude / Cursor / Codex
     # ------------------------------------------------------------------
 
+    @write_seam.link_site_scope()
     def _integrate_merged_hooks(
         self,
         config: "_MergeHookConfig",
@@ -1333,8 +1333,7 @@ class HookIntegrator(BaseIntegrator):
         json_path = target_dir / config.config_filename
         shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
         keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
-        config_file = merge_config_target(json_path, user_scope=user_scope)
-        json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
+        json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
@@ -1944,9 +1943,7 @@ class HookIntegrator(BaseIntegrator):
             build_hook_reintegration_source_plan,
             merged_hook_state,
         )
-        from apm_cli.models.apm_package import (
-            surviving_dependency_refs_for_reintegration,
-        )
+        from apm_cli.models.apm_package import surviving_dependency_refs_for_reintegration
         from apm_cli.security.executables import closed_exec_map, resolve_project_exec_allow_map
 
         from .targets import resolve_targets
@@ -2003,14 +2000,15 @@ class HookIntegrator(BaseIntegrator):
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
             try:
-                for target in target_selection.targets:
-                    self.integrate_hooks_for_target(
-                        target,
-                        pkg_info,
-                        project_root,
-                        user_scope=user_scope,
-                        source_plan=source_plan,
-                    )
+                with self.survivor_ownership(lockfile, dep_ref.get_unique_key(), project_root):
+                    for target in target_selection.targets:
+                        self.integrate_hooks_for_target(
+                            target,
+                            pkg_info,
+                            project_root,
+                            user_scope=user_scope,
+                            source_plan=source_plan,
+                        )
             except Exception as e:
                 stats["errors"] = stats.get("errors", 0) + 1
                 pkg_id = (

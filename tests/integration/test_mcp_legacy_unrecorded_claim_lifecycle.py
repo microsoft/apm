@@ -284,11 +284,15 @@ def test_one_install_while_declared_records_the_baseline_the_owner_then_reads(
 
     assert not _kept_lines(result), describe(result)
     if edited:
-        assert result.returncode == 1, describe(result)
-        assert "Preserved MCP connection(s)" in flat(result.stdout + result.stderr), describe(
+        # The backfilled hash proves the edit: kept, named and released (#4864 M1, QL (1)).
+        assert result.returncode == 0, describe(result)
+        assert "Kept your edited MCP server" in flat(result.stdout + result.stderr), describe(
             result
         )
         assert legacy.config.read_bytes() == before, describe(result)
+        converged = legacy.install()
+        assert converged.returncode == 0, describe(converged)
+        assert legacy.config.read_bytes() == before, describe(converged)
     else:
         assert result.returncode == 0, describe(result)
         assert not legacy.entries(), describe(result)

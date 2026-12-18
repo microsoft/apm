@@ -248,7 +248,12 @@ def test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys(
     _with_a_local_package(world)
     before = capture_stamps(world.project, _DURABLE)
 
-    result = driver.run(world, ("install",), preload=_EDIT_KEPT_MEMBER)
+    result = driver.run(
+        world,
+        ("install",),
+        preload=_EDIT_KEPT_MEMBER,
+        actor_paths=(f"project:apm_modules/_local/{_LOCAL}/skills/alpha/SKILL.md",),
+    )
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -295,7 +300,15 @@ def test_a_kept_root_swapped_for_a_link_after_the_keep_is_refused(
     world = lifecycle_world
     _with_a_local_package(world)
 
-    result = driver.run(world, ("install",), preload=_SWAP_KEPT_ROOT)
+    result = driver.run(
+        world,
+        ("install",),
+        preload=_SWAP_KEPT_ROOT,
+        actor_paths=(
+            f"project:apm_modules/_local/{_LOCAL}",
+            f"project:apm_modules/_local/{_LOCAL}-twin",
+        ),
+    )
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -390,7 +403,15 @@ def test_a_kept_hook_package_json_tampered_before_integrate_is_refused(
     deployed = [p for p in before if p.endswith("run.js")]
     assert deployed, f"precondition: the approved hook deployed run.js: {sorted(before)}"
 
-    result = driver.run(world, ("install",), preload=_TAMPER_KEPT_PACKAGE_JSON.format(how=how))
+    result = driver.run(
+        world,
+        ("install",),
+        preload=_TAMPER_KEPT_PACKAGE_JSON.format(how=how),
+        actor_paths=tuple(
+            f"project:apm_modules/_local/{_HOOKED}/{name}"
+            for name in ("package.json", "other.json")
+        ),
+    )
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
@@ -481,18 +481,40 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _all_rows(project_root: Path) -> dict:
+def _all_rows(project_root: Path, state: Mapping | None = None) -> dict:
     """Every project's rows in this worktree, keyed by worktree-relative path."""
-    section = _read_state(project_root).get(_STATE_KEY)
+    section = (_read_state(project_root) if state is None else state).get(_STATE_KEY)
     files = section.get("files") if isinstance(section, dict) else None
     return dict(files) if isinstance(files, dict) else {}
 
 
 def _prefix(project_root: Path) -> str:
-    from apm_cli.install.overlay_state import _offset
+    return _where(project_root)[0]
 
+
+def _where(project_root: Path) -> tuple[str, list | None]:
+    """``(worktree prefix, folder identity or None)`` of *project_root*, resolved once per
+    command: the folder cannot move while one command runs, and each resolve walks the
+    path (realpath). cost: one root resolve and one identity stat per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import _offset, _root_identity
+
+    memo = invocation_memo(_WHERE_MEMO)
+    key = os.path.abspath(project_root)
+    if memo is not None and key in memo:
+        return memo[key]
     offset = _offset(project_root)
-    return "" if offset == "." else offset + "/"
+    try:
+        identity = _root_identity(project_root)
+    except OSError:
+        identity = None
+    where = ("" if offset == "." else offset + "/", identity)
+    if memo is not None:
+        memo[key] = where
+    return where
+
+
+_WHERE_MEMO = "personal-instructions-root"
 
 
 def _rows(project_root: Path) -> dict:
@@ -506,17 +528,11 @@ def _rows(project_root: Path) -> dict:
     return {name: row for name, (_key, row) in _owned_rows(project_root).items()}
 
 
-def _owned_rows(project_root: Path) -> dict:
+def _owned_rows(project_root: Path, state: Mapping | None = None) -> dict:
     """``{project path: (worktree key, row)}`` of the rows this project owns."""
-    from apm_cli.install.overlay_state import _root_identity
-
-    prefix = _prefix(project_root)
-    try:
-        identity = _root_identity(project_root)
-    except OSError:
-        identity = None
+    prefix, identity = _where(project_root)
     owned: dict = {}
-    for key, row in _all_rows(project_root).items():
+    for key, row in _all_rows(project_root, state).items():
         if not isinstance(row, dict):
             continue
         root = row.get("root")
@@ -529,6 +545,29 @@ def _owned_rows(project_root: Path) -> dict:
     return owned
 
 
+def _rehomed_keys(project_root: Path, state: Mapping | None = None) -> dict[str, str]:
+    """``{recorded worktree key: key at this project's current folder}`` for every row
+    this project owns: its record follows it by identity, as its receipt rows do."""
+    if not _all_rows(project_root, state):
+        return {}  # no record: nothing to rehome, and no root resolve (the -g journey)
+    prefix = _prefix(project_root)
+    return {key: prefix + name for name, (key, _row) in _owned_rows(project_root, state).items()}
+
+
+def excluded_paths(project_root: Path, state: Mapping | None = None) -> set[str]:
+    """Worktree paths of every recorded personal instruction file, for git's exclude
+    block: this project's at its current folder, every other project's as recorded."""
+    moved = _rehomed_keys(project_root, state)
+    return {moved.get(key, key) for key in _all_rows(project_root, state)}
+
+
+def rehome_record(project_root: Path) -> None:
+    """Re-key this project's rows at its current folder after it moved, so a stale
+    path never stays recorded. cost: one state read; one write only after a move."""
+    if any(old != new for old, new in _rehomed_keys(project_root).items()):
+        _store(project_root, _rows(project_root))
+
+
 def _store(project_root: Path, rows: dict) -> None:
     """Record this project's *rows* at its current path, keeping every other
     project's; a moved project's old keys go, so its old exclude line goes too.
@@ -539,10 +578,11 @@ def _store(project_root: Path, rows: dict) -> None:
     (#6761 review)."""
     from apm_cli.install.overlay_state import _root_identity
 
-    prefix = _prefix(project_root)
+    prefix, identity = _where(project_root)
     owned = _owned_rows(project_root)
     mine = {key for key, _row in owned.values()}
-    identity = _root_identity(project_root)
+    if identity is None:
+        identity = _root_identity(project_root)  # unexaminable: raise as before
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
     written: set[str] = set()
     for name, row in rows.items():

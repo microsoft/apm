@@ -2563,6 +2563,9 @@ def test_a_crash_before_the_publish_leaves_every_personal_file_excluded(
         bob.env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(hook), plain.get("PYTHONPATH", "")) if p
         )
+        # The preload injects a fault (os._exit(3)): it declares itself, so Law C leaves
+        # the crash to I7 and the crash oracles (law_c.FAULT_SWITCHES).
+        bob.env["APM_TEST_PRELOAD_FAULT"] = "1"
     # The injected os._exit(3) after the writes is the crash itself, so that one run
     # bypasses the global output hook, as _kit._drive does for a known output cell.
     hooks = list(driver.OUTPUT_HOOKS)
@@ -5413,35 +5416,80 @@ def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -
     assert len(warned) == 1 and rel in warned[0], (warned, args)
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
-@KnownFailure(
-    "#7003",
-    "targets remove --local keeps an unwritable file silently (#7003)",
-    r"the OS refused to delete it",
-).mark()
+# A fault at the I/O boundary: the OS refuses the pinned unlink of the named file (EACCES),
+# so the denied path runs as root and on every OS, not only where POSIX modes bind.
+_DENY_UNLINK = """
+import errno, os
+_NAME = {name!r}
+_real = os.unlink
+
+def _denied(path, *args, **kwargs):
+    if kwargs.get("dir_fd") is not None and os.fspath(path) == _NAME:
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(path))
+    return _real(path, *args, **kwargs)
+
+os.unlink = _denied
+"""
+
+_NOT_ROOT = os.name != "nt" and os.geteuid() != 0
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        pytest.param(
+            "read-only-folder",
+            marks=pytest.mark.skipif(not _NOT_ROOT, reason="needs POSIX modes, not root"),
+        ),
+        "refused-unlink",
+        "writable",
+    ],
+)
 def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
-    tmp_path: Path,
+    tmp_path: Path, how: str
 ) -> None:
-    """FU-6865a (#6902): with the personal skill's folder not writable, `targets remove
-    --local` raised PermissionError out of retirement and left a stale receipt. The
-    file is kept with its receipt row, named once with a manual next step, exit 0."""
+    """FU-6865a (#6902, #6976): when the OS refuses to delete a personal file (its folder
+    not writable, or an EACCES injected at the unlink), `targets remove --local` keeps
+    that file and only its receipt row, names it once with a manual next step (a
+    warning, exit 0), and the next install retires it once it can. The writable run is
+    the negative control: the file and its receipt row go."""
     world = TeamWorld(tmp_path)
     _ana, bob, rel = _bob_with_a_personal_skill(world)
+    state_path = bob.project / ".git" / "apm" / "harness-overlay.json"
     personal = bob.project / rel
-    personal.parent.chmod(0o500)
-    try:
-        removed = bob.apm("targets", "remove", "cursor", "--local")
-    finally:
-        personal.parent.chmod(0o755)
+    command = ("targets", "remove", "cursor", "--local")
+    if how == "refused-unlink":
+        removed = driver.run(bob, command, preload=_DENY_UNLINK.format(name=personal.name))
+    elif how == "read-only-folder":
+        personal.parent.chmod(0o500)
+        try:
+            removed = bob.apm(*command)
+        finally:
+            personal.parent.chmod(0o755)
+    else:
+        removed = bob.apm(*command)
 
     args = _args(bob, removed)
     text = " ".join((removed.stdout + removed.stderr).split())
     assert removed.returncode == 0, args
+    receipt = json.loads(state_path.read_text("utf-8"))["receipt"]["files"]
+    if how == "writable":
+        assert not personal.exists(), args
+        assert receipt == {}, f"a retired file kept its receipt row: {args}"
+        assert "Kept " not in text, args
+        return
     assert personal.is_file(), args
     assert text.count(f"Kept {rel}: the OS refused to delete it.") == 1, args
+    assert "[!]" in removed.stdout + removed.stderr, f"the kept file is not a warning: {args}"
     assert "Close any program that holds it open" in text, args
-    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
-    assert rel in state["receipt"]["files"], args
+    assert sorted(receipt) == [rel], f"receipt rows beyond the kept file: {args}"
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert not personal.exists(), f"the next install never retired the kept file: {args}"
+    assert json.loads(state_path.read_text("utf-8"))["receipt"]["files"] == {}, args
 
 
 def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
@@ -6147,6 +6195,120 @@ def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
     assert rel not in bob.git("status", "--porcelain").stdout, args
     assert [ln for ln in _said(result, _CLEANED) if rel in ln] == [], args
     assert rel not in _receipt_digests(bob), args
+
+
+# Position 6 (T2 carry, #6970 x #6985): a lock save that fails retires nothing personal.
+_LOCK_SAVE_FAULTS = {
+    # ENOSPC at the lockfile write itself, before anything is staged for the commit.
+    "stage": (
+        "import errno\n"
+        "import apm_cli.deps.lockfile as lockfile_module\n"
+        "def failing_write(self, path, *args, **kwargs):\n"
+        "    raise OSError(errno.ENOSPC, 'No space left on device', str(path))\n"
+        "lockfile_module.LockFile.write = failing_write\n"
+    ),
+    # The staged lockfile cannot replace apm.lock.yaml (the src fault seam, atomic_io).
+    "replace": "import os\nos.environ['APM_TEST_FAIL_LOCK_REPLACE'] = '1'\n",
+}
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _personal_state(dev, rel: str) -> tuple:
+    git = dev.project / ".git"
+    return (
+        _tree_bytes(git / "apm"),
+        _tree_bytes(git / "info"),
+        (dev.project / rel).read_bytes(),
+        (dev.project / "apm.lock.yaml").read_bytes(),
+    )
+
+
+@pytest.mark.parametrize("fault", sorted(_LOCK_SAVE_FAULTS))
+def test_an_uninstall_whose_lock_save_fails_retires_no_personal_file(
+    tmp_path: Path, fault: str
+) -> None:
+    """Personal copies retire only once the survivor lock is committed (#6985, I7): when
+    the save fails, uninstall exits 1 and Bob's personal record, its exclude block and
+    his personal copy stay byte for byte; no line claims a removal or completion."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    assert rel in _receipt_digests(bob), rel
+    before = _personal_state(bob, rel)
+
+    result = driver.run(
+        bob, ("uninstall", "./packages/review"), preload=_LOCK_SAVE_FAULTS[fault], fault=True
+    )
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert not _said(result, "Uninstall complete"), args
+    assert not _said(result, "personal file"), args
+    assert _personal_state(bob, rel) == before, args
+
+
+# The abort exits 1 after the team cleanup committed, so the driver's Law C check
+# reports it first: exactly these writes (the receipt is named by its root's digest).
+_7029_WROTE = (
+    "^"
+    + re.escape(
+        "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
+        "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
+        "'project:.gitattributes', 'project:apm_modules/_local', "
+        "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
+        "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+        "'project:apm.yml', 'home:.apm/deployment-receipts/"
+    )
+    + "[0-9a-f]{64}"
+    + re.escape(".json']")
+    + "$"
+)
+_RELEASE_NONFATAL = KnownFailure(
+    "#7029",
+    "a personal-record write failure while releasing a tracked personal claim aborts "
+    "the team's uninstall cleanup",
+    _7029_WROTE,
+)
+
+
+@_RELEASE_NONFATAL.mark()
+def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
+    """C3i: personal failures never abort. Bob's personal claim on a path the team now
+    tracks is released on uninstall; when his personal record cannot be written (its
+    exclude block read-only), the team's cleanup still completes and the
+    tracked file stays.
+    A developer only: a CI runner holds no personal record."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("a read-only folder does not stop this user from writing")
+    bob, rel, render = _personal_record_now_tracked(TeamWorld(tmp_path), edited=False)
+    team_copy = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert team_copy.is_file()
+    # The receipt publishes its exclude block first (FERjR); APM remakes its own state
+    # folder 0700, so the exclude file is the personal write a read-only mode stops.
+    info = bob.project / ".git" / "info"
+    assert rel in _receipt_digests(bob), rel
+    (info / "exclude").chmod(0o444)
+    info.chmod(0o555)
+    try:
+        result = bob.apm("uninstall", "./packages/review")
+    finally:
+        info.chmod(0o755)
+        (info / "exclude").chmod(0o644)
+
+    args = _args(bob, result)
+    # The personal failure may be named ([!]); it never aborts the team's cleanup.
+    assert not _said(result, "cleanup did not finish"), _said(result, "[!]")
+    assert result.returncode == 0, args
+    assert _said(result, "Uninstall complete"), args
+    assert not team_copy.exists(), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == render, args
+    assert _tracked(bob, rel), args
 
 
 @pytest.mark.parametrize("deleter", _DELETERS)

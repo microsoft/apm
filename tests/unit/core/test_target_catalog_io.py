@@ -7,9 +7,6 @@ from apm_cli.cli import cli
 from apm_cli.core.target_catalog import (
     accepted_target_values,
 )
-from apm_cli.core.target_detection import (
-    parse_target_field,
-)
 
 pytestmark = [
     pytest.mark.component,
@@ -39,17 +36,17 @@ def test_command_help_and_errors_advertise_every_accepted_value(command: str) ->
     )
     labels = [target.strip() for target in valid_line.partition(":")[2].split(",")]
     error_values = {label.split(" (")[0] for label in labels}
-    assert error_values == set(accepted_target_values(command))
+    flag_values = accepted_target_values(command) - {"agents"}
+    assert error_values == set(flag_values)
     # RA-037: every alias names its target; a deprecated one says so.
     assert "vscode (deprecated alias of copilot)" in labels
-    assert "agents (alias of copilot)" in labels
     assert "agy (alias of antigravity)" in labels
+    # '--target agents' was removed in v1.0.0 (#6296): never advertised.
+    assert not [label for label in labels if label.startswith("agents")]
     assert [label for label in labels if "(" not in label] == sorted(
-        value
-        for value in accepted_target_values(command)
-        if value not in {"vscode", "agents", "agy"}
+        value for value in flag_values if value not in {"vscode", "agy"}
     )
-    for value in accepted_target_values(command):
+    for value in flag_values:
         assert value in help_result.output
 
 
@@ -69,31 +66,8 @@ def test_deprecated_aliases_are_accepted_but_never_advertised(tmp_path) -> None:
     assert "vscode" not in str(excinfo.value)
 
 
-def test_manifest_agents_value_is_not_reported_as_a_flag(tmp_path) -> None:
-    """`target: agents` warns once, from the manifest owner, never as `--target agents`."""
-    import warnings as _warnings
-    from pathlib import Path
-
-    from apm_cli.core.target_detection import (
-        AgentsTargetDeprecationWarning,
-        agents_alias_was_detected,
-    )
-
-    with _warnings.catch_warnings(record=True) as caught:
-        _warnings.simplefilter("always")
-        parse_target_field("agents", source_path=Path(tmp_path) / "apm.yml")
-    assert not agents_alias_was_detected()
-    assert not [w for w in caught if issubclass(w.category, AgentsTargetDeprecationWarning)]
-
-    with _warnings.catch_warnings(record=True) as caught:
-        _warnings.simplefilter("always")
-        parse_target_field("agents")
-    assert agents_alias_was_detected()
-    assert [w for w in caught if issubclass(w.category, AgentsTargetDeprecationWarning)]
-
-
 _VALID_TARGETS_LINE = (
-    "Valid targets: agent-skills, agents (alias of copilot), agy (alias of antigravity), "
+    "Valid targets: agent-skills, agy (alias of antigravity), "
     "all, antigravity, claude, codex, copilot, copilot-app, copilot-cowork, cursor, "
     "gemini, grok-bot, grok-build, grok-cloud, hermes, intellij, kiro, openclaw, "
     "opencode, pi, vscode (deprecated alias of copilot), windsurf"

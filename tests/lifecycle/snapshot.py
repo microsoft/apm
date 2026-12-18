@@ -21,6 +21,7 @@ from pathlib import Path
 
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.yaml_io import load_yaml_str
+from tests.utils.artifact_snapshot import world_bytes
 
 
 def restore_tree(source: Path, destination: Path) -> None:
@@ -110,7 +111,7 @@ def capture_surfaces(workspace_root: Path, surfaces: LifecycleSurfaceRoots) -> d
     )
     policy_root = surfaces.cache_root / "policy_v1"
     policy_cache = tuple(
-        (portable_relpath(path, policy_root), hashlib.sha256(path.read_bytes()).hexdigest())
+        (portable_relpath(path, policy_root), hashlib.sha256(world_bytes(path)).hexdigest())
         for path in sorted(policy_root.rglob("*") if policy_root.is_dir() else ())
         if path.is_file()
     )

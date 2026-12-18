@@ -348,18 +348,24 @@ def prefetch_identity_policy(policy_root: Path, *, no_policy: bool = False):
     return policy
 
 
-def enforced_entry_policy(policy_root: Path, *, no_policy: bool = False):
+def enforced_entry_policy(
+    policy_root: Path, *, no_policy: bool = False, raise_blocking_errors: bool = False
+):
     """The org policy an install entry reports on: ``block`` or ``warn``, else ``None`` (#4957).
 
     An entry outside the dependency pipeline (``--mcp``, a local bundle)
-    reports the verdicts the pipeline reports with this policy.
+    reports the verdicts the pipeline reports with this policy. With
+    *raise_blocking_errors*, a discovery outcome that blocks an install raises
+    :class:`PolicyViolationError` instead of reading as no policy.
     """
     from .discovery import policy_disabled_by_env
     from .outcome_routing import resolve_trust_policy
 
     if no_policy or policy_disabled_by_env():
         return None
-    policy = resolve_trust_policy(policy_root, announce=False, raise_blocking_errors=False)
+    policy = resolve_trust_policy(
+        policy_root, announce=False, raise_blocking_errors=raise_blocking_errors
+    )
     if policy is None or policy.enforcement not in ("block", "warn"):
         return None
     return policy

@@ -105,6 +105,20 @@ _apm_yml_cache_lock = threading.Lock()
 # read paths), and a per-path map would reintroduce the
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
+# Concurrent misses of one (generation, key) parse it once (#5838); made on first miss.
+_apm_yml_fills: Any = None
+
+
+def _apm_yml_flight() -> Any:
+    """The SingleFlight of apm.yml parses, imported on the first miss (not at import)."""
+    global _apm_yml_fills
+    if _apm_yml_fills is None:
+        from ..core.single_flight import SingleFlight
+
+        with _apm_yml_cache_lock:
+            if _apm_yml_fills is None:
+                _apm_yml_fills = SingleFlight()
+    return _apm_yml_fills
 
 
 def clear_apm_yml_cache() -> None:
@@ -1025,31 +1039,48 @@ class APMPackage:
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison
         # the cache. Plain int read is GIL-atomic; writers bump under the
-        # lock.
+        # lock. The generation is part of the fill key, so a caller that
+        # arrives after a clear never joins a fill started before it (#5838).
         generation_snapshot = _apm_yml_cache_generation
 
-        from .manifest_io import load_manifest
-
-        # A DuplicateManifestKeyError (ValueError) propagates as-is: its
-        # message already names the file, key and lines.
+        fills = _apm_yml_flight()
+        claim = fills.claim((generation_snapshot, cache_key))
+        if claim.shared:
+            return claim.answer
+        stored = False
         try:
-            data = load_manifest(apm_yml_path)
-        except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
+            cached = _apm_yml_cache.get(cache_key)
+            if cached is not None:
+                fills.release(claim, cached, share=True)
+                return cached
+            from .manifest_io import load_manifest
 
-        if not isinstance(data, dict):
-            raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+            # A DuplicateManifestKeyError (ValueError) propagates as-is: its
+            # message already names the file, key and lines.
+            try:
+                data = load_manifest(apm_yml_path)
+            except yaml.YAMLError as e:
+                raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
 
-        result = cls.from_mapping(
-            data,
-            package_path=apm_yml_path.parent,
-            source_path=resolved_source,
-            manifest_path=apm_yml_path,
-            create_config=create_config,
-        )
-        with _apm_yml_cache_lock:
-            if _apm_yml_cache_generation == generation_snapshot:
-                _apm_yml_cache[cache_key] = result
+            if not isinstance(data, dict):
+                raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+
+            result = cls.from_mapping(
+                data,
+                package_path=apm_yml_path.parent,
+                source_path=resolved_source,
+                manifest_path=apm_yml_path,
+                create_config=create_config,
+            )
+            with _apm_yml_cache_lock:
+                # A nested same-key parse inside its own fill stays local.
+                stored = _apm_yml_cache_generation == generation_snapshot
+                if stored and claim.role != "nested":
+                    _apm_yml_cache[cache_key] = result
+        finally:
+            if not stored:  # an error or a stale generation: waiters parse again
+                fills.release(claim)
+        fills.release(claim, result, share=True)
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

@@ -115,6 +115,11 @@ def test_inherited_entry_keeps_the_recorded_write_checks(tmp_path: Path) -> None
     result = project.run("install", "--no-policy")
 
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode != 0, output
-    assert "Preserved MCP connection(s) echo" in output
+    # Reported and kept; its recorded hash proves the edit, so it is released and the
+    # install converged (#4864 M1, QL ruling (1)).
+    assert result.returncode == 0, output
+    assert "Kept your edited MCP server 'echo'" in output, output
+    assert project.servers() == {"mine": USER_ENTRY, "echo": edited}
+    converged = project.run("install", "--no-policy")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
     assert project.servers() == {"mine": USER_ENTRY, "echo": edited}

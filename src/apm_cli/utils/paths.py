@@ -426,3 +426,31 @@ def stored_alias(root: Path, rel_path: str, inventory: Container[str]) -> str | 
         if spelling != queried and spelling in inventory:
             return spelling
     return None
+
+
+# Win32 refuses a directory path of 248+ characters (room for an 8.3 name) and a
+# file path of 260+ (MAX_PATH) unless long paths are enabled; ``\\?\`` lifts both.
+WINDOWS_LONG_PATH_THRESHOLD = 248
+WINDOWS_MAX_PATH = 260
+
+
+def extended_length_path(path: str | os.PathLike[str], *, windows: bool | None = None) -> str:
+    """*path* in Windows extended-length form: ``\\\\?\\`` + its absolute, normalized form.
+
+    Win32 opens that form whatever ``LongPathsEnabled`` says (#6096, #7056). A
+    drive path becomes ``\\\\?\\C:\\...``, a UNC path ``\\\\?\\UNC\\server\\share\\...``;
+    an extended or device path is returned as it is (idempotent). Off Windows
+    (*windows* defaults to ``os.name == "nt"``) the path is returned unchanged.
+    A string transform only: nothing is read.
+    """
+    import ntpath
+
+    text = os.fspath(path)
+    if not (os.name == "nt" if windows is None else windows):
+        return text
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return text
+    full = ntpath.normpath(os.path.abspath(text) if os.name == "nt" else text)
+    if full.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + full[2:]
+    return "\\\\?\\" + full

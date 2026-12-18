@@ -124,8 +124,10 @@ def lock_only(project_root, target_decision, scope: InstallScope, logger) -> boo
 
     if scope is not InstallScope.PROJECT or not declares_empty_team(target_decision):
         return False
-    try:
-        harnesses = personal_choice(project_root).harnesses
+    from apm_cli.install.overlay_choice import detects_personal
+
+    try:  # CI routes no home harness, so the run only locks (J35: the selection's gate)
+        harnesses = personal_choice(project_root).harnesses if detects_personal() else ()
     except OverlayStateUnreadable as error:  # named once by its owner; no personal harness
         name_unreadable(error)
         harnesses = ()
@@ -142,12 +144,17 @@ def lock_only(project_root, target_decision, scope: InstallScope, logger) -> boo
 
 
 def retire_team_outputs(
-    project_root, diagnostics, logger
-) -> tuple[list[str], list[str], list[str]]:
-    """Migrate a lockfile to the empty team (req-mf-030 (d)); return ``(deleted, kept, hooks)``.
+    project_root, diagnostics, logger, harnesses=()
+) -> tuple[list[str], list[str], list[str], list[tuple]]:
+    """Migrate a lockfile to the empty team (req-mf-030 (d)).
 
-    *hooks* names each harness setting or hook ownership file whose APM hooks
-    the migration disabled, so the command names every file it changed.
+    Returns ``(deleted, kept, hooks, kept_compiled)``. *hooks* names each harness
+    setting or hook ownership file whose APM hooks the migration disabled, so the
+    command names every file it changed. The root context file ``apm compile``
+    wrote for a retired harness (*harnesses* plus the lock's recorded team set),
+    which no lockfile record names, goes too while it still carries APM's header
+    and its Build ID matches; an edited or hand-written one stays and is named in
+    *kept_compiled* as ``(path, why, next_step)`` (Law A, G1 S12).
 
     Removing the last team harness is the explicit migration of the records a
     prior lockfile holds. Merge hooks APM wrote into harness settings are disabled
@@ -172,7 +179,70 @@ def retire_team_outputs(
     ensure_lockfile_writable(path)
     with journaled_apply(project_root, until_lockfile_commits=True) as journal:
         journal.record(path)
-        return _retire_journaled(project_root, path, diagnostics, logger)
+        retired = [*harnesses, *_recorded_team_targets(path)]
+        deleted, kept, hooks = _retire_journaled(project_root, path, diagnostics, logger)
+        compiled, kept_compiled = _retire_compiled_roots(project_root, retired)
+        return [*deleted, *compiled], kept, hooks, kept_compiled
+
+
+def _recorded_team_targets(lock_path) -> list[str]:
+    """The team harnesses the lockfile recorded before the migration retires them."""
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError
+
+    try:
+        lock = LockFile.read(lock_path)
+    except (LockfileFormatError, OSError):  # the migration itself names an unreadable lock
+        return []
+    return list(getattr(lock, "manifest_targets", None) or ())
+
+
+# Why a retired harness's root context file stays, and the manual step if any.
+_KEPT_COMPILED = {
+    "skipped-symlink": ("it is a symlink, so APM never removes it", None),
+    "skipped-hand-authored": ("it has no APM header, so it is not APM's to remove", None),
+    "skipped-modified": ("it changed since APM compiled it", "Delete it, or keep it as yours."),
+}
+
+
+def _retire_compiled_roots(project_root, harnesses) -> tuple[list[str], list[tuple]]:
+    """Delete each retired harness's unedited APM-compiled root context file.
+
+    The empty team still compiles its harness-neutral AGENTS.md (#6981), so that
+    file is the team's and never retired here. Deleted through the write seam, so
+    the migration journal puts it back when a later step fails. Returns
+    ``(deleted, [(kept, why, next_step)])``.
+    """
+    from apm_cli.compilation.root_context_protection import (
+        compiled_root_context_status,
+        root_context_filename,
+    )
+    from apm_cli.integration import write_seam
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    team_file = root_context_filename("agents")
+    filenames = dict.fromkeys(
+        filename
+        for name in harnesses
+        if (profile := KNOWN_TARGETS.get(name)) is not None
+        and (filename := root_context_filename(profile.compile_family)) is not None
+        and filename != team_file
+    )
+    deleted: list[str] = []
+    kept: list[tuple] = []
+    for filename in filenames:
+        candidate = Path(project_root) / filename
+        if not candidate.is_symlink() and not candidate.is_file():
+            continue
+        try:
+            status = compiled_root_context_status(candidate)
+        except (OSError, UnicodeError):
+            status = "skipped-modified"
+        if status is None:
+            write_seam.unlink(candidate)
+            deleted.append(filename)
+        else:
+            kept.append((filename, *_KEPT_COMPILED[status]))
+    return deleted, kept
 
 
 def _keeps_service_row(locator, service_targets) -> bool:
@@ -271,4 +341,17 @@ def _retire_journaled(
             lock_bytes=lock_bytes,
             lockfile_path=path,
         )
-    return deleted, list(dict.fromkeys(kept)), hook_files
+    return deleted, _innermost(kept), hook_files
+
+
+def _innermost(kept: list[str]) -> list[str]:
+    """*kept* once each, without a folder that only holds another kept path (G1 S7).
+
+    A kept skill file also keeps its skill folder; the file is named, not both.
+    """
+    paths = list(dict.fromkeys(kept))
+    return [
+        path
+        for path in paths
+        if not any(other.startswith(f"{path.rstrip('/')}/") for other in paths)
+    ]

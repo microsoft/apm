@@ -137,6 +137,10 @@ class DiagnosticCollector:
                 if d.category != CATEGORY_COLLISION or not self._covers(d.message)
             ]
 
+    def named_elsewhere(self, path: str) -> bool:
+        """Whether another line already names *path* (a pull-risk warning, #6972)."""
+        return str(path).replace("\\", "/") in self._named_elsewhere
+
     def _covers(self, path: str) -> bool:
         folder = path.replace("\\", "/").rstrip("/")
         named = self._named_elsewhere

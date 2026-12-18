@@ -146,13 +146,16 @@ class TestHintProjectCompileNeeded:
         )
 
     def test_hint_fired_for_claude_target(self, tmp_path):
-        """Claude loads always-on dependency instructions from compiled AGENTS.md."""
+        """Claude loads an always-on instruction install routed to AGENTS.md from the compile."""
         from apm_cli.install.phases.finalize import _hint_project_compile_needed
 
         instr = tmp_path / "apm_modules" / "pkg" / ".apm" / "instructions"
         instr.mkdir(parents=True)
         (instr / "rules.instructions.md").write_text("# Rules\n")
         ctx = _make_install_context(targets=[_make_target("Claude Code", "claude")])
+        ctx.integrators = {
+            "instruction": SimpleNamespace(agents_md_stale={"rules.instructions.md"})
+        }
         ctx.apm_modules_dir = tmp_path / "apm_modules"
         ctx.project_root = tmp_path
 

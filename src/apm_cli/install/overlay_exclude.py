@@ -153,7 +153,6 @@ def _rendered_exclude(
     from apm_cli.install.overlay_state import (
         _moved_worktrees,
         _owned_by,
-        _read_state,
         _receipt_files,
         _root_identity,
     )
@@ -169,12 +168,11 @@ def _rendered_exclude(
         for path, entry in (_receipt_files(project_root, state) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
-    # The personal instruction files compile writes (#6672), kept by worktree path.
-    from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
+    # The personal instruction files compile writes (#6672): this project's at its
+    # current folder, so a moved project's file stays out of git.
+    from apm_cli.compilation.personal_instructions import excluded_paths
 
-    section = (_read_state(project_root) if state is None else state).get(PERSONAL_INSTRUCTIONS_KEY)
-    recorded = section.get("files") if isinstance(section, dict) else None
-    instructions = set(recorded) if isinstance(recorded, dict) else set()
+    instructions = excluded_paths(project_root, state)
     if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
         from apm_cli.install.overlay_rehome import orphan_paths
 
@@ -189,3 +187,69 @@ def _rendered_exclude(
         existing = ""
     previous = _moved_worktrees(project_root, identity, worktree, state)
     return existing, render_exclude(existing, worktree, rooted, previous, keep), previous
+
+
+def remove_block_lines(
+    existing: str, worktree: Path, patterns: Iterable[str], *, drop_empty: bool
+) -> str:
+    """*existing* without *patterns* in this worktree's block; every other byte kept. An
+    emptied block goes too when *drop_empty* (the command that created it is undone)."""
+    gone = set(patterns)
+    lines = existing.splitlines(keepends=True)
+    stripped = [line.rstrip("\r\n") for line in lines]
+    span = _span(stripped, block_key(worktree))
+    if span is None or not gone:
+        return existing
+    first, last = span
+    inner = [lines[i] for i in range(first + 1, last) if stripped[i] not in gone]
+    if not inner and drop_empty:
+        return "".join(lines[:first] + lines[last + 1 :])
+    return "".join(lines[: first + 1] + inner + lines[last:])
+
+
+def arm_cover_undo(project_root: Path, state: dict) -> bool:
+    """Before a command's first pre-write cover (Law C), note what this worktree's block
+    holds and arm its undo: when the command fails, once the deploy journal restored the
+    personal files, drop only the lines this command added, for a file that is gone or
+    that was already on disk when the command covered it (S-H2-3). Lines another worktree, the user or an earlier run wrote stay byte for
+    byte. Returns whether an undo is armed. cost: one exclude read per command."""
+    from apm_cli.install.deploy_undo import after_undo
+    from apm_cli.install.overlay_withhold import exclude_bytes
+    from apm_cli.integration import write_seam
+
+    exclude, worktree = state["located"]
+    try:
+        existing = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        existing = None
+    folder_existed = exclude.parent.is_dir()
+    prior = block_patterns(existing or "", worktree)
+    had_block = block_key(worktree) in block_keys(existing or "")
+    offset = project_root.resolve().relative_to(worktree).as_posix()
+
+    def undo() -> None:
+        import os
+
+        present = state.get("present", set())
+        gone = {
+            exclude_pattern(key if offset == "." else f"{offset}/{key}")
+            for key in state["paths"]
+            if key in present or not os.path.lexists(project_root / key)
+        } - prior
+        try:
+            now = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
+            updated = remove_block_lines(now, worktree, gone, drop_empty=not had_block)
+            if updated == now:
+                return
+            if existing is None and not updated:
+                exclude.unlink()
+                if not folder_existed:  # the folder this command created goes too
+                    exclude.parent.rmdir()
+            else:
+                write_seam.atomic_write_text(
+                    exclude, updated, normalize_line_endings=False, errors="surrogateescape"
+                )
+        except (OSError, ValueError):
+            return  # only over-exclusion: the next publish settles the block
+
+    return after_undo(undo)

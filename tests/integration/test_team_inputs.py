@@ -937,3 +937,113 @@ def test_a_fifo_notices_file_never_blocks_the_notice_or_its_check(tmp_path: Path
     assert not blocked, "a read blocked on the FIFO notices file"
     assert results == [False, None]
     assert fifo.exists() and not fifo.is_file()
+
+
+class _Lines:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def info(self, line: str) -> None:
+        self.lines.append(line)
+
+
+def _announcing(tmp_path: Path, notice: str):
+    """A clone whose install names *notice* (the inferred team set, or an uncommitted
+    harness folder of a new project), and that install's context."""
+    from types import SimpleNamespace
+
+    project = _repo(tmp_path / "repo")
+    if notice == "team-set":
+        _write(project, "apm.lock.yaml", _lock_text("claude"))
+        _commit(project, "apm.lock.yaml")
+    else:  # no lock anywhere: a committed team marker beside an uncommitted harness
+        _write(project, ".claude/rules/team.md")
+        _commit(project, ".claude/rules/team.md")
+        _write(project, ".cursor/rules/mine.mdc")
+    inferred = infer_team_set(*gather_team_inputs(project))
+    assert inferred is not None
+    ctx = SimpleNamespace(
+        project_root=project,
+        inferred_team=inferred,
+        logger=_Lines(),
+        dry_run=False,
+        lockfile_only=False,
+        personal_publish=[],
+    )
+    return project, ctx
+
+
+_TEAM_LINE = "Team harnesses inferred from "
+
+
+def _where(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """A developer machine (every CI variable cleared) or a CI run (CI=true)."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:  # from the CI predicate's owner, never a copy
+        monkeypatch.delenv(name, raising=False)
+    if where == "ci":
+        monkeypatch.setenv("CI", "true")
+
+
+def _team_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith(_TEAM_LINE)]
+
+
+@pytest.mark.parametrize("where", ["dev", "ci"])
+@pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
+def test_a_refused_install_names_its_notice_but_claims_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notice: str, where: str
+) -> None:
+    """Law C (#6980): the install names its [i] line before the policy gate, but the
+    clone's claim, and the .git/apm folder holding it, persist only once it commits; a
+    refused install leaves no .git/apm at all, so the next run names the line again.
+    CI pair (#7008): CI prints no inferred-team line and claims nothing either."""
+    from apm_cli.install.frozen_withdrawal import held_until_released
+    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.team_split import announce_inferred_team
+
+    project, ctx = _announcing(tmp_path, notice)
+    _where(monkeypatch, where)
+
+    with pytest.raises(RuntimeError, match="refused"), held_until_released():
+        announce_inferred_team(ctx)
+        publish_personal(ctx)  # post_deps_local publishes the run's personal state
+        raise RuntimeError("refused by policy")  # check_before_release
+
+    if where == "dev":
+        assert _team_lines(ctx.logger.lines), ctx.logger.lines
+    else:
+        assert _team_lines(ctx.logger.lines) == [], ctx.logger.lines
+    assert not (project / ".git" / "apm").exists()
+
+
+@pytest.mark.parametrize("where", ["dev", "ci"])
+@pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
+def test_an_install_that_commits_claims_its_notice_exactly_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notice: str, where: str
+) -> None:
+    """Law C (#6980): the line is claimed once the install commits, and only once.
+    CI pair (#7008): CI shows no inferred-team line, so it claims nothing."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.team_split import announce_inferred_team
+
+    project, ctx = _announcing(tmp_path, notice)
+    _where(monkeypatch, where)
+
+    announce_inferred_team(ctx)
+    assert not (project / ".git" / "apm").exists()  # nothing before the commit
+    publish_personal(ctx)  # the install commits
+    again = SimpleNamespace(**{**vars(ctx), "logger": _Lines(), "personal_publish": []})
+    announce_inferred_team(again)
+
+    claimed = (project / ".git" / "apm" / "notices.json").is_file()
+    if where == "dev":
+        assert _team_lines(ctx.logger.lines), ctx.logger.lines
+        assert claimed
+        assert again.logger.lines == []
+    else:
+        assert _team_lines(ctx.logger.lines + again.logger.lines) == [], ctx.logger.lines
+        assert not claimed, "CI showed no inferred-team line, so it claims nothing"

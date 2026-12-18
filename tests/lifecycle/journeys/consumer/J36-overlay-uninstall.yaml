@@ -1,0 +1,173 @@
+# J36 Personal overlay x apm uninstall, with a teammate pull, nightly (G4, NEW-3).
+# Schema: test_journeys.py. The team commits copilot outputs of acme/release-kit
+# (review, triage) and acme/live-kit (live); A adds claude for themself only.
+# Teammate B is a second clone that shares A's HOME (a yaml journey has one HOME):
+# the overlay lives in each clone's .git/apm, so B never sees A's choice. The
+# multi-HOME cells are the TeamWorld companion test_overlay_uninstall_prune_team.py.
+schema: 1
+id: J36
+persona: consumer
+title: Personal overlay x uninstall, with a teammate pull
+docs: [reference/cli/targets.md, reference/cli/uninstall.md]
+world:
+  project: empty
+  git: init
+  policy: deny-pkg
+  setup:
+    - "apm init -y --target copilot"
+    - apm install acme/release-kit#v1.1.0
+    - apm install acme/live-kit#main
+    - git add -A
+    - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: copilot with release-kit and live-kit"'
+steps:
+  - n: 1
+    run: [apm targets add claude --local, apm install]
+    exit: 0
+    git_clean: true
+    files: [.claude/rules/live.md, .claude/skills/live/SKILL.md, .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md]
+    file_lines:
+      .git/info/exclude: [/.claude/skills/review/SKILL.md, /.claude/rules/live.md]
+    key_lines:
+      - "[!] Policy: org:policy-deny-pkg/.github"
+      - "Your harnesses in this clone: claude (not in apm.yml or apm.lock.yaml)"
+      - "[i] Targets: copilot, claude  (source: copilot from apm.yml; claude yours, saved for this clone, not in apm.lock.yaml)"
+      - "|-- 2 personal files -> .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md"
+      - "|-- 2 personal files -> .claude/rules/live.md, .claude/skills/live/SKILL.md"
+    forbidden_lines: ["[x]", Not deploying, Could not determine org]
+  - n: 2
+    edit:
+      - {append: .claude/skills/review/SKILL.md, text: "\nMy personal review note.\n"}
+    run: [git status --porcelain]
+    exit: 0
+    git_clean: true
+    files: []
+    note: the edit lands before the step snapshot; the excluded personal edit stays out of git status
+  - n: 3
+    run: [git clone -q . ../teammate, git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
+    exit: 0
+    chdir: ../teammate
+    note: teammate B clones the team commit; A's personal claude is not in it
+  - n: 4
+    run:
+      - apm install
+      - apm uninstall acme/live-kit
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit"'
+    exit: 0
+    git_clean: true
+    files: [apm_modules/, apm.yml, apm.lock.yaml, .gitattributes, .agents/skills/live/SKILL.md, .github/instructions/live.instructions.md]
+    key_lines: ["  - .github/instructions/live.instructions.md"]
+    forbidden_lines: ["[x]", ".claude", Could not determine org]
+    note: B's clone (no personal harness) removes live-kit and commits it
+  - n: 5
+    run: [git -C ../project pull -q --ff-only ../teammate main]
+    exit: 0
+    chdir: ../project
+    file_lines:
+      apm.yml: [acme/release-kit]
+    note: >-
+      A pulls B's commit: git removes the team copies of live-kit; A's personal
+      claude copies are excluded, so git leaves them on disk
+  - n: 6
+    run: [apm install]
+    exit: 0
+    files: [.claude/rules/live.md, .claude/skills/live/SKILL.md]
+    key_lines:
+      - "[!] Your edited personal file .claude/skills/review/SKILL.md is kept out of git by APM's exclude block"
+    forbidden_lines: ["[x]", "Not deploying your claude"]
+    note: >-
+      A's personal live-kit copies retire (the pull dropped live-kit); the edited
+      review copy is kept and named once, and claude keeps deploying
+  - n: 7
+    run: [apm uninstall acme/release-kit]
+    exit: 0
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - .gitattributes
+      - apm_modules/
+      - .agents/skills/review/SKILL.md
+      - .agents/skills/triage/SKILL.md
+      - .claude/skills/triage/SKILL.md
+    key_lines:
+      - "[i] Removed acme/release-kit from dependencies.apm in apm.yml"
+      - "[!] Kept your edited personal file .claude/skills/review/SKILL.md: "
+    forbidden_lines: ["[x]"]
+    note: the team copilot outputs go as a git change, the personal claude copies retire, the edited one stays
+  - n: 8
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "A: drop release-kit"'
+      - git ls-files .claude
+    exit: 0
+    git_clean: true
+    files: []
+    forbidden_lines: [".claude/"]
+    note: the kept personal file stays excluded, so committing everything never shares it
+  - n: 9
+    run: [apm list]
+    exit: 0
+    files: []
+    key_lines:
+      - "- (was release-kit)"
+      - "[+] 0 copies from APM packages checked: 0 locked, 0 modified, 0 missing."
+      - "[i] 1 edited file kept from a removed package (still excluded from git): delete it, or keep it as yours."
+    forbidden_lines: ["[x]", "personal:release-kit", "1 copy from APM packages", triage, live]
+    note: >-
+      QL ruling (b): the kept edited file of a removed package is listed as kept and
+      yours, never as an APM copy of the removed package; no retired row is left
+  # Steps 10-13: a shared root. The team declares agent-skills and commits its
+  # .agents/skills outputs; A's personal pi reads the same folder. Nothing there
+  # is personal, so uninstall removes only the uninstalled package's team copies
+  # (a git change) and never a team-tracked file pi also reads (Law A).
+  - n: 10
+    run: [git init -q --initial-branch=main ../shared, git -C ../shared remote add origin https://github.com/policy-deny-pkg/consumer.git]
+    exit: 0
+    chdir: ../shared
+  - n: 11
+    run:
+      - apm init -y --target agent-skills
+      - apm install acme/release-kit#v1.1.0
+      - apm install acme/live-kit#main
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: agent-skills"'
+    exit: 0
+    git_clean: true
+    files: ["*"]
+    forbidden_lines: ["[x]"]
+  - n: 12
+    run: [apm targets add pi --local, apm install]
+    exit: 0
+    git_clean: true
+    files: []
+    key_lines: ["Your harnesses in this clone: pi (not in apm.yml or apm.lock.yaml)"]
+    forbidden_lines: ["[x]", "personal file"]
+    note: pi reads the team's .agents/skills, so it adds no personal file and no exclude entry
+  - n: 13
+    run: [apm uninstall acme/live-kit]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .agents/skills/live/SKILL.md]
+    file_lines:
+      .agents/skills/review/SKILL.md: ["name: review"]
+      .agents/skills/triage/SKILL.md: ["name: triage"]
+    forbidden_lines: ["[x]", "personal file"]
+    note: >-
+      only live-kit's team copy goes; the team-tracked review and triage skills that
+      the team target and the personal pi both read keep their bytes (O9 exact set)
+  - n: 14
+    run: [git clone -q ../project ../ci, git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
+    exit: 0
+    chdir: ../ci
+    fresh_home: true
+    cold_cache: true
+    note: CI checks out A's last commit on a fresh runner
+  - n: 15
+    run: [apm install, apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    git_clean: true
+    files: []
+    forbidden_lines: ["[x]", ".claude", Could not determine org]
+    note: the team state A committed after the uninstall passes the CI gate, with no personal trace
+known_cells:
+  # Group (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985).

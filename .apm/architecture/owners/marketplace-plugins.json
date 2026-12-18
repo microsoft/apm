@@ -301,6 +301,13 @@
         "src/apm_cli/marketplace/lock_check.py"
       ],
       "guards": ["marketplace-integrations-pack-lock-check"]
+    },
+    {
+      "id": "marketplace-catalog-policy",
+      "decision": "Deny before fetch: whether org policy marketplace.allow admits a marketplace catalog's origin, judged before any catalog request, cache read or cache write by every catalog reader (install resolution, marketplace add/update/browse, search, view, outdated, update)",
+      "owner": "marketplace/catalog_policy.py (refuse_denied_catalog, declare_catalog_policy); called by marketplace/client.py fetch_marketplace and _cached_catalog and marketplace/registration.py probe_registration; install/commit_gate.py declares the install scope root and --no-policy",
+      "selectors": ["src/apm_cli/marketplace/catalog_policy.py"],
+      "guards": ["registry-delegation-marketplace-catalog-policy"]
     }
   ]
 }

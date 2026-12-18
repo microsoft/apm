@@ -671,6 +671,8 @@ class LifecycleScriptRunner:
         # scripts dispatch through a bounded worker pool so a file with
         # many http entries cannot spawn an unbounded number of threads.
         http_scripts: list[ScriptEntry] = []
+        commands = [s for s in matching if s.script_type == "command"]
+        positions = {id(s): n for n, s in enumerate(commands, 1)} if len(commands) > 1 else {}
         for script in matching:
             if termination_deferred():  # SIGTERM after the lock commit: no more user code (#6457)
                 return []
@@ -689,6 +691,7 @@ class LifecycleScriptRunner:
                     logger=self._logger,
                     verbose=self._verbose,
                     project_root=self._project_root,
+                    ordinal=(positions[id(script)], len(commands)) if positions else None,
                 )
             except Exception:
                 _logger.debug(

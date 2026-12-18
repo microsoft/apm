@@ -141,7 +141,6 @@ from apm_cli.install.summary import render_post_install_summary as _post_install
 from apm_cli.install.transaction import (
     InstallTransaction,
     journaled_local_bundle,
-    replay_before_install_entry,
 )
 
 # Re-export validation leaf helpers so that existing test patches like
@@ -1275,10 +1274,11 @@ def install(  # noqa: PLR0913
             legacy_skill_paths = should_use_legacy_skill_paths()
 
         create_user_config = not dry_run
-        from apm_cli.install.commit_gate import refuse_denied_install_entry
+        from apm_cli.install import commit_gate
 
+        # Before any entry (bundle, --mcp, pipeline) writes: deny, <VAR> (#6297), replay (#4863).
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(  # before any entry (bundle, --mcp, pipeline) writes
+        commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
@@ -1286,8 +1286,9 @@ def install(  # noqa: PLR0913
             cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
             packages=bool(packages),
         )
-        # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
+        from ..install.removed_placeholders import prepare_install_entry
+
+        prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
@@ -2040,6 +2041,11 @@ def _install_apm_packages(ctx, outcome):
     lsp_count = service_result.lsp_count
     if install_result is not None and install_result.post_install is not None:
         install_result.post_install()
+    if should_install_apm and install_result is None and not has_any_apm_deps:  # settled
+        from apm_cli.install.helpers.no_work import retire_after_settle
+
+        held = frozen_disposition.withhold_lockfile_writes  # --frozen: nothing personal
+        retire_after_settle(_cli_project_root, ctx.scope, logger, held=held)
 
     # Local .apm/ integration already ran inside the package pipeline.
 

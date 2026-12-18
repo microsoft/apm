@@ -169,7 +169,28 @@ BOT_KIT_VERSIONS = (
     ("v1.1.0", _kit("bot-kit", "1.1.0", ("triage",))),
 )
 BOT_KIT = Twin("acme/bot-kit", "v1.1.0", dict(BOT_KIT_VERSIONS[-1][1]))
-_VERSIONED = {RELEASE_KIT.slug: RELEASE_KIT_VERSIONS, BOT_KIT.slug: BOT_KIT_VERSIONS}
+
+
+def _team_kit(version: str) -> dict[str, str]:
+    """J34: one skill and one ``applyTo: "**"`` instruction, so compile writes AGENTS.md."""
+    return {
+        **_kit("team-kit", version.lstrip("v"), ("review",)),
+        ".apm/instructions/style.instructions.md": _md(
+            'description: Team style rules\napplyTo: "**"\n',
+            f"# Team style\n\nKeep functions short ({version}).",
+        ),
+    }
+
+
+# v2.0.0 changes the skill and the instruction body: a dependency bump that leaves a
+# committed AGENTS.md stale until someone recompiles (J34, #6609 T12).
+TEAM_KIT_VERSIONS = (("v1.0.0", _team_kit("v1.0.0")), ("v2.0.0", _team_kit("v2.0.0")))
+TEAM_KIT = Twin("acme/team-kit", "v2.0.0", dict(TEAM_KIT_VERSIONS[-1][1]))
+_VERSIONED = {
+    RELEASE_KIT.slug: RELEASE_KIT_VERSIONS,
+    BOT_KIT.slug: BOT_KIT_VERSIONS,
+    TEAM_KIT.slug: TEAM_KIT_VERSIONS,
+}
 # live-kit also ships an instruction, so ``apm compile`` has input (J09).
 LIVE_KIT = Twin(
     "acme/live-kit",
@@ -199,6 +220,7 @@ TWINS_CONSUMER_A: Mapping[str, Twin] = {
         CLAUDE_PLUGINS_OFFICIAL,
         RELEASE_KIT,
         BOT_KIT,
+        TEAM_KIT,
         LIVE_KIT,
         RELEASE_MIRROR,
     )

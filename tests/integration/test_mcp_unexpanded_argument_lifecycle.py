@@ -29,7 +29,8 @@ pytestmark = [
 _NAME = "helper-srv"
 _VAR = "HOST_TOKEN_V4"
 _VALUE = "sk-live-V4-not-for-config"
-_SYNTAX = {"dollar": f"${{{_VAR}}}", "env-prefix": f"${{env:{_VAR}}}", "angle": f"<{_VAR}>"}
+# apm.yml <VAR> is refused since v1.0.0 (#6297); its own module covers that.
+_SYNTAX = {"dollar": f"${{{_VAR}}}", "env-prefix": f"${{env:{_VAR}}}"}
 
 
 @pytest.fixture
@@ -170,7 +171,7 @@ def test_an_input_server_never_breaks_the_other_servers_or_targets(scene: Harnes
 _WARN_ROWS = [
     ("windsurf", "dollar"),
     ("hermes", "env-prefix"),
-    ("kiro", "angle"),
+    ("kiro", "dollar"),
     ("pi", "dollar"),
     ("intellij", "env-prefix"),
 ]
