@@ -8,6 +8,9 @@ from itertools import pairwise
 import pytest
 
 from tests.lifecycle.crash.kill_points import (
+    COMMAND_KILL_POINTS,
+    COMMAND_KNOWN_RED,
+    COMMAND_KNOWN_RED_CEILING,
     KILL_POINTS,
     KNOWN_RED,
     KNOWN_RED_CEILING,
@@ -58,3 +61,14 @@ def test_the_ceiling_history_ends_at_the_ceiling_and_raises_once() -> None:
     ]
     assert len(raises) <= 1, raises
     assert all(reason.startswith("one-time raise: newly measured") for reason in raises), raises
+
+
+def test_the_command_known_red_set_is_exactly_the_ruled_six() -> None:
+    """G8 command cells (QL ruling): six strict cells on #6982 and #6403, only shrinking."""
+    assert len(COMMAND_KNOWN_RED) == COMMAND_KNOWN_RED_CEILING <= 6, sorted(COMMAND_KNOWN_RED)
+    today = datetime.date.today().isoformat()
+    for (key, side), (known, expiry) in COMMAND_KNOWN_RED.items():
+        assert key in COMMAND_KILL_POINTS and side in SIDES, (key, side)
+        assert key.startswith("update-with-overlay/"), key
+        assert known.tracking in {"#6982", "#6403"}, known
+        assert expiry >= today, f"{key}:{side} known-red expired on {expiry}"
