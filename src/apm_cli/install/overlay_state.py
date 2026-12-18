@@ -550,8 +550,9 @@ def stash_promoted(project_root: Path, claims: Mapping[str, tuple], harness_of: 
         _write_state(project_root, "promoted", {"files": kept})
 
 
-def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]:
-    """The stashed claims of the team harnesses *team*; prune those it no longer holds."""
+def promoted_claims(project_root: Path, team: Iterable[str], *, defer=None) -> dict[str, tuple]:
+    """The stashed claims of the team harnesses *team*; prune those it no longer holds
+    (through *defer*, e.g. once an install commits: a refused one writes nothing)."""
     current = set(team)
     section = _read_state(project_root).get("promoted") or {}
     stashed = section.get("files") if isinstance(section, dict) else None
@@ -563,7 +564,9 @@ def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]
         if isinstance(entry, dict) and entry.get("harness") in current
     }
     if held != stashed:
-        _write_state(project_root, "promoted", {"files": held})
+        (defer or (lambda action: action()))(
+            lambda: _write_state(project_root, "promoted", {"files": held})
+        )
     return {path: (e.get("owner"), e.get("digest"), (), 0) for path, e in held.items()}
 
 
