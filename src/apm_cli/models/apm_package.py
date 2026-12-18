@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from ..core.single_flight import SingleFlight
 from .dependency import (
     DependencyReference,
     GitReferenceType,
@@ -106,8 +105,20 @@ _apm_yml_cache_lock = threading.Lock()
 # read paths), and a per-path map would reintroduce the
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
-# Concurrent misses of one (generation, key) parse it once (#5838).
-_apm_yml_fills = SingleFlight()
+# Concurrent misses of one (generation, key) parse it once (#5838); made on first miss.
+_apm_yml_fills: Any = None
+
+
+def _apm_yml_flight() -> Any:
+    """The SingleFlight of apm.yml parses, imported on the first miss (not at import)."""
+    global _apm_yml_fills
+    if _apm_yml_fills is None:
+        from ..core.single_flight import SingleFlight
+
+        with _apm_yml_cache_lock:
+            if _apm_yml_fills is None:
+                _apm_yml_fills = SingleFlight()
+    return _apm_yml_fills
 
 
 def clear_apm_yml_cache() -> None:
@@ -1032,14 +1043,15 @@ class APMPackage:
         # arrives after a clear never joins a fill started before it (#5838).
         generation_snapshot = _apm_yml_cache_generation
 
-        claim = _apm_yml_fills.claim((generation_snapshot, cache_key))
+        fills = _apm_yml_flight()
+        claim = fills.claim((generation_snapshot, cache_key))
         if claim.shared:
             return claim.answer
         stored = False
         try:
             cached = _apm_yml_cache.get(cache_key)
             if cached is not None:
-                _apm_yml_fills.release(claim, cached, share=True)
+                fills.release(claim, cached, share=True)
                 return cached
             from .manifest_io import load_manifest
 
@@ -1066,8 +1078,8 @@ class APMPackage:
                     _apm_yml_cache[cache_key] = result
         finally:
             if not stored:  # an error or a stale generation: waiters parse again
-                _apm_yml_fills.release(claim)
-        _apm_yml_fills.release(claim, result, share=True)
+                fills.release(claim)
+        fills.release(claim, result, share=True)
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

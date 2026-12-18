@@ -17,7 +17,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
-from apm_cli.core.single_flight import SingleFlight
 from apm_cli.utils.realpath_win import release_held
 
 _T = TypeVar("_T")
@@ -28,7 +27,7 @@ _depth = 0
 _overlapped = False
 _generation = 0  # bumped whenever memos are invalidated; a stale read never publishes
 _forgotten = 0  # bumped only when user code ran mid-command (forget_invocation_memos)
-_FILLS = SingleFlight()  # concurrent misses of one memo key compute it once (#5838)
+_FILLS: Any = None  # the SingleFlight of memo fills, made on first use (#5838)
 # True inside a scope this context opened: only it (and calls nested in it) may
 # reuse that scope; another thread's install overlaps instead (#6940 review).
 _in_scope: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_in_scope", default=False)
@@ -191,7 +190,19 @@ def fill_per_invocation(
                 return result, True
         return result, False
 
-    return _FILLS.fill((name, generation, key), produce)
+    return _memo_fills().fill((name, generation, key), produce)
+
+
+def _memo_fills() -> Any:
+    """The one SingleFlight of memo fills; imported on first fill, not at CLI startup."""
+    global _FILLS
+    if _FILLS is None:
+        from apm_cli.core.single_flight import SingleFlight
+
+        with _lock:
+            if _FILLS is None:
+                _FILLS = SingleFlight()
+    return _FILLS
 
 
 def _confirmed(result: Any, confirm: Callable[[Any], tuple[bool, Any]] | None) -> tuple[Any, bool]:
