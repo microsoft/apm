@@ -2094,6 +2094,16 @@
       "outcome": "the printed install after an uninstall whose lockfile commit failed reconciles the lock with apm.yml: apm.lock.yaml no longer records _local/pkg"
     },
     {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install, run as printed after a failed 'apm uninstall -g' lock save, records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_refuse_unvalidated_paths | apm install",
       "command": "apm install",
       "placeholders": [],
