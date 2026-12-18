@@ -1,0 +1,19 @@
+{
+  "issue": 7007,
+  "pr": 7007,
+  "fixed_in": "Unreleased",
+  "summary": "apm update with a personal harness overlay, killed at its deploy commit (DeployJournal.mark_commit, before or after), did not converge on one rerun: the lockfile and files had committed, but the run's after-commit steps (the personal overlay receipt, served harnesses, revision note) never ran, and the rerun update returned 'already at their latest matching refs' without an install pass, so .git/apm/harness-overlay.json lacked the receipt row for the personal file and the next install adopted it as unreceipted",
+  "failure_modes": [
+    "transaction",
+    "idempotency"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes"
+  ],
+  "why_missed": "crash cells judged the deployed files and the lockfile at mark_commit, not the personal overlay receipt the run publishes after its commit; no command kill point covered update with a personal overlay until #7000",
+  "regression_tests": [
+    "tests/lifecycle/crash/test_command_kill_points.py::test_a_kill_in_a_command_without_kill_points_leaves_pre_or_converged_state",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_settled_commit_is_reported_so_the_rerun_finishes_it"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/deploy_snapshot.py _replay_store settle branch `return ReplayOutcome(settled=1)` -> `return ReplayOutcome()` -> tests/unit/install/test_deploy_snapshot.py::test_a_settled_commit_is_reported_so_the_rerun_finishes_it[lock-committed] red, and the update-with-overlay/DeployJournal.mark_commit:before|after kill cells red (one rerun does not converge: project/.git/apm/harness-overlay.json differs); the [not-committed] param is the control: an uncommitted journal restores and reports nothing settled"
+}

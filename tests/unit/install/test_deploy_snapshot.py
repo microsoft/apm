@@ -416,6 +416,49 @@ def _killed_journal(apm_home: Path, project: Path, path: Path, *, seal: bool = T
     return journal.store
 
 
+@pytest.mark.parametrize("committed", [True, False], ids=["lock-committed", "not-committed"])
+def test_a_settled_commit_is_reported_so_the_rerun_finishes_it(
+    tmp_path: Path, apm_home: Path, committed: bool
+) -> None:
+    """#7007: a killed run whose lockfile committed settles (its bytes stand) and the
+    replay reports it, so the command runs its install pass and the run's after-commit
+    steps (the personal overlay receipt) happen; an uncommitted journal restores and
+    reports nothing settled."""
+    from apm_cli.commands.update import _reconcile_note
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import note_settled_commit
+    from apm_cli.install.deploy_snapshot import DeployJournal, replay_abandoned_journals
+
+    project = tmp_path / "project"
+    deployed = project / "a.md"
+    project.mkdir(parents=True)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    journal.record(deployed)
+    deployed.write_bytes(b"killed\n")
+    journal.after_write(deployed)
+    store = journal.store
+    assert store is not None
+    if committed:
+        journal.mark_commit("lock-id")  # the killed run's lockfile reached disk
+
+    outcome = replay_abandoned_journals(
+        apm_home / "install-snapshots",
+        project,
+        dict,
+        receipts=_receipts(apm_home),
+        committed=lambda: "lock-id",
+    )
+
+    assert outcome.settled == (1 if committed else 0)
+    assert deployed.exists() is committed
+    assert not store.exists()
+    with invocation_scope():
+        if outcome.settled:
+            note_settled_commit()
+        note = _reconcile_note(False, False)
+    assert (note is not None) is committed, note
+
+
 def _tree(root: Path) -> dict[str, bytes | None]:
     """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
     return {
