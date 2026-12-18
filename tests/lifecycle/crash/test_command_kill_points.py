@@ -91,3 +91,47 @@ def test_a_changed_overlay_choice_after_a_targets_add_local_kill_stays_red(
     assert json.loads(record.read_text(encoding="utf-8"))["choice"] == ["claude"]
     problems = law_problems(cell)
     assert any("harness-overlay.json" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_plain_install_after_a_killed_overlay_update_commit_finishes_it(
+    tmp_path: Path, side: str
+) -> None:
+    """#7007 (QL): the next command after an update with a personal overlay killed at
+    its deploy commit need not be update. A plain ``apm install`` settles the journal and
+    finishes the run's after-commit steps (the personal receipt), and the install after
+    it matches the control's: the crash law, with ``install`` as the rerun."""
+    (key,) = [
+        k
+        for k in COMMAND_KILL_POINTS
+        if k.startswith("update-with-overlay/") and "mark_commit" in k
+    ]
+    cell = run_kill_cell(tmp_path, COMMAND_KILL_POINTS[key], side, rerun_command=("install",))
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    problems = law_problems(cell)
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_recovery_killed_before_it_publishes_still_leaves_the_run_to_finish(
+    tmp_path: Path, side: str
+) -> None:
+    """#7007 double fault (QL): update with a personal overlay killed at its deploy
+    commit, then its recovery run killed after replay settled the commit, before its
+    install pass starts (so before it writes the personal receipt). The settled marker
+    outlives that second kill, so the next update still finishes the run, and the
+    install after it matches the control's."""
+    (key,) = [
+        k
+        for k in COMMAND_KILL_POINTS
+        if k.startswith("update-with-overlay/") and "mark_commit" in k
+    ]
+    second = (
+        "apm_cli.install.transaction:replay_before_install_entry:after"  # settled, nothing more
+    )
+    cell = run_kill_cell(tmp_path, COMMAND_KILL_POINTS[key], side, second_kill=second)
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    problems = law_problems(cell)
+    assert not problems, "\n".join(problems)

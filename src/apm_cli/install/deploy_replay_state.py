@@ -640,17 +640,55 @@ def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
 _SETTLED = "replay-settled-commit"
 
 
-def note_settled_commit() -> None:
-    """Record that this command's replay settled a committed journal (#7007)."""
+def _settled_marker(apm_dir: Path) -> Path:
+    """The marker a settled commit leaves until its install pass publishes (#7007):
+    beside the deploy journals in APM_HOME, never in apm.yml, the lock or a receipt."""
+    from apm_cli.core.scope import get_apm_home
+
+    key = hashlib.sha256(os.path.realpath(apm_dir).encode("utf-8")).hexdigest()[:16]
+    return get_apm_home() / "install-snapshots" / f"settled-{key}"
+
+
+def _remember(settled: bool) -> None:
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_SETTLED)
     if memo is not None:
-        memo["settled"] = True
+        memo["settled"] = settled
+
+
+def note_settled_commit(apm_dir: Path) -> None:
+    """Record that replay settled a committed journal for *apm_dir* (#7007), durably: a
+    recovery run killed before its install pass publishes leaves the marker, so the
+    next command still finishes the run. cost: one small synced write per settle."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    marker = _settled_marker(apm_dir)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(marker, "settled\n")
+    _remember(True)
+
+
+def recall_settled_commit(apm_dir: Path) -> None:
+    """At a recovery entry: a marker left by an earlier settle means this command
+    finishes that run too. cost: one lstat per command."""
+    from apm_cli.utils.path_security import present
+
+    if present(_settled_marker(apm_dir)):  # one that cannot be probed counts as present
+        _remember(True)
+
+
+def clear_settled_commit(apm_dir: Path) -> None:
+    """Once this command's install pass has published its after-commit state, the
+    settled run is finished: drop the marker. cost: one unlink when present."""
+    if settled_interrupted_commit():
+        with contextlib.suppress(FileNotFoundError):
+            unlink_in(None, _settled_marker(apm_dir))
+        _remember(False)
 
 
 def settled_interrupted_commit() -> bool:
-    """Whether this command's replay settled a killed run whose lockfile had committed
+    """Whether this command finishes a killed run whose lockfile had committed
     (#7007): its deployment stands, but its after-commit steps (the personal overlay
     receipt, served harnesses and revision note) never ran, so the command must run its
     install pass even when nothing else changed. cost: one memo read."""

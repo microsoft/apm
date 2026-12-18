@@ -426,7 +426,11 @@ def test_a_settled_commit_is_reported_so_the_rerun_finishes_it(
     reports nothing settled."""
     from apm_cli.commands.update import _reconcile_note
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.deploy_replay_state import note_settled_commit
+    from apm_cli.install.deploy_replay_state import (
+        clear_settled_commit,
+        note_settled_commit,
+        recall_settled_commit,
+    )
     from apm_cli.install.deploy_snapshot import DeployJournal, replay_abandoned_journals
 
     project = tmp_path / "project"
@@ -452,11 +456,20 @@ def test_a_settled_commit_is_reported_so_the_rerun_finishes_it(
     assert outcome.settled == (1 if committed else 0)
     assert deployed.exists() is committed
     assert not store.exists()
+    snapshots = apm_home / "install-snapshots"
     with invocation_scope():
         if outcome.settled:
-            note_settled_commit()
+            note_settled_commit(project)
         note = _reconcile_note(False, False)
+        # Durable until the install pass publishes: a recovery killed before then leaves it.
+        assert len(list(snapshots.glob("settled-*"))) == outcome.settled
+        clear_settled_commit(project)  # the publish step's after-commit action
     assert (note is not None) is committed, note
+    # Negative control: a finished run leaves no marker, so the next command has nothing to finish.
+    assert not list(snapshots.glob("settled-*"))
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert _reconcile_note(False, False) is None
 
 
 def _tree(root: Path) -> dict[str, bytes | None]:
