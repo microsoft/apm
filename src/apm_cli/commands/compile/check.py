@@ -5,6 +5,23 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def refused_with_check(flags: dict[str, object]) -> str | None:
+    """The usage error for ``--check`` beside a flag that changes what compile writes.
+
+    ``--check`` judges the team's project-root compile, exactly what a plain
+    ``apm compile`` in this directory writes, so every flag that selects other
+    outputs (another root, scope or target, a preview, a watch or a cleanup) is
+    refused rather than silently ignored.
+    """
+    given = [name for name, value in flags.items() if value]
+    if not given:
+        return None
+    return (
+        f"Cannot use --check together with {', '.join(given)}: --check judges what a plain "
+        "'apm compile' writes in this directory"
+    )
+
+
 def run_check(logger, project_root: Path) -> int:
     """Print ``apm audit --ci``'s ``agents-md-current`` verdict; 1 when stale. Writes nothing."""
     from ...compilation.agents_md_check import agents_md_check
