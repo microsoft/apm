@@ -110,6 +110,8 @@ def test_removal_hint_under_an_empty_team_names_the_harness(
     assert removed.exit_code == 0, removed.output
     assert hint in installed.output, installed.output
     assert hint in removed.output, removed.output
+    # Only your personal file may still carry it (QL ruling, #6993 T2).
+    assert "CLAUDE.local.md may be stale." in removed.output, removed.output
     assert "Run 'apm compile' to" not in installed.output + removed.output
 
 
@@ -176,3 +178,108 @@ def test_installing_a_path_scoped_instruction_names_no_compile_for_claude(
         assert len(hints) == 1 and named in hints[0].lower() and "claude" not in hints[0].lower(), (
             result.output
         )
+
+
+def test_a_users_dot_claude_memory_still_gets_the_root_claude_md_the_hint_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for J34 step 2: a user's .claude/CLAUDE.md does not stand in for the root
+    CLAUDE.md. Install names Claude, the printed compile writes the root CLAUDE.md that
+    imports the hand-written AGENTS.md, and .claude/CLAUDE.md stays byte-identical."""
+    project = tmp_path / "project"
+    kit = project / "packages" / "kit"
+    (kit / ".apm" / "instructions").mkdir(parents=True)
+    (kit / "apm.yml").write_text("name: kit\nversion: 1.0.0\n", encoding="utf-8")
+    (kit / ".apm" / "instructions" / "kind.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\nKeep reviews kind.\n", encoding="utf-8"
+    )
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+        encoding="utf-8",
+    )
+    (project / "AGENTS.md").write_text("# Team agents\n\nHand-written.\n", encoding="utf-8")
+    memory = project / ".claude" / "CLAUDE.md"
+    memory.parent.mkdir(parents=True)
+    memory.write_text("# My project memory\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    _isolate(tmp_path, monkeypatch, project, claude=False)
+    from apm_cli.cli import cli
+
+    installed = CliRunner().invoke(cli, ["install"])
+    compiled = CliRunner().invoke(cli, ["compile"])
+
+    assert installed.exit_code == 0, installed.output
+    assert "Instructions installed for claude. Run 'apm compile'" in installed.output
+    assert compiled.exit_code == 0, compiled.output
+    assert "Generated 1 CLAUDE.md file (imports AGENTS.md)" in compiled.output
+    assert "@AGENTS.md" in (project / "CLAUDE.md").read_text(encoding="utf-8")
+    assert memory.read_text(encoding="utf-8") == "# My project memory\n"
+    assert (project / "AGENTS.md").read_text(encoding="utf-8") == "# Team agents\n\nHand-written.\n"
+
+
+def _local_kit(project: Path, targets: str, body: str) -> Path:
+    kit = project / "packages" / "kit"
+    (kit / ".apm" / "instructions").mkdir(parents=True, exist_ok=True)
+    (kit / "apm.yml").write_text("name: kit\nversion: 1.0.0\n", encoding="utf-8")
+    instruction = kit / ".apm" / "instructions" / "kind.instructions.md"
+    instruction.write_text(f"---\napplyTo: '**'\n---\n{body}\n", encoding="utf-8")
+    (project / "apm.yml").write_text(
+        f"name: p\nversion: 1.0.0\ntargets: {targets}\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    return instruction
+
+
+def test_an_empty_team_names_no_compile_for_a_harness_without_a_personal_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under targets: [] compile writes only a harness's personal instruction file; Codex
+    has none, so `apm compile --target codex` would compile nothing and is not printed."""
+    project = tmp_path / "project"
+    _local_kit(project, "[]", "Keep reviews kind.")
+    (tmp_path / "home" / ".codex").mkdir(parents=True)
+    _isolate(tmp_path, monkeypatch, project, claude=False)
+    from apm_cli.cli import cli
+
+    installed = CliRunner().invoke(cli, ["install", "--target", "codex"])
+    removed = CliRunner().invoke(cli, ["uninstall", "./packages/kit"])
+
+    assert installed.exit_code == 0, installed.output
+    assert removed.exit_code == 0, removed.output
+    assert "apm compile --target codex" not in installed.output + removed.output
+    assert "Run 'apm compile" not in installed.output + removed.output
+
+
+def test_removing_an_instruction_updated_since_the_last_compile_still_names_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A compiled AGENTS.md still carries the old version of an updated, never
+    recompiled instruction; removing it names the compile that drops that text."""
+    from apm_cli.compilation.claude_agents_md import instruction_fingerprint
+    from apm_cli.core.agents_md_compile_record import write_record
+
+    project = tmp_path / "project"
+    _local_kit(project, "[claude]", "Keep reviews short.")
+    _isolate(tmp_path, monkeypatch, project, claude=False)
+    from apm_cli.cli import cli
+
+    installed = CliRunner().invoke(cli, ["install"])
+    # An earlier compile wrote AGENTS.md from version 1 of the instruction.
+    (project / "AGENTS.md").write_text("Keep reviews kind.\n", encoding="utf-8")
+    write_record(
+        project,
+        {
+            "AGENTS.md": {
+                "sha256": "0" * 64,
+                "instructions": [instruction_fingerprint("**", "Keep reviews kind.\n")],
+            }
+        },
+    )
+    removed = CliRunner().invoke(cli, ["uninstall", "./packages/kit"])
+
+    assert installed.exit_code == 0, installed.output
+    assert removed.exit_code == 0, removed.output
+    assert "Instructions removed for claude. Run 'apm compile'" in removed.output

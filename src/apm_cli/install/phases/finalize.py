@@ -115,20 +115,41 @@ def _warn_unpinned(ctx: Any) -> None:
         )
 
 
+def _declares_empty_team(project_root: Path) -> bool:
+    """Whether apm.yml declares ``targets: []`` (lenient: unreadable means no)."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    except Exception:
+        return False
+    return declaration is not None and declaration.empty_team
+
+
 def _compile_hint_targets(
     targets: Iterable[object],
     *,
     user_scope: bool,
     scoped_instructions_only: bool = False,
     exclude_families: frozenset[str] = frozenset(),
+    project_root: Path | None = None,
 ) -> tuple[list[str], frozenset[str]]:
-    """Return display names and compiler families that need root-context hints."""
+    """Return display names and compiler families that need root-context hints.
+
+    Under an empty team (*project_root*'s ``targets: []``) compile writes only a
+    harness's personal instruction file, so a harness without one is never named:
+    its ``apm compile --target`` would compile nothing (G1/J34 S4).
+    """
+    personal_only = project_root is not None and _declares_empty_team(project_root)
     target_names: list[str] = []
     families: set[str] = set()
     seen: set[str] = set()
     for target in targets:
         scoped = target.for_scope(user_scope=user_scope)
         if scoped is None:
+            continue
+        if personal_only and not getattr(scoped, "personal_instruction_file", None):
             continue
         if scoped.name.lower() in _ROOT_CONTEXT_HINT_EXCLUDED_TARGETS:
             continue
@@ -213,16 +234,24 @@ def _has_dep_instruction_files(ctx: InstallContext) -> bool:
 
 
 def _project_compile_hint(
-    target_names: list[str], families: frozenset[str], verb: str, project_root: Path
+    target_names: list[str],
+    families: frozenset[str],
+    verb: str,
+    project_root: Path,
+    *,
+    personal_files: tuple[str, ...] = (),
 ) -> str:
     """Render the single project-scope ``apm compile`` hint line (a command that runs:
-    under an empty team it names the harness, G1/J34 S4)."""
+    under an empty team it names the harness, G1/J34 S4). With *personal_files*, only
+    those may still carry the instructions, so the line says they may be stale."""
     from apm_cli.core.remediation import runnable_compile
 
     targets = ", ".join(target_names)
-    outputs = " / ".join(_root_context_outputs(families))
+    outputs = " / ".join(personal_files or _root_context_outputs(families))
     remedy = runnable_compile(ROOT_CONTEXT_COMPILE, project_root, target_names)
     advice = remedy.bind(outputs=outputs).sentence()
+    if personal_files:
+        return f"Instructions {verb} for {targets}; {outputs} may be stale. {advice}"
     return f"Instructions {verb} for {targets}. {advice}"
 
 
@@ -277,7 +306,9 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
     if ctx.installed_count == 0 and not routed_to_agents_md:
         return
 
-    target_names, families = _compile_hint_targets(ctx.targets, user_scope=False)
+    target_names, families = _compile_hint_targets(
+        ctx.targets, user_scope=False, project_root=ctx.project_root
+    )
     if not target_names:
         return
 
@@ -292,7 +323,10 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
             families & _RULES_FED_FAMILIES and _claude_pending(apm_modules, files, ctx.project_root)
         ):
             target_names, families = _compile_hint_targets(
-                ctx.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+                ctx.targets,
+                user_scope=False,
+                exclude_families=_RULES_FED_FAMILIES,
+                project_root=ctx.project_root,
             )
             if not target_names:
                 return
@@ -313,6 +347,9 @@ class CompileInputSnapshot:
     targets: tuple = ()
     # Instruction files a compiled AGENTS.md Claude loads carries (G4/G9 S3).
     claude_carried: frozenset[str] = frozenset()
+    # Your personal instruction files, when they alone carry the instructions (no
+    # team AGENTS.md compile recorded): the removal hint says they may be stale.
+    personal_files: tuple[str, ...] = ()
 
 
 def snapshot_compile_inputs(
@@ -333,17 +370,25 @@ def snapshot_compile_inputs(
         )
     except Exception:
         return CompileInputSnapshot()
-    target_names, families = _compile_hint_targets(targets, user_scope=False)
+    target_names, families = _compile_hint_targets(
+        targets, user_scope=False, project_root=Path(project_root)
+    )
     if not target_names:
         return CompileInputSnapshot()
     files = frozenset(_iter_dep_instruction_files(apm_modules))
-    carried = (
+    carried, personal_files = (
         _claude_carried(apm_modules, files, Path(project_root))
         if families & _RULES_FED_FAMILIES
-        else frozenset()
+        else (frozenset(), ())
     )
     return CompileInputSnapshot(
-        tuple(target_names), families, files, Path(project_root), tuple(targets), carried
+        tuple(target_names),
+        families,
+        files,
+        Path(project_root),
+        tuple(targets),
+        carried,
+        personal_files,
     )
 
 
@@ -399,24 +444,31 @@ def _claude_pending(apm_modules: Path, files: frozenset[str], project_root: Path
     return False
 
 
-def _claude_carried(apm_modules: Path, files: frozenset[str], project_root: Path) -> frozenset[str]:
-    """The *files* a compiled file Claude loads carries: a routed instruction in a
-    compiled ``AGENTS.md``, or any one in your personal instruction file."""
-    from apm_cli.compilation.claude_agents_md import CompiledCoverage, routes_to_agents_md
+def _claude_carried(
+    apm_modules: Path, files: frozenset[str], project_root: Path
+) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The *files* a compiled file Claude loads may still carry: a routed instruction
+    once APM has compiled an ``AGENTS.md`` here (its recorded version may be older
+    than the installed one), or any one in your personal instruction file, plus those
+    personal files when they alone carry them."""
+    from apm_cli.compilation.claude_agents_md import routes_to_agents_md
     from apm_cli.compilation.personal_instructions import instruction_paths
+    from apm_cli.core.agents_md_compile_record import read_record
 
     try:
-        personal = bool(instruction_paths(project_root))
+        personal = tuple(instruction_paths(project_root))
     except Exception:  # unreadable personal state: keep the remedy rather than guess
-        personal = True
+        personal = ("your personal instruction file",)
+    compiled = bool(read_record(project_root))
     if personal:
-        return files
-    coverage = CompiledCoverage(project_root)
-    carried: set[str] = set()
-    for relative, scope in _dep_instruction_scopes(apm_modules, files):
-        if scope is None or (routes_to_agents_md(scope[0]) and coverage.has(*scope)):
-            carried.add(relative)
-    return frozenset(carried)
+        return files, () if compiled else personal
+    if not compiled:
+        return frozenset(), ()
+    return frozenset(
+        relative
+        for relative, scope in _dep_instruction_scopes(apm_modules, files)
+        if scope is None or routes_to_agents_md(scope[0])
+    ), ()
 
 
 def hint_compile_after_removal(
@@ -437,12 +489,21 @@ def hint_compile_after_removal(
     if snapshot.targets and not removed & snapshot.claude_carried:
         # Claude dropped these with their .claude/rules/ copies; no AGENTS.md carries them.
         target_names, families = _compile_hint_targets(
-            snapshot.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+            snapshot.targets,
+            user_scope=False,
+            exclude_families=_RULES_FED_FAMILIES,
+            project_root=snapshot.project_root,
         )
         if not target_names:
             return
     root = snapshot.project_root or apm_modules.parent
-    message = _project_compile_hint(target_names, families, "removed", root)
+    if snapshot.personal_files and removed & snapshot.claude_carried:
+        # Only your personal file may still carry them (QL, #6993 T2): say so plainly.
+        message = _project_compile_hint(
+            target_names, families, "removed", root, personal_files=snapshot.personal_files
+        )
+    else:
+        message = _project_compile_hint(target_names, families, "removed", root)
     logger.info(message, symbol="info")
 
 

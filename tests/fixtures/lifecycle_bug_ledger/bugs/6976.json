@@ -1,7 +1,7 @@
 {
   "issue": 6976,
   "pr": [
-    6976
+    6993
   ],
   "fixed_in": "Unreleased",
   "summary": "G1/J34 S4: under an empty team (apm.yml targets: []) a plain 'apm compile' exits 2, yet install, uninstall and prune printed \"Run 'apm compile' to update AGENTS.md / CLAUDE.md.\" and a local bundle printed the same remedy, so the printed command failed as printed. Every project compile remedy now renders through one owner, core/remediation.runnable_compile, which under an empty team names the developer's harness (apm compile --target <harness>, with the personal harness the caller resolved). G4/G9 S3: the same hint named Claude when compile had nothing to do for it: install named Claude for a dependency instruction .claude/rules/ already delivers, and uninstall/prune named it for a removed instruction no compiled file carried (J08 step 3, J38 steps 7-8: the printed apm compile wrote nothing). The hint owner (install/phases/finalize.py) now names Claude only for an installed instruction routed to AGENTS.md that no compiled AGENTS.md carries yet (whichever install deployed it, J01 step 7), or a removed one a compiled AGENTS.md or your CLAUDE.local.md carries.",
@@ -17,7 +17,12 @@
     "tests/integration/test_compile_remedy_runs.py::test_removing_a_never_compiled_claude_instruction_names_no_compile",
     "tests/integration/test_compile_remedy_runs.py::test_installing_a_path_scoped_instruction_names_no_compile_for_claude",
     "tests/unit/install/phases/test_finalize_claude_compile_hint.py::test_a_later_install_names_claude_while_a_routed_instruction_awaits_compile",
-    "tests/unit/install/phases/test_finalize_claude_compile_hint.py::test_a_hand_written_agents_md_names_claude_while_compile_would_write_its_claude_md"
+    "tests/unit/install/phases/test_finalize_claude_compile_hint.py::test_a_hand_written_agents_md_names_claude_while_compile_would_write_its_claude_md",
+    "tests/integration/test_compile_remedy_runs.py::test_a_users_dot_claude_memory_still_gets_the_root_claude_md_the_hint_names",
+    "tests/integration/test_compile_remedy_runs.py::test_an_empty_team_names_no_compile_for_a_harness_without_a_personal_file",
+    "tests/integration/test_compile_remedy_runs.py::test_removing_an_instruction_updated_since_the_last_compile_still_names_claude",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J08]",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]"
   ],
   "why_missed": "the compile remedies were catalog constants rendered without the project's team declaration, and no cell ran a printed compile remedy under targets: [] (the empty team, #6615, made a plain 'apm compile' exit 2 after the hints were written); J34's O5 cells caught it. S3: the hint treated Claude as a compile-only harness (pre-#3939), and no oracle ran a printed remedy and expected a change (J08 even pinned the false line as a key line).",
   "negative_control": "tests/integration/test_compile_remedy_runs.py::test_a_compile_remedy_under_an_empty_team_names_the_harness_and_runs (the plain command still exits 2); a declared team (targets: [claude]) keeps the plain 'apm compile' hint"
