@@ -134,12 +134,15 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 )
 
 
-# G8 cells that break the law on a triaged bug (QL triage deputy, 2026-12-17):
-# A update+overlay leaves only empty directories (#6403); B the rerun of an update
-# killed at its deploy commit never records the personal overlay receipt (#7007,
-# G-OVERLAY-CRASH-REPLAY);
-# C a killed targets remove leaves an empty .claude/rules after the rerun (#6403);
-# D the uninstall rerun refuses as ruled but leaves the lock naming the package (#6998). Strict, never credited; the ceiling only shrinks.
+# G8 cells that break the law on a triaged bug (QL triage deputy and rulings,
+# 2026-12-18): A update+overlay leaves only empty directories (#6403, fix #7004);
+# B the rerun of an update killed at its deploy commit never records the personal
+# overlay receipt (G-OVERLAY-CRASH-REPLAY, #7007); C targets remove's after_write
+# kill leaves an empty .claude/rules after the rerun (#6403, fix #7004). #6998 fixes
+# C's apm.yml window and D's rerun (uninstall); D after its commit still leaves
+# APM's .gitattributes marking for the removed package, which the exit-1 rerun never
+# re-syncs (QL ruling: strict on #6970). Strict, never credited; the ceiling only
+# shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
 _B_SIGNATURE = (
     rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
@@ -147,35 +150,29 @@ _B_SIGNATURE = (
     r"\.cursor/rules/rules\.mdc"
 )
 _C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
-_D_SIGNATURE = (
-    rf"{_NEITHER}|the rerun exits 1: \[x\] fixture-org/pkg was not found in apm\.yml"
-    r"|Uninstall aborted: 1 requested package could not be selected"
-    r"|one rerun does not converge"
-    r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
-    r"|the next install leaves other bytes than the control's: "
-    r"\['differs: project/\.git/apm/harness-overlay\.json'"
-)
 # A on the next-install oracle (#6988): the kill also leaves a resolution staging
 # folder the rerun never reclaims, so the next install warns (SUSPECT E, in triage).
 _A_SIGNATURE = (
     _EMPTY_DIRS + r"|the next install's stdout differs from the control's: "
     r".*Install recovery or staging cleanup is incomplete"
 )
+_GITATTRIBUTES_D = (
+    r"one rerun does not converge: \['extra: project/\.gitattributes'"
+    r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
+)
 _UPDATE = f"update-with-overlay/{_DEPLOY}:DeployJournal"
-_REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
 _UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
+_REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
 _EMPTY_A = KnownFailure(
     "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
 )
 _RECEIPT_B = KnownFailure(
-    "#7007", "a crash-replayed update never writes the personal overlay receipt", _B_SIGNATURE
+    "#7007", "a rerun never records the personal overlay receipt", _B_SIGNATURE
 )
-_REMOVE_C = KnownFailure(
-    "#6403", "the rerun leaves an empty .claude/rules after a killed targets remove", _C_SIGNATURE
+_MARKING_D = KnownFailure(
+    "#6970", "the removed package's .gitattributes marking outlives the commit", _GITATTRIBUTES_D
 )
-_UNINSTALL_D = KnownFailure(
-    "#6998", "the refused rerun leaves the lock naming the removed package", _D_SIGNATURE
-)
+_REMOVE_C = KnownFailure("#6403", "an empty .claude/rules is left after the rerun", _C_SIGNATURE)
 COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
     **{
         (f"{_UPDATE}.{phase}", side): (_EMPTY_A, _REVIEW_BY)
@@ -186,6 +183,6 @@ COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
     # Under the R9 ruling the record cells hold (apm.yml is the command's own write,
     # the rerun converges); after_write still leaves an empty .claude/rules.
     **{(f"{_REMOVE}.after_write", side): (_REMOVE_C, _REVIEW_BY) for side in SIDES},
-    **{(_UNINSTALL, side): (_UNINSTALL_D, _REVIEW_BY) for side in SIDES},
+    (_UNINSTALL, "after"): (_MARKING_D, _REVIEW_BY),
 }
-COMMAND_KNOWN_RED_CEILING = 10
+COMMAND_KNOWN_RED_CEILING = 9

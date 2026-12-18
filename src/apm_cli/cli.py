@@ -765,7 +765,9 @@ def _stops(invocation: _Invocation) -> bool | None:
         return None
     if path[0] == "config" and path[1:]:  # its subcommands read APM's global settings only
         return None
-    if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
+    # These entries replay the record; a dry run never does. uninstall too (G8 D, #6966):
+    # a kill before its lockfile commit leaves the record, and its rerun must converge.
+    if path[0] in ("install", "update", "uninstall"):
         return True if params.get("dry_run") else None
     if path[0] == "audit":  # audit reports, unless ``--strip`` rewrites files
         return bool(params.get("strip")) and not params.get("dry_run")
