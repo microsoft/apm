@@ -1365,6 +1365,126 @@ journeys:
     oracles:
     - I3
     - O5
+  - n: 18
+    cmd: 'git rm the kept claude skill; apm targets add claude && apm install (the CI clone re-adds claude)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - .claude/rules/live.md deployed and recorded
+    oracles:
+    - O5
+    - O9
+  - n: 19
+    cmd: 'apm compile'
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md and a CLAUDE.md that imports it
+    oracles:
+    - O3
+    - O6
+  - n: 20
+    cmd: 'apm install --frozen (CI after the committed compile, remote-only)'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines:
+    - 'Retired .claude/rules/'
+    files: []
+    oracles:
+    - O5
+    - I3
+  - n: 21
+    cmd: 'add a local .apm/ rule; apm install'
+    kind: edit
+    exit: 0
+    key_lines:
+    - '[i] Retired .claude/rules/live.md: AGENTS.md now carries it for Claude Code.'
+    forbidden_lines: []
+    files:
+    - .claude/rules/team.md deployed; live.md retired
+    oracles:
+    - O5
+    - O9
+  - n: 22
+    cmd: 'apm compile'
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md carries team.md
+    oracles:
+    - O3
+    - O6
+  - n: 23
+    cmd: 'apm install --frozen (CI after the committed compile, local rule)'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines:
+    - 'Retired .claude/rules/'
+    files: []
+    oracles:
+    - O5
+    - I3
+  - n: 24
+    cmd: 'apm install (retires the carried rule and its lock row in one write)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Retired .claude/rules/team.md: AGENTS.md now carries it for Claude Code.'
+    forbidden_lines: []
+    files:
+    - .claude/rules/team.md removed; apm.lock.yaml drops it
+    oracles:
+    - O5
+    - O9
+  - n: 25
+    cmd: 'apm install --frozen (converged)'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - I3
 - id: J10
   persona: consumer
   title: Global (-g) setup

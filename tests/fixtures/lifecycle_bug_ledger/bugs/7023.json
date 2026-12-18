@@ -1,0 +1,19 @@
+{
+  "issue": 7023,
+  "pr": 7023,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install and apm compile (CLAUDE.md imports AGENTS.md), a CI apm install --frozen retired the .claude/rules/ files the compiled AGENTS.md now carries, then failed because they are recorded in apm.lock.yaml but missing (rc 1, rolled back) and never converged; --frozen now verifies and keeps every lock-recorded rule, and only a non-frozen install, which rewrites the lock in the same write, retires it",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "why_missed": "no journey runs compile -> commit -> CI --frozen; the compiled-coverage cells ran plain installs only, and the frozen journeys never compiled a carrier for a local .apm/ rule, so the frozen fast path hid the retirement",
+  "regression_tests": [
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-cursor]",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-copilot]",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J09]"
+  ],
+  "negative_control": "tests/integration/test_claude_agents_md_lifecycle.py::test_a_frozen_install_after_compile_verifies_and_changes_nothing[claude-cursor]: in the same cell a non-frozen install after the compile retires the rule and drops its lock row in one write, and the next --frozen passes with no change; J09 steps 24-25 replay it, and J09 steps 18-20 pin the remote-only control: with no local rule the frozen fast path verifies and changes nothing, before and after the fix"
+}

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration._target_compile_kit import Scenario, output, write
+from tests.integration._target_compile_kit import Scenario, output, tree_digest, write
 
 pytestmark = [
     pytest.mark.integration,
@@ -248,3 +248,39 @@ def test_an_edited_routed_instruction_keeps_exactly_one_claude_copy(
     scenario.run("compile", cwd=project)
     scenario.run("install", "--no-policy", cwd=project)
     assert _claude_copies(project, "STYLE_EDIT") == 1
+
+
+def _lock_rows(project: Path) -> str:
+    return (project / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "targets", ["[claude, cursor]", "[claude, copilot]"], ids=["claude-cursor", "claude-copilot"]
+)
+def test_a_frozen_install_after_compile_verifies_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, targets: str
+) -> None:
+    """install -> compile -> CI ``install --frozen``: frozen verifies the committed lock,
+    so it retires no rule a fresh compile carries and writes no lock (rc 0, no change).
+    Only a non-frozen install retires the carried rule, dropping its lock row in the same
+    write, and the next ``--frozen`` passes (G-FROZEN-COMPILED-RETIRE)."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = _routed_project(scenario, targets)
+    scenario.run("install", cwd=project)
+    scenario.run("compile", cwd=project)
+    assert (project / ".claude/rules/style.md").is_file()
+    before = tree_digest(project)
+
+    frozen = scenario.run("install", "--frozen", cwd=project, expect=None)
+
+    assert frozen.returncode == 0, output(frozen)
+    assert tree_digest(project) == before, output(frozen)
+
+    settled = output(scenario.run("install", cwd=project))
+    assert not (project / ".claude/rules/style.md").exists(), settled
+    assert ".claude/rules/style.md" not in _lock_rows(project), settled
+    assert "Retired .claude/rules/style.md: AGENTS.md now carries it" in settled, settled
+    converged = tree_digest(project)
+    again = scenario.run("install", "--frozen", cwd=project, expect=None)
+    assert again.returncode == 0, output(again)
+    assert tree_digest(project) == converged, output(again)
