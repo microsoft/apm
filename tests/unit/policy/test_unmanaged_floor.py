@@ -20,7 +20,7 @@ from apm_cli.policy.inheritance import (
 from apm_cli.policy.policy_checks import _check_unmanaged_files
 from apm_cli.policy.schema import ApmPolicy, UnmanagedFilesPolicy
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-read-only-lockfile-path")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-policy-violation-subjects")]
 
 
 def _layer(action=None, directories=None, exclude=None) -> ApmPolicy:

@@ -21,6 +21,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_e2e_mode,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-outcome.policy_refusal_parity"),
 ]
 
 _ROGUE = (".github/instructions/rogue.instructions.md", "secrets/key.txt")
