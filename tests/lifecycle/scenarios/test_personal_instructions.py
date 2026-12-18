@@ -32,7 +32,6 @@ pytestmark = [
 _RULE = "Always write the failing test first."
 _INSTRUCTION = f'---\napplyTo: "**"\ndescription: Team rule\n---\n{_RULE}\n'
 _LOCAL = "CLAUDE.local.md"
-_NO_FILE = "has no personal instruction file"
 _BLOCK_START = "# >>> APM-managed personal harness files"
 _BLOCK_END = "# <<< APM-managed personal harness files"
 
@@ -175,20 +174,36 @@ def test_your_own_claude_local_md_without_apms_markers_is_never_overwritten(
     assert _LOCAL in result.stdout + result.stderr, args
 
 
+@pytest.mark.parametrize(
+    ("harness", "where"),
+    [
+        ("cursor", "Your cursor gets the team's instructions in .cursor/rules/ from apm install."),
+        ("codex", "Your codex reads the team's instructions from the team's AGENTS.md."),
+        (
+            "gemini",
+            "Your gemini gets no team instructions as a personal tool; add gemini to "
+            "apm.yml targets: to share them.",
+        ),
+    ],
+)
 def test_a_personal_harness_without_a_local_file_gets_one_line_and_no_file(
-    tmp_path: Path,
+    tmp_path: Path, harness: str, where: str
 ) -> None:
+    """Compile names where a personal tool with no personal file gets the team's
+    instructions (install's rules folder, the team's AGENTS.md, or none and how to fix
+    it), in one [i] line, and writes nothing."""
     world = TeamWorld(tmp_path)
     _team(world, targets="claude")
-    bob = world.dev("bob", harness="cursor")
+    bob = world.dev("bob", harness=harness)
     before = bob.snapshot()
 
     result = bob.apm("compile")
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    lines = [line for line in result.stdout.splitlines() if _NO_FILE in line]
-    assert len(lines) == 1 and lines[0].startswith("[i]") and "cursor" in lines[0], args
+    lines = [line for line in result.stdout.splitlines() if f"Your {harness} " in line]
+    assert len(lines) == 1, args
+    assert " ".join(lines[0].split()).startswith(f"[i] {where} See "), args
     assert bob.snapshot() == before, args
 
 
@@ -256,7 +271,7 @@ def test_audit_and_ci_never_depend_on_the_personal_file(tmp_path: Path) -> None:
     assert (ci_after.returncode, ci_after.stdout) == (ci_before.returncode, ci_before.stdout)
     assert ci_compile.returncode == 0, args
     assert not (ci.project / _LOCAL).exists(), args
-    assert _NO_FILE not in ci_compile.stdout, args
+    assert "Your " not in ci_compile.stdout, args
 
 
 def test_an_unreadable_claude_local_md_is_kept_byte_identical_and_named(tmp_path: Path) -> None:

@@ -116,10 +116,7 @@ def compile_personal_instructions(
     for harness in personal:
         name = KNOWN_TARGETS[harness].personal_instruction_file
         if name is None:
-            info(
-                f"{harness} has no personal instruction file, so the team's instructions "
-                f"are not compiled for it. See {DOCS}"
-            )
+            info(f"{_where_instructions_arrive(harness)} See {DOCS}")
             continue
         reason = _withheld(project_root, name)
         if reason is not None:
@@ -232,6 +229,26 @@ def _personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
     if split is None or split.mode == "legacy":
         return ()
     return personal_targets(split, personal_choice(project_root)).harnesses
+
+
+def _where_instructions_arrive(harness: str) -> str:
+    """Where a personal *harness* without a personal instruction file gets the team's
+    instructions, read from its target profile: install's native rules folder, else the
+    team's AGENTS.md its compile family reads, else nowhere (with the action that fixes it)."""
+    from apm_cli.core.target_detection import TARGET_CAPABILITIES
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    rules = KNOWN_TARGETS[harness].primitives.get("instructions")
+    if rules is not None:
+        folder = f"{KNOWN_TARGETS[harness].root_dir}/{rules.subdir}/"
+        return f"Your {harness} gets the team's instructions in {folder} from apm install."
+    capability = TARGET_CAPABILITIES.get(harness)
+    if capability is not None and capability.compile_family == "agents":
+        return f"Your {harness} reads the team's instructions from the team's AGENTS.md."
+    return (
+        f"Your {harness} gets no team instructions as a personal tool; add {harness} to "
+        "apm.yml targets: to share them."
+    )
 
 
 def _render(
