@@ -5413,32 +5413,64 @@ def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -
     assert len(warned) == 1 and rel in warned[0], (warned, args)
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
-@pytest.mark.parametrize("writable", [False, True], ids=["denied", "writable"])
+# A fault at the I/O boundary: the OS refuses the pinned unlink of the named file (EACCES),
+# so the denied path runs as root and on every OS, not only where POSIX modes bind.
+_DENY_UNLINK = """
+import errno, os
+_NAME = {name!r}
+_real = os.unlink
+
+def _denied(path, *args, **kwargs):
+    if kwargs.get("dir_fd") is not None and os.fspath(path) == _NAME:
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(path))
+    return _real(path, *args, **kwargs)
+
+os.unlink = _denied
+"""
+
+_NOT_ROOT = os.name != "nt" and os.geteuid() != 0
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        pytest.param(
+            "read-only-folder",
+            marks=pytest.mark.skipif(not _NOT_ROOT, reason="needs POSIX modes, not root"),
+        ),
+        "refused-unlink",
+        "writable",
+    ],
+)
 def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
-    tmp_path: Path, writable: bool
+    tmp_path: Path, how: str
 ) -> None:
-    """FU-6865a (#6902, #6976): with the personal skill's folder not writable, `targets
-    remove --local` keeps that file and only its receipt row, names it once with a manual
-    next step (a warning, exit 0), and the next install retires it once it is writable.
-    The writable run is the negative control: the file and its receipt row go."""
+    """FU-6865a (#6902, #6976): when the OS refuses to delete a personal file (its folder
+    not writable, or an EACCES injected at the unlink), `targets remove --local` keeps
+    that file and only its receipt row, names it once with a manual next step (a
+    warning, exit 0), and the next install retires it once it can. The writable run is
+    the negative control: the file and its receipt row go."""
     world = TeamWorld(tmp_path)
     _ana, bob, rel = _bob_with_a_personal_skill(world)
     state_path = bob.project / ".git" / "apm" / "harness-overlay.json"
     personal = bob.project / rel
-    if not writable:
+    command = ("targets", "remove", "cursor", "--local")
+    if how == "refused-unlink":
+        removed = driver.run(bob, command, preload=_DENY_UNLINK.format(name=personal.name))
+    elif how == "read-only-folder":
         personal.parent.chmod(0o500)
-    try:
-        removed = bob.apm("targets", "remove", "cursor", "--local")
-    finally:
-        if not writable:
+        try:
+            removed = bob.apm(*command)
+        finally:
             personal.parent.chmod(0o755)
+    else:
+        removed = bob.apm(*command)
 
     args = _args(bob, removed)
     text = " ".join((removed.stdout + removed.stderr).split())
     assert removed.returncode == 0, args
     receipt = json.loads(state_path.read_text("utf-8"))["receipt"]["files"]
-    if writable:
+    if how == "writable":
         assert not personal.exists(), args
         assert receipt == {}, f"a retired file kept its receipt row: {args}"
         assert "Kept " not in text, args
