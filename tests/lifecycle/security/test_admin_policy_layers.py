@@ -306,3 +306,46 @@ def test_a_lower_layer_directories_never_narrow_the_admin_default_roots(
     assert ".claude/agents/hand.md" in _output(result), _output(result)
     assert not _deployed(world, ALLOWED_PACKAGE), _output(result)
     assert hand.read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_a_converged_install_under_a_symlinked_codex_home_deny_is_not_refused(
+    lifecycle_world: World,
+) -> None:
+    """#6925 (#6734 Copilot unmanaged_scan:317): ``CODEX_HOME`` is a directory link
+    (``<root>/alias/codex`` -> ``<root>/real/codex``). The install records the files it
+    writes by their real path; a deny of the alias walks them under the alias. They stay
+    managed, so the converged reinstall is not refused; a hand-written file beside them
+    is (negative control), and only it is named."""
+    world = lifecycle_world
+    real = world.root / "real" / "codex"
+    real.mkdir(parents=True)
+    alias = world.root / "alias" / "codex"
+    alias.parent.mkdir()
+    alias.symlink_to(real, target_is_directory=True)
+    world.env["CODEX_HOME"] = str(alias)
+    package = world.root / "agent-pkg"
+    (package / ".apm" / "agents").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: agent-pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (package / ".apm" / "agents" / "helper.agent.md").write_text(
+        "---\nname: helper\ndescription: Helper\n---\nHelp.\n", encoding="utf-8"
+    )
+    install = ["install", str(package), "--target", "codex"]
+    _admin(world, {**policy_documents()["allow"], "name": "codex-open"})
+    first = driver.run(world, install, scope="user")
+    assert first.returncode == 0, _output(first)
+    written = sorted(p for p in real.rglob("*") if p.is_file())
+    assert [p.name for p in written] == ["helper.toml"], _output(first)
+    deny = {"action": "deny", "directories": [alias.as_posix()]}
+    _admin(world, {**policy_documents()["allow"], "name": "codex-deny", "unmanaged_files": deny})
+
+    again = driver.run(world, install, scope="user")
+
+    assert again.returncode == 0, _output(again)
+    hand = real / "agents" / "hand.toml"
+    hand.parent.mkdir(exist_ok=True)
+    hand.write_text('name = "hand"\n', encoding="utf-8")
+    refused = driver.run(world, install, scope="user")
+    assert refused.returncode == 1, _output(refused)
+    named = [line for line in _output(refused).splitlines() if "unmanaged file(s)" in line]
+    assert named and all("hand.toml" in line for line in named), _output(refused)
+    assert not any(p.name in line for p in written for line in named), _output(refused)

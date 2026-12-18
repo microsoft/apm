@@ -303,7 +303,10 @@ def absolute_claims(
     project_root: Path, deployed: set[str], dir_prefixes: tuple[str, ...], files
 ) -> set[str]:
     """The absolute labels (files under a client root outside the scope root, #3703
-    slice 3) that a lock entry claims, judged by the same absolute path."""
+    slice 3) that a lock entry claims, judged by the same absolute path or the same
+    physical one: a client root reached through a directory link (``CODEX_HOME`` an
+    alias) is walked under the alias while the lock records the real path (#6734).
+    Parents are resolved, a leaf link never is, and the reported label is unchanged."""
     wanted = [rel for rel, _ in files if Path(rel).is_absolute()]
     if not wanted:
         return set()
@@ -312,6 +315,23 @@ def absolute_claims(
     def absolute(entry: str) -> str:
         return posixpath.normpath((project_root / entry).as_posix())
 
+    real_parents: dict[str, str] = {}  # one realpath per distinct parent, per scan
+
+    def physical(label: str) -> str:
+        head, leaf = posixpath.split(label)
+        if head not in real_parents:
+            real_parents[head] = Path(os.path.realpath(head)).as_posix()
+        return posixpath.join(real_parents[head], leaf)
+
     claimed = {absolute(entry) for entry in deployed}
-    prefixes = tuple(absolute(prefix) + "/" for prefix in dir_prefixes)
-    return {rel for rel in wanted if rel in claimed or rel.startswith(prefixes)}
+    claimed |= {physical(entry) for entry in claimed}
+    roots = {absolute(prefix) for prefix in dir_prefixes}
+    roots |= {Path(os.path.realpath(root)).as_posix() for root in roots}
+    prefixes = tuple(sorted(root + "/" for root in roots))
+    return {
+        rel
+        for rel in wanted
+        if {rel, physical(rel)} & claimed
+        or rel.startswith(prefixes)
+        or physical(rel).startswith(prefixes)
+    }

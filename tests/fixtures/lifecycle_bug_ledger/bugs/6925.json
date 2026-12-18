@@ -1,0 +1,20 @@
+{
+  "issue": 6925,
+  "pr": 6925,
+  "fixed_in": "Unreleased",
+  "summary": "With CODEX_HOME reached through a directory link (/alias/codex -> /real/codex), apm install -g records the file it wrote by its real path, while unmanaged_files directories [/alias/codex] walks it under the alias. The claim compare was lexical, so APM's own file read as unmanaged and an unmanaged_files deny refused a converged install. Claims and governed prefixes now also match by physical identity (resolved parent plus leaf name; a leaf link is never followed), and reported labels are unchanged.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the client-root cells used real paths only; no cell governed a directory reached through a symlinked CODEX_HOME while the lock claimed the file by its real path",
+  "regression_tests": [
+    "tests/lifecycle/security/test_admin_policy_layers.py::test_a_converged_install_under_a_symlinked_codex_home_deny_is_not_refused",
+    "tests/unit/policy/test_unmanaged_client_roots.py::test_a_claimed_file_under_a_symlinked_client_root_stays_managed",
+    "tests/unit/policy/test_unmanaged_client_roots.py::test_a_link_to_a_claimed_file_under_a_symlinked_client_root_stays_unmanaged"
+  ],
+  "negative_control": "#6734 fda07926 src (unmanaged_scan.py restored): test_a_converged_install_under_a_symlinked_codex_home_deny_is_not_refused fails at the converged reinstall (exit 1, Policy violation naming <alias>/codex/agents/helper.toml) and test_a_claimed_file_under_a_symlinked_client_root_stays_managed fails (assert result.passed). Both cells then add a hand-written hand.toml and assert it alone is named; test_a_link_to_a_claimed_file_under_a_symlinked_client_root_stays_unmanaged goes red if physical() follows the leaf link."
+}
