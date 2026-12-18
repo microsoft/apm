@@ -1,0 +1,6 @@
+{
+  "id": "ownership.guarded_cross_read",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A personal file lands in a folder a team harness reads only if org policy allows it for every team harness that reads that folder, and it is never in apm.lock.yaml."
+}

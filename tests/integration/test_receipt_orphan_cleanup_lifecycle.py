@@ -454,10 +454,11 @@ def test_removing_the_last_dependency_still_cleans_up(
     assert world.run("audit", "--ci").returncode == 0
 
 
-def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
+def test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Once its edited leftover is kept, the next install is the no-op and names nothing."""
+    """An edited leftover is kept with its receipt and named on each install, as when a
+    dependency survives (req-lk-024, #6923 rule e: it was named once, then silent)."""
     world = _installed(tmp_path, apm_binary_path)
     _write(world.root / "apm.yml", _manifest_for("claude"))
     lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
@@ -467,20 +468,61 @@ def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
     _write(world.root / _BETA, "My edit.\n")
     first = world.run("install")
     assert f"Kept {_BETA}" in first.stdout + first.stderr, _evidence(first)
-    tree = world.tree()
+    tree, claims = world.tree(), world.destinations()
+    # Only the kept edit is left, and keeping it is no change: the preview never
+    # advertises one (Copilot on #6923; it did at 142253da).
+    preview = world.run("install", "--dry-run")
+    assert "Run without --dry-run to apply" not in preview.stdout + preview.stderr, _evidence(
+        preview
+    )
 
     again = world.run("install")
 
-    assert world.tree() == tree
+    assert world.tree() == tree and world.destinations() == claims
     output = again.stdout + again.stderr
-    assert "No changes" in output and _BETA not in output, _evidence(again)
+    assert [line for line in output.splitlines() if _BETA in line] == [
+        line for line in (first.stdout + first.stderr).splitlines() if _BETA in line
+    ], _evidence(again)
+    assert "No changes" not in output, _evidence(again)
     # I3: the kept edit is the user's; neither gate counts it as a leftover.
     frozen = world.run("install", "--frozen", ok=False)
     audit = world.run("audit", "--ci", ok=False)
     assert frozen.returncode == audit.returncode == 0, (_evidence(frozen), _evidence(audit))
     assert f"orphaned: {_BETA}" not in frozen.stdout + frozen.stderr + audit.stdout + audit.stderr
     assert _BETA not in frozen.stdout + frozen.stderr, _evidence(frozen)
-    assert world.tree() == tree
+    assert world.tree() == tree and world.destinations() == claims
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a POSIX permission APM cannot read through",
+)
+def test_an_unreadable_leftover_is_kept_and_summarised_as_unverified(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6923: when the only leftover is one APM cannot read, it is kept and
+    warned about, and the summary names it unverified, never edited or 'up to date'."""
+    world = _installed(tmp_path, apm_binary_path)
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    leftover = world.root / _BETA
+    leftover.chmod(0)
+    try:
+        world.run("install")  # retires the other leftover; this one is the last
+        result = world.run("install")
+    finally:
+        leftover.chmod(0o644)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, _evidence(result)
+    assert leftover.is_file(), _evidence(result)
+    assert "1 unverified file left in place; nothing else changed" in output, output
+    assert "No changes" not in output and "edited file" not in output, output
+    assert _BETA in output, output  # the kept file is named, not only counted
+    assert _BETA in str(world.destinations()), output  # its receipt survives for a retry
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(
