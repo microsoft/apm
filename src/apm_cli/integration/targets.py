@@ -1896,11 +1896,31 @@ def materialize_project_target_profiles(
         # Roots that do not signal their target are created on first write, so an
         # install that deploys nothing leaves no empty directory behind.
         if not deploy_path.is_dir() and profile.materializes_root:
-            write_seam.mkdir(deploy_path, parents=True, exist_ok=True)
-            if created is not None:
-                created.append(deploy_path)
+            make_target_root(deploy_path, created)
         profiles.append(profile)
     return profiles
+
+
+def make_target_root(path: Path, created: list[Path] | None = None) -> None:
+    """Create target root *path* through the write seam, the one creator of target roots.
+
+    *created* gains *path* and every ancestor this call made (#6403): a refused or
+    failed install removes each one it left empty, so an APM-made ``~/.pi`` above
+    ``~/.pi/agent`` never outlives the run and reads as a harness the user has. A
+    directory that already existed is never recorded, so it is never removed.
+
+    cost: one lstat per missing ancestor plus one for the first that exists.
+    """
+    import os
+
+    missing: list[Path] = []
+    probe = path
+    while not os.path.lexists(probe) and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    write_seam.mkdir(path, parents=True, exist_ok=True)
+    if created is not None:
+        created.extend(missing)
 
 
 class AuditTargetDisabledError(ClickException):
