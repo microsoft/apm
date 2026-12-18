@@ -22,8 +22,6 @@ from apm_cli.utils.staging_guard import STAGING_DIR_NAME
 # (full uuid4().hex) name used before the MAX_PATH fix, so upgrading APM does
 # not strand orphaned staging roots created by an older version (issue #2896).
 _STAGING_NAME = re.compile(r"[0-9a-f]{12}|[0-9a-f]{32}")
-# Package install paths sit at most this deep below apm_modules (owner/repo/sub/path).
-_SLOT_DEPTH = 6
 
 
 def _publish_no_clobber(staged: Path, destination: Path) -> None:
@@ -537,15 +535,19 @@ class ResolutionStagingSession:
             return [(staging_parent, f"could not remove empty staging directory: {exc}")]
         return []
 
-    def _backups_obsolete(self, backups: Path, live: list[set[str]], locked: list) -> bool:
+    def _backups_obsolete(self, backups: Path, committed: list) -> bool:
         """Whether every backup slot under *backups* is obsolete once this run committed.
 
         A slot is the digest of its destination below ``apm_modules``
-        (:meth:`_isolated_staging_path`). It is obsolete when that destination is live
-        again (redeployed), or (#6403, a since-removed package) when no live directory
-        answers for it, no earlier install's replay is pending, and its content matches
-        no ``content_hash`` in the committed lockfile: a pre-commit kill's slot still
-        holds a locked package and stays. *live* and *locked* memoize one sweep.
+        (:meth:`_isolated_staging_path`). When the committed lockfile records a package
+        at that exact destination, at any depth, the slot is obsolete only if the bytes
+        there match the row's ``content_hash``: validated redeployment, never a folder
+        that merely exists, such as the ancestor of a nested package (#7004 review).
+        A slot no lock row names (#6403, a since-removed package) is obsolete when no
+        earlier install's replay is pending and its content matches no committed
+        ``content_hash``: a pre-commit kill's slot still holds a locked package and
+        stays. Nothing is reclaimed when the lockfile cannot be read. *committed*
+        memoizes that read for one sweep.
         """
         try:
             slots = {entry.name for entry in backups.iterdir()}
@@ -553,22 +555,29 @@ class ResolutionStagingSession:
             return False
         if not slots:
             return True  # killed between the folder and the first move: nothing to lose
-        if not live:
-            live.append(self._live_slots())
-        leftover = slots - live[0]
+        if not committed:
+            committed.append(self._committed_packages())
+        if committed[0] is None:
+            return False
+        redeployed, held = committed[0]
+        leftover = slots - redeployed.keys()
+        if not all(redeployed[slot]() for slot in slots - leftover):
+            return False  # a locked destination whose bytes do not match: its backup stays
         if not leftover:
             return True
         if self._replay_pending:
             return False
-        if not locked:
-            locked.append(self._locked_content())
-        return locked[0] is not None and not any(locked[0](backups / s) for s in leftover)
+        return not any(held(backups / slot) for slot in leftover)
 
-    def _locked_content(self):
-        """A probe: does a backup hold a package the committed lockfile records, by content?
+    def _committed_packages(self):
+        """The committed lockfile as two probes, or ``None`` when it cannot be read.
 
-        ``None`` (nothing is reclaimed by content) when the lockfile cannot be read. Cost:
-        one package digest per leftover slot and hash stream, only when such slots exist.
+        ``redeployed`` maps the slot of each locked package's destination to a check that
+        the bytes there match the row's ``content_hash`` (a row without one never
+        matches); ``held`` asks whether a backup holds any locked package by content.
+        Cost: one lockfile read and one path digest per row, then one package digest per
+        leftover slot and hash stream, only when leftover backups exist (no
+        ``apm_modules`` walk).
         """
         from apm_cli.deps.carried_license import carried_license_paths
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path
@@ -582,6 +591,19 @@ class ResolutionStagingSession:
             return None
         rows = [dep for dep in lock.dependencies.values() if dep.content_hash]
 
+        def digest(dep, folder: Path) -> str:
+            exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+            framed = getattr(dep, "content_hash_framed", True)
+            return compute_package_hash(folder, exclude=exclude, framed=framed)
+
+        def matches(dep, destination: Path) -> bool:
+            if not dep.content_hash or destination.is_symlink() or not destination.is_dir():
+                return False
+            try:
+                return digest(dep, destination) == dep.content_hash
+            except Exception:
+                return False  # unreadable: never proven redeployed
+
         def held(slot: Path) -> bool:
             seen: dict[tuple, str] = {}
             for dep in rows:
@@ -589,40 +611,40 @@ class ResolutionStagingSession:
                 stream = (getattr(dep, "content_hash_framed", True), tuple(sorted(exclude)))
                 try:
                     if stream not in seen:
-                        seen[stream] = compute_package_hash(slot, exclude=exclude, framed=stream[0])
+                        seen[stream] = digest(dep, slot)
                 except Exception:
                     return True  # unreadable: never proven obsolete
                 if seen[stream] == dep.content_hash:
                     return True
             return False
 
-        return held
-
-    def _live_slots(self) -> set[str]:
-        """The slot of every directory below ``apm_modules`` (depth <= _SLOT_DEPTH)."""
         modules = ensure_path_within(self._modules_dir, self._modules_dir)
-        live: set[str] = set()
-        for folder, children, _files in os.walk(modules):
-            depth = len(Path(folder).relative_to(modules).parts)
-            children[:] = [
-                child
-                for child in children
-                if child != STAGING_DIR_NAME and not os.path.islink(os.path.join(folder, child))
-            ]
-            if depth >= _SLOT_DEPTH:
-                children[:] = []
-            if depth:
-                relative = Path(folder).relative_to(modules).as_posix().encode("utf-8")
-                live.add(sha256(relative).hexdigest()[:16])
-        return live
+
+        def destination_of(dep) -> Path | None:
+            try:
+                destination = dep.to_dependency_ref().get_install_path(modules)
+                ensure_path_within(destination, modules)
+            except Exception:
+                return None  # no destination below apm_modules: nothing to vouch for
+            return destination
+
+        redeployed = {}
+        for dep in lock.dependencies.values():
+            destination = destination_of(dep)
+            if destination is not None:
+                relative = destination.relative_to(modules).as_posix().encode("utf-8")
+                slot = sha256(relative).hexdigest()[:16]
+                redeployed[slot] = lambda dep=dep, destination=destination: matches(
+                    dep, destination
+                )
+        return redeployed, held
 
     def _remove_abandoned_staging_roots(
         self, reclaim_redeployed: bool = False
     ) -> list[tuple[Path, str]]:
         """Remove inactive, APM-named staging roots left by earlier runs."""
         issues: list[tuple[Path, str]] = []
-        live: list[set[str]] = []  # the live slots, walked once on first need
-        locked: list = []  # the committed lockfile's content probe, read once on need
+        committed: list = []  # the committed lockfile's probes, read once on need
         staging_parent = self._staging_root.parent
         if not staging_parent.is_dir() or staging_parent.is_symlink():
             return issues
@@ -688,7 +710,7 @@ class ResolutionStagingSession:
             try:
                 backups = candidate / "backups"
                 if backups.exists() and not (
-                    reclaim_redeployed and self._backups_obsolete(backups, live, locked)
+                    reclaim_redeployed and self._backups_obsolete(backups, committed)
                 ):
                     issues.append(
                         (
