@@ -604,6 +604,7 @@ requirements:
     keyword: MUST
     section: "10.9"
     conformance_class: consumer
+    notes: "Revised by amendment 0.1.104: a link entry is refused only when req-sc-004 clause (d) does not materialize it as a copy; link entries are resolved together, and the diagnostic names the first failing link in path order."
   - id: req-sc-003
     keyword: MUST
     section: "10.3"
@@ -612,7 +613,7 @@ requirements:
     keyword: MUST
     section: "10.5"
     conformance_class: consumer
-    notes: "Amendment 0.1.70, adopted 2026-11-20 (issue #4234): tar.gz and zip are both accepted, every other container is rejected; one limit set (size cap, streamed entry-count cap, refusal of traversal, absolute paths, links and duplicate entries) applies to both"
+    notes: "Amendment 0.1.70, adopted 2026-11-20 (issue #4234): tar.gz and zip are both accepted, every other container is rejected; one limit set (size cap, streamed entry-count cap, refusal of traversal, absolute paths, links and duplicate entries) applies to both Revised by amendment 0.1.104 (clause (d)): extraction never creates a symbolic or hard link; a link whose target resolves within the archive to an entry of the same archive is materialized as a copy, and an absolute, escaping, dangling or cyclic link is refused; the (b) and (c) caps count materialized content."
   - id: req-sc-005
     keyword: MUST
     section: "10.3"
