@@ -75,12 +75,20 @@ _MERGED_CONFIGS = frozenset(
         "config.toml",
         "opencode.json",
         ".claude.json",
+        "mcp_config.json",
+        "lsp.json",
     }
 )
 _LINE_OWNED = frozenset({".gitignore", ".gitattributes"})
 _EXCLUDE = ".git/info/exclude"
 # MCP configs a harness reads, relative to the project and to HOME.
-_MCP_PROJECT = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json", ".codex/config.toml")
+_MCP_PROJECT = (
+    ".mcp.json",
+    ".vscode/mcp.json",
+    ".cursor/mcp.json",
+    ".codex/config.toml",
+    ".agents/mcp_config.json",
+)
 _MCP_HOME = (
     ".claude.json",
     ".copilot/mcp-config.json",
@@ -118,6 +126,7 @@ class Ownership:
     mcp: Mapping[tuple[str, str], str] = field(default_factory=dict)  # (config, key) -> entry
     mcp_writes: frozenset[tuple[str, str]] = frozenset()
     mcp_names: frozenset[str] = frozenset()
+    mcp_configs: frozenset[str] = frozenset()  # every MCP config read for this observation
     record: bytes | None = None
     ledger: frozenset[str] = frozenset()
     extra: Mapping[str, object] = field(default_factory=dict)
@@ -194,6 +203,12 @@ def _lock_claims(project: Path) -> tuple[dict[str, str | None], tuple[str, ...]]
         claims[path] = value
     for path in getattr(lock, "local_deployed_files", []) or []:
         claims.setdefault(path, None)
+    for dep in lock.dependencies.values():
+        native = getattr(dep, "native_plugin", None)
+        root = getattr(native, "root", None)
+        if isinstance(root, str):
+            # A native plugin's root and APM's marketplace catalog beside it (#5750).
+            dirs += [root, root.rsplit("/", 1)[0] + "/.claude-plugin"]
     try:
         records = lock.deployment_ledger.records.values()
     except Exception:
@@ -414,9 +429,9 @@ def _mcp_entries(path: Path) -> dict[str, str]:
     return {}
 
 
-def _mcp(project: Path, home: Path | None, apm_home: Path | None):
+def _mcp(project: Path, home: Path | None, apm_home: Path | None, since=()):
     writes, named = _mcp_writes(project, apm_home)
-    configs = {_real(project / rel) for rel in _MCP_PROJECT} | named
+    configs = {_real(project / rel) for rel in _MCP_PROJECT} | named | set(since)
     if home is not None:
         configs |= {_real(home / rel) for rel in _MCP_HOME}
     entries = {
@@ -424,10 +439,12 @@ def _mcp(project: Path, home: Path | None, apm_home: Path | None):
         for config in sorted(configs)
         for key, value in _mcp_entries(Path(config)).items()
     }
-    return entries, frozenset(writes)
+    return entries, frozenset(writes), frozenset(configs)
 
 
-def observe(world) -> Ownership | None:
+def observe(world, since: Ownership | None = None) -> Ownership | None:
+    """*world*'s owned state; *since* (the observation before the command) keeps every
+    MCP config it read in view, so a config whose write record retired is still read."""
     project = getattr(world, "project", None)
     if project is None or not Path(project).is_dir():
         return None
@@ -439,8 +456,11 @@ def observe(world) -> Ownership | None:
     manifest = files.get("apm.yml")
     exclude = _read(project / _EXCLUDE)
     home = getattr(world, "home", None) or env.get("HOME")
-    mcp, mcp_writes = _mcp(
-        project, Path(home) if home else None, Path(apm_home) if apm_home else None
+    mcp, mcp_writes, mcp_configs = _mcp(
+        project,
+        Path(home) if home else None,
+        Path(apm_home) if apm_home else None,
+        since.mcp_configs if since is not None else (),
     )
     return Ownership(
         files=files,
@@ -454,6 +474,7 @@ def observe(world) -> Ownership | None:
         mcp=mcp,
         mcp_writes=mcp_writes,
         mcp_names=_mcp_names(project),
+        mcp_configs=mcp_configs,
         record=_read(project / ".git" / "apm" / "harness-overlay.json"),
         ledger=_ledger(project),
     )
@@ -598,7 +619,7 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
         later = after.files.get(path)
         if later == data:
             continue
-        if name in _LINE_OWNED:
+        if name in _LINE_OWNED and not _GENERATED.search(data[:400]):
             kept = set((later or b"").decode("utf-8", "replace").splitlines())
             lost = [ln for ln in _user_lines(data) if ln not in kept]
             if lost:
@@ -673,7 +694,7 @@ def guard(world, label: str, action):
     """
     before = observe(world)
     result = action()
-    after = observe(world)
+    after = observe(world, since=before)
     if before is not None and after is not None:
         if found := judge(before, after, ()):
             raise LawAViolation(message(label, found))
@@ -695,7 +716,7 @@ class JudgedRunner:
         world = _World(self.project, env, self.home, env.get("APM_HOME") or self.home / ".apm")
         before = observe(world) if enabled() else None
         result = self.inner.run(args, **kwargs)
-        if before is not None and (after := observe(world)) is not None:
+        if before is not None and (after := observe(world, since=before)) is not None:
             if found := judge(before, after, tuple(args)):
                 raise LawAViolation(message(" ".join(args), found))
         return result

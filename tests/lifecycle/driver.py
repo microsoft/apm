@@ -174,7 +174,7 @@ def run(
         hook(args, result, scope)
     if before is not None and law_c.refused(result):
         _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
-    if owned is not None and (later := law_a.observe(world)) is not None:
+    if owned is not None and (later := law_a.observe(world, since=owned)) is not None:
         if found := law_a.judge(owned, later, tuple(args)):
             raise law_a.LawAViolation(law_a.message(" ".join(args), found))
     return result
