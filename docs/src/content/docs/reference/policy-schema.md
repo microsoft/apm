@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-> **Normative reference:** this page documents the v0.2 working-draft policy schema as enforced by the current CLI. The normative, ratified contract for v0.1 is defined in [OpenAPM v0.1, Section 6 (Policy)](/apm/specs/openapm-v01/) and published as JSON Schema at [`policy-v0.1.schema.json`](/apm/specs/schemas/policy-v0.1.schema.json).
+> **Contract:** this page states the `apm-policy.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/). To validate a policy, pick a schema from [Published JSON schemas](../../specs/schemas/).
 
 The `apm-policy.yml` schema. One file per org or repo. Loaded by `apm install`, `apm audit --ci`, `apm policy status`, and the install preflight before any package is written to disk.
 

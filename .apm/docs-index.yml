@@ -970,6 +970,14 @@ pages:
     cli: [apm audit, apm compile, apm install, apm pack, apm run, apm update]
     flags: [--ci, --dry-run, --frozen, --policy, --refresh, --skill, --target, --trust-bin]
     schemas: [.agent.md, .instructions.md, .prompt.md, SKILL.md, apm-policy.yml, apm.lock.yaml, apm.yml, marketplace.json, plugin.json, settings.local.json]
+- path: docs/src/content/docs/specs/schemas.md
+  title: Published JSON schemas
+  persona: enterprise
+  promise: 3
+  documents_symbols:
+    cli: [apm audit, apm install]
+    flags: [--ci, --format, --output]
+    schemas: [apm-policy.yml, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/troubleshooting/common-errors.md
   title: Common Errors
   persona: cross

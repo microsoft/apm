@@ -223,6 +223,20 @@ exit 1; a missing lockfile, an unparsable `apm.yml` or a refused marketplace che
 [exit codes](../../reference/cli/outdated/#exit-codes)), which is why the first step above
 only warns.
 
+## Parse the report in your own tooling
+
+For dashboards or custom annotations, write the audit as JSON instead of SARIF:
+
+```yaml
+- run: apm audit --ci --policy org -f json -o apm-audit.json
+- if: failure()
+  run: jq -r '.checks[] | select(.passed == false) | "::error::\(.name): \(.message)"' apm-audit.json
+```
+
+The report validates against `audit-ci-output-v1`, a schema that stays stable
+for 1.x. See [Published JSON schemas](../../specs/schemas/) for the URL and the
+rules for reading it.
+
 ## When the check fails
 
 | Failed check | Fix |
