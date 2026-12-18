@@ -1003,13 +1003,21 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
     if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
         return False
     held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
-    if relative in held:
-        return True
-    created = relative not in before.artifacts.snapshot(root).paths
+    return relative in held or _created_folder_above(path, before, after, held)
+
+
+def _created_folder_above(
+    path: str, before: Observation, after: Observation, writes: Collection[str]
+) -> bool:
+    """*path* is a real folder (never a link) that did not exist before, above one of
+    *writes* (relative to the same snapshot root): created for that write."""
+    root, _, relative = path.partition(":")
+    if relative in before.artifacts.snapshot(root).paths:
+        return False
     # An exempt ancestor is a real folder the command created, never a link (#6668 review).
-    folder = after.deploy_root / relative
-    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
-    return created and real and any(rel.startswith(relative + "/") for rel in held)
+    base = after.artifacts.snapshot(root).root
+    real = (base / relative).is_dir() and not _crosses_link(base, relative)
+    return real and any(rel.startswith(relative + "/") for rel in writes)
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
@@ -1218,7 +1226,7 @@ def _i7_failure_preserves_state(
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
         and not _i7_x3_user_write(path, before, after)
-        and not (path.startswith("project:") and path.split(":", 1)[1] in actor)
+        and not _actor_write(path, before, after, actor)
     ]
     if changed:
         moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
@@ -1229,6 +1237,20 @@ def _i7_failure_preserves_state(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
     return found
+
+
+def _actor_write(path: str, before: Observation, after: Observation, actor: set[str]) -> bool:
+    """A save the actor made that holds its bytes, or a real folder created above one."""
+    if not path.startswith("project:"):
+        return False
+    return path.split(":", 1)[1] in actor or _created_folder_above(path, before, after, actor)
+
+
+def _protected_edits(before: Observation, after: Observation) -> list[str]:
+    """The user's declared edits (``user_bytes``), as deploy-root snapshot paths."""
+    root = after.deploy_root.resolve()
+    ids = [rid for rid, snap in after.artifacts.snapshots if snap.root.resolve() == root]
+    return [f"{rid}:{rel}" for rid in ids[:1] for rel in {*before.user_bytes, *after.user_bytes}]
 
 
 def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
@@ -1259,7 +1281,7 @@ def _i7_designed_partial_progress(
         _flat_artifacts(before.artifacts, moved_paths),
         _flat_artifacts(after.artifacts, moved_paths),
         own_writes=op.own_writes,
-        edited=[f"project:{rel}" for rel in op.actor_writes],
+        edited=[f"project:{rel}" for rel in op.actor_writes] + _protected_edits(before, after),
         failure_output=result.stdout + result.stderr,
         remedy=op.remedy,
     )

@@ -657,3 +657,25 @@ def test_the_driver_and_the_oracles_exempt_the_same_closed_list(
 
     assert driver_judges is (switch not in law_c.FAULT_SWITCHES)
     assert (oracle_found is not None and len(oracle_found) == 1) is driver_judges, oracle_found
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["switched-off", "on"])
+def test_switching_law_c_off_stops_the_driver_and_the_oracles_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: bool
+) -> None:
+    """One predicate honours APM_LIFECYCLE_LAW_C=0 on every path (QL #6999 item 8)."""
+    if off:
+        monkeypatch.setenv(law_c.ENV, "0")
+    else:
+        monkeypatch.delenv(law_c.ENV, raising=False)
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(name="install", command="install")
+
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert law_c.judges(result, {}) is not off
+    assert (found is None) is off, found
