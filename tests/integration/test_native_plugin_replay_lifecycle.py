@@ -96,18 +96,49 @@ def _assert_full_run_converged(world: ReplayWorld, reason: str) -> None:
     assert _state(world) == after
 
 
+def _set_ci(world: ReplayWorld, ci: bool) -> None:
+    """Run the world's later installs as CI (verdict recording off) or as a developer."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    world.env = {k: v for k, v in world.env.items() if k not in CI_ENV_VARS}
+    if ci:
+        world.env["CI"] = "true"
+
+
+def _verdict_writes(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    """The state paths that changed, with the verdict record's name folded to <sha>."""
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    return {re.sub(r"verdicts/[0-9a-f]+\.json$", "verdicts/<sha>.json", k) for k in changed}
+
+
+_VERDICT_RECORD = {".apm/verdict.key", ".apm/verdicts/<sha>.json"}
+# A developer's later repeat hits the verified no-op its first repeat recorded.
+_RECORD_HIT = "install fast path: no-op (verified-state record)"
+
+
+def _replayed(result) -> bool:
+    return _HIT in result.stderr or _RECORD_HIT in result.stderr
+
+
+@pytest.mark.parametrize("ci", [False, True], ids=["dev", "ci"])
 def test_a_repeat_install_with_native_plugins_replays_and_writes_nothing(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, ci: bool
 ) -> None:
+    """A replay writes no project or HOME state. On a developer host the first repeat
+    records the verified no-op (the verdict key and one record), and the next writes
+    nothing; CI never records, so every repeat writes nothing."""
     world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    _set_ci(world, ci)
     before = _state(world)
     full = _install(world, APM_INSTALL_FAST_PATH="0")
 
-    for _ in range(2):
+    for repeat in range(2):
         hit = _install(world)
         assert hit.returncode == 0, hit.stderr
-        assert _HIT in hit.stderr, hit.stderr
-        assert _state(world) == before
+        assert _replayed(hit), hit.stderr
+        recorded = set() if ci or repeat else _VERDICT_RECORD
+        assert _verdict_writes(before, _state(world)) == recorded, hit.stderr
+        before = _state(world)
     # The replay prints the full run's lines, native-route notice and summary included.
     assert _timeless(hit.stdout) == _timeless(full.stdout)
 
@@ -232,11 +263,14 @@ def test_owned_codex_registrations_take_the_full_install(
     _assert_full_run_converged(world, "codex native registrations")
 
 
+@pytest.mark.parametrize("ci", [False, True], ids=["dev", "ci"])
 def test_a_user_gitattributes_that_pins_the_roots_still_replays(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, ci: bool
 ) -> None:
-    """The full run keeps a user's own file that leaves the roots unconverted."""
+    """The full run keeps a user's own file that leaves the roots unconverted. The
+    replay writes nothing but, on a developer host, its first verified no-op record."""
     world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    _set_ci(world, ci)
     attributes = world.project / ".agents/plugins/.gitattributes"
     attributes.write_text("# ours\n* -text\n", encoding="utf-8")
     assert _install(world, APM_INSTALL_FAST_PATH="0").returncode == 0
@@ -245,7 +279,11 @@ def test_a_user_gitattributes_that_pins_the_roots_still_replays(
     hit = _install(world)
 
     assert _HIT in hit.stderr, hit.stderr
-    assert _state(world) == before
+    assert _verdict_writes(before, _state(world)) == (set() if ci else _VERDICT_RECORD)
+    before = _state(world)
+    again = _install(world)
+    assert _replayed(again), again.stderr
+    assert _verdict_writes(before, _state(world)) == set()
 
 
 def test_a_plugin_shipping_executables_takes_the_full_install(
