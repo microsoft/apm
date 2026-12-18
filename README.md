@@ -78,7 +78,7 @@ Every harness keeps MCP servers in its own file: `.mcp.json` for Claude Code and
 One `apm.yml` declares every primitive your agents need -- instructions, skills, prompts, agents, hooks, plugins, MCP servers -- and `apm install` reproduces the same setup in every harness the project targets, on every machine. No account and no registry: packages come from git.
 
 - **[One manifest, every harness you target](https://microsoft.github.io/apm/reference/targets-matrix/)** -- declared once, written for Copilot, Claude Code, Grok Build, Cursor, OpenCode, Codex, Gemini CLI, Windsurf and Kiro
-- **[Your tool is yours](https://microsoft.github.io/apm/consumer/mixed-tool-teams/)** -- the team commits one lockfile; a teammate on another harness adds it just for themselves with `apm targets add <harness> --local`, and the team's files never change
+- **[Your tool is yours](https://microsoft.github.io/apm/consumer/mixed-tool-teams/)** -- the team commits one lockfile; a teammate on another harness adds their own with `apm targets add cursor --local`, and the team's files never change
 - **[Skills, one at a time or whole collections](https://microsoft.github.io/apm/consumer/install-packages/)** -- from GitHub, GitHub Enterprise, Azure DevOps, GitLab or a plain git URL
 - **[Plugins](https://microsoft.github.io/apm/consumer/install-plugins/)** and **[marketplaces](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/)** -- install Claude Code, GitHub Copilot and Codex plugins by name, locked like any other dependency
 - **[MCP servers](https://microsoft.github.io/apm/consumer/install-mcp-servers/)** -- from the GitHub MCP Registry, your own registry, a local command or a remote URL
