@@ -5,6 +5,9 @@ package output byte for byte. A personal ``apm install <pkg> --target claude`` m
 not record that tracked file in this clone's personal receipt (.git/apm), and
 ``apm targets remove claude --local`` must keep it, bytes and git state unchanged
 (QL 22:50, J15 step 5 ruling, guard (3)).
+
+The cell is a CI pair: on a developer machine the install names the inferred team
+harness; in CI it prints no team notice (#7008). Both legs keep the core promise.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
@@ -29,6 +33,7 @@ pytestmark = [
 
 _SKILL = "---\nname: live\ndescription: A live skill\n---\nlive\n"
 _REL = ".claude/skills/live/SKILL.md"
+_TEAM_NOTICE = "git-tracked harness markers (team): claude"
 
 
 def _evidence(result: CommandResult) -> str:
@@ -43,11 +48,16 @@ def _receipt_paths(project: Path) -> set[str]:
     return set(files)
 
 
+@pytest.mark.parametrize("where", ["dev", "ci"])
 def test_a_tracked_identical_skill_is_never_claimed_by_a_personal_install(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, where: str
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
     env = isolated.subprocess_env()
+    for name in CI_ENV_VARS:  # from the CI predicate's owner, never a copy
+        env.pop(name, None)
+    if where == "ci":
+        env["CI"] = "true"
     env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
     packages = LocalPackageFactory(isolated.package_root)
     source = packages.create("live-kit", version="1.0.0")
@@ -84,8 +94,14 @@ def test_a_tracked_identical_skill_is_never_claimed_by_a_personal_install(
     personal = apm("install", str(source.root), "--target", "claude")
     assert personal.returncode == 0, _evidence(personal)
     # The tracked copy is a team harness marker: claude is inferred as the team's,
-    # so the install never treats it as this developer's own (personal) file.
-    assert "git-tracked harness markers (team): claude" in personal.stdout, _evidence(personal)
+    # so the install never treats it as this developer's own (personal) file. A
+    # developer is told so; CI prints no team notice (#7008).
+    if where == "dev":
+        assert _TEAM_NOTICE in personal.stdout, _evidence(personal)
+    else:
+        assert "harness markers (team)" not in personal.stdout + personal.stderr, _evidence(
+            personal
+        )
     assert "personal file" not in personal.stdout, _evidence(personal)
     assert _REL not in _receipt_paths(project), _evidence(personal)
     assert (project / _REL).read_bytes() == tracked, _evidence(personal)
