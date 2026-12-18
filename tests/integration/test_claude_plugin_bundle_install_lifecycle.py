@@ -590,6 +590,9 @@ def test_a_bundle_admission_refuses_is_refused_and_writes_nothing(
     said = result.stdout + result.stderr
     assert result.returncode != 0, _evidence(result)
     assert why in said and "nothing was written" in said, _evidence(result)
+    # QL 18:33: the remedy is actionable on the route taken; a bundle has no dependency.
+    assert "reinstall with --target listing your harnesses without claude" in said, said
+    assert "this dependency's targets" not in said, _evidence(result)
     assert "Registered native plugin" not in said, _evidence(result)
     assert _tree(project, world.home / ".claude", world.home / ".agents") == before
 
