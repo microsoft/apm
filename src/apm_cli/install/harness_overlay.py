@@ -594,7 +594,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     from apm_cli.install.overlay_state import promoted_claims
 
     ctx.promoted_claims = {
-        **promoted_claims(ctx.project_root, split.team),
+        **promoted_claims(ctx.project_root, split.team, defer=lambda a: _after_commit(ctx, a)),
         **personal_claims(ctx.project_root, split.team),
     }
     # Retired only once the install commits: a refused run keeps the receipt and the
