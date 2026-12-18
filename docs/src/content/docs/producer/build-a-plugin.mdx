@@ -68,9 +68,17 @@ tool expects.
      apm:
        - /home/you/review-plugin/build/review-plugin-0.1.0
    then run 'apm install' to install the bundle.
+   [i] If the consumer's apm.yml already has a 'dependencies:' key, add only the
+   '- /home/you/review-plugin/build/review-plugin-0.1.0' line to its 'apm:' list
+   (create the list if it is missing); paste the block above only when there is no
+   'dependencies:' key.
    ```
 
    Add `license: MIT` (or your license) to `apm.yml` to clear the warning.
+
+   An `apm init` manifest already has a `dependencies:` key, so add only the path
+   entry to its `dependencies.apm` list. If you copied the bundle to another machine,
+   use its path there.
 
 </Steps>
 

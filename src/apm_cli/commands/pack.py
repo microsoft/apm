@@ -952,9 +952,7 @@ def _render_bundle_result(
                 # No .claude-plugin/plugin.json: the declared route would park it at -g
                 # (#6823 FfeAw); the imperative install deploys it loose at either scope.
                 # Absolute, like the declared block: it runs from any consumer folder.
-                bundle_path = str(share.resolve())
-                if any(ch.isspace() or ch in "'\"" for ch in bundle_path):
-                    bundle_path = f'"{bundle_path}"'  # one argument in POSIX shells and PowerShell
+                bundle_path = _literal_shell_arg(str(share.resolve()))
                 logger.info(f"Share with: apm install {bundle_path}")
             elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).
@@ -1002,6 +1000,23 @@ def _render_bundle_result(
                     f"Share with: apm unpack {share_arg} (deprecated legacy layout; "
                     "pack without --format apm to share with 'apm install')"
                 )
+
+
+# Characters PowerShell reads specially in an unquoted argument.
+_POWERSHELL_SPECIAL = frozenset("'\"$`;&(){}@#,|<>")
+
+
+def _literal_shell_arg(path: str) -> str:
+    """*path* as one argument a pasted shell expands nothing in (#6826).
+
+    Single quotes are literal in POSIX shells and PowerShell; inside them POSIX
+    spells a quote with shlex's splice and PowerShell doubles it.
+    """
+    if sys.platform != "win32":
+        return shlex.quote(path)
+    if not any(ch.isspace() or ch in _POWERSHELL_SPECIAL for ch in path):
+        return path
+    return "'" + path.replace("'", "''") + "'"
 
 
 def _undeclarable_reason(path: Path) -> str | None:

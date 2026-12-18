@@ -304,10 +304,11 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
     """
     present: dict[str, Any] = {}
     hooks_file = _hooks_file(files, manifest)
-    if hooks_file is not None or isinstance(manifest.get("hooks"), dict):
-        present[_HOOKS] = (
-            manifest["hooks"] if isinstance(manifest.get("hooks"), dict) else None
-        ) or _json(source / hooks_file)
+    inline = manifest.get("hooks") if isinstance(manifest.get("hooks"), dict) else None
+    if inline:
+        present[_HOOKS] = inline
+    elif hooks_file is not None:  # an empty inline map declares nothing; read the file
+        present[_HOOKS] = _json(source / hooks_file)
     if _HOOKS not in present and _markdown_hooks(source, files):
         present[_HOOKS] = {}
     servers, unmodeled = _native_servers(source, manifest)

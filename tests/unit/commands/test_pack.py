@@ -541,6 +541,27 @@ class TestRenderBundleResult:
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         assert share == f"Share with: apm install {Path('build/my-bundle').resolve()}", share
 
+    @pytest.mark.parametrize("name", ["$USER-bundle", "it's `x` bundle", 'my "q" bundle'])
+    def test_the_imperative_share_line_is_one_literal_shell_argument(self, name: str) -> None:
+        """#6826 Copilot (pack.py:957): double quotes let POSIX shells and PowerShell expand
+        `$USER` or a backtick, and an inner double quote broke parsing. The manifest-less
+        share line prints the path as one literal argument: POSIX single quotes (shlex), or
+        PowerShell single quotes with '' doubling on Windows."""
+        import shlex
+        import sys
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path=f"build/{name}")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        path = str(Path(f"build/{name}").resolve())
+        argument = share.removeprefix("Share with: apm install ")
+        if sys.platform == "win32":
+            assert argument == "'" + path.replace("'", "''") + "'", share
+        else:
+            assert shlex.split(argument) == [path], share
+            assert argument.startswith("'"), share
+
     def test_the_share_block_pastes_the_bundle_path_exactly(self) -> None:
         """A path YAML would cut (`#`, `: `) is quoted, so the pasted entry names it (#6823)."""
         import yaml

@@ -262,3 +262,32 @@ def test_a_flat_mcp_json_map_is_an_executable_the_grant_withholds(tmp_path: Path
     staging = tmp_path / "staging"
     _project(_plan(digests, withheld={"mcp"}), source, staging, slug="s")
     assert not (staging / ".mcp.json").exists()
+
+
+@pytest.mark.parametrize("markdown_hooks", [False, True], ids=["no-hooks", "markdown-hooks"])
+def test_an_empty_inline_hooks_map_without_a_hook_file_keeps_native_detection(
+    tmp_path: Path, markdown_hooks: bool
+) -> None:
+    """#6826 Copilot (local_bundle_native:310): plugin.json `"hooks": {}` with no hook file
+    once read `source / None` (TypeError), aborting detection of a valid plugin-root MCP
+    server. It declares no hooks, so the MCP server is found and Markdown hooks still count."""
+    from apm_cli.install.local_bundle_native import _executables
+
+    manifest = {"name": "rh-pack", "hooks": {}}
+    files = {
+        ".claude-plugin/plugin.json": json.dumps(manifest),
+        ".mcp.json": json.dumps({"mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}),
+        "x": "#!/bin/sh\n",
+    }
+    if markdown_hooks:
+        files["commands/run.md"] = (
+            "---\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
+            "        - type: command\n          command: echo hi\n---\nRun.\n"
+        )
+    source = tmp_path / "bundle"
+    digests = _write(source, files)
+
+    present = _executables(source, digests, manifest)
+
+    assert list(present["mcp"]) == ["s"]
+    assert ("hooks" in present) is markdown_hooks, present
