@@ -24,6 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apm_cli.core.invocation_memo import memoized_per_invocation
 from apm_cli.deps.carried_license import is_license_file_name
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.content_hash import compute_file_hash
@@ -553,6 +554,26 @@ def _inactive_skill_roots(
                 yield candidate, root, legacy
 
 
+@memoized_per_invocation("skill-adoption-manifest-targets", keep=lambda _names: True)
+def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
+    """The harnesses ``targets:`` names in *manifest_root*'s apm.yml; None when it
+    declares none (auto-detect), so every inactive root is a narrowed run's.
+
+    Read once per command and manifest root, and only once a skill has a copy in an
+    inactive root: a converged install never parses apm.yml here."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models import manifest_targets as mt
+
+    declaration = mt.read_manifest_target_declaration(manifest_file(manifest_root), lenient=True)
+    try:
+        names = declaration.restriction() if declaration is not None else None
+    except TargetResolutionError:
+        return None
+    return frozenset(map(normalize_target_name, names)) if names else None
+
+
 def report_stale_kept_copies(
     integrator: Any,
     source: Path,
@@ -582,6 +603,11 @@ def report_stale_kept_copies(
     for profile, root, legacy in _inactive_skill_roots(
         integrator, project_root, lambda root: (root / destination.name).is_dir()
     ):
+        declared = _manifest_target_names(lockfile_root)  # only past an inactive root
+        if declared is not None and profile.name not in declared:
+            # Dropped from targets:, not narrowed by --target: the cleanup names an
+            # edited copy once, and re-adding the harness is never the remedy (J37).
+            continue
         kept = root / destination.name
         if not kept.is_dir() or kept in integrator._stale_kept_reported:
             continue
