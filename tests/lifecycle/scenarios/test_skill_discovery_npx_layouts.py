@@ -209,17 +209,17 @@ def test_several_same_name_skills_in_one_package_print_one_grouped_line(
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert _deployed(world) == ["fmt"]
-    assert "appears more than once" not in output, output
-    grouped = [
-        line for line in output.splitlines() if "2 skill names appear more than once" in line
-    ]
-    assert len(grouped) == 1 and "[!]" in grouped[0], output
+    named = [line for line in output.splitlines() if "appears more than once" in line]
+    assert len(named) == 1, output
+    assert "[!]" in named[0] and "2 skill names" in named[0], output
+    assert "--skill .claude/skills/group-a" not in output, output
 
     verbose = driver.run(world, ("install", "../npx-layout", "--verbose"))
 
     told = verbose.stdout + verbose.stderr
     assert verbose.returncode == 0, told
-    assert len([line for line in told.splitlines() if "appears more than once" in line]) == 2
+    pairs = [line for line in told.splitlines() if "Skill '" in line and "appears more" in line]
+    assert len(pairs) == 2, told
 
 
 def test_the_printed_skill_hint_adds_that_skill_and_keeps_the_others(

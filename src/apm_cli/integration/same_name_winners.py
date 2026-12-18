@@ -247,9 +247,10 @@ def lost_claims_message(rel_path: str, winner: str, losers: list[str]) -> tuple[
     is the detail.
     """
     from apm_cli.install.skill_winners import package_label
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    winner = package_label(winner)
-    skipped = [package_label(loser) for loser in losers]
+    winner = printable_ascii_text(package_label(winner))
+    skipped = [printable_ascii_text(package_label(loser)) for loser in losers]
     message = (
         f"{rel_path}: {len(skipped) + 1} packages ship this file; kept {winner}'s "
         f"(shallower, or declared first), skipped {', '.join(skipped)}."

@@ -1084,14 +1084,17 @@ class BaseIntegrator:
             return False
         if not contested:
             return True
-        path, kept = printable_ascii_text(rel_path), printable_ascii_text(winner)
-        loser = printable_ascii_text(gate.owner)
+        # Group on the raw path and owner keys; sanitized text is for display only, so two
+        # owners that print alike stay two skipped packages (#7075 review).
+        path = printable_ascii_text(rel_path)
         if diagnostics is not None:
             diagnostics.same_name_grouped(
-                f"same-name:{path}", loser, lambda losers: lost_claims_message(path, kept, losers)
+                f"same-name:{rel_path}",
+                gate.owner,
+                lambda losers: lost_claims_message(path, winner, losers),
             )
         else:
-            _rich_info(lost_claims_message(path, kept, [loser])[0])
+            _rich_info(lost_claims_message(path, winner, [gate.owner])[0])
         return True
 
     def _check_adopt_or_skip(

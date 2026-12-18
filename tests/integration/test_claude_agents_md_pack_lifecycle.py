@@ -244,8 +244,8 @@ def test_apm_pack_refuses_a_routed_rule_another_dependency_deploys_differently(
         ((routed.repository, routed.remote_url), (scoped.repository, scoped.remote_url))
     )
     collision = (
-        f"{_RULE}: guard-kit and python-kit both ship an instruction named 'guard'; kept "
-        "guard-kit's (declared first), skipped python-kit's. Rename one of the instruction files."
+        f"{_RULE}: 2 packages ship an instruction named 'guard'; kept "
+        "guard-kit's (declared first), skipped python-kit."
     )
     first = _run_success(
         scenario, producer, _INSTALL_ARGS, environment=environment, scenario_id="install"

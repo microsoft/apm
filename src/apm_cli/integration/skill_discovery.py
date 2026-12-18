@@ -920,9 +920,9 @@ def _conflicts_summary(messages: list[str]) -> tuple[str, str]:
     if len(messages) == 1:
         return messages[0], ""
     return (
-        f"{len(messages)} skill names appear more than once in this package, so none of "
-        "those skills is installed. Run with --verbose to see each one and the --skill "
-        "selection that installs it.",
+        f"{len(messages)} skill names: each appears more than once in this package, so "
+        "none of those skills is installed. Run with --verbose to see each one and the "
+        "--skill selection that installs it.",
         # The warning renderer prefixes the first detail line; the rest carry their own.
         "\n    +- ".join(messages),
     )

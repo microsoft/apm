@@ -124,6 +124,7 @@ class InstructionIntegrator(BaseIntegrator):
         # Claude rule path -> (identity, label, content) the first package wrote
         # this install; install order is declaration order, so it wins (#5343).
         self._claude_rule_writers: dict[Path, tuple[str, str, str]] = {}
+        self._claude_rule_loser_labels: dict[str, str] = {}
         # One compiled-coverage snapshot per project root for this install.
         self._compiled_coverage: dict[Path, Any] = {}
         # Routing verdicts per root and directory for this install (#4787).
@@ -697,12 +698,15 @@ class InstructionIntegrator(BaseIntegrator):
             return False
         if diagnostics is not None and winner[0] != ".":
             name = printable_ascii_text(source_file.name.removesuffix(".instructions.md"))
-            kept, skipped = printable_ascii_text(winner[1]), printable_ascii_text(package)
-            path = printable_ascii_text(rel_path)
+            kept, path = printable_ascii_text(winner[1]), printable_ascii_text(rel_path)
+            # Group on the package identity, never its display name: two packages that
+            # share a name stay two skipped packages (#7075 review).
+            labels = self._claude_rule_loser_labels
+            labels[identity] = printable_ascii_text(package)
             diagnostics.same_name_grouped(
-                f"same-name:{path}",
-                skipped,
-                lambda losers: _lost_rule_message(path, name, kept, losers),
+                f"same-name:{rel_path}",
+                identity,
+                lambda losers: _lost_rule_message(path, name, kept, [labels[x] for x in losers]),
             )
         return True
 
