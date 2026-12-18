@@ -16,7 +16,7 @@ writes nothing, not apm_modules/, not a harness folder, not apm.yml, not the
 lockfile; I7); I1 lock rows against the deployed files; the registry request
 log as the egress oracle (no config or layer request before a refusal).
 
-CLI CONTRACT (ruled by the OCI VP on 17 Dec 2026 against the wiring at 6eedb056;
+CLI CONTRACT (ruled by the OCI VP on 17 Dec 2026, as built at 2d6dbe40 (step5b);
 re-key the constants and builders in the CONTRACT block below, nowhere else):
 
 - ``apm trust add <origin glob> --evidence manifest --key <pem> --scope user``
@@ -26,7 +26,8 @@ re-key the constants and builders in the CONTRACT block below, nowhere else):
   ``<project>/.apm-local/oci-outcomes.json``: one object per dependency (a list
   today, ``{"dependencies": [...]}`` ruled) with ``ref``, ``digest``,
   ``outcome``, ``pilot_code``, ``decision``, ``status: {result, problem}``,
-  ``override`` and ``detail``; the kit clears it before each run;
+  ``override: {code, digest, reason, who, when} | null`` and ``detail``; the kit
+  clears it before each run;
 - override receipts are lines of ``<project>/.apm-local/oci-receipts.jsonl``
   (``kind``, ``code``, ``digest``, ``who``, ``when``, ``why``), fsync'd before
   the payload is materialized;
@@ -37,11 +38,15 @@ re-key the constants and builders in the CONTRACT block below, nowhere else):
   {on_unknown, operator_keys, publisher_keys, records_dir, sources: [{match,
   url}]}``; status key PEMs live under ``oci-trust/keys/<hex>`` too. Status
   records are DER ECDSA signatures (the curve's hash, SHA-256 for P-256) over
-  the payload bytes (status.py test format). Until URL ``sources`` are read
-  (step5b), :data:`STATUS_VIA` ``records_dir`` mirrors the harness's served
-  status into ``records_dir`` before each run (an unreachable source is a
-  missing file: ``unavailable`` either way);
-- ``--frozen``, ``--offline`` and ``--override <code> --digest <d> --reason <r>``;
+  the payload bytes (status.py test format). The first source whose ``match``
+  glob covers ``registry/repository`` wins; ``{digest}`` expands to
+  ``sha256:<hex>``; a non-https, non-loopback URL is ``policy-rejected-endpoint``
+  (hard), unreachable is ``unavailable`` (soft), 404 is no record (soft).
+  :data:`STATUS_VIA` ``records_dir`` (the file mirror) remains for air-gapped cells;
+- ``--frozen``, ``--offline`` (no OCI or status request; without a blob cache an
+  offline install blocks with ``network``, a remembered withdrawal first) and
+  ``--override <code> --digest <d> --reason <r>``;
+- registry credentials come from ``DockerConfigCredentials`` (``DOCKER_CONFIG``);
 - the lock row: ``source: oci``, ``resolved_hash`` the manifest digest,
   ``resolved_url`` ``OciReference.resolved_url()``; a lock holding it declares
   lockfile_version 5, which an earlier APM does not read.
@@ -52,6 +57,7 @@ from __future__ import annotations
 import json
 import shutil
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -64,6 +70,7 @@ from apm_cli.deps.oci.outcomes import CONFIGURATION_OUTCOMES, OciError, OciOutco
 from apm_cli.deps.oci.reference import OciReference, parse_oci_reference
 from apm_cli.deps.oci.status import (
     JsonStatusSource,
+    StatusEndpointRejected,
     StatusPolicy,
     StatusStore,
     StatusUnavailable,
@@ -98,8 +105,8 @@ LOCAL_STATE = ".apm-local"
 OUTCOMES_FILE = f"{LOCAL_STATE}/oci-outcomes.json"
 RECEIPTS_FILE = f"{LOCAL_STATE}/oci-receipts.jsonl"
 STATUS_RECORDS_DIR = "status-records"
-# How the CLI reads status: "records_dir" (6eedb056) or "url" (step5b sources).
-STATUS_VIA = "records_dir"
+# How the CLI reads status: "url" (status.sources, step5b) or "records_dir" (file mirror).
+STATUS_VIA = "url"
 LOCK_SOURCE = "oci"
 # What an APM without the OCI source reads (src/apm_cli/deps/lockfile.py
 # SUPPORTED_LOCKFILE_VERSIONS before #6989): an OCI lock must declare another.
@@ -187,7 +194,7 @@ def oci_settings_document(cell: OciCell, current: Mapping) -> dict:
         "publisher_keys": [cell.publisher.fingerprint],
     }
     if cell.status_registry is not None:
-        status["sources"] = [{"match": "*", "url": cell.status_registry.status_url_template}]
+        status["sources"] = [{"match": "*", "url": cell.status_url}]
         if STATUS_VIA == "records_dir":
             status["records_dir"] = STATUS_RECORDS_DIR
     document["status"] = status
@@ -274,6 +281,8 @@ class OciCell:
     fallback: bool = True
     status_registry: OciRegistry | None = None
     on_unknown: str = "warn"
+    # A status URL other than the status registry's own (for transport cells).
+    status_url_override: str | None = None
     trusted: list[tuple[OciRegistry, Anchor]] = field(default_factory=list)
     declared: OciReference | None = None
     trust_results: list[CommandResult] = field(default_factory=list)
@@ -472,13 +481,20 @@ class OciCell:
         self.reset_logs()
         return verdict
 
+    @property
+    def status_url(self) -> str:
+        return self.status_url_override or self.status_registry.status_url_template
+
     def _status_source(self) -> JsonStatusSource | None:
         registry = self.status_registry
         if registry is None:
             return None
 
         def fetch(_origin: str, digest: str) -> bytes | None:
-            url = registry.status_url_template.format(digest=digest)
+            url = self.status_url.format(digest=digest)
+            parts = urllib.parse.urlsplit(url)
+            if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost"):
+                raise StatusEndpointRejected(f"{url}: HTTPS only")
             try:
                 with urllib.request.urlopen(url, timeout=10) as response:  # noqa: S310 - loopback
                     return response.read()
@@ -735,7 +751,10 @@ def assert_override_recorded(cell: OciCell, run: OciRun, code: str, reason: str)
         assert written <= skill.stat().st_mtime_ns, f"receipt written after {skill}"
     for name in ("apm.yml", "apm.lock.yaml"):
         assert reason not in (cell.world.project / name).read_text(encoding="utf-8"), name
-    entry = run.entry(digest) or {}
-    assert digest in json.dumps(entry.get("override")), (
-        f"CONTRACT: {OUTCOMES_FILE} names no override for {digest[:19]}: {entry}"
-    )
+    override = (run.entry(digest) or {}).get("override") or {}
+    assert (override.get("code"), override.get("digest"), override.get("reason")) == (
+        code,
+        digest,
+        reason,
+    ), f"CONTRACT: {OUTCOMES_FILE} override for {digest[:19]}: {override}"
+    assert override.get("who") and override.get("when"), override

@@ -307,6 +307,31 @@ def test_withdrawal_under_frozen_is_remembered_through_outage_no_source_and_offl
             assert all(not s.requests for s in cell.servers), "--offline made a request"
 
 
+_OFFLINE_CACHE = KnownFailure(
+    "#6989",
+    "no OCI blob cache yet: an offline --frozen replay of a verified digest cannot re-materialize",
+    match=r"offline frozen replay blocked",
+    kind="deferred-design",
+)
+
+
+@_OFFLINE_CACHE.mark()
+def test_offline_frozen_replay_of_a_verified_digest_succeeds(cell: kit.OciCell) -> None:
+    """PROMISE P-OCI-04 with --offline: a verified digest replays from the local cache
+    with no OCI or status request (the cache is the unit after step5b)."""
+    _installed(cell)
+    lock = (cell.world.project / "apm.lock.yaml").read_bytes()
+    cell.wipe_outputs()
+    before = cell.snapshot()
+
+    run = cell.install(kit.FROZEN, kit.OFFLINE)
+
+    assert run.result.returncode == 0, f"offline frozen replay blocked: {run.evidence()}"
+    assert all(not s.requests for s in cell.servers), "--offline made a request"
+    kit.assert_deployed(cell, run, before, kit.Verdict("ok", "unknown", "offline"))
+    assert (cell.world.project / "apm.lock.yaml").read_bytes() == lock
+
+
 # -- P7: bad status records block and are never overridable -------------------------------
 
 
@@ -421,14 +446,8 @@ _EARLIER_READER = (
     "import apm_cli.deps.lockfile as _l\n"
     f"_l.SUPPORTED_LOCKFILE_VERSIONS = frozenset({sorted(kit.PRE_OCI_LOCKFILE_VERSIONS)!r})\n"
 )
-_VERSION_GATE = KnownFailure(
-    "#6989",
-    "the lockfile writer does not declare a new lockfile_version for a source: oci row",
-    match=r"OCI lock declares lockfile_version",
-)
 
 
-@_VERSION_GATE.mark()
 def test_earlier_apm_refuses_a_lockfile_with_an_oci_row(cell: kit.OciCell) -> None:
     """PROMISE P-OCI-10 (#6989 promise 10; 'declares the next lockfile version')."""
     reference = cell.declare()
@@ -479,19 +498,31 @@ def test_registry_token_is_never_sent_to_the_redirect_origin(cell: kit.OciCell) 
     kit.assert_token_stayed_at_origin(cell.origin, blobs, token)
 
 
-@pytest.mark.parametrize("hop", ["mirror-endpoint", "blob-redirect"])
+@pytest.mark.parametrize("hop", ["mirror-endpoint", "blob-redirect", "status-url"])
 def test_plain_http_is_refused_except_to_loopback(cell: kit.OciCell, hop: str) -> None:
-    """PROMISE P-OCI-11 (#6989 promise 11): refused before connecting, nothing written."""
+    """PROMISE P-OCI-11 (#6989 promise 11): refused before connecting, nothing written.
+
+    A plain-http status URL is a policy-rejected endpoint: hard ``unknown``, never
+    a soft outage the org policy could wave through."""
     cell.trust()
     cell.declare()
     if hop == "mirror-endpoint":
         cell.configure(mirrors={cell.origin.authority: ["http://mirror.oci.test"]}, fallback=False)
-    else:
+    elif hop == "blob-redirect":
         cell.origin.redirect_blobs("http://blobs.oci.test")
+    else:
+        cell.status_url_override = "http://status.oci.test/apm/status/v1/{digest}"
+        cell.configure(status=cell.origin)
     expected = cell.owner()
-    assert expected.outcome == OciOutcome.INSECURE_TRANSPORT.value, expected
+    if hop == "status-url":
+        assert (expected.pilot_code, expected.problem) == (
+            OciOutcome.UNKNOWN.value,
+            "policy-rejected-endpoint",
+        ), expected
+    else:
+        assert expected.outcome == OciOutcome.INSECURE_TRANSPORT.value, expected
     before = cell.snapshot()
 
     run = cell.install()
 
-    kit.assert_nothing_written(cell, run, before, expected)
+    kit.assert_nothing_written(cell, run, before, expected, problem=hop == "status-url")
