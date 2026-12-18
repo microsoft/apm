@@ -1,0 +1,18 @@
+{
+  "issue": 7034,
+  "fixed_in": "Unreleased",
+  "summary": "A receipt-less install (a CI clone) refused to update committed skill files of a registry dependency on a version bump ('no trustworthy local deployment baseline'), because the #3625 adoption fetched only Git sources: skill_adoption.locked_skill_sources returned no locked source for source: registry. The locked registry version is now fetched from the lock's resolved_url and must hash to the lock's resolved_hash before it renders the baseline; committed files byte-equal to that render (or to their receipt) are adopted and updated, edited files still refuse, and a substituted or moved archive yields no baseline.",
+  "failure_modes": [
+    "ownership",
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_receiptless_update_lifecycle.py::test_a_receiptless_registry_bump_updates_the_committed_skill",
+    "tests/integration/test_registry_receiptless_update_lifecycle.py::test_a_substituted_locked_archive_is_no_baseline"
+  ],
+  "why_missed": "the receipt-less adoption oracle (#3625) was only ever run on the Git source axis; no cell bumped a registry dependency in a clone without receipts, and locked_skill_sources excluded source: registry with local",
+  "negative_control": "tests/integration/test_registry_receiptless_update_lifecycle.py::test_control_an_edited_committed_skill_still_refuses; mutations: skill_adoption._fetch_locked_registry using download_package instead of download_from_lockfile (no locked-hash check) -> test_a_substituted_locked_archive_is_no_baseline fails (the substituted archive is adopted); adoptable_skill_members skipping the byte comparison -> the edited-file control fails"
+}
