@@ -213,3 +213,118 @@ def test_ctrl_c_during_parallel_fills_stops_every_credential_tree_at_once(
             os.killpg(apm.pid, signal.SIGKILL)
         apm.wait()
         _kill(_recorded(pids))
+
+
+# Four workers (``--parallel-downloads 4``), each resolving several hosts in turn, as
+# install's download workers do: after the Ctrl+C sweep a worker moves on to its next
+# host and would start a NEW credential child the sweep never saw (#6949).
+_PARALLEL_WORKERS = """
+import json, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from apm_cli.cli import _route_sigterm_to_interrupt
+from apm_cli.core.token_manager import GitHubTokenManager
+
+_route_sigterm_to_interrupt()
+env = json.loads(sys.argv[1])
+start = time.monotonic()
+
+def worker(index):
+    for turn in range(3):
+        GitHubTokenManager.resolve_git_helper_credential(f"h{index}-{turn}.example.invalid", env=env)
+
+try:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for job in [pool.submit(worker, index) for index in range(4)]:
+            job.result()
+except KeyboardInterrupt:
+    print(f"interrupted after {time.monotonic() - start:.1f}s", flush=True)
+    sys.exit(130)
+sys.exit(3)
+"""
+
+# A helper whose descendant leaves git's process group (its own session, like a
+# credential cache daemon) and keeps git's stderr, which is APM's pipe, open.
+_ESCAPING_HELPER = """
+import os
+import subprocess
+import sys
+import time
+
+with open({pids!r}, "a", encoding="ascii") as out:
+    daemon = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(300)"], start_new_session=True
+    )
+    out.write(f"{{daemon.pid}}\\n{{os.getpid()}}\\n")
+time.sleep(300)
+"""
+
+
+def _escaping_helper_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    env, pids = _helper_env(tmp_path)
+    script = tmp_path / "hanging_helper.py"
+    script.write_text(_ESCAPING_HELPER.format(pids=pids.as_posix()), encoding="ascii")
+    return env, pids
+
+
+def _interrupt_parallel_fills(
+    env: dict[str, str], pids: Path, started: int
+) -> tuple[subprocess.CompletedProcess, float]:
+    """Run four resolution workers, Ctrl+C once *started* pids are recorded; return
+    the finished command and the seconds from the SIGINT to its exit."""
+    env["APM_GIT_CREDENTIAL_TIMEOUT"] = "60"
+    apm = subprocess.Popen(
+        [sys.executable, "-c", _PARALLEL_WORKERS, json.dumps(env)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while len(_recorded(pids)) < started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(_recorded(pids)) >= started, "the helpers never started"
+        os.killpg(apm.pid, signal.SIGINT)
+        sent = time.monotonic()
+        try:
+            stdout, stderr = apm.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", "still resolving 30s after Ctrl+C"
+        waited = time.monotonic() - sent
+        return subprocess.CompletedProcess(apm.args, apm.returncode, stdout, stderr), waited
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(apm.pid, signal.SIGKILL)
+        apm.wait()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a terminal Ctrl+C signals a POSIX process group")
+def test_ctrl_c_stops_a_worker_from_starting_another_credential_fill(tmp_path: Path) -> None:
+    """#6949 (a): four workers block in credential helpers; Ctrl+C stops every live
+    tree, and no worker starts a new ``git credential fill`` afterwards, so APM exits
+    130 within 5s instead of waiting out a fresh 60s helper per worker."""
+    env, pids = _helper_env(tmp_path)
+    try:
+        result, waited = _interrupt_parallel_fills(env, pids, 8)
+        assert result.returncode == 130, (result.returncode, result.stdout, result.stderr)
+        assert "interrupted after" in result.stdout, result.stderr
+        assert waited <= 5, f"exit took {waited:.1f}s after Ctrl+C: {result.stderr[-400:]}"
+        assert len(_recorded(pids)) == 8, "a worker started another credential helper"
+    finally:
+        _kill(_recorded(pids))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a terminal Ctrl+C signals a POSIX process group")
+def test_ctrl_c_never_waits_on_a_helper_descendant_holding_apms_pipe(tmp_path: Path) -> None:
+    """#6949 (b): each helper starts a descendant in its own session that keeps git's
+    stderr (APM's pipe) open. Stopping git's tree leaves the pipe open, so reading it to
+    EOF would wait out the 60s timeout; APM exits 130 within 5s of Ctrl+C."""
+    env, pids = _escaping_helper_env(tmp_path)
+    try:
+        result, waited = _interrupt_parallel_fills(env, pids, 8)
+        assert result.returncode == 130, (result.returncode, result.stdout, result.stderr)
+        assert "interrupted after" in result.stdout, result.stderr
+        assert waited <= 5, f"exit took {waited:.1f}s after Ctrl+C: {result.stderr[-400:]}"
+    finally:
+        _kill(_recorded(pids))
