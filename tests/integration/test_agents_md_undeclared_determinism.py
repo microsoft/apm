@@ -232,3 +232,48 @@ def test_an_inferred_claude_team_keeps_agents_md_complete(
         assert line in text, text
     root_text = (clones["claude-user"] / "AGENTS.md").read_text("utf-8")
     assert "Type every function." in root_text, root_text
+
+
+_TERSE = '---\ndescription: t\napplyTo: "**"\n---\nBe terse.\n'
+
+
+@pytest.mark.parametrize(
+    ("targets", "no_dedup", "written"),
+    [
+        pytest.param("[copilot]", False, False, id="copilot-only"),
+        pytest.param("[copilot]", True, True, id="copilot-only-force-instructions"),
+        pytest.param("[copilot, codex]", False, True, id="copilot-codex"),
+        pytest.param("[]", False, True, id="empty-team"),
+    ],
+)
+def test_only_a_copilot_only_team_omits_what_github_instructions_carries(
+    tmp_path: Path, targets: str, no_dedup: bool, written: bool
+) -> None:
+    """QL (tail 4f401cc6): a declared Copilot-only team keeps the released dedup, so
+    AGENTS.md is not written when .github/instructions/ already carries every
+    instruction (--force-instructions still writes it). A team with another AGENTS.md
+    reader (codex), and an empty team (#6981), keep every instruction in AGENTS.md."""
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "apm.yml").write_text(f"name: p\nversion: 1.0.0\ntargets: {targets}\n", "utf-8")
+    for folder in (".apm/instructions", ".github/instructions"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "terse.instructions.md").write_text(_TERSE, encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "team")
+    from apm_cli.commands.compile.cli import _resolve_effective_target
+
+    target = _resolve_effective_target(None, root)[0]
+    result = AgentsCompiler(str(root)).compile(
+        CompilationConfig(
+            target=target, resolve_links=False, source_attribution=False, no_dedup=no_dedup
+        )
+    )
+
+    assert result.success, result.errors
+    agents_md = root / "AGENTS.md"
+    if written:
+        assert "Be terse." in agents_md.read_text(encoding="utf-8"), (targets, no_dedup)
+    else:
+        assert not agents_md.exists(), agents_md.read_text(encoding="utf-8")

@@ -1,9 +1,0 @@
-{
-  "id": "team-j-ben",
-  "summary": "Ben, on Cursor, clones a Claude team project and installs: the selection line names only claude (source: apm.yml), nothing deploys for Cursor, and there is no personal-file exclusion or withheld-MCP notice.",
-  "properties": [
-    "team.first_run_names_each_target"
-  ],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_ben_journey.py::test_j_ben_first_run_on_a_claude_team_reads_as_printed",
-  "next_decision": "Ship the team model (team set from apm.yml and the lock, personal harness overlay excluded in .git/info/exclude, one target line with sources); J-BEN then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
-}

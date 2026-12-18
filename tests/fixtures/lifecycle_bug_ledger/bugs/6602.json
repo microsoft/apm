@@ -1,0 +1,26 @@
+{
+  "issue": 6602,
+  "pr": [
+    6602,
+    6608
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "Ben, on Cursor, cloned a Claude team project and installed: the selection line named only claude (source: apm.yml), nothing deployed for Cursor, and there was no personal-file exclusion or withheld-MCP notice. The team set now comes from apm.yml and the lock (#6602), and the personal harness overlay (#6608) deploys Cursor's copies as personal files excluded only in this clone's .git/info/exclude, names 'cursor yours' on the one selection line, and names the MCP servers it withholds from the team's tracked .cursor/mcp.json, with the lockfile, apm.yml and git status untouched.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "team.first_run_names_each_target"
+  ],
+  "why_missed": "no lifecycle world had two developers",
+  "note": "PR-keyed; converted from known_gaps/team-j-ben (QL ruling). Refs #5955 #6609. The J-BEN first-run transcript (a line naming the locked packages and each harness's share) stays a strict deferred-design KnownFailure on #5955 (#6637); the cells below pin the law without it.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_ben_journey.py::test_j_ben_first_run_on_a_claude_team_reads_as_printed",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_harness_gets_the_team_skill_and_names_its_source",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_personal_outputs_are_kept_out_of_git_by_one_managed_block",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_target_never_adds_servers_to_a_tracked_mcp_file",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_target_names_the_mcp_servers_it_does_not_get"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_ben_journey.py::test_j_ben_control_a_teammate_on_the_team_harness_has_nothing_personal (Carol on the team's own harness: no 'yours', no personal files, no exclude file, git status clean)"
+}

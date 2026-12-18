@@ -646,9 +646,23 @@ def run(ctx: InstallContext) -> None:
         "skill": SkillIntegrator(),
         "command": CommandIntegrator(),
         "hook": HookIntegrator(),
-        "instruction": InstructionIntegrator(),
+        "instruction": InstructionIntegrator(lock_held=_lock_held_files(ctx)),
         "canvas": CanvasIntegrator(),
     }
+
+
+def _lock_held_files(ctx) -> frozenset[str] | None:
+    """The deployed files a ``--frozen`` install holds: every path the committed lock
+    records. Frozen verifies, so it retires none of them (R1); ``None`` otherwise."""
+    from apm_cli.install.service import InstallService
+
+    lock = InstallService.frozen_replay_lockfile(ctx)
+    if lock is None:
+        return None
+    held = set(lock.local_deployed_files)
+    for dependency in lock.get_all_dependencies():
+        held.update(dependency.deployed_files)
+    return frozenset(held)
 
 
 def run_targets_phase(ctx) -> None:

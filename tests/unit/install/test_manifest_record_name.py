@@ -39,3 +39,42 @@ def test_a_workspace_record_path_is_hashed_once_per_process(
     assert again == [first] * 3
     assert other != first and other.parent == first.parent
     assert len(calls) == 2, calls
+
+
+def test_a_replay_with_no_record_reads_no_lockfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL (2a): with nothing pending, the entry replay returns before it reads the
+    lockfile; counted at the I/O boundary (every file open the process audits)."""
+    import sys
+
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    (workspace / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    (workspace / "apm.lock.yaml").write_text("lockfile_version: '4'\n", encoding="utf-8")
+    opened: list[str] = []
+    _OPENS.append(opened)
+    if not _HOOKED:
+        sys.addaudithook(_record_open)
+        _HOOKED.append(True)
+    try:
+        replay_abandoned_manifest(workspace, None, workspace / "apm.yml")
+    finally:
+        _OPENS.remove(opened)
+
+    assert (workspace / "apm.lock.yaml").read_text(encoding="utf-8") == "lockfile_version: '4'\n"
+    assert [path for path in opened if path.endswith("apm.lock.yaml")] == [], opened
+
+
+# An audit hook cannot be removed, so one process-wide hook records opens only while a
+# cell listens (each cell appends its own list).
+_OPENS: list[list[str]] = []
+_HOOKED: list[bool] = []
+
+
+def _record_open(event: str, args: tuple) -> None:
+    if event == "open" and _OPENS and isinstance(args[0], (str, bytes)):
+        _OPENS[-1].append(args[0] if isinstance(args[0], str) else args[0].decode())

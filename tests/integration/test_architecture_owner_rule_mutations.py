@@ -1463,6 +1463,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             "def _drop(path: Path) -> None:\n    path.unlink()\n\n\ndef _retire(\n",
             id="bundle-retire-new-helper-raw-unlink",
         ),
+        pytest.param(
+            "src/apm_cli/integration/write_seam.py",
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            '        atomic_io.write_in_place(site, b"")\n'
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            id="seam-writer-writes-before-recording-in-a-held-link-site",
+        ),
     ],
 )
 def test_integrator_writes_cannot_bypass_the_deploy_write_seam(
@@ -7866,9 +7873,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
-            "                fail_on_write_error=True,\n"
-            "                stored_configs=lockfile.mcp_configs,\n",
-            "                fail_on_write_error=True,\n",
+            "                    fail_on_write_error=True,\n"
+            "                    stored_configs=lockfile.mcp_configs,\n",
+            "                    fail_on_write_error=True,\n",
         ),
         (
             "src/apm_cli/core/conflict_detector.py",
@@ -7939,8 +7946,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "        retire_mcp_claims(\n",
-            "        unrecorded_retirement(\n",
+            "        released = retire_mcp_claims(\n",
+            "        released = unrecorded_retirement(\n",
         ),
         (
             "src/apm_cli/install/mcp/integration.py",

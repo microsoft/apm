@@ -521,13 +521,18 @@ def _session(chain: Chain, session: str) -> Chain:
     return chain
 
 
-def _team_notice(session: str, refused) -> None:
-    """Assert the leg's team notice: a developer's clone names the inferred team, CI
-    names none. A refused run claims no clone state in either (Law C, #6980)."""
+def _team_notice(session: str, refused) -> set[str]:
+    """Assert a refused run's team notice; return the clone state it claims: none.
+
+    A developer's clone still names the inferred team, CI names nothing, and a refused
+    install claims no notice and creates no .git/apm (Law C, #6980 94db0d5c), so the
+    next run names it again.
+    """
     if session == "ci":
         assert _INFERRED_TEAM_LINE not in refused.stdout + refused.stderr, refused.stdout
-        return
-    assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+    else:
+        assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+    return set()
 
 
 _SESSIONS = pytest.mark.parametrize("session", ["dev", "ci"])
@@ -594,15 +599,14 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     assert _INFERRED_TEAM_LINE not in refused.stdout + refused.stderr, refused.stdout
     assert _changed(installed, _tree(chain.project)) == set()
 
-    # I4: a named package that brings a denied server is refused; no byte changes.
-    # The lock now records codex and apm.yml declares no targets, so the run infers
-    # the team and names it; a refused run claims nothing, so the next run names it
-    # again (Law C, #6980: .git/apm included).
+    # I4: a named package that brings a denied server is refused; no project byte
+    # changes. The lock now records codex and apm.yml declares no targets, so the
+    # run infers the team and names it, claiming nothing (Law C).
     refused = chain.run("install", str(denied), "--target", "codex", "--trust-transitive-mcp")
     assert refused.returncode == 1, (refused.stdout, refused.stderr)
     assert "root-pkg" in refused.stdout + refused.stderr, refused.stdout
-    _team_notice(session, refused)
-    assert _changed(installed, _tree(chain.project)) == set()
+    claimed = _team_notice(session, refused)
+    assert _changed(installed, _tree(chain.project)) == claimed
 
 
 @_SESSIONS
@@ -638,11 +642,10 @@ def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_s
     assert "Policyviolation:bad-srv" in flat, text
     assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
     assert "contactyourpolicyadmin" in flat, text
-    # No byte changes: the inferred team (codex, from the lock) is named on a
-    # developer's clone, but a refused run claims nothing in the clone's state
-    # (Law C, #6980).
-    _team_notice(session, refused)
-    assert _changed(before, _tree(chain.project)) == set()
+    # No project byte changes; the inferred team (codex, from the lock) is named but
+    # not claimed: a refused install writes no clone state either (Law C).
+    claimed = _team_notice(session, refused)
+    assert _changed(before, _tree(chain.project)) == claimed
 
 
 def test_a_root_redeclaration_of_a_parked_depth_two_server_blocks_a_named_install(

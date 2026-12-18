@@ -24,7 +24,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -39,26 +38,6 @@ _POLICY = (
     'name: team-org\nversion: "1.0"\nenforcement: block\ndependencies:\n  deny: [acme/forbidden]\n'
 )
 _EDIT = "my personal edit\n"
-
-# J36 (a)+(b): an edited receipt-owned file withholds the whole personal harness, so
-# the install retires no orphan of a package a teammate dropped.
-_WITHHELD = KnownFailure(
-    "#6972",
-    "G-PERSONAL-DEAD-OWNER: an edited personal file withholds the whole harness, so a dropped package's personal copies never retire",
-    r"PERSONAL-ORPHAN",
-)
-# J36 (c): an unrelated uninstall retires every dead-owner personal entry, unnamed.
-_UNINSTALL_SWEEPS = KnownFailure(
-    "#6972",
-    "G-PERSONAL-DEAD-OWNER: uninstall retires another package's orphaned personal files without naming them",
-    r"UNINSTALL-SWEEP",
-)
-# J38: prune retires personal outputs only when it drops lock rows; after a pull it drops none.
-_PRUNE_SKIPS = KnownFailure(
-    "#6972",
-    "G-PERSONAL-DEAD-OWNER: prune after a pull neither previews nor retires the dropped package's personal outputs",
-    r"PRUNE-PERSONAL",
-)
 
 
 def _args(dev: Dev, result) -> tuple:
@@ -164,7 +143,7 @@ def _edit(dev: Dev, relative: str) -> None:
 
 @pytest.mark.parametrize(
     "edited",
-    [pytest.param(False, id="clean"), pytest.param(True, id="edited", marks=_WITHHELD.mark())],
+    [pytest.param(False, id="clean"), pytest.param(True, id="edited")],
 )
 def test_a_teammates_uninstall_retires_my_personal_copies_on_pull(
     tmp_path: Path, edited: bool
@@ -244,7 +223,6 @@ def test_uninstall_keeps_my_edited_personal_file_names_it_once_and_shrinks_the_e
     assert not (ci.project / edited).exists(), "the personal file reached the team commit"
 
 
-@_UNINSTALL_SWEEPS.mark()
 def test_uninstall_retires_only_the_named_packages_personal_files(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team(world, tmp_path, "copilot")
@@ -315,7 +293,6 @@ def test_prune_dry_run_after_a_pull_writes_nothing(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "edited", [pytest.param(False, id="clean"), pytest.param(True, id="edited")]
 )
-@_PRUNE_SKIPS.mark()
 def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
     tmp_path: Path, edited: bool
 ) -> None:

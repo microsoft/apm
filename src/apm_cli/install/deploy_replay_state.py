@@ -171,11 +171,7 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     parent below the root, and remain one ``-g`` writes through (the user owns
     it, its hops and its target, and it reaches no APM or package tree).
     """
-    from apm_cli.utils.path_security import (
-        PathTraversalError,
-        has_symlink_component,
-        owned_link_target,
-    )
+    from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
 
     link = link_inside(inside)(line.get("path"), root)
     recorded = line.get("link")
@@ -187,12 +183,60 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
         or os.readlink(link) != recorded
     ):
         raise PathTraversalError("a journaled link changed since the interrupted install")
-    target = owned_link_target(link)
+    target = _journaled_link_target(link)
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
     if str(target) != line.get("resolved"):  # a hop swapped since: never followed
         raise LinkRepointed(_REPOINTED)
     return target
+
+
+def _journaled_link_target(link: Path) -> Path | None:
+    """The file *link* reaches as owned_link_target judges it, bound to its directory
+    where the platform can hold one; ``None`` when it is no longer followed."""
+    from apm_cli.utils.path_security import owned_link_target, publish_sites_supported
+
+    if not publish_sites_supported():
+        return owned_link_target(link)
+    from apm_cli.utils.atomic_io import borrowed_link_site
+
+    try:
+        with borrowed_link_site(link, followed=False) as site:
+            return site.target
+    except OSError:
+        return None
+
+
+def journaled_link(
+    line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]
+) -> Path | None:
+    """The link a ``base: link`` unit was written through, else ``None``."""
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if line.get("base") != "link" or not publish_sites_supported():
+        return None
+    return link_inside(inside)(line.get("path"), root)
+
+
+def apply_through_link(unit: Any, data: bytes) -> None:
+    """Put a ``base: link`` unit's journaled bytes back through its link (#5578).
+
+    The link is judged again and the bytes are published in the directory that
+    verdict judged, only while it is still the target the journal resolved;
+    the bytes must re-hash as journaled. Anything else raises ``OSError``.
+    """
+    from apm_cli.install.journal_modes import for_destination
+    from apm_cli.utils.atomic_io import borrowed_link_site, publish_bytes_at_site
+    from apm_cli.utils.content_hash import content_hash_of_bytes
+
+    if unit.kind != "file" or not isinstance(unit.mode, int):
+        raise OSError("a journaled link restores only a regular file")
+    if {"": content_hash_of_bytes(data)} != unit.expected:
+        raise OSError("restored bytes do not re-hash to the recorded hash")
+    with borrowed_link_site(unit.link, followed=False) as site:
+        if site.target != unit.path:
+            raise OSError(_REPOINTED)
+        publish_bytes_at_site(site, data, for_destination(unit.path, unit.mode, unit.copy))
 
 
 def link_inside(inside: Callable[[Any, Path], Path]) -> Callable[[Any, Path], Path]:

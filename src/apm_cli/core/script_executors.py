@@ -413,6 +413,7 @@ def execute_script(
     logger: CommandLogger | None = None,
     verbose: bool = False,
     project_root: str | None = None,
+    ordinal: tuple[int, int] | None = None,
 ) -> threading.Thread | None:
     """Dispatch to the correct executor based on script type.
 
@@ -422,7 +423,14 @@ def execute_script(
     if script.script_type == "http":
         return _execute_http(script, event, logger=logger, verbose=verbose)
     elif script.script_type == "command":
-        _execute_command(script, event, logger=logger, verbose=verbose, project_root=project_root)
+        _execute_command(
+            script,
+            event,
+            logger=logger,
+            verbose=verbose,
+            project_root=project_root,
+            ordinal=ordinal,
+        )
     return None
 
 
@@ -1331,8 +1339,12 @@ def _execute_command(
     logger: CommandLogger | None = None,
     verbose: bool = False,
     project_root: str | None = None,
+    ordinal: tuple[int, int] | None = None,
 ) -> None:
     """Execute a shell command with the event payload on stdin.
+
+    *ordinal* is ``(position, count)`` among the event's command scripts; a
+    failure line names the script by it, never by its command text (I9).
 
     Command scripts run synchronously (bounded by ``timeout``), unlike
     HTTP scripts which fire in a background thread.  The timeout default
@@ -1394,9 +1406,10 @@ def _execute_command(
         if returncode != 0 and not capped and logger is not None:
             warn = getattr(logger, "warning", None) or getattr(logger, "verbose_detail", None)
             if warn is not None:
+                which = f" (script {ordinal[0]} of {ordinal[1]})" if ordinal else ""
                 warn(
                     f"Lifecycle {event.event} command script exited with code "
-                    f"{returncode}; continuing. Output: {_get_scripts_log_path()}"
+                    f"{returncode}; continuing{which}. Output: {_get_scripts_log_path()}"
                 )
         elapsed = time.monotonic() - start
         if elapsed > _SLOW_SCRIPT_THRESHOLD_SEC and logger is not None:
