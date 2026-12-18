@@ -199,6 +199,17 @@ def test_a_refusal_may_create_the_empty_apm_home_and_cache_roots(tmp_path: Path)
     assert _law_c(_World(tmp_path), _empty_apm_roots, 1, "[x] refused") == []
 
 
+def _apm_roots_with_process_files(world: _World) -> None:
+    _empty_apm_roots(world)
+    (world.home / ".apm-local" / "device-id").write_text("d", encoding="utf-8")
+    (world.home / ".apm" / "last_version_check").write_text("0", encoding="utf-8")
+
+
+def test_a_root_holding_only_per_process_files_is_still_empty(tmp_path: Path) -> None:
+    """A fresh HOME's first refused run writes its device id: the folder is no write."""
+    assert _law_c(_World(tmp_path), _apm_roots_with_process_files, 1, "[x] refused") == []
+
+
 def _file_in_cache(world: _World) -> None:
     _empty_apm_roots(world)
     (world.home / ".cache" / "apm" / "entry").write_text("x", encoding="utf-8")
