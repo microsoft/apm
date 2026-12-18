@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -315,3 +315,43 @@ def absolute_claims(
     claimed = {absolute(entry) for entry in deployed}
     prefixes = tuple(absolute(prefix) + "/" for prefix in dir_prefixes)
     return {rel for rel in wanted if rel in claimed or rel.startswith(prefixes)}
+
+
+_SEVERITY = {"warn": 1, "deny": 2}
+
+
+def floor_flags(
+    project_root: Path,
+    policy,
+    scan: GovernedScan,
+    claimed: Callable[[str, Path], bool],
+    flagged: set[str],
+) -> dict[str, str]:
+    """Files an ancestor layer still flags that the effective layer left alone (#7084).
+
+    Tighten-only: a child policy's ``exclude`` never suppresses a parent's check.
+    Each floor (an ancestor's own effective rule, recorded by the inheritance
+    merge) flags a file under its directories that none of its excludes match.
+    Returns each such file the effective layer did not flag, with the strictest
+    floor action. cost: one extra scan per distinct floor directory set, only for
+    a chained policy; none for a single-layer policy.
+    """
+    from .matcher import first_matching_pattern
+
+    found: dict[str, str] = {}
+    scans = {tuple(policy.directories or ()): scan}
+    for floor in policy.floors:
+        action = floor.effective_action
+        if action not in _SEVERITY:
+            continue
+        key = tuple(floor.directories or ())
+        if key not in scans:
+            scans[key] = scan_governed_files(project_root, floor.directories)
+        for rel, file_path in scans[key].files:
+            if rel in flagged or claimed(rel, file_path):
+                continue
+            if first_matching_pattern(rel, floor.exclude or ()) is not None:
+                continue
+            if _SEVERITY[action] > _SEVERITY.get(found.get(rel, ""), 0):
+                found[rel] = action
+    return found

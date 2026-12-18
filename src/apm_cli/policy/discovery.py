@@ -231,7 +231,7 @@ def _verify_hash_pin(
 POLICY_CACHE_DIR = "policy_v1"
 DEFAULT_CACHE_TTL = 3600  # 1 hour
 MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
-CACHE_SCHEMA_VERSION = "9"  # Bump when cache format changes to auto-invalidate
+CACHE_SCHEMA_VERSION = "10"  # Bump when cache format changes to auto-invalidate
 
 
 def policy_disabled_by_env(*, requested: bool = False) -> bool:
@@ -1933,6 +1933,9 @@ def _read_cache_entry(
         # The sidecar preserves warnings from the authored cold input. Parser
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
+        from .inheritance import with_cached_floors
+
+        policy = with_cached_floors(policy, meta.get("unmanaged_floors"))
         # Canonical cache YAML spells out every field: it proves no authorship.
         forget_authorship(policy)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
@@ -2076,6 +2079,10 @@ def _write_cache(
             meta["rule_origins"] = evidence
         if local_files:
             meta["local_files"] = local_files
+        from .inheritance import floors_to_cache
+
+        if floors := floors_to_cache(policy):
+            meta["unmanaged_floors"] = floors  # the parent rules a child cannot widen (#7084)
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
