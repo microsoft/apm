@@ -238,8 +238,9 @@ def test_a_failed_install_restores_the_exclude_block_it_wrote_for_rolled_back_fi
     ana = _project(tmp_path, team)
     exclude = ana.project / ".git" / "info" / "exclude"
     before = exclude.read_bytes() if exclude.is_file() else None
+    folder_before = exclude.parent.is_dir()
 
-    failed = driver.run(ana, ("install",), preload=LOCK_WRITE_FAULT)
+    failed = driver.run(ana, ("install",), preload=LOCK_WRITE_FAULT, fault=True)
     out = failed.stdout + failed.stderr
     args = (team, failed.returncode, out[-2500:])
 
@@ -249,6 +250,7 @@ def test_a_failed_install_restores_the_exclude_block_it_wrote_for_rolled_back_fi
     assert rolled_back, args  # the failed install did write personal files first
     assert not any((ana.project / path).exists() for path in rolled_back), args
     assert (exclude.read_bytes() if exclude.is_file() else None) == before, args
+    assert exclude.parent.is_dir() == folder_before, args  # a folder it created goes too
 
     done = ana.apm("install")
     assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-1500:])
@@ -286,7 +288,7 @@ _os.replace = _replace
 def _failed_install(ana: Dev, *, edit: str):
     exclude = ana.project / ".git" / "info" / "exclude"
     preload = _DURING_RUN.format(exclude=str(exclude), edit=edit)
-    result = driver.run(ana, ("install",), preload=preload)
+    result = driver.run(ana, ("install",), preload=preload, fault=True)
     out = result.stdout + result.stderr
     assert result.returncode == 1, out[-2500:]
     assert "No space left on device" in out, out[-2500:]

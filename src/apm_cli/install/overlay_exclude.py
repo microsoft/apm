@@ -224,6 +224,7 @@ def arm_cover_undo(project_root: Path, state: dict) -> bool:
         existing = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = None
+    folder_existed = exclude.parent.is_dir()
     prior = block_patterns(existing or "", worktree)
     had_block = block_key(worktree) in block_keys(existing or "")
     offset = project_root.resolve().relative_to(worktree).as_posix()
@@ -243,6 +244,8 @@ def arm_cover_undo(project_root: Path, state: dict) -> bool:
                 return
             if existing is None and not updated:
                 exclude.unlink()
+                if not folder_existed:  # the folder this command created goes too
+                    exclude.parent.rmdir()
             else:
                 write_seam.atomic_write_text(
                     exclude, updated, normalize_line_endings=False, errors="surrogateescape"
