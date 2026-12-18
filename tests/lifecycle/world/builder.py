@@ -252,7 +252,9 @@ def build_template(base: Path) -> World:
     env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
     env["CODEX_HOME"] = str(isolated.home / ".codex")
     env[registry.TOKEN_ENV] = registry.TOKEN
-    azure_config = isolated.home / ".azure"
+    # The hermetic az stub's config and call log live beside HOME, never in it: the log
+    # is the test double's, not the user's, so no law that watches HOME may see it.
+    azure_config = base / "azure-cli"
     env = shim_environment(env, base, azure_config, install_shims(base, azure_config))
     env = services.child_environment(env)
     if os.name == "nt":

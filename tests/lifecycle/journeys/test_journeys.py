@@ -149,7 +149,8 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
-from tests.lifecycle import driver
+from tests.lifecycle import driver, law_c
+from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys import twins as twin_layouts
@@ -163,6 +164,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     _crosses_link,
+    apm_home_snapshot,
     audit_warning_exit,
     check_cross_cutting,
     check_obligation,
@@ -225,6 +227,15 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
+    # records its first write, as a SIGKILL there would leave it.
+    "killed-before-deploy-record": (
+        "import os\n"
+        "import apm_cli.install.deploy_snapshot as m\n"
+        "def record(self, *args, **kwargs):\n"
+        "    os._exit(137)\n"
+        "m.DeployJournal.record = record\n"
+    ),
     # The first planned destination gets the profile's bytes after planning
     # judged it absent, so apply_plan's own identity check refuses (#6617).
     "profile-destination-changed": (
@@ -912,7 +923,14 @@ class JourneyRun:
         world = world or self.world
         line = _sub(line)
         if line.split()[0] == "apm":
-            result = driver.run(world, line, scope=scope, preload=getattr(self, "_seam", None))
+            result = driver.run(
+                world,
+                line,
+                scope=scope,
+                preload=getattr(self, "_seam", None),
+                # A seam step's user_writes are the test actor's, not the command's (Law C).
+                actor_paths=getattr(self, "_seam_writes", ()),
+            )
         else:
             result = self._shell(line, world)
             words = shlex.split(line)
@@ -951,6 +969,7 @@ class JourneyRun:
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
+        self._seam_writes = tuple(f"project:{path}" for path in step.get("user_writes") or ())
         seam_log = self.world.root / "seam-writes.json"
         seam_log.unlink(missing_ok=True)
         self.world.env["APM_TEST_SEAM_WRITES"] = str(seam_log)
@@ -989,6 +1008,7 @@ class JourneyRun:
             self.world.env.clear()
             self.world.env.update(saved)
             self._seam = None
+            self._seam_writes = ()
         facts = _StepFacts(step, commands, exits, start, end)
         if self.record_dir is not None:
             # Every step's transcript, for journey authors (goldens are only the O1 .txt files).
@@ -1056,6 +1076,8 @@ class JourneyRun:
             # A gate verdict (approve, deny) only records a decision, as in the gate
             # machine (its one owner, VERDICTS); the next install applies it (I4).
             edit_only=args[0] in VERDICTS,
+            actor_paths=getattr(self, "_seam_writes", ()),
+            injected_fault=law_c.injected_fault(self.world.env),
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
             paired_output=(
@@ -1109,12 +1131,19 @@ class JourneyRun:
         managed -= _personal_copies(project)
         user_bytes = _seam_user_bytes(step, self.world.root / "seam-writes.json")
         cache = Path(self.world.env["APM_CACHE_DIR"])
-        deployed, self._allowed = gate.observe(
+        consent = ConsentRoots(
             project,
             self.world.apm_home,
             cache,
             policy_source=self.world.env.get("APM_POLICY_SOURCE"),
             registry=self.world.services.registry_documents(),
+        )
+        deployed, self._allowed = gate.observe(
+            project,
+            self.world.apm_home,
+            cache,
+            policy_source=consent.policy_source,
+            registry=consent.registry,
         )
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -1127,6 +1156,8 @@ class JourneyRun:
             lock=lock,
             managed_paths=frozenset(managed),
             user_bytes=user_bytes,
+            apm_home=apm_home_snapshot(self.world.apm_home),
+            consent=consent,
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:
@@ -1800,6 +1831,7 @@ class JourneyRun:
                 + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
+            step_env = facts.step.get("env") or {}
             check_obligation(
                 f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
@@ -1807,6 +1839,12 @@ class JourneyRun:
                 after=facts.after,
                 result=result,
                 evidence=evidence,
+                # A step of several commands: each had its own Law C window (_checked).
+                single_command=len(facts.commands) == 1,
+                injected_fault=law_c.injected_fault(
+                    {**self.world.env, **{k: str(v) for k, v in step_env.items()}}
+                ),
+                actor_paths=[f"project:{p}" for p in facts.step.get("user_writes") or ()],
             )
 
     def check_seen(self) -> None:

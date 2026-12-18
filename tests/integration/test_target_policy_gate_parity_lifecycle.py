@@ -130,6 +130,10 @@ ROWS: dict[str, GateRow] = {
     "enforced-target-missing-from-plural-list-is-rejected": GateRow(
         {"targets": ["cursor"]}, {"enforce": "claude"}, passes=False, names=frozenset({"claude"})
     ),
+    # Outside git (legacy, no personal harness): the auto-detected cursor is the run's
+    # deploy candidate, judged and refused rc 1 as in v0.42 (QL, Group B). The row PINS
+    # the released D6 divergence (v0.42 has the same split): audit judges only the
+    # manifest and passes (rc 0) while install refuses (rc 1); either side drifting fails.
     "auto-detected-target-is-judged-by-install-only": GateRow(
         {}, CLAUDE_COPILOT, passes=True, install_passes=False, dirs=(".cursor",)
     ),
@@ -195,6 +199,9 @@ def test_audit_and_install_agree_on_target_policy(
             assert after == before, f"blocked install wrote: {changed_paths(before, after)}"
             violation = violation_text(result)
             assert violation, f"no compilation-target violation:\n{output(result)}"
+            # A refusal never also claims a withhold (Group B: one judged set; outside
+            # git there is no personal harness to withhold, targets.md:69-71).
+            assert "Not deploying personal harness" not in output(result), output(result)
             missing = sorted(name for name in row.names if not names_word(violation, name))
             assert not missing, f"install must name {missing}: {violation}"
             assert not (row.never_names & quoted_tokens(violation)), violation
