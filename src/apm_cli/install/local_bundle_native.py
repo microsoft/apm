@@ -444,14 +444,27 @@ def _declared_natively(name: str, *, user_scope: bool) -> bool:
     """Whether the scope's lockfile records a declared native plugin named *name*."""
     from apm_cli.core.scope import InstallScope, get_apm_dir
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-    from apm_cli.native_plugins.record import lock_native_plugins
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     try:
         lock = LockFile.read(get_lockfile_path(get_apm_dir(scope)))
     except Exception:
         return False
-    return any(record.name == name for record in lock_native_plugins(lock).values())
+    return name in _claude_declared(lock)
+
+
+def _claude_declared(lockfile: Any) -> frozenset[str]:
+    """Native plugin names *lockfile* declares for Claude; a Copilot-only row owns no
+    Claude copy, so it never retires or blocks a bundle registration (#6826 GSPzD)."""
+    from apm_cli.install.target_governance import native_row_harnesses
+
+    if lockfile is None:
+        return frozenset()
+    return frozenset(
+        locked.native_plugin.name
+        for locked in lockfile.dependencies.values()
+        if locked.native_plugin is not None and _CLAUDE in native_row_harnesses(locked)
+    )
 
 
 # -- the receipt -------------------------------------------------------------
@@ -908,12 +921,10 @@ def retire_unadmitted_bundle_natives(
 
 
 def yield_to_declared(lockfile: Any, *, deploy_root: Path, user_scope: bool, logger: Any) -> None:
-    """Retire each bundle registration of a plugin *lockfile* now declares natively."""
-    from apm_cli.native_plugins.record import lock_native_plugins
-
+    """Retire each bundle registration of a plugin *lockfile* now declares for Claude."""
     if lockfile is None or deploy_root is None:
         return
-    names = {record.name for record in lock_native_plugins(lockfile).values()}
+    names = _claude_declared(lockfile)
     if not names:
         return
     try:

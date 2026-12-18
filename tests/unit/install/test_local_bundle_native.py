@@ -749,3 +749,65 @@ def test_a_refused_publish_never_deletes_a_pre_existing_catalog(
 
     assert catalog.read_bytes() == b'{"name": "mine", "plugins": []}\n'
     assert not (project / BUNDLE_PLUGINS_RELATIVE / "rh-pack").exists()
+
+
+class _Lenient:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def __getattr__(self, _name: str):
+        return lambda message="", *_a, **_k: self.lines.append(str(message))
+
+
+@pytest.mark.parametrize(
+    ("declared", "retired"), [(["copilot"], False), (["claude"], True)], ids=["copilot", "claude"]
+)
+def test_a_copilot_only_lock_row_of_the_same_name_never_retires_the_claude_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: list[str], retired: bool
+) -> None:
+    """#6826 Copilot (native:432 GSPzD, QL ruling): a declared plugin of the same name that
+    is enabled only for Copilot does not own Claude's copy, so neither the declared
+    install's handoff nor the scope re-check retires the bundle's Claude registration.
+    Control: a Claude declaration still wins."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install import local_bundle_native
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text('{"enabledPlugins": {}}\n', "utf-8")
+    monkeypatch.chdir(project)
+    source = tmp_path / "bundle"
+    plan = _plan(_bundle(source), approved={"mcp"})
+    local_bundle_native.publish_bundle_native(
+        plan,
+        SimpleNamespace(source_dir=source),
+        deploy_root=project,
+        user_scope=False,
+        logger=_Lenient(),
+    )
+    lockfile = LockFile()
+    lockfile.add_dependency(
+        LockedDependency(
+            repo_url="org/rh-pack",
+            native_plugin=NativePluginRecord(
+                "rh-pack", "sha256:" + "0" * 64, "apm-p-x", "./.agents/plugins"
+            ),
+            native_declared=declared,
+        )
+    )
+    lockfile.write(project / "apm.lock.yaml")
+
+    granted = {plan.key: {"mcp": True}}  # the approval still holds: only the lock row differs
+    judged = local_bundle_native.unadmitted_bundle_natives(
+        project, lambda: granted, user_scope=False
+    )
+    local_bundle_native.yield_to_declared(
+        lockfile, deploy_root=project, user_scope=False, logger=_Lenient()
+    )
+
+    assert bool(judged) is retired, judged
+    still = local_bundle_native.native_bundle_slugs(project, user_scope=False)
+    assert ("rh-pack" in still) is not retired, still
