@@ -214,13 +214,13 @@ steps:
   - n: 21
     files: []
     run: [apm audit --ci]
-    exit: 1
+    exit: 0
     env: {CI: "true"}
     forbidden_lines: [unintegrated, AGENTS.md]
     note: >-
       catalog step 10 with (iii): the stale check flags only APM-owned content, never the
       hand-written AGENTS.md (the managed-block variant is in the TeamWorld companion);
-      exit 1 is the S2 drift cell (#6968), green once it lands; a policy that requires
+      today's exit 1 is the S2 drift cell (#6968); a policy that requires
       explicit targets accepts targets [], so nothing else fails
   - n: 22
     run: [git -C ../project pull -q ../bot main]
@@ -410,6 +410,11 @@ known_cells:
     step: 10
     match: 'Run ''apm compile'''
   # S2
+  - id: audit-ci-exits-1-on-the-false-drift-under-empty-team
+    law: O5
+    tracking: "#6968"
+    step: 21
+    match: "'apm audit --ci' exited 1"
   - id: audit-ci-replays-the-default-target-under-empty-team
     law: FORBID
     tracking: "#6968"

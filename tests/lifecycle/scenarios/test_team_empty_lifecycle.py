@@ -96,7 +96,7 @@ def _block(text: str) -> str | None:
 def _agents(dev: Dev) -> str:
     path = dev.project / "AGENTS.md"
     assert path.is_file(), f"{dev.name}: AGENTS.md was removed"
-    return path.read_text(encoding="utf-8")
+    return path.read_bytes().decode("utf-8")  # no newline translation: CRLF stays visible
 
 
 def _evidence(who: str, result) -> tuple:
@@ -172,6 +172,7 @@ def test_no_actor_or_command_rewrites_the_hand_written_agents_md(
     ledger.run(ana, "compile", "--target", "claude")
     ledger.run(ana, "compile", "--clean", "--target", "claude")
     ledger.run(ana, "uninstall", "./packages/kit")
+    ana.commit_push("drop the kit")
     ben.pull()
     ledger.run(ben, "install")
 

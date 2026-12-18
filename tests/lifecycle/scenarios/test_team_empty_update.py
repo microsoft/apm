@@ -94,10 +94,13 @@ def _out(result) -> str:
 
 def _block(output: str, slug: str) -> str:
     """The lines of *slug*'s package block: its ``[+]`` header up to the next one."""
-    lines, block = output.splitlines(), []
-    for line in lines:
+    block: list[str] = []
+    for line in output.splitlines():
         if "[+]" in line:
-            block = [line] if slug in line else ([] if block else block)
+            if block:
+                break
+            if slug in line:
+                block = [line]
             continue
         if block:
             block.append(line)

@@ -5129,7 +5129,7 @@ journeys:
       - audit
       - --ci
     kind: apm
-    exit: 1
+    exit: 0
     key_lines: []
     forbidden_lines:
     - unintegrated
