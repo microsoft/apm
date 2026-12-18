@@ -597,7 +597,8 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
 
 def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_path: Path) -> None:
     """#6608 FSN0B: establishing the block on a converged clone keeps the exclude
-    file's bytes, inode and mtime; only a missing file is created."""
+    file's bytes, inode and mtime; a missing file is only probed for, never created,
+    so a run the policy gate refuses later writes nothing under .git (Law C, #6982)."""
     from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
@@ -606,7 +607,8 @@ def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_pat
     ctx = SimpleNamespace(project_root=tmp_path)
     assert establish_exclude(ctx.project_root) is None
     exclude = tmp_path / ".git" / "info" / "exclude"
-    assert exclude.is_file()
+    assert not exclude.parent.exists()
+    exclude.parent.mkdir()
     exclude.write_bytes(b"# mine\r\n/keep\n")
     before = exclude.stat()
     assert establish_exclude(ctx.project_root) is None

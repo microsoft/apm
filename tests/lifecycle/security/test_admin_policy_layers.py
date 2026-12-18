@@ -27,8 +27,6 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
-from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.world import World
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import ALLOWED_PACKAGE, DENIED_PACKAGE, policy_documents
@@ -316,17 +314,6 @@ def test_a_lower_layer_never_widens_the_admin_unmanaged_files_deny(
     assert not _deployed(world, ALLOWED_PACKAGE), _output(result)
 
 
-# G-OVERLAY-STATE-WRITES: a policy-refused install still writes the exclude block or the
-# overlay record. Strict, only those two paths; it drops when #6980 lands.
-_REFUSAL_WRITES_OVERLAY_STATE = KnownFailure(
-    "#6980",
-    "a policy-refused install writes the exclude block or the overlay record",
-    r"Law C: refused install \(exit 1\) wrote \[(?:'project:\.git/(?:info/exclude|apm/harness-overlay\.json)'(?:, )?)+\]$",
-    raises=LawCViolation,
-)
-
-
-@_REFUSAL_WRITES_OVERLAY_STATE.mark()
 @pytest.mark.parametrize("admin_action", ["deny", "warn", "omitted"])
 def test_a_discovered_deny_overrides_the_admin_layers_own_exclude(
     lifecycle_world: World, admin_action: str
