@@ -432,3 +432,47 @@ def test_a_failed_removal_restores_a_save_made_before_the_edit_read(tmp_path: Pa
 
     assert restored is True
     assert (root / "apm.yml").read_text(encoding="utf-8") == saved
+
+
+# #6998: a removal stages apm.yml and publishes it later (with the lockfile commit).
+# A save made in between is kept (QL ruling R) or, when it touched targets: or no
+# longer parses, refused with apm.yml as the user saved it.
+def _staged_removal(tmp_path: Path, saved: str):
+    from apm_cli.core.team_targets import stage_team_target_removal
+
+    project = _project(tmp_path, _MANIFEST.replace("[claude]", "[claude, cursor]"))
+    _team, _unchanged, publish = stage_team_target_removal(project, ["cursor"])
+    (project / "apm.yml").write_text(saved, encoding="utf-8", newline="\n")
+    return project, publish
+
+
+def test_a_save_made_before_the_publish_is_kept_and_the_removal_lands(tmp_path: Path) -> None:
+    saved = _MANIFEST.replace("[claude]", "[claude, cursor]") + "# the user's note\n"
+    project, publish = _staged_removal(tmp_path, saved)
+
+    publish()
+
+    text = (project / "apm.yml").read_text(encoding="utf-8")
+    assert text.count("# the user's note\n") == 1
+    assert "targets: [claude] " in text and "cursor" not in text
+    assert publish.kept_save
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        pytest.param(_MANIFEST.replace("[claude]", "[claude, cursor, codex]"), id="targets"),
+        pytest.param(_MANIFEST + "targets: [unclosed\n", id="unparseable"),
+    ],
+)
+def test_a_save_the_removal_cannot_apply_over_refuses_and_keeps_it(
+    tmp_path: Path, saved: str
+) -> None:
+    from apm_cli.core.team_targets import TeamSetChangedError
+
+    project, publish = _staged_removal(tmp_path, saved)
+
+    with pytest.raises(TeamSetChangedError, match="changed while"):
+        publish()
+
+    assert (project / "apm.yml").read_text(encoding="utf-8") == saved
