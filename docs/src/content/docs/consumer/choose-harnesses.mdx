@@ -85,20 +85,9 @@ apm targets
 
 ## Use a harness the team does not
 
-A harness only you use is personal. If the team declares Copilot and you work
-in Cursor, add Cursor for this clone only:
-
-```bash frame="terminal"
-apm targets add cursor --local
-apm install
-```
-
-`apm install` deploys the team's harnesses plus yours and names each source
-on its `Targets:` line. APM never writes a personal harness to `apm.yml` or
-`apm.lock.yaml`, and keeps its files out of git through `.git/info/exclude`.
-To share the harness instead, run `apm targets add cursor` and commit
-`apm.yml` and `apm.lock.yaml`. Every rule:
-[`apm targets`](../../reference/cli/targets/#personal-harnesses---local).
+A harness only you use is personal: `apm targets add <harness> --local` deploys
+it for your clone, outside git and `apm.lock.yaml`. Walkthrough:
+[Adopt APM in a mixed-tool team](../mixed-tool-teams/).
 
 ## What lands where
 
