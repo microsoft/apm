@@ -6295,6 +6295,27 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add {names}",
+      "command": "apm targets add {names}",
+      "placeholders": [
+        "{names}"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
       "id": "src/apm_cli/policy/install_preflight.py::render_dry_run_verdicts | apm audit",
       "command": "apm audit",
       "placeholders": []
