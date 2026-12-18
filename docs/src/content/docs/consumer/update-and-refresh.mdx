@@ -148,12 +148,8 @@ bot should run, not what Dependabot and Renovate run today (see above).
 | Renovate | `apm install --no-frozen` for bumps; `apm install --update` for lock maintenance | every file `git status` reports |
 | Any bot | set `APM_NO_SCRIPTS=1`; never pass `--force`; never commit `apm_modules/` | |
 
-- **Bundle APM 0.39.2 or later.** APM 0.37 to 0.39.1 refuse a lockfile
-  written by any newer APM, so a bot pinned to them breaks within days. From
-  0.39.2 a newer writer only warns, so the bundle keeps working until the
-  lockfile format changes. See [Compatibility](../../reference/compatibility/).
-  A bot running an older APM records its own version in `apm_version`; that
-  line moving down in a bot PR is expected.
+- **Bundle APM 0.39.2 or later.** APM 0.37 to 0.39.1 refuse a lockfile a newer
+  APM wrote; see [Upgrade order](../../reference/compatibility/#upgrade-order).
 - **Use `apm install --no-frozen`, not `apm lock`.** `apm lock` keeps the
   previous deployed-file rows, so its output can fail a later
   `apm install --frozen`.

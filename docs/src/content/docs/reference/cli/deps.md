@@ -112,7 +112,7 @@ envelope as `apm list -f json` (`schema_version` `1`, `command` `deps list`,
 
 ```json
 {
-  "schema_version": 1, "command": "deps list", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "deps list", "apm_version": "1.0.0", "ok": true,
   "data": {
     "filters": {"insecure": false},
     "complete": true,
