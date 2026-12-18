@@ -337,7 +337,7 @@ Without a lockfile, nothing proves which skill directories APM deployed, so unin
 ### User scope (`-g`)
 
 `apm uninstall -g` enforces the org policy set with `apm config set policy-source`
-([Govern user-scope installs](../../../enterprise/govern-every-machine/#govern-user-scope-installs)).
+([Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs)).
 When it changes the user lockfile, it keeps the previous `apm.yml` and lockfile in
 `~/.apm/previous/`: see [Roll back a user-scope update](../update/#roll-back-a-user-scope-update).
 

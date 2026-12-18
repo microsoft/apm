@@ -1,5 +1,5 @@
 ---
-title: Bring your existing setup
+title: Coming from another tool
 description: Inventory the skills, plugins and MCP servers you already have, then declare them in one manifest and lockfile without starting over.
 ---
 
@@ -216,7 +216,24 @@ See [Add MCP and LSP servers](../../consumer/install-mcp-servers/).
 
 ## From an older APM version
 
-Moved to [Older upgrades](../upgrade-to-1-0/#older-upgrades) on the upgrade page.
+Read the [CHANGELOG](https://github.com/microsoft/apm/blob/main/CHANGELOG.md) entries between
+your version (`apm --version`) and the new one, upgrade the CLI
+([Install APM](../installation/#upgrade-apm)), run `apm install`, review `git status`, and
+commit. Changes that need action:
+
+- **0.37:** replace singular `target:` with `targets:`; the warning prints the exact value.
+  Replace the `vscode` target with `copilot`. Copilot project MCP servers move from
+  `.github/mcp.json` to root `.mcp.json`, shared with Claude Code; `apm install` moves the
+  entries APM wrote, then review static `env:` values. With `default_host:` set, write GitHub
+  packages as `github.com/owner/repo`.
+- **0.36:** `apm install --frozen` also fails when a deployed file differs from its locked hash.
+  Save local edits with `apm export-patch`, move the edited files aside, run `apm install`, and commit.
+- **Shared skill folder:** skills for Copilot, Cursor, OpenCode, Codex, Gemini and Windsurf
+  deploy to `.agents/skills/`. Your next `apm install` moves the files APM recorded and
+  updates the lockfile; `--legacy-skill-paths` keeps the old per-harness folders.
+- **From `awd-cli`:** uninstall it (`pip uninstall awd-cli`), install APM, and rename
+  `awd.yml` to `apm.yml`. Then run `apm install` to regenerate the lockfile.
+
 
 ## Undo the move
 

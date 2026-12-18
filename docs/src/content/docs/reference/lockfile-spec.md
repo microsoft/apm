@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-> **Contract:** this page states the `apm.lock.yaml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/). To validate a lockfile, pick a schema from [Published JSON schemas](../../specs/schemas/).
+> **Contract:** this page states the `apm.lock.yaml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` is the pinned record of every resolved dependency and every
 file APM deployed into the workspace. It is the source of truth for
