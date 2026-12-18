@@ -787,7 +787,25 @@ Registry dependency (whole package or virtual sub-path):
   version: ^2.0.0
   skills: [deploy, lint]           # OPTIONAL - install only named skills (same as git-longhand)
   targets: [claude]                # OPTIONAL - restrict deployment targets
+
+# Everything except named skills (git, local and registry entries alike)
+- id: acme/toolkit
+  registry: jf-skills
+  version: ^2.0.0
+  skills:
+    exclude: [lint]                # OPTIONAL - the object takes exactly the key `exclude`
 ```
+
+`skills:` is either a non-empty list of skill names or the object
+`{exclude: [name, ...]}`. The object takes exactly one key, `exclude`, a list of
+skill names (a folder name or a source-relative path); unknown keys, other
+shapes, `*` and excluded names the package does not ship fail. Duplicates
+collapse. `exclude: []` excludes nothing; excluding every skill selects none on
+purpose; the positive `skills: []` stays invalid. When declarations of one
+package differ in mode, or carry different `exclude` lists, resolution fails
+instead of choosing one. `exclude` cannot be combined with `targets:` on the
+same entry, and cannot filter a package that is a single skill or a native
+plugin bundle.
 
 `id:` (or `registry:`) and `git:` are mutually exclusive on the same entry. `version:` MUST be a non-empty string - opaque selectors such as `stable`, `main`, or commit pins are valid; semver ranges (`^1.2.3`) are interpreted as ranges when the registry publishes semver-tagged versions. Range selection skips pre-release versions unless the range itself names a pre-release on the same `major.minor.patch` (for example `>=1.2.0-alpha <1.3.0` admits `1.2.0-beta` but not `1.3.0-beta`); an exact `version:` such as `1.3.0-beta.1` still selects that release. When `registry:` is omitted, a default registry MUST be configured - in project `apm.yml` or via `registry.<name>.default true` in `~/.apm/config.json`; APM hard-fails otherwise.
 
