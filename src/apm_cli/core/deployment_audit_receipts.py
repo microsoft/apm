@@ -68,6 +68,38 @@ def _state_dir(project_root: Path, path: Path) -> None:
             os.close(fd)
 
 
+def self_reported_actor(project_root: Path) -> tuple[str, str]:
+    """``(who, source)`` for a receipt: git ``user.name``, else the OS login, else ``unknown``.
+
+    Self-reported, never verified: the receipt says so (``identity: self-reported``).
+    """
+    import contextlib
+    import getpass
+    import subprocess
+
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
+
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        result = subprocess.run(
+            [get_git_executable(), "config", "user.name"],
+            cwd=project_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            env=git_subprocess_env(),
+            check=False,
+        )
+        name = " ".join(result.stdout.split()) if result.returncode == 0 else ""
+        if name:
+            return name[:128], "git-user"
+    with contextlib.suppress(Exception):  # getpass raises OSError, KeyError or ImportError
+        login = getpass.getuser()
+        if login:
+            return login[:128], "os-user"
+    return "unknown", "unknown"
+
+
 def record_audit_receipt(project_root: Path, record: Mapping[str, Any]) -> Path:
     """Append *record* to the project's audit receipts and fsync it; raise ``OSError`` on failure."""
     from apm_cli.integration.write_seam import is_previewing

@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from .cached_source import CachedSource
 from .client import Descriptor, FetchLimits, OciClient, RegistryEndpoint
 from .outcomes import OciError, OciOutcome
-from .profile import ApsArtifact, extract_payload, parse_manifest, validate_config
+from .profile import KIND_SKILL, ApsArtifact, extract_payload, parse_manifest, validate_config
 from .reference import OciReference
 from .status import (
     StatusDecision,
@@ -285,14 +285,22 @@ def _fetch_after_status(
 
 
 def materialize(artifact: ApsArtifact, target: Path) -> list[str]:
-    """Write the verified payload under *target* (a fresh staging directory)."""
+    """Write the verified payload under *target* (a fresh staging directory).
+
+    A skill payload is written as a one-skill bundle, ``skills/<payload.id>/``, so
+    every harness folder is named after the skill (APS 8.2: payload.id names the
+    install folder) and never after the repository.
+    """
     root = target.resolve()
+    prefix = ("skills", artifact.payload_id) if artifact.kind == KIND_SKILL else ()
+    if any(p in ("", ".", "..") or "/" in p or "\\" in p for p in prefix):
+        raise OciError(OciOutcome.UNSAFE_ARCHIVE, f"refusing payload id {artifact.payload_id!r}")
     written = []
     for rel, data in sorted(artifact.files.items()):
         parts = PurePosixPath(rel).parts
         if not parts or any(p in ("", ".", "..") for p in parts):
             raise OciError(OciOutcome.UNSAFE_ARCHIVE, f"refusing payload path {rel!r}")
-        path = root.joinpath(*parts)
+        path = root.joinpath(*prefix, *parts)
         if root not in path.resolve().parents:
             raise OciError(OciOutcome.UNSAFE_ARCHIVE, f"payload path escapes the target: {rel!r}")
         path.parent.mkdir(parents=True, exist_ok=True)
