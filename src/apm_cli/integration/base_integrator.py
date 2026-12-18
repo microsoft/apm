@@ -128,6 +128,7 @@ class IntegrationResult:
     target_paths: list[Path]
     links_resolved: int = 0
     materializations: tuple[MaterializationResult, ...] = ()
+    expected_workflow_receipts: dict[str, str] = field(default_factory=dict)
 
     # Hook-specific (default 0 when not applicable)
     scripts_copied: int = 0

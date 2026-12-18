@@ -50,6 +50,8 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "retained-patch-approval": "interactive retained image approval is exercised by the "
+    "in-process CLI lifecycle in test_export_patch_e2e.py",
     "native-plugin-update-held": "needs a native plugin whose locked version changed while "
     "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "

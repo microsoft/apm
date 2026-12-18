@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from apm_cli.deps.lockfile import LockFile
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.dependency import DependencyReference
 
 
 def frozen_selection_changes(deps_to_install: Iterable[Any], committed: LockFile) -> list[str]:
@@ -97,3 +99,43 @@ def _outermost(paths: set[str]) -> list[str]:
         if not any(path.startswith(f"{parent}/") for parent in outermost):
             outermost.append(path)
     return outermost
+
+
+def _selected_locked_replacements(
+    lockfile: LockFile, manifest_deps: list[DependencyReference]
+) -> list[DependencyReference]:
+    """Select reachable local replacements from locked edges without source I/O."""
+    from collections import deque
+
+    if lockfile.replacements is None:
+        return []
+    children: dict[str, list[str]] = {}
+    for key, dependency in lockfile.dependencies.items():
+        for parent in dependency.parent_keys:
+            if parent is not None:
+                children.setdefault(parent, []).append(key)
+    queue = deque(dep.get_unique_key() for dep in manifest_deps)
+    seen: set[str] = set()
+    selected: list[DependencyReference] = []
+    while queue:
+        key = queue.popleft()
+        if key in seen:
+            continue
+        seen.add(key)
+        dependency = lockfile.get_dependency(key)
+        if (
+            dependency is not None
+            and dependency.replacement is not None
+            and dependency.is_local_source
+        ):
+            selected.append(dependency.to_dependency_ref())
+        queue.extend(children.get(key, ()))
+    return selected
+
+
+def frozen_local_catalog_reasons(package: APMPackage, lockfile: LockFile) -> list[str]:
+    """Compare the current project catalog selection with the frozen lock."""
+    from apm_cli.install.local_content_verdict import local_catalog_selection_reasons
+    from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+    return local_catalog_selection_reasons(lockfile, project_manifest_dependencies(package))

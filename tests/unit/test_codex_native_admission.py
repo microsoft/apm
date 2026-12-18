@@ -249,7 +249,7 @@ def test_final_native_phase_refuses_retained_loose_files(
     monkeypatch.setattr(
         codex_plugins,
         "candidates_from_lockfile",
-        lambda *args: [SimpleNamespace(dependency_key="owner/example")],
+        lambda *args, **kwargs: [SimpleNamespace(dependency_key="owner/example")],
     )
 
     def forbidden(*args, **kwargs):

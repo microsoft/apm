@@ -343,7 +343,8 @@
         "src/apm_cli/install/withheld_hooks.py",
         "src/apm_cli/install/withheld_merged_hooks.py",
         "src/apm_cli/install/plan_admission.py",
-        "src/apm_cli/commands/uninstall/mcp_plan.py"
+        "src/apm_cli/commands/uninstall/mcp_plan.py",
+        "src/apm_cli/install/patch_consent.py"
       ],
       "guards": [
         "install-deployment-executable-item-admission",
@@ -401,6 +402,7 @@
       "selectors": [
         "src/apm_cli/install/audit_replay.py",
         "src/apm_cli/install/drift_records.py",
+        "src/apm_cli/install/audit_patches.py",
         "src/apm_cli/core/cache_drift.py",
         "src/apm_cli/install/audit_target_roots.py",
         "src/apm_cli/install/project_package.py"
@@ -481,7 +483,7 @@
       "id": "consumer-manifest-rewrite",
       "decision": "apm.yml reads reject duplicate top-level keys and YAML anchors/aliases (OpenAPM req-mf-020(b)); rewrites preserve user comments and layout",
       "owner": "models/manifest_io.py (load_manifest, load_manifest_roundtrip, read_manifest_text) for apm.yml reads: APMPackage.from_apm_yml, read_manifest_target_declaration, apm audit, project executable trust, apm run config and every rewrite; utils/yaml_io.py dump_yaml_roundtrip (published atomically through atomic_io.atomic_write_text, #5699) for install, uninstall, approve/deny and install --mcp rewrites",
-      "selectors": ["src/apm_cli/install/mcp/writer.py", "src/apm_cli/models/manifest_io.py"],
+      "selectors": ["src/apm_cli/install/mcp/writer.py", "src/apm_cli/models/manifest_io.py", "src/apm_cli/models/patch_registration.py", "src/apm_cli/commands/_patch_publication.py"],
       "guards": ["install-deployment-consumer-manifest-rewrite"]
     },
     {
@@ -499,7 +501,12 @@
       "id": "package-content-hash",
       "decision": "How a package tree is digested, which stream a lock row's content_hash uses (framed in lockfile version 4, legacy in 1-3), and when a writable install promotes a lockfile to version 4 from verified bytes (#4000), and whether package bytes at the locked commit contradict a lock row's content_hash, so install --frozen and audit --ci reach one verdict (#4187)",
       "owner": "utils/content_hash.py (_frame_entry, compute_package_digests, compute_package_hash, verify_package_hash; one framing for package and native plugin fingerprints); deps/lockfile.py names the framed version; install/source_helpers.py record_package_digests is the sole recorder; install/phases/content_hash_stream.py promote_content_hashes is the sole promoter; deps/lockfile.py records_framed_content_hashes owns the recording stream; install/source_helpers.py locked_content_mismatch is the one locked content verdict, asked by install/sources.py fresh downloads and every audit --ci replay path (install/drift.py _verify_remote_cache_candidate and _materialize_install_path, install/audit_replay.py _live_copies_stale); cache/git_cache.py attach_persistent_git_cache is the one locked git source for install, --frozen, update, outdated and the audit --ci replay (#4356), and install/transaction.py stage_existing_copy stages every re-fetch of an existing apm_modules copy so a refused install restores it (#4353)",
-      "selectors": ["src/apm_cli/deps/carried_license.py", "src/apm_cli/install/legacy_plugin_compat.py"],
+      "selectors": [
+        "src/apm_cli/deps/carried_license.py",
+        "src/apm_cli/install/legacy_plugin_compat.py",
+        "src/apm_cli/install/patch_preparation.py",
+        "src/apm_cli/install/patch_image.py"
+      ],
       "guards": ["install-deployment-locked-content-verdict", "install-deployment-locked-source-cache", "install-deployment-package-content-hash"]
     },
     {

@@ -94,6 +94,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
             "require_resolution": draw(st.sampled_from(("block", "policy-wins"))),
             "max_depth": draw(st.integers(min_value=1, max_value=49)),
             "require_pinned_constraint": True,
+            "deny_patched": draw(st.booleans()),
         },
         "mcp": {
             "allow": draw(package_list),
@@ -180,6 +181,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "dependencies.require_resolution": policy.dependencies.require_resolution,
         "dependencies.max_depth": policy.dependencies.max_depth,
         "dependencies.require_pinned_constraint": policy.dependencies.require_pinned_constraint,
+        "dependencies.deny_patched": policy.dependencies.deny_patched,
         "mcp.allow": policy.mcp.allow,
         "mcp.deny": policy.mcp.deny,
         "mcp.transport.allow": policy.mcp.transport.allow,
@@ -300,12 +302,12 @@ def _assert_policy_ttl_refreshes(data: dict[str, Any]) -> None:
 def test_effective_policy_cache_serialization_is_lossless_and_canonical(
     data: dict[str, Any],
 ) -> None:
-    """Parse -> effective policy -> cache YAML -> parse preserves all 39 fields."""
+    """Parse -> effective policy -> cache YAML -> parse preserves every enforceable field."""
     parsed, _ = load_policy(_policy_yaml(data))
     effective = resolve_policy_chain([parsed])
 
     assert set(_enforceable_fields(effective)) == _schema_enforceable_field_paths(effective)
-    assert len(_enforceable_fields(effective)) == 40
+    assert len(_enforceable_fields(effective)) == 41
     _assert_cache_round_trip(effective)
 
 
@@ -321,7 +323,10 @@ def test_cold_and_warm_policy_results_are_observationally_equivalent(
 
     with tempfile.TemporaryDirectory() as temp_dir:
         project_root = Path(temp_dir)
-        with patch("apm_cli.policy.discovery.policy_get", return_value=response) as request:
+        with (
+            patch("apm_cli.policy.discovery.policy_get", return_value=response) as request,
+            patch("apm_cli.policy.discovery.time.time", return_value=1000.0),
+        ):
             cold = discovery._fetch_from_url(POLICY_URL, project_root)
             warm = discovery._fetch_from_url(POLICY_URL, project_root)
 

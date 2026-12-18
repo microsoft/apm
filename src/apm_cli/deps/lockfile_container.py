@@ -60,6 +60,10 @@ def parse_lockfile_text(yaml_str: str) -> object:
             _parsed_texts.move_to_end(key)
     if parsed is _parsed_texts:
         parsed = yaml_io.load_machine_yaml_str(yaml_str)
+        # Validate duplicate patch fields before caching externally supplied text.
+        # The serializer's own memo entries already have unique mapping keys.
+        if "patch" in yaml_str or "\\" in yaml_str:
+            yaml_io.load_yaml_roundtrip_str(yaml_str)
         with _parsed_texts_lock:
             _parsed_texts[key] = parsed
             while len(_parsed_texts) > _PARSED_TEXT_LIMIT:

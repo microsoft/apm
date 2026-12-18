@@ -27,9 +27,8 @@ source (frontmatter rewrites, aggregated or compiled outputs, resolved
 links) fail the digest match and are reported as skipped instead of
 producing a patch that would not apply.
 
-The command consumes the replay/diff APIs read-only; it never mutates
-the project tree, the cache, or the lockfile. Patch files are the only
-output.
+The command consumes the replay/diff APIs read-only. By default it writes
+only patch files. With --keep it also registers them in the root apm.yml.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ import difflib
 import hashlib
 import re
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -400,6 +400,92 @@ def _resolve_package_key(
     return ""
 
 
+def _single_claude_export_row(project_root: Path, lockfile: LockFile):
+    from ..core.scope import get_apm_home
+
+    if project_root.resolve() != get_apm_home().resolve():
+        return None
+    rows = [row for key, row in lockfile.dependencies.items() if key != "."]
+    if len(rows) != 1 or not rows[0].native_plugin or rows[0].deployed_files:
+        return None
+    return rows[0]
+
+
+def _export_claude_copy(
+    project_root: Path, lockfile: LockFile, row: LockedDependency
+) -> PatchExport:
+    from ..claude_plugins.admission import fingerprint_native_claude_source
+    from ..claude_plugins.registrar import verify_claude_registration
+    from ..install.drift import _materialize_install_path
+    from ..native_plugins.layout import checked_prepared_path, prepared_inventory
+    from ..utils.content_hash import native_plugin_files
+
+    key = row.get_unique_key()
+    if row.patch or row.is_local_source or row.is_virtual or row.replacement:
+        raise ValueError(f"{key}: native export requires an unpatched upstream package root")
+    if not row.content_hash_framed or not row.content_hash or not row.resolved_commit:
+        raise ValueError(
+            f"{key}: native export requires framed upstream identity and content evidence"
+        )
+    deployed = verify_claude_registration(key, row.native_plugin)
+    modules = project_root / "apm_modules"
+    source = checked_prepared_path(
+        _materialize_install_path(row, project_root, modules, cache_only=True, lockfile=lockfile)
+    )
+    if fingerprint_native_claude_source(source) != row.native_plugin.fingerprint:
+        raise ValueError(f"{key}: native source differs from the locked registration")
+    source_files = {path.as_posix() for path in native_plugin_files(source)}
+    actual = {path for path, directory in prepared_inventory(deployed).items() if not directory}
+    if source_files != actual:
+        raise ValueError(f"{key}: native deployment inventory differs from its source")
+    return _diff_claude_files(source, deployed, row, source_files)
+
+
+def _diff_claude_files(source, deployed, row, files) -> PatchExport:
+    from stat import S_IXUSR
+
+    from ..deps.carried_license import verify_locked_package
+    from ..install.patch_image import VerifiedPackageSource, patched_source_image
+    from ..native_plugins.layout import checked_prepared_path
+
+    key = row.get_unique_key()
+    if not verify_locked_package(source, row.content_hash, row.carried_licenses, framed=True):
+        raise ValueError(f"{key}: upstream package does not match the locked content hash")
+    expected = {}
+    diffs = []
+    for path in sorted(files):
+        original = checked_prepared_path(source / path)
+        edited = checked_prepared_path(deployed / path)
+        before_info, after_info = original.stat(), edited.stat()
+        if (before_info.st_mode ^ after_info.st_mode) & S_IXUSR:
+            raise ValueError(f"{key}: native file mode differs: {path}")
+        if max(before_info.st_size, after_info.st_size) > _MAX_INDEXED_BYTES:
+            with original.open("rb") as left, edited.open("rb") as right:
+                changed = (
+                    hashlib.file_digest(left, "sha256").digest()
+                    != hashlib.file_digest(right, "sha256").digest()
+                )
+            if changed:
+                raise ValueError(f"{key}: changed native file is too large to export: {path}")
+            continue
+        before, after = original.read_bytes(), edited.read_bytes()
+        if before != after:
+            expected[path] = after
+            diffs.append(_unified_diff(before.decode("utf-8"), after.decode("utf-8"), path))
+    if not expected:
+        return PatchExport({}, [], [])
+    document = _patch_header(key, row) + "".join(diffs)
+    evidence = VerifiedPackageSource(
+        key, row.resolved_commit, row.content_hash, carried_licenses=row.carried_licenses
+    )
+    with patched_source_image(source, evidence, document.encode("utf-8")) as image:
+        if any((image.path / path).read_bytes() != value for path, value in expected.items()):
+            raise ValueError(f"{key}: native diff does not reproduce the edited bytes")
+    return PatchExport(
+        {key: document}, [ExportedEdit(str(deployed / path), path, key) for path in expected], []
+    )
+
+
 def build_patch_export(
     project_root: Path,
     scratch_root: Path,
@@ -412,6 +498,9 @@ def build_patch_export(
     deleted locally) does not imply intent to delete upstream, and
     ``orphaned`` is a lockfile-hygiene issue rather than a content edit.
     """
+    if row := _single_claude_export_row(project_root, lockfile):
+        return _export_claude_copy(project_root, lockfile, row)
+
     from ..deps.lockfile import _SELF_KEY
     from ..install.drift import CacheMissError, _materialize_install_path
     from ..install.local_edits import is_upstream_package
@@ -617,10 +706,11 @@ def _resolve_diff_targets(
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="List what would be exported without writing patch files",
+    help="Preview patch exports and any requested registrations",
 )
+@click.option("--keep", is_flag=True, help="Register exported patches in the root apm.yml")
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed replay progress")
-def export_patch(out_dir, dry_run, verbose):
+def export_patch(out_dir: str, dry_run: bool, keep: bool, verbose: bool) -> None:
     """Export local edits to APM-managed files as upstream patches.
 
     Replays the locked install into a scratch directory (the same
@@ -631,8 +721,9 @@ def export_patch(out_dir, dry_run, verbose):
     with 'git apply' from the package repository root at the base
     recorded in the patch header.
 
-    Read-only: the project tree, the lockfile, and apm.yml are never
-    modified. Patch files are the only output.
+    By default, only patch files are written. Use --keep to also record
+    them in the root apm.yml. With --keep, the output directory must be
+    inside the project.
 
     Only verbatim-deployed files can be exported. Deployments that
     transform their source (frontmatter rewrites, compiled or aggregated
@@ -643,6 +734,7 @@ def export_patch(out_dir, dry_run, verbose):
         apm export-patch                # write patches to ./patches/
         apm export-patch -o /tmp/out    # write patches elsewhere
         apm export-patch --dry-run      # preview without writing
+        apm export-patch --keep         # register exported patches
 
     \b
     Exit codes:
@@ -651,7 +743,10 @@ def export_patch(out_dir, dry_run, verbose):
     """
     logger = CommandLogger("export-patch", verbose=verbose, dry_run=dry_run)
     try:
-        _run_export_patch(logger, out_dir, dry_run, verbose)
+        from ..install.locking import lifecycle_operation
+
+        with lifecycle_operation() if keep and not dry_run else nullcontext():
+            _run_export_patch(logger, out_dir, dry_run, verbose, keep=keep)
     except SystemExit:
         raise
     except Exception as exc:
@@ -659,12 +754,20 @@ def export_patch(out_dir, dry_run, verbose):
         sys.exit(1)
 
 
-def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbose: bool) -> None:
+def _run_export_patch(
+    logger: CommandLogger, out_dir: str, dry_run: bool, verbose: bool, *, keep: bool = False
+) -> None:
     project_root = Path.cwd()
 
     if not manifest_file(project_root).exists():
         logger.error(f"No {APM_YML_FILENAME} found. {PROJECT_MANIFEST_MISSING.sentence()}")
         sys.exit(1)
+
+    publication = None
+    if keep:
+        from ._patch_publication import PatchPublication
+
+        publication = PatchPublication.prepare(project_root, Path(out_dir))
 
     lockfile_path = get_lockfile_path(project_root)
     if not lockfile_path.exists():
@@ -714,21 +817,24 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
     )
     from ..install.errors import PolicyViolationError
 
-    config = ReplayConfig(project_root=project_root, lockfile_path=lockfile_path)
-    check_logger = CheckLogger(verbose=verbose)
-    try:
-        scratch = run_replay(config, check_logger)
-    except CacheMissError as exc:
-        logger.error(f"Cannot replay the locked install: {exc}")
-        sys.exit(1)
-    except (LocalResolutionError, NotImplementedError, PolicyViolationError) as exc:
-        logger.error(f"Drift replay failed: {exc}")
-        sys.exit(1)
+    if _single_claude_export_row(project_root, lockfile):
+        export = build_patch_export(project_root, project_root, lockfile, [])
+    else:
+        config = ReplayConfig(project_root=project_root, lockfile_path=lockfile_path)
+        check_logger = CheckLogger(verbose=verbose)
+        try:
+            scratch = run_replay(config, check_logger)
+        except CacheMissError as exc:
+            logger.error(f"Cannot replay the locked install: {exc}")
+            sys.exit(1)
+        except (LocalResolutionError, NotImplementedError, PolicyViolationError) as exc:
+            logger.error(f"Drift replay failed: {exc}")
+            sys.exit(1)
 
-    targets = _resolve_diff_targets(project_root, lockfile)
-    findings = diff_scratch_against_project(scratch, project_root, lockfile, targets)
+        targets = _resolve_diff_targets(project_root, lockfile)
+        findings = diff_scratch_against_project(scratch, project_root, lockfile, targets)
 
-    export = build_patch_export(project_root, scratch, lockfile, findings)
+        export = build_patch_export(project_root, scratch, lockfile, findings)
 
     for skip in export.skipped:
         logger.warning(f"skipped {skip.deployed_path}: {skip.reason}")
@@ -747,6 +853,12 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
     for edit in export.exported:
         logger.progress(f"{edit.deployed_path} -> {edit.package}:{edit.source_path}")
 
+    if publication is not None:
+        publication.publish(
+            export.patches, _export_filenames(export.patches, lockfile), logger, dry_run=dry_run
+        )
+        return
+
     if dry_run:
         logger.success(
             f"Dry run: would write {len(export.patches)} patch file(s) "
@@ -756,9 +868,7 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
 
     from ..utils.atomic_io import atomic_write_text
 
-    filenames = patch_filenames(
-        {key: patch_ref(lockfile.get_dependency(key)) for key in sorted(export.patches)}
-    )
+    filenames = _export_filenames(export.patches, lockfile)
     try:
         resolved_out.mkdir(parents=True, exist_ok=True)
         for dep_key in sorted(export.patches):
@@ -773,4 +883,10 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
         f"Exported {len(export.exported)} edit(s) into {len(export.patches)} "
         f"patch file(s) under {resolved_out}. Apply each with 'git apply' from "
         "the package repository root at the base noted in the patch header."
+    )
+
+
+def _export_filenames(patches: dict[str, str], lockfile: LockFile) -> dict[str, str]:
+    return patch_filenames(
+        {key: patch_ref(lockfile.get_dependency(key)) for key in sorted(patches)}
     )

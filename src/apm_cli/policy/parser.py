@@ -107,6 +107,7 @@ _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
 )
 _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("dependencies", "require_pinned_constraint"),
+    ("dependencies", "deny_patched"),
     ("mcp", "trust_transitive"),
     ("compilation", "source_attribution"),
     ("manifest", "require_explicit_includes"),
@@ -321,6 +322,7 @@ def _build_policy(data: dict) -> ApmPolicy:
         else _parse_tuple(deps_data["require"]),
         require_resolution=deps_data.get("require_resolution", DependencyPolicy.require_resolution),
         max_depth=deps_data.get("max_depth", DependencyPolicy.max_depth),
+        deny_patched=bool(deps_data.get("deny_patched", False)),
         require_pinned_constraint=bool(
             deps_data.get("require_pinned_constraint", DependencyPolicy.require_pinned_constraint)
         ),

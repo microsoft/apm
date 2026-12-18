@@ -16,7 +16,7 @@ import contextlib
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import (
     CLAUDE_NATIVE_PLUGIN_DRIFT,
@@ -182,6 +182,10 @@ def native_ownership(lockfile: Any) -> dict[str, NativeOwnership]:
     return owned
 
 
+if TYPE_CHECKING:
+    from .prepared_copy import PreparedClaudeCopy
+
+
 def _verify_next(
     key: str,
     own: NativeOwnership,
@@ -192,6 +196,8 @@ def _verify_next(
     fingerprint_of: Callable[[Path], str],
     hint: str,
     deployed: Path,
+    *,
+    restoring: bool = False,
 ) -> Path | None:
     """Return the verified ``apm_modules`` source for one declared plugin.
 
@@ -199,11 +205,16 @@ def _verify_next(
     already carries the locked fingerprint: a carried-forward plugin stays
     exactly as deployed, whatever ``apm_modules`` now holds.
     """
-    if key not in prepared and deployed.is_dir():
+    if not restoring and key not in prepared and deployed.is_dir():
         with contextlib.suppress(ClaudeNativePluginError):
             if fingerprint_of(deployed) == own.record.fingerprint:
                 return None
     locked = lockfile.dependencies[key]
+    if locked.patch is not None:
+        raise ClaudeNativePluginError(
+            f"Cannot synchronize native Claude plugin {key} while its retained "
+            "patch has no verified persistent source."
+        )
     source = locked.to_dependency_ref().get_install_path(modules_dir)
     if not source.is_dir():
         raise ClaudeNativePluginError(
@@ -217,6 +228,7 @@ def _verify_next(
     prior = previous.get(key)
     if (
         prior is not None
+        and not restoring
         and not own.local
         and prior.pin == own.pin
         and prior.record.fingerprint != own.record.fingerprint
@@ -226,6 +238,15 @@ def _verify_next(
             "pinned revision. APM will not adopt modified publisher content; restore the "
             "pinned package or pin a new revision."
         )
+    if restoring:
+        from apm_cli.install.source_helpers import retained_upstream_matches_lock
+
+        if (
+            prior is None
+            or plan is None
+            or not retained_upstream_matches_lock(locked, source, lockfile=lockfile)
+        ):
+            raise ClaudeNativePluginError(f"{key}: restored Claude publisher is not verified.")
     if fingerprint_of(source) != own.record.fingerprint:
         raise ClaudeNativePluginError(
             f"Native plugin source for {key} does not match its locked fingerprint. "
@@ -296,6 +317,57 @@ def _refuse_binding(change: SettingsChange, settings_path: Path, marketplace: st
         )
 
 
+def _verified_patch_paths(
+    modules_dir: Path, lockfile: Any, copies: Mapping[str, PreparedClaudeCopy]
+) -> dict[str, Path]:
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.policy.outcome_routing import resolve_trust_policy
+
+    from .prepared_copy import verify_claude_copy
+
+    if not copies:
+        return {}
+    if modules_dir != (get_apm_home() / "apm_modules").absolute():
+        raise ClaudeNativePluginError("Prepared Claude copies belong to a different APM home.")
+    policy = resolve_trust_policy(modules_dir.parent, announce=False)
+    paths = {}
+    for key, copy in copies.items():
+        row = lockfile.dependencies.get(key)
+        if row is None or row.native_plugin is None or row.patch != copy.evidence.record:
+            raise ClaudeNativePluginError(f"{key}: prepared Claude copy has no matching ownership.")
+        if row.content_hash != copy.evidence.upstream_content_hash:
+            raise ClaudeNativePluginError(f"{key}: verified Claude upstream hash changed.")
+        try:
+            verified = verify_claude_copy(key, policy=policy)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ClaudeNativePluginError(
+                f"{key}: unable to verify prepared Claude copy: {exc}"
+            ) from exc
+        from apm_cli.deps.plugin_parser import parse_plugin_manifest
+
+        plugin = parse_plugin_manifest(verified.path / ".claude-plugin/plugin.json")
+        if (
+            verified != copy
+            or row.native_plugin.fingerprint != verified.payload_hash
+            or row.native_plugin.name != plugin.get("name")
+        ):
+            raise ClaudeNativePluginError(
+                f"{key}: prepared Claude copy differs from locked ownership."
+            )
+        paths[key] = verified.path
+    return paths
+
+
+@dataclass(frozen=True)
+class RetainedNativeDeployment:
+    """Verified retained-patch inputs and settlement for one reconciliation."""
+
+    patched_copies: Mapping[str, PreparedClaudeCopy] | None = None
+    copilot_generations: Mapping[str, Any] | None = None
+    settle: Callable[[], None] | None = None
+    restored_keys: frozenset[str] = frozenset()
+
+
 def reconcile_native_plugins(
     *,
     modules_dir: Path,
@@ -309,6 +381,7 @@ def reconcile_native_plugins(
     dry_run: bool = False,
     rejected: Collection[str] = (),
     retired_harnesses: Collection[str] = (),
+    retained: RetainedNativeDeployment | None = None,
 ) -> dict[str, frozenset[str]]:
     """Converge deployed roots, the catalog and harness settings onto *lockfile*.
 
@@ -330,6 +403,7 @@ def reconcile_native_plugins(
     """
     if dry_run:
         return {}
+    retained = retained or RetainedNativeDeployment()
     user_scope = is_user_scope(scope)
     modules_dir = Path(modules_dir).absolute()
     if user_scope:
@@ -385,8 +459,48 @@ def reconcile_native_plugins(
                 .with_command(hint)
                 .sentence()
             )
+        from apm_cli.models.patch_registration import native_reconciliation_patch_keys
+
+        try:
+            patched = native_reconciliation_patch_keys(modules_dir.parent)
+        except (OSError, ValueError) as exc:
+            raise ClaudeNativePluginError(f"Cannot verify retained patch intent: {exc}") from exc
+        patch_paths = _verified_patch_paths(modules_dir, lockfile, retained.patched_copies or {})
+        if retained.copilot_generations:
+            from apm_cli.copilot_plugins.registrar import candidates_from_lockfile
+
+            candidates = candidates_from_lockfile(
+                lockfile,
+                modules_dir,
+                patched_sources=retained.copilot_generations,
+                candidate_keys=frozenset(retained.copilot_generations),
+            )
+            if {candidate.dependency_key for candidate in candidates} != set(
+                retained.copilot_generations
+            ):
+                raise ClaudeNativePluginError(
+                    "Prepared Copilot generations lack admitted ownership."
+                )
+            patch_paths.update(
+                (candidate.dependency_key, candidate.install_path) for candidate in candidates
+            )
+        affected = patched.intersection(following.keys() | prior.keys()) - patch_paths.keys()
+        if affected:
+            raise ClaudeNativePluginError(
+                "Cannot synchronize native Claude plugins while retained patches have no "
+                f"verified persistent source for {', '.join(sorted(affected))}."
+            )
         declared = _declared_plugins(
-            following, lockfile, modules_dir, prepared or {}, prior, root, fingerprint_of, hint
+            following,
+            lockfile,
+            modules_dir,
+            prepared or {},
+            prior,
+            root,
+            fingerprint_of,
+            hint,
+            patch_paths,
+            retained.restored_keys,
         )
         harnesses = _declared_harnesses(
             declared,
@@ -420,7 +534,13 @@ def reconcile_native_plugins(
                 source,
                 _machine_hash(source),
                 _machine_hash,
-                approved_pin=None if plan is None else plan.approved_pin,
+                approved_pin=(
+                    retained.patched_copies[key].payload_fingerprint
+                    if retained.patched_copies and key in retained.patched_copies
+                    else None
+                    if plan is None
+                    else plan.approved_pin
+                ),
                 pin_of=pin_native_claude_source,
             )
             if deployment.changed:
@@ -431,16 +551,22 @@ def reconcile_native_plugins(
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:
                         restored.append(name)
+            if key in patch_paths and fingerprint_of(root / name) != own.record.fingerprint:
+                raise ClaudeNativePluginError(
+                    f"{key}: deployed Claude payload differs from verified ownership."
+                )
         write_catalog(root, marketplace, declared, owned=bool(prior_names))
         write_attributes(root, enabled=bool(declared) and not user_scope)
         changes = {}
         for harness, target in settings_paths.items():
             changes[harness] = write_declaration(target, declarations[harness])
             _refuse_binding(changes[harness], target, marketplace)
+        if retained.settle is not None:
+            retained.settle()
     except (NativeLayoutError, NativeSettingsError, OSError) as exc:
         rollback.undo(prior_names)
         raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
-    except ClaudeNativePluginError:
+    except BaseException:
         rollback.undo(prior_names)
         raise
     rollback.commit()
@@ -839,6 +965,8 @@ def _declared_plugins(
     root: Path,
     fingerprint_of: Callable[[Path], str],
     hint: str,
+    patched_paths: Mapping[str, Path],
+    restored_patch_keys: frozenset[str],
 ) -> dict[str, tuple[str, NativeOwnership, Path | None]]:
     """Verify every plugin the next lock activates; refuse collisions."""
     prior_names = {own.record.name for own in prior.values()}
@@ -854,9 +982,20 @@ def _declared_plugins(
                 "from its targets, or rename one plugin."
             )
         folded[name.casefold()] = (name, key)
-        source = _verify_next(
-            key, own, lockfile, modules_dir, prepared, prior, fingerprint_of, hint, root / name
-        )
+        source = patched_paths.get(key)
+        if source is None:
+            source = _verify_next(
+                key,
+                own,
+                lockfile,
+                modules_dir,
+                prepared,
+                prior,
+                fingerprint_of,
+                hint,
+                root / name,
+                restoring=key in restored_patch_keys,
+            )
         existing = root / name
         if (
             name not in prior_names
@@ -989,3 +1128,46 @@ def verify_claude_native_cache(
                 f"({path}): expected {record.fingerprint}, observed {observed}. "
                 + CLAUDE_PLUGIN_SOURCE_STALE.with_command(hint).sentence()
             )
+
+
+def verify_patched_claude_deployment(key: str, *, policy, upstream: Path | None = None):
+    """Confirm the managed deployed copy and native declarations without changing state."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.native_plugins.layout import checked_prepared_path
+
+    from .prepared_copy import verify_claude_copy
+
+    home = get_apm_home()
+    prepared = verify_claude_copy(key, policy=policy, upstream=upstream)
+    locked = LockFile.read(checked_prepared_path(get_lockfile_path(home))).dependencies[key]
+    record = locked.native_plugin
+    if record is None or record.fingerprint != prepared.payload_hash:
+        raise ClaudeNativePluginError(f"{key}: no verified native Claude deployment record.")
+    verify_claude_registration(key, record)
+    verify_claude_native_cache(
+        modules_dir=home / "apm_modules", locked=locked, source_root=prepared.path
+    )
+    return prepared
+
+
+def verify_claude_registration(key: str, record: NativePluginRecord) -> Path:
+    """Verify catalog and settings ownership independently of deployed file bytes."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.native_plugins.layout import catalog_plugins, checked_prepared_path
+
+    home = get_apm_home()
+    root = checked_prepared_path(plugins_root(get_deploy_root(InstallScope.USER)))
+    deployed = checked_prepared_path(root / record.name)
+    binding = (marketplace_name(home), str(root))
+    if record.binding != binding or record.name not in catalog_plugins(root, binding[0]):
+        raise ClaudeNativePluginError(f"{key}: stale Claude marketplace ownership.")
+    declaration = SettingsDeclaration(
+        binding[0], binding[1], frozenset({record.name}), frozenset({record.name}), binding
+    )
+    settings_path = checked_prepared_path(claude_settings_path())
+    state = preview_declaration(settings_path, declaration)
+    _refuse_binding(state, settings_path, binding[0])
+    if state.changed:
+        raise ClaudeNativePluginError(f"{key}: native Claude reconciliation is incomplete.")
+    return deployed

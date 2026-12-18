@@ -19,6 +19,7 @@ import pytest
 
 from apm_cli.core.remediation import LOCAL_EDITS_EXPORT, RESTORE_EDITED, either_sentence
 from apm_cli.integration.base_integrator import kept_edit_message
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
     output,
@@ -229,3 +230,449 @@ def test_export_patch_keeps_ambiguity_for_authored_apm_plugin_sources(
     assert "ambiguous source" in combined, combined
     assert ".apm/skills/own/SKILL.md" in combined, combined
     assert list((tmp_path / "out").glob("*.patch")) == []
+
+
+@pytest.mark.parametrize("warm_cache", [False, True], ids=["cold", "warm"])
+def test_retained_patch_preparation_refuses_deployment(
+    tmp_path: Path, apm_binary_path: Path, warm_cache: bool
+) -> None:
+    from apm_cli.commands.export_patch import _unified_diff
+    from apm_cli.models.dependency.selection import parse_dependency_entry
+
+    world, commits = _build_world(tmp_path, apm_binary_path)
+    dependency = {"git": remote_url("mono"), "path": "packages/tool", "ref": commits["mono"]}
+    project = world.consumer("consumer-keep-prep", targets=("claude",), deps=(dependency,))
+    deploy_root = project
+    extra_args = []
+    if not warm_cache:
+        deploy_root = tmp_path / "redirected-deploy"
+        deploy_root.mkdir()
+        write(deploy_root / "apm.yml", "patches: ignored-deployment-manifest\n")
+        extra_args = ["--root", str(deploy_root)]
+    if warm_cache:
+        world.apm(project, "install", "--no-policy")
+
+    manifest = project / "apm.yml"
+    key = parse_dependency_entry(dependency).get_unique_key()
+    original = skill_md("tool-skill")
+    artifact = _unified_diff(
+        original, original + "retained content\n", "packages/tool/skills/tool-skill/SKILL.md"
+    )
+    write(project / "patches" / "tool.patch", artifact)
+    with manifest.open("ab") as stream:
+        stream.write(f"\npatches:\n  - package: {key}\n    path: patches/tool.patch\n".encode())
+    manifest_before = manifest.read_bytes()
+    lock = deploy_root / "apm.lock.yaml"
+    lock_before = lock.read_bytes() if lock.exists() else None
+    target = deploy_root / ".claude" / "skills" / "tool-skill" / "SKILL.md"
+    target_before = target.read_bytes() if target.exists() else None
+
+    result = world.apm(project, "install", "--no-policy", *extra_args, expect=1)
+    assert "Retained patch installation is unavailable" in output(result), output(result)
+    assert manifest.read_bytes() == manifest_before
+    assert (lock.read_bytes() if lock.exists() else None) == lock_before
+    assert (target.read_bytes() if target.exists() else None) == target_before
+    cached = list((deploy_root / "apm_modules").rglob("SKILL.md"))
+    assert bool(cached) is warm_cache
+    assert all(path.read_bytes() == original.encode() for path in cached)
+
+
+def _update_target_scope(world, root, target, tmp_path):
+    import yaml
+
+    cowork = db = None
+    user_skill = target in {"copilot-cowork", "agent-skills", "agent-skills,hermes"}
+    explicit_target = user_skill or target == "copilot-app"
+    options = ["--target", target] if explicit_target else []
+    if explicit_target:
+        manifest = root / "apm.yml"
+        data = yaml.safe_load(manifest.read_bytes())
+        data.pop("targets")
+        if user_skill:
+            options += ["--global"]
+            root = Path(world.env["APM_HOME"])
+            if target == "copilot-cowork":
+                cowork = tmp_path / "managed-skills"
+                cowork.mkdir()
+                world.env["APM_COPILOT_COWORK_SKILLS_DIR"] = str(cowork)
+        else:
+            from tests.integration.test_install_target_copilot_app_e2e import _seed_db
+
+            db = _seed_db(tmp_path / "data.db")
+            world.env["APM_COPILOT_APP_DB"] = str(db)
+            world.git(root, "init", "-q")
+        (root / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+        if target in {"copilot-cowork", "copilot-app"}:
+            world.apm(root, "experimental", "enable", target)
+    return root, options, user_skill, cowork, db
+
+
+@pytest.mark.parametrize(
+    ("target", "skill_root"),
+    [
+        pytest.param(name, None, id=name)
+        for name, profile in KNOWN_TARGETS.items()
+        if "instructions" in profile.primitives
+    ]
+    + [
+        pytest.param("copilot", ".apm/skills", id="skill-copilot"),
+        pytest.param("opencode", "skills", id="skill-opencode"),
+        pytest.param("grok-bot", ".apm/skills", id="skill-grok-bot"),
+        pytest.param("copilot-cowork", ".apm/skills", id="skill-cowork"),
+        pytest.param("agent-skills", "skills", id="skill-user-agent"),
+        pytest.param("agent-skills,hermes", "skills", id="skill-user-mixed"),
+        pytest.param("copilot-app", None, id="app-workflow"),
+    ],
+)
+def test_retained_patch_update_lifecycle(
+    tmp_path: Path, apm_binary_path: Path, target: str, skill_root: str | None
+) -> None:
+    import yaml
+
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    tree = tmp_path / "package"
+    relative = ".apm/instructions/update.instructions.md"
+    before = b'---\napplyTo: "**"\n---\n# Rules\n\nOriginal\n'
+    write(tree / "apm.yml", "name: rules\nversion: 1.0.0\n")
+    if skill_root:
+        skill = f"{skill_root}/review"
+        write(tree / skill / "SKILL.md", "---\nname: review\ndescription: Review\n---\nReview\n")
+        relative = f"{skill}/references/guide.md"
+        before = b"Original guide\n"
+    if target == "copilot-app":
+        relative = ".apm/prompts/report.prompt.md"
+        before = b"---\ninterval: manual\n---\nOriginal report.\n"
+    write(tree / relative, before.decode())
+    repository, first = world.publish("rules", tree)
+    root = world.consumer(
+        "patch-update", targets=(target,), deps=({"git": remote_url("rules"), "ref": "main"},)
+    )
+    root, options, user_skill, cowork, db = _update_target_scope(world, root, target, tmp_path)
+    world.apm(root, "install", *options, "--no-policy")
+    lock_path = get_lockfile_path(root)
+    (original_row,) = LockFile.read(lock_path).dependencies.values()
+    deployed_relative, *peer_outputs = (
+        path
+        for path in original_row.deployed_files
+        if not skill_root or path.endswith("/references/guide.md")
+    )
+    assert len(peer_outputs) == int(target == "agent-skills,hermes")
+    deployed = (
+        cowork / deployed_relative.removeprefix("cowork://skills/")
+        if target == "copilot-cowork"
+        else (world.isolated.home if user_skill else root) / deployed_relative
+    )
+
+    def deployed_bytes():
+        if target == "copilot-app":
+            import sqlite3
+
+            with sqlite3.connect(db) as connection:
+                (prompt,) = connection.execute("SELECT prompt FROM workflows").fetchone()
+            return prompt.encode()
+        return deployed.read_bytes()
+
+    def deployed_hash():
+        if target == "copilot-app":
+            from apm_cli.integration.copilot_app_db import workflow_receipt_hash
+
+            return workflow_receipt_hash(db, deployed_relative)
+        return compute_file_hash(deployed)
+
+    original_deployed = deployed_bytes()
+    after = original_deployed.replace(b"Original", b"Retained")
+    assert after != original_deployed
+    key = original_row.get_unique_key()
+    if target == "copilot" and not skill_root:
+        deployed.write_bytes(after)
+        world.apm(root, "export-patch", "--keep")
+    else:
+        from apm_cli.commands.export_patch import _unified_diff
+
+        # Register a source diff independently of the target-specific rendering.
+        artifact = "patches/rules@main.patch"
+        write(
+            root / artifact,
+            _unified_diff(
+                before.decode(), before.decode().replace("Original", "Retained"), relative
+            ),
+        )
+        manifest = root / "apm.yml"
+        data = yaml.safe_load(manifest.read_bytes())
+        data["patches"] = [{"package": key, "path": artifact}]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.apm(root, "install", *options, "--no-policy")
+    key, initial = next(iter(LockFile.read(lock_path).dependencies.items()))
+    assert initial.resolved_commit == first.sha
+    assert initial.patch is not None
+    write(repository.worktree / "README.md", "compatible update\n")
+    compatible = world.repos.commit(repository, message="compatible change")
+    world.apm(root, "update", *options, "--yes")
+    row = LockFile.read(lock_path).dependencies[key]
+    assert row.resolved_commit == compatible.sha
+    assert row.content_hash != initial.content_hash
+    assert row.patch.hash == initial.patch.hash
+    assert deployed_bytes() == after
+    assert row.deployed_file_hashes[deployed_relative] == deployed_hash()
+    world.apm(root, "audit", "--ci", "--no-policy")
+    world.apm(root, "install", *options, "--frozen", "--no-policy")
+
+    incompatible_bytes = before.replace(b"Original", b"Different upstream")
+    write(repository.worktree / relative, incompatible_bytes.decode())
+    incompatible = world.repos.commit(repository, message="incompatible change")
+    committed = lock_path.read_bytes()
+    refused = world.apm(root, "update", *options, "--yes", expect=1)
+    assert "preimage does not match" in output(refused)
+    assert lock_path.read_bytes() == committed
+    assert deployed_bytes() == after
+
+    manifest = root / "apm.yml"
+    data = yaml.safe_load(manifest.read_bytes())
+    data["patches"][0]["allow_unused"] = True
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.apm(root, "update", *options, "--yes")
+    skipped = LockFile.read(lock_path).dependencies[key]
+    assert skipped.resolved_commit == incompatible.sha
+    assert skipped.content_hash != row.content_hash
+    assert skipped.patch.skipped and skipped.patch.hash == initial.patch.hash
+    assert deployed_bytes() == original_deployed.replace(b"Original", b"Different upstream")
+    assert skipped.deployed_file_hashes[deployed_relative] == deployed_hash()
+    for peer in peer_outputs:
+        actual = world.isolated.home / peer
+        assert actual.read_bytes() == deployed_bytes()
+        assert skipped.deployed_file_hashes[peer] == compute_file_hash(actual)
+    world.apm(root, "audit")
+    world.apm(root, "audit", "--ci", "--no-policy")
+    world.apm(root, "install", *options, "--frozen", "--no-policy")
+    before_noop = lock_path.read_bytes()
+    world.apm(root, "update", *options, "--yes")
+    assert lock_path.read_bytes() == before_noop
+    data["patches"].clear()
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.apm(root, "install", *options, "--no-policy")
+    restored = LockFile.read(lock_path).dependencies[key]
+    assert restored.patch is None
+    assert restored.content_hash == skipped.content_hash
+    assert restored.deployed_file_hashes[deployed_relative] == deployed_hash()
+    world.apm(root, "audit", "--ci", "--no-policy")
+    world.apm(root, "install", *options, "--frozen", "--no-policy")
+
+
+def _executable_update_publisher(tree, kind):
+    import yaml
+
+    from tests.unit.copilot_plugins._builders import write_agent_plugin
+
+    if kind == "native":
+        write_agent_plugin(tree, name="tool", with_mcp=False)
+        relative = "skills/tool-skill/SKILL.md"
+        original = (tree / relative).read_text(encoding="utf-8")
+        (tree / relative).write_bytes(original.encode())
+        edited = original.replace("Use the plugin.", "Use the retained plugin.")
+    elif kind == "claude-native":
+        from apm_cli.deps.plugin_parser import normalize_plugin_directory
+
+        relative = "README.md"
+        original, edited = "Original publisher text\n", "Retained publisher text\n"
+        write(tree / relative, original)
+        manifest = tree / ".claude-plugin/plugin.json"
+        write(manifest, '{"name":"publisher","version":"1.0.0"}')
+        normalize_plugin_directory(tree, manifest)
+    elif kind == "canvas":
+        relative = ".apm/extensions/board/extension.mjs"
+        original, edited = "export default {};\n", "export default {a: 'edited'};\n"
+    elif kind == "hooks":
+        relative = ".apm/hooks/run.sh"
+        original, edited = "echo original\n", "echo retained\n"
+        write(
+            tree / ".apm/hooks/check.json",
+            '{"hooks":{"preToolUse":[{"type":"command","bash":"./run.sh"}]}}\n',
+        )
+    else:
+        relative = ".apm/instructions/rules.instructions.md"
+        original = '---\napplyTo: "**"\n---\nOriginal rules\n'
+        edited = original.replace("Original", "Retained")
+        write(tree / "runner", "verified package runtime\n")
+    if kind not in {"native", "claude-native"}:
+        publisher = {"name": "publisher", "version": "1.0.0"}
+        if kind in {"mcp", "lsp"}:
+            server = {"name": "package-service", "command": "./runner"}
+            if kind == "mcp":
+                server.update(registry=False, transport="stdio")
+            else:
+                server["extensionToLanguage"] = {".ex": "example"}
+            publisher["dependencies"] = {kind: [server]}
+        write(tree / "apm.yml", yaml.safe_dump(publisher))
+        write(tree / relative, original)
+    return relative, original, edited
+
+
+@pytest.mark.parametrize("kind", ["native", "claude-native", "canvas", "hooks", "mcp", "lsp"])
+def test_retained_executable_compatible_update(tmp_path, apm_binary_path, kind):
+    import yaml
+
+    from apm_cli.commands.export_patch import _unified_diff
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.patch_image import VerifiedPackageSource, patched_source_image
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+    from apm_cli.utils.content_hash import compute_file_hash, compute_package_hash
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    tree = tmp_path / "publisher"
+    relative, original, edited = _executable_update_publisher(tree, kind)
+    repo, first = world.publish("publisher", tree)
+    root = world.consumer(
+        "retained-executable",
+        targets=("copilot",),
+        deps=({"git": remote_url("publisher"), "ref": "main"},),
+    )
+    options = []
+    native = kind in {"native", "claude-native"}
+    if kind == "claude-native":
+        import shutil
+
+        user_root = Path(world.env["APM_HOME"])
+        shutil.copyfile(root / "apm.yml", user_root / "apm.yml")
+        root = user_root
+        options = ["--global", "--target", "claude"]
+    if kind == "canvas":
+        world.apm(root, "experimental", "enable", "canvas")
+    key = "git.example.invalid/acme/publisher"
+    artifact = "patches/publisher@main.patch"
+    write(root / artifact, _unified_diff(original, edited, relative))
+    manifest = root / "apm.yml"
+    config = yaml.safe_load(manifest.read_bytes())
+    if kind == "claude-native":
+        config["targets"] = ["claude"]
+    config["patches"] = [{"package": key, "path": artifact}]
+
+    def approve_image(commit, *, opt_out=False):
+        digest = compute_package_hash(tree)
+        with patched_source_image(
+            tree,
+            VerifiedPackageSource(key, commit, digest),
+            (root / artifact).read_bytes(),
+            allow_unused=opt_out,
+        ) as image:
+            grants = {"retained-patch": image.image_hash}
+            if native:
+                grants["patched-native"] = {native_plugin_fingerprint(image.path): image.image_hash}
+            else:
+                grants[kind] = True
+        config["patches"][0]["allow_unused"] = opt_out
+        config["executables"] = {"allow": {key: grants}}
+        manifest.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    approve_image(first.sha)
+    world.apm(root, "install", *options, "--no-policy")
+    lock_path = get_lockfile_path(root)
+    initial = LockFile.read(lock_path).dependencies[key]
+    assert initial.patch is not None
+    committed = lock_path.read_bytes()
+    write(tree / "release-notes.txt", "compatible revision\n")
+    write(repo.worktree / "release-notes.txt", "compatible revision\n")
+    updated = world.repos.commit(repo, message="compatible revision")
+    refused = world.apm(root, "update", *options, "--yes", expect=1)
+    assert "content-bound executable consent" in output(refused)
+    assert lock_path.read_bytes() == committed
+    approve_image(updated.sha)
+    world.apm(root, "update", *options, "--yes")
+    row = LockFile.read(lock_path).dependencies[key]
+    assert row.resolved_commit == updated.sha
+    assert row.content_hash != initial.content_hash
+    assert row.patch.hash == initial.patch.hash == compute_file_hash(root / artifact)
+    assert row.patch.image_hash != initial.patch.image_hash
+    if kind == "native":
+        from apm_cli.copilot_plugins.registrar import verify_registered_generation
+        from apm_cli.core.scope import InstallScope
+
+        generation = verify_registered_generation(
+            root, root / "apm_modules", key, scope=InstallScope.PROJECT, policy=None
+        )
+        assert (generation.path / relative).read_bytes() == edited.encode()
+    elif kind == "claude-native":
+        deployed_native = world.isolated.home / ".agents/plugins/publisher" / relative
+        assert deployed_native.read_bytes() == edited.encode()
+    else:
+        (deployed,) = [
+            path for path in row.deployed_file_hashes if path.endswith(Path(relative).name)
+        ]
+        assert (root / deployed).read_bytes() == edited.encode()
+        assert row.deployed_file_hashes[deployed] == compute_file_hash(root / deployed)
+    if kind in {"mcp", "lsp"}:
+        import json
+
+        config_path = root / (".mcp.json" if kind == "mcp" else ".github/lsp.json")
+        rendered = json.loads(config_path.read_bytes())[f"{kind}Servers"]["package-service"]
+        runtime = Path(rendered["command"])
+        assert row.patch.image_hash.removeprefix("sha256:") in runtime.parts
+        assert runtime.read_bytes() == b"verified package runtime\n"
+    world.apm(root, "audit")
+    world.apm(root, "audit", "--ci", "--no-policy")
+    world.apm(root, "install", *options, "--frozen", "--no-policy")
+
+    commit_before_refusal = lock_path.read_bytes()
+    incompatible = original.replace("original", "different").replace("Original", "Different")
+    if kind == "native":
+        incompatible = original.replace("Use the plugin.", "Use upstream behavior.")
+    elif kind == "canvas":
+        incompatible = "export default {b: 'publisher'};\n"
+    assert incompatible != original
+    write(tree / relative, incompatible)
+    write(repo.worktree / relative, incompatible)
+    next_commit = world.repos.commit(repo, message="incompatible revision")
+    refused = world.apm(root, "update", *options, "--yes", expect=1)
+    assert "preimage does not match" in output(refused)
+    assert lock_path.read_bytes() == commit_before_refusal
+    approve_image(next_commit.sha, opt_out=True)
+    world.apm(root, "update", *options, "--yes")
+    skipped = LockFile.read(lock_path).dependencies[key]
+    assert skipped.resolved_commit == next_commit.sha
+    assert skipped.content_hash == compute_package_hash(tree)
+    assert skipped.patch.skipped and skipped.patch.hash == row.patch.hash
+    if kind == "native":
+        generation = verify_registered_generation(
+            root, root / "apm_modules", key, scope=InstallScope.PROJECT, policy=None
+        )
+        assert (generation.path / relative).read_bytes() == incompatible.encode()
+    elif kind == "claude-native":
+        assert deployed_native.read_bytes() == incompatible.encode()
+    else:
+        assert (root / deployed).read_bytes() == incompatible.encode()
+    world.apm(root, "audit")
+    world.apm(root, "audit", "--ci", "--no-policy")
+    world.apm(root, "install", *options, "--frozen", "--no-policy")
+    if kind == "native":
+        config.pop("patches")
+        config["executables"]["allow"][key] = {"plugin": native_plugin_fingerprint(tree)}
+        manifest.write_text(yaml.safe_dump(config), encoding="utf-8")
+        _verify_copilot_removal(
+            world, root, lock_path, key, skipped.content_hash, relative, incompatible
+        )
+
+
+def _verify_copilot_removal(world, root, lock_path, key, digest, relative, expected):
+    import json
+
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.native_plugins.layout import CATALOG_RELATIVE, plugins_root
+
+    for args in (["install"], ["audit"], ["audit", "--ci"], ["install", "--frozen"], ["install"]):
+        world.apm(root, *args, "--no-policy")
+    restored = LockFile.read(lock_path).dependencies[key]
+    assert restored.patch is None
+    assert restored.content_hash == digest
+    modules = root / "apm_modules"
+    deployed_root = plugins_root(root)
+    catalog = json.loads((deployed_root / CATALOG_RELATIVE).read_bytes())
+    (plugin,) = catalog["plugins"]
+    upstream = restored.to_dependency_ref().get_install_path(modules)
+    assert restored.native_plugin is not None
+    assert (deployed_root / plugin["source"]).resolve() == (
+        deployed_root / restored.native_plugin.name
+    ).resolve()
+    assert (deployed_root / plugin["source"] / relative).read_bytes() == expected.encode()
+    assert (upstream / relative).read_bytes() == expected.encode()

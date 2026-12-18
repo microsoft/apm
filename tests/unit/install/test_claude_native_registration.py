@@ -21,6 +21,7 @@ from apm_cli.claude_plugins.admission import (
     pin_native_claude_source,
 )
 from apm_cli.claude_plugins.registrar import (
+    RetainedNativeDeployment,
     marketplace_binding,
     marketplace_name,
     native_ownership,
@@ -276,6 +277,32 @@ def test_deploy_refuses_a_copy_that_differs_from_the_approved_pin(home) -> None:
     assert (home.plugins / "alpha/commands/status.md").read_text() == "v1"
 
 
+def test_failed_publish_rename_restores_previous_managed_root(
+    home: _Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "owner/alpha"
+    home.source(key, "alpha")
+    home.reconcile(None)
+    previous = native_ownership(home.lock)
+    settings = home.settings.read_bytes()
+    active = home.plugins / "alpha"
+    home.source(key, "alpha", body="replacement", commit="b")
+    rename = Path.rename
+
+    def fail_publication(source: Path, destination: Path) -> Path:
+        if destination == active and source.name.startswith(".apm-staging-alpha-"):
+            raise OSError("injected native publication failure")
+        return rename(source, destination)
+
+    monkeypatch.setattr(Path, "rename", fail_publication)
+    with pytest.raises(ClaudeNativePluginError, match="injected native publication failure"):
+        home.reconcile(previous)
+
+    assert (active / "commands/status.md").read_text() == "v1"
+    assert home.settings.read_bytes() == settings
+    assert not list(home.plugins.glob(".apm-staging-*"))
+
+
 def test_audit_verifies_source_and_deployed_copy_against_the_lock(home) -> None:
     home.source("owner/alpha", "alpha")
     home.reconcile(None)
@@ -343,3 +370,428 @@ def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path
     assert document["enabledPlugins"] == {f"beta@{_NAME}": True}
     assert _NAME in document["extraKnownMarketplaces"]
     assert change.removed == [f"enabledPlugins.alpha@{_NAME}"]
+
+
+@pytest.mark.parametrize("manifest_only", [False, True])
+def test_locked_patch_keeps_previous_native_root_and_settings(
+    home: _Home, manifest_only: bool
+) -> None:
+    from apm_cli.deps.patch_evidence import LockedPatchEvidence
+
+    key = "owner/alpha"
+    home.source(key, "alpha")
+    home.reconcile(None)
+    previous = native_ownership(home.lock)
+    settings = home.settings.read_bytes()
+    root = home.plugins / "alpha" / "commands/status.md"
+    deployed = root.read_bytes()
+    home.source(key, "alpha", body="new publisher content", commit="b")
+    digest = "sha256:" + "a" * 64
+    if manifest_only:
+        manifest = home.modules.parent / "apm.yml"
+        manifest.write_text(
+            "name: consumer\nversion: 1.0.0\ndependencies: {apm: [" + key + "]}\n"
+            "patches: [{package: " + key + ", path: local.patch}]\n",
+            encoding="utf-8",
+        )
+        (home.modules.parent / "local.patch").write_bytes(
+            b"--- a/rules.md\n+++ b/rules.md\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+    else:
+        home.lock.dependencies[key].patch = LockedPatchEvidence(
+            key, "patches/alpha.patch", digest, digest
+        )
+    with pytest.raises(ClaudeNativePluginError, match="verified persistent source"):
+        home.reconcile(previous)
+    assert root.read_bytes() == deployed
+    assert home.settings.read_bytes() == settings
+
+
+@pytest.fixture
+def retained_copy(home, monkeypatch):
+    from apm_cli.claude_plugins import prepared_copy
+
+    home.source("owner/alpha", "alpha")
+    home.reconcile(None)
+    monkeypatch.setenv("HOME", str(home.home))
+    monkeypatch.setenv("USERPROFILE", str(home.home))
+    monkeypatch.setenv("APM_HOME", str(home.modules.parent))
+    monkeypatch.setattr(prepared_copy, "resolve_trust_policy", lambda *a, **kw: None)
+    _set_retained_copy(home)
+    return home
+
+
+def _set_retained_copy(home, key="owner/alpha", edit=b"v2"):
+    import yaml
+
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.patch_evidence import LockedPatchEvidence
+    from apm_cli.install.patch_image import VerifiedPackageSource, patched_source_image
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    root = home.modules.parent
+    upstream = home.modules / key
+    (upstream / "commands/status.md").write_bytes(b"v1\n")
+    patch = (
+        b"--- a/commands/status.md\n+++ b/commands/status.md\n@@ -1 +1 @@\n-v1\n+" + edit + b"\n"
+    )
+    path = f"{key.replace('/', '-')}.patch"
+    (root / path).write_bytes(patch)
+    row = home.lock.dependencies[key]
+    row.content_hash = compute_package_hash(upstream)
+    home.lock.set_content_hash_stream(framed=True)
+    with patched_source_image(
+        upstream, VerifiedPackageSource(key, row.resolved_commit, row.content_hash), patch
+    ) as image:
+        row.patch = LockedPatchEvidence(key, path, image.patch_hash, image.image_hash)
+        grants = {
+            "retained-patch": image.image_hash,
+            "patched-native": {pin_native_claude_source(image.path): image.image_hash},
+        }
+    home.lock.write(get_lockfile_path(root))
+    manifest = root / "apm.yml"
+    data = yaml.safe_load(manifest.read_bytes()) if manifest.exists() else {}
+    records = {item["package"]: item for item in data.get("patches", [])}
+    records[key] = {"package": key, "path": path}
+    data.update(
+        name="consumer",
+        version="1.0.0",
+        dependencies={"apm": list(records)},
+        patches=list(records.values()),
+    )
+    data.setdefault("executables", {}).setdefault("allow", {})[key] = grants
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("prospective", [False, True])
+def test_prepared_claude_copy_cold_and_warm_preserves_live_state(
+    retained_copy, tmp_path, prospective
+):
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy, verify_claude_copy
+
+    home = retained_copy
+    key = "owner/alpha"
+    settings = home.settings.read_bytes()
+    with pytest.raises(ClaudeNativePluginError, match="Missing prepared"):
+        verify_claude_copy(key, policy=None)
+
+    if prospective:
+        from contextlib import ExitStack
+
+        from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.install.audit_patches import AuditPatchReplay
+
+        root, source, lock = home.modules.parent, home.modules / key, home.lock
+        lock_path = get_lockfile_path(root)
+        lock_path.unlink()
+        with ExitStack() as lifetime:
+            image = AuditPatchReplay(root, lock, enabled=True).verified_source(
+                lifetime, lock.dependencies[key], source
+            )
+            prepared = prepare_claude_copy(
+                key, upstream=source, prospective_lock=lock, effective_source=image
+            )
+        assert not lock_path.exists()
+        lock.write(lock_path)
+    else:
+        prepared = prepare_claude_copy(key)
+    assert prepare_claude_copy(key) == prepared
+    assert verify_claude_copy(key, policy=None) == prepared
+    assert prepared.payload_hash == fingerprint_native_claude_source(prepared.path)
+    assert prepared.evidence.upstream_content_hash == home.lock.dependencies[key].content_hash
+    assert (prepared.path / "commands/status.md").read_bytes() == b"v2\n"
+
+    cold = tmp_path / "cold"
+    (home.modules / key).rename(cold)
+    assert verify_claude_copy(key, policy=None, upstream=cold) == prepared
+    assert (cold / "commands/status.md").read_bytes() == b"v1\n"
+    assert (home.plugins / "alpha/commands/status.md").read_text() == "v1"
+    assert home.settings.read_bytes() == settings
+
+
+def test_changed_intent_and_identity_preserve_earlier_generations(retained_copy):
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy
+
+    home = retained_copy
+    first = prepare_claude_copy("owner/alpha")
+    _set_retained_copy(home, edit=b"v3")
+    next_copy = prepare_claude_copy("owner/alpha")
+    home.source("other/alpha", "alpha")
+    _set_retained_copy(home, "other/alpha", edit=b"v3")
+    other = prepare_claude_copy("other/alpha")
+    assert first.path != next_copy.path
+    assert next_copy.path != other.path
+    assert next_copy.evidence.record.image_hash == other.evidence.record.image_hash
+    assert (first.path / "commands/status.md").read_bytes() == b"v2\n"
+
+
+@pytest.mark.parametrize("fault", ["payload", "hardlink", "artifact", "upstream"])
+def test_stale_or_unsafe_claude_copy_is_refused(retained_copy, fault):
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy, verify_claude_copy
+    from apm_cli.install.audit_patches import PatchReplayError
+    from apm_cli.native_plugins.layout import NativeLayoutError
+
+    home = retained_copy
+    key = "owner/alpha"
+    prepared = prepare_claude_copy(key)
+    if fault == "payload":
+        (prepared.path / "commands/status.md").write_bytes(b"tampered")
+    elif fault == "hardlink":
+        (prepared.path / "alias").hardlink_to(prepared.path / "commands/status.md")
+    elif fault == "artifact":
+        (home.modules.parent / "owner-alpha.patch").write_bytes(b"replaced")
+    else:
+        (home.modules / key / "commands/status.md").write_bytes(b"tampered")
+    with pytest.raises((ClaudeNativePluginError, NativeLayoutError, PatchReplayError, ValueError)):
+        verify_claude_copy(key, policy=None)
+
+
+@pytest.mark.parametrize("grant", ["retained-patch", "patched-native"])
+def test_missing_and_revoked_claude_consent(retained_copy, grant):
+    import yaml
+
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy, verify_claude_copy
+    from apm_cli.install.patch_consent import PatchConsentError
+
+    home = retained_copy
+    key = "owner/alpha"
+    manifest = home.modules.parent / "apm.yml"
+    original = manifest.read_bytes()
+    document = yaml.safe_load(original)
+    del document["executables"]["allow"][key][grant]
+    revoked = yaml.safe_dump(document).encode()
+    manifest.write_bytes(revoked)
+    with pytest.raises(PatchConsentError, match="consent"):
+        prepare_claude_copy(key)
+    manifest.write_bytes(original)
+    prepare_claude_copy(key)
+    manifest.write_bytes(revoked)
+    with pytest.raises(PatchConsentError, match="consent"):
+        verify_claude_copy(key, policy=None)
+    assert manifest.read_bytes() == revoked
+
+
+def test_claude_preparation_policy_and_manifest_only_refusal(retained_copy, monkeypatch):
+    from apm_cli.claude_plugins import prepared_copy
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.audit_patches import PatchReplayError
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+    key = "owner/alpha"
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            prepared_copy,
+            "resolve_trust_policy",
+            lambda *a, **kw: ApmPolicy(
+                enforcement="block", dependencies=DependencyPolicy(deny_patched=True)
+            ),
+        )
+        with pytest.raises(PatchReplayError, match="Policy forbids"):
+            prepared_copy.prepare_claude_copy(key)
+    retained_copy.lock.dependencies[key].patch = None
+    retained_copy.lock.write(get_lockfile_path(retained_copy.modules.parent))
+    with pytest.raises(ClaudeNativePluginError, match="locked patch evidence"):
+        prepared_copy.prepare_claude_copy(key)
+
+
+def test_failed_claude_publication_preserves_live_root_and_retry_converges(
+    retained_copy, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy
+
+    home = retained_copy
+    key = "owner/alpha"
+    rename = Path.rename
+    settings = home.settings.read_bytes()
+
+    def fail_publication(source, destination):
+        if destination.name == "payload" and source.name == "payload":
+            raise OSError("injected inactive publication failure")
+        return rename(source, destination)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "rename", fail_publication)
+        with pytest.raises(OSError, match="injected inactive publication failure"):
+            prepare_claude_copy(key)
+    assert home.settings.read_bytes() == settings
+    assert (home.plugins / "alpha/commands/status.md").read_text() == "v1"
+    assert not list((home.modules / ".claude").rglob(".staging-*"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = (pool.submit(prepare_claude_copy, key) for _ in range(2))
+        assert first.result() == second.result()
+
+
+def test_interrupted_claude_reservation_is_preserved(retained_copy):
+    import hashlib
+
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy
+    from apm_cli.native_plugins.layout import NativeLayoutError
+
+    home = retained_copy
+    key = "owner/alpha"
+    digest = home.lock.dependencies[key].patch.image_hash.removeprefix("sha256:")
+    identity = hashlib.sha256(key.encode()).hexdigest()
+    reservation = home.modules / ".claude/native-prepared" / identity / digest
+    reservation.mkdir(parents=True)
+    with pytest.raises(NativeLayoutError, match="Incomplete or unowned"):
+        prepare_claude_copy(key)
+    assert list(reservation.iterdir()) == []
+
+
+def test_claude_verifier_refuses_locked_image_mismatch(retained_copy):
+    from dataclasses import replace
+
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy, verify_claude_copy
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.audit_patches import PatchReplayError
+
+    home = retained_copy
+    key = "owner/alpha"
+    prepared = prepare_claude_copy(key)
+    row = home.lock.dependencies[key]
+    row.patch = replace(row.patch, image_hash="sha256:" + "0" * 64)
+    home.lock.write(get_lockfile_path(home.modules.parent))
+    with pytest.raises(PatchReplayError, match="patched-image fingerprint mismatch"):
+        verify_claude_copy(key, policy=None)
+    assert (prepared.path / "commands/status.md").read_bytes() == b"v2\n"
+
+
+def test_guarded_claude_reconciliation_verifies_deployed_copy(retained_copy, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy
+    from apm_cli.claude_plugins.registrar import verify_patched_claude_deployment
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.audit_patches import AuditPatchReplay, PatchReplayError
+    from apm_cli.install.context import InstallContext
+    from apm_cli.install.drift import CheckLogger, ReplayConfig, run_replay
+    from apm_cli.install.patch_preparation import PatchEvidenceRefusal, _verify_frozen_native_patch
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    home = retained_copy
+    key = "owner/alpha"
+    monkeypatch.setattr(
+        "apm_cli.policy.outcome_routing.resolve_trust_policy", lambda *a, **kw: None
+    )
+    prepared = prepare_claude_copy(key)
+    prior = native_ownership(home.lock)
+    row = home.lock.dependencies[key]
+    with pytest.raises(ClaudeNativePluginError, match="no verified native"):
+        verify_patched_claude_deployment(key, policy=None)
+    row.native_plugin = replace(row.native_plugin, fingerprint=prepared.payload_hash)
+    home.lock.write(get_lockfile_path(home.modules.parent))
+    with pytest.raises(ClaudeNativePluginError, match="verified persistent source"):
+        home.reconcile(prior)
+    reconcile_native_plugins(
+        modules_dir=home.modules,
+        scope=InstallScope.USER,
+        previous=prior,
+        lockfile=home.lock,
+        retained=RetainedNativeDeployment(patched_copies={key: prepared}),
+        deploy_root=home.home,
+    )
+    assert verify_patched_claude_deployment(key, policy=None) == prepared
+    loose = home.home / ".github/instructions/alpha.instructions.md"
+    loose.parent.mkdir(parents=True)
+    loose.write_bytes((prepared.path / "commands/status.md").read_bytes())
+    name = loose.relative_to(home.home).as_posix()
+    row.deployed_files = [name]
+    row.deployed_file_hashes = {name: compute_file_hash(loose)}
+    DeploymentLedgerCodec.invalidate_legacy_projection(home.lock)
+    home.lock.write(get_lockfile_path(home.modules.parent))
+    replay = AuditPatchReplay(home.modules.parent, home.lock, enabled=True)
+    assert replay.verify_registered_native(
+        row,
+        home.modules / key,
+        home.modules,
+        project_root=home.home,
+        user_scope=True,
+        policy=None,
+    )
+    frozen = InstallContext(
+        project_root=home.home,
+        apm_dir=home.modules.parent,
+        apm_modules_dir=home.modules,
+        existing_lockfile=home.lock,
+        scope=InstallScope.USER,
+        frozen=True,
+    )
+    _verify_frozen_native_patch(frozen, key, home.modules / key)
+    replay.verify_live_loose_claims(key, home.home, ())
+    scratch = tmp_path / "mixed-scratch"
+    config = ReplayConfig(
+        project_root=home.modules.parent,
+        lockfile_path=get_lockfile_path(home.modules.parent),
+        scratch_root=scratch,
+        user_scope=True,
+        retained_patches=True,
+        policy_provider=lambda: None,
+    )
+
+    def render_from_effective(info, replay_root, **kwargs):
+        payload = (info.install_path / "commands/status.md").read_bytes()
+        assert payload == b"v2\n"
+        target = replay_root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        return {"deployed_files": [name], "native_claude_plugin": True}
+
+    monkeypatch.setattr(
+        "apm_cli.install.services.integrate_package_primitives", render_from_effective
+    )
+    assert run_replay(config, CheckLogger(verbose=False)) == scratch
+    import stat
+    from types import SimpleNamespace
+
+    lstat = Path.lstat
+
+    def junction(path):
+        if path == loose.parent:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+        return lstat(path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "lstat", junction)
+        with pytest.raises(PatchReplayError, match="loose deployment differs"):
+            replay.verify_live_loose_claims(key, home.home, ())
+
+    loose.write_bytes(b"loose content modified")
+    assert replay.verify_registered_native(
+        row,
+        home.modules / key,
+        home.modules,
+        project_root=home.home,
+        user_scope=True,
+        policy=None,
+    )
+    with pytest.raises(PatchReplayError, match="loose deployment differs"):
+        run_replay(config, CheckLogger(verbose=False))
+    with pytest.raises(PatchEvidenceRefusal, match="loose deployment differs"):
+        _verify_frozen_native_patch(frozen, key, home.modules / key)
+    loose.unlink()
+    with pytest.raises(PatchReplayError, match="loose deployment differs"):
+        replay.verify_live_loose_claims(key, home.home, ())
+    loose.write_bytes((prepared.path / "commands/status.md").read_bytes())
+    expected_hashes = row.deployed_file_hashes
+    row.deployed_file_hashes = {}
+    DeploymentLedgerCodec.invalidate_legacy_projection(home.lock)
+    home.lock.write(get_lockfile_path(home.modules.parent))
+    with pytest.raises(PatchReplayError, match="missing hashed loose deployment evidence"):
+        run_replay(config, CheckLogger(verbose=False))
+    row.deployed_file_hashes = expected_hashes
+    DeploymentLedgerCodec.invalidate_legacy_projection(home.lock)
+    home.lock.write(get_lockfile_path(home.modules.parent))
+    active = home.plugins / "alpha/commands/status.md"
+    active.write_bytes(b"locally modified")
+    with pytest.raises(AgentPluginDeploymentBoundaryError, match="deployed copy differs"):
+        verify_patched_claude_deployment(key, policy=None)
+    with pytest.raises(PatchReplayError, match="deployed copy differs"):
+        run_replay(config, CheckLogger(verbose=False))
+    with pytest.raises(PatchEvidenceRefusal, match="deployed copy differs"):
+        _verify_frozen_native_patch(frozen, key, home.modules / key)
+    assert (prepared.path / "commands/status.md").read_bytes() == b"v2\n"

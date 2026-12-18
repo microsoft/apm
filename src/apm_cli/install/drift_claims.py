@@ -93,3 +93,50 @@ class ReplayClaims:
     def unclaimed(self, rel: str) -> bool:
         """Return True when no lock entry, directory claim or shared config covers *rel*."""
         return not (rel in self.tracked or rel.startswith(self.prefixes) or rel in self.shared)
+
+
+def filter_replay_claims(
+    scratch_files,
+    project_files,
+    local_bundle_paths,
+    patched_keys,
+    tracked,
+    targets,
+    project_root,
+    *,
+    absolute_claims_only,
+):
+    """Exclude bundle receipts handled by direct verification and unpatched canvas outputs."""
+    from apm_cli.install.audit_target_roots import canvas_deploy_prefixes
+
+    # Local bundles use deployed hashes directly, including rebased external target claims.
+    local_bundle_paths |= ReplayClaims.rebased(
+        local_bundle_paths, project_root, targets=tuple(targets), absolute_only=absolute_claims_only
+    )
+    if local_bundle_paths:
+        scratch_files = {
+            relative_path: path
+            for relative_path, path in scratch_files.items()
+            if relative_path not in local_bundle_paths
+        }
+        project_files = {
+            relative_path: path
+            for relative_path, path in project_files.items()
+            if relative_path not in local_bundle_paths
+        }
+
+    # Retained canvas bundles participate in replay. Skip other canvas paths
+    # in both trees to preserve the existing unpatched drift behavior.
+    _canvas_prefixes = canvas_deploy_prefixes(targets)
+    if _canvas_prefixes:
+
+        def _is_canvas(rel: str) -> bool:
+            norm = rel.replace("\\", "/")
+            return (
+                any(norm.startswith(p) for p in _canvas_prefixes)
+                and tracked.get(rel) not in patched_keys
+            )
+
+        scratch_files = {r: p for r, p in scratch_files.items() if not _is_canvas(r)}
+        project_files = {r: p for r, p in project_files.items() if not _is_canvas(r)}
+    return scratch_files, project_files, local_bundle_paths

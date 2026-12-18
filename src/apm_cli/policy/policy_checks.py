@@ -46,6 +46,10 @@ FAIL_CLOSED_POLICY_CHECKS = frozenset({"dependency-content-hashes"})
 # -- Helpers -------------------------------------------------------
 
 
+if TYPE_CHECKING:
+    from apm_cli.integration.service_sources import EffectiveServiceSource
+
+
 def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None:
     """Load raw apm.yml as a dict for policy checks that inspect raw fields.
 
@@ -1630,6 +1634,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     marketplace_origins: MarketplaceOrigins | None = None,
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
+    patched_dep_keys: frozenset[str] = frozenset(),
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1795,6 +1800,18 @@ def run_dependency_policy_checks(  # noqa: PLR0913
             deps_list, policy.dependencies, direct_dep_keys, declared_refs=declared_refs
         ),
     ]
+    if policy.dependencies.deny_patched and patched_dep_keys:
+        remaining_checks.insert(
+            0,
+            _subjects_result(
+                "dependency-patches",
+                "Policy forbids retained dependency patches",
+                [
+                    PolicySubject(key, "Retained patch is forbidden by policy", remedy=None)
+                    for key in sorted(patched_dep_keys)
+                ],
+            ),
+        )
     if policy.marketplace.allow is not None and marketplace_origins is not None:
         remaining_checks.append(_check_marketplace_allow(marketplace_origins, policy.marketplace))
     # MCP checks -- when mcp_deps is None (not provided), skip entirely.
@@ -1860,6 +1877,7 @@ def run_policy_checks(
     modules_root: Path | None = None,
     no_policy: bool = False,
     policy_source: str | None = None,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
 ) -> CIAuditResult:
     """Run the full set of policy checks against a project on disk.
 
@@ -1910,7 +1928,11 @@ def run_policy_checks(
         from .ci_checks import audit_mcp_view
 
         view, _admission = audit_mcp_view(
-            manifest, lock, modules_root=modules_root, no_policy=no_policy
+            manifest,
+            lock,
+            modules_root=modules_root,
+            no_policy=no_policy,
+            effective_sources=effective_sources,
         )
         mcp_deps = list(view.kept_dependencies())
         mcp_brought_in_by = view.brought_in_by
@@ -1955,6 +1977,7 @@ def run_policy_checks(
         source_deps=source_deps,
         # Judge the same source-selected declarations as the install gate.
         declared_refs=collect_manifest_declarations(manifest),
+        patched_dep_keys=frozenset(lock.patch_evidence()) if lock is not None else frozenset(),
         marketplace_origins=MarketplaceOrigins(
             manifest.marketplaces, marketplace_resolution_origins(lock)
         ),

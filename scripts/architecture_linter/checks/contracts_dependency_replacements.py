@@ -96,8 +96,9 @@ def check_source_replacements(provider: FactsProvider) -> tuple[Violation, ...]:
         "src/apm_cli/deps/lockfile.py": (
             "isinstance(self.replacement.rule.source, LocalReplacementSource)",
         ),
+        "src/apm_cli/install/pipeline_entry.py": ("dep = dep.source_reference",),
         "src/apm_cli/install/pipeline.py": (
-            "dep = dep.source_reference",
+            "_preflight_auth_check(ctx, ctx.auth_resolver, verbose)",
             "local_cleanup_pending=(\n            not lockfile_only\n"
             "            and local_rows_need_reconciling(",
             "from apm_cli.install.helpers.plan_inputs import confirm_update_plan",

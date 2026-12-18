@@ -14,6 +14,7 @@ Exposes:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -184,3 +185,237 @@ def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
             entries = package_instruction_list(root)
             stage_instruction_record(key, {"v": 1, "kind": "instructions", "instructions": entries})
         ctx.root_context_lists[os.path.normpath(str(root))] = (key, entries)
+
+
+def verify_removed_patch_deployments(ctx: InstallContext, lockfile: LockFile) -> None:
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.install.audit_patches import (
+        _verify_rendered_claims,
+        is_hashed_skill_container,
+        verify_workflow_claims,
+    )
+    from apm_cli.install.patch_preparation import PatchEvidenceRefusal
+    from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+
+    keys = ctx.retired_patch_keys
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    for key in keys:
+        claims = [record for record in ledger.records.values() if record.active_owner == key]
+        containers = {
+            DeploymentLedgerCodec.legacy_value(record.locator)
+            for record in claims
+            if is_hashed_skill_container(record, claims)
+        }
+        row = lockfile.get_dependency(key)
+        if (
+            row is None
+            or row.patch is not None
+            or ctx.kept_overwrites
+            or set(row.deployed_files) - row.deployed_file_hashes.keys() - containers
+        ):
+            raise PatchEvidenceRefusal(f"{key}: incomplete restored upstream deployment.")
+        rendered = ctx.package_deployed_files.get(key, ())
+        workflows = ctx.expected_workflow_receipts.get(key, {})
+        try:
+            if workflows:
+                claims = verify_workflow_claims(claims, key, workflows)
+                rendered = [path for path in rendered if path not in workflows]
+            if rendered or claims:
+                _verify_rendered_claims(
+                    rendered,
+                    claims,
+                    key,
+                    ctx.project_root,
+                    tuple(ctx.targets),
+                    complete=True,
+                    live=True,
+                )
+            elif not workflows and row.deployed_files:
+                raise ValueError("no restored deployment receipts")
+        except (OSError, ValueError) as exc:
+            raise PatchEvidenceRefusal(
+                f"{key}: cannot verify restored upstream deployment: {exc}"
+            ) from exc
+    mismatches, unresolved = verify_deployed_file_hashes(
+        ctx.project_root, lockfile, tuple(ctx.targets), owners=keys
+    )
+    if mismatches or unresolved:
+        raise PatchEvidenceRefusal(
+            "Restored upstream deployment differs from its lockfile evidence."
+        )
+
+
+def bind_verified_patch_deployments(ctx: InstallContext, lockfile: LockFile) -> frozenset[str]:
+    from dataclasses import replace
+
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.audit_patches import (
+        _verify_rendered_claims,
+        is_hashed_skill_container,
+        verify_workflow_claims,
+    )
+    from apm_cli.install.patch_preparation import PatchEvidenceRefusal
+    from apm_cli.install.service import InstallService
+
+    sources = getattr(ctx, "effective_patch_sources", {})
+    if not sources:
+        return frozenset()
+    pending_write = ctx.patch_pending_write
+    if pending_write is None or ctx.kept_overwrites:
+        raise PatchEvidenceRefusal("Retained patch deployment has incomplete ownership evidence.")
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    prior = ctx.existing_lockfile
+    previous = DeploymentLedgerCodec.from_lockfile(prior).records if prior else {}
+    frozen = InstallService.frozen_disposition(ctx).withhold_lockfile_writes
+    for key, source in sources.items():
+        row = lockfile.get_dependency(key)
+        if row is None:
+            raise PatchEvidenceRefusal(f"{key}: missing dependency row for deployed patch.")
+        source.manifest(key, row)
+        claims = [record for record in ledger.records.values() if record.active_owner == key]
+        rendered = ctx.package_deployed_files.get(key, ())
+        expected_workflows = ctx.expected_workflow_receipts.get(key, {})
+        if expected_workflows:
+            if frozen and any(
+                previous.get(claim.locator.key) != claim
+                for claim in claims
+                if claim.locator.value in expected_workflows
+            ):
+                raise PatchEvidenceRefusal(f"{key}: frozen Copilot App workflow evidence differs.")
+            claims = verify_workflow_claims(claims, key, expected_workflows)
+            rendered = [path for path in rendered if path not in expected_workflows]
+        for claim in claims:
+            if is_hashed_skill_container(claim, claims):
+                continue
+            comparison = (
+                replace(claim, locator=replace(claim.locator, scope="user"))
+                if is_user_scope(ctx.scope)
+                else claim
+            )
+            locator = comparison.locator.key
+            prior_claim = previous.get(locator)
+            if prior_claim is None and is_user_scope(ctx.scope):
+                prior_claim = previous.get(claim.locator.key)
+                if prior_claim is not None:
+                    prior_claim = replace(prior_claim, locator=comparison.locator)
+            expected = pending_write(locator) or prior_claim
+            if expected != comparison or (frozen and prior_claim != comparison):
+                raise PatchEvidenceRefusal(
+                    f"{key}: deployed receipt differs from verified ownership at {claim.locator.value}."
+                )
+        try:
+            if (
+                claims
+                or rendered
+                or (
+                    not expected_workflows
+                    and key
+                    not in (
+                        ctx.retained_copilot_key,
+                        ctx.retained_claude_key,
+                        ctx.retained_codex_key,
+                    )
+                )
+            ):
+                _verify_rendered_claims(
+                    rendered,
+                    claims,
+                    key,
+                    ctx.project_root,
+                    tuple(ctx.targets),
+                    complete=True,
+                    live=True,
+                )
+            lockfile.dependencies[key] = source.evidence.bind(row)
+        except (OSError, ValueError) as exc:
+            raise PatchEvidenceRefusal(f"{key}: cannot verify patched deployment: {exc}") from exc
+    lockfile.sync_lockfile_version()
+    return frozenset(sources)
+
+
+def _preserve_existing_lsp_state(ctx: InstallContext, lockfile: LockFile) -> None:
+    """Keep LSP fields until LSP integration reconciles them later in install."""
+    if ctx.existing_lockfile:
+        lockfile.lsp_servers = list(ctx.existing_lockfile.lsp_servers)
+        lockfile.lsp_configs = copy.deepcopy(ctx.existing_lockfile.lsp_configs)
+        lockfile.lsp_config_provenance = copy.deepcopy(ctx.existing_lockfile.lsp_config_provenance)
+        target_servers = ctx.existing_lockfile.lsp_target_servers
+        if target_servers:
+            from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+            DeploymentLedgerCodec.replace_lsp_target_servers(
+                lockfile,
+                copy.deepcopy(target_servers),
+            )
+        if ctx.logger:
+            ctx.logger.verbose_detail(
+                "LSP state unchanged -- carrying forward "
+                f"{len(lockfile.lsp_servers)} server(s), "
+                f"{len(lockfile.lsp_configs)} config(s)"
+            )
+
+
+def _refuse_patch_evidence_transition(
+    prior: LockFile | None,
+    candidate: LockFile,
+    *,
+    verified: frozenset[str] = frozenset(),
+    removed: frozenset[str] = frozenset(),
+) -> None:
+    """Allow a new verified image while keeping the registered artifact pinned."""
+    from apm_cli.install.patch_preparation import PatchActivationPending
+
+    committed = prior.patch_evidence() if prior is not None else {}
+    proposed = candidate.patch_evidence()
+    invalid = (
+        committed.keys() - proposed.keys() - removed
+        or proposed.keys() - committed.keys() - verified
+    )
+    for key in committed.keys() & proposed.keys():
+        before, after = committed[key], proposed[key]
+        if (before.path, before.hash) != (after.path, after.hash) or (
+            key not in verified
+            and (
+                before != after
+                or prior.dependencies[key].content_hash != candidate.dependencies[key].content_hash
+            )
+        ):
+            invalid = True
+    if invalid:
+        raise PatchActivationPending(
+            "Cannot change retained patch evidence while retained patch deployment is unavailable."
+        )
+
+
+def _preserve_existing_revision_pin_tags(ctx: InstallContext, lockfile: LockFile) -> None:
+    """Carry resolved_tag for unchanged SHA-pinned deps across installs."""
+    existing = ctx.existing_lockfile
+    if not existing:
+        return
+    for key, dep in lockfile.dependencies.items():
+        if dep.resolved_tag:
+            continue
+        prev = existing.get_dependency(key)
+        if prev is None or not prev.resolved_tag:
+            continue
+        if dep.resolved_ref == prev.resolved_ref and dep.resolved_commit == prev.resolved_commit:
+            dep.resolved_tag = prev.resolved_tag
+
+
+def report_carried_mcp_state(ctx, lockfile, target_servers) -> None:
+    if ctx.logger:
+        server_count = len(lockfile.mcp_servers)
+        config_count = len(lockfile.mcp_configs)
+        server_noun = "server" if server_count == 1 else "servers"
+        config_noun = "config" if config_count == 1 else "configs"
+        detail = (
+            "MCP state unchanged -- carrying forward "
+            f"{server_count} {server_noun}, "
+            f"{config_count} {config_noun}"
+        )
+        if target_servers:
+            mapping_count = len(target_servers)
+            mapping_noun = "mapping" if mapping_count == 1 else "mappings"
+            detail += f", {mapping_count} target {mapping_noun}"
+        ctx.logger.verbose_detail(detail)

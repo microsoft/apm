@@ -475,6 +475,27 @@ def _annotate_lockfile_revision_tags(project_root: Path, updates: list[RevisionP
         lockfile.save(lockfile_path)
 
 
+def _retained_update_service_callback(settled: list[bool], **options):
+    """Use the transaction-owned image before update closes its lifetime."""
+
+    def reconcile(install_result):
+        sources = install_result.effective_patch_sources
+        if sources:
+            _run_mcp_lsp_integration(
+                **options,
+                target_decision=install_result.target_decision,
+                diagnostics=install_result.diagnostics,
+                executable_context=(
+                    install_result.exec_allow_map,
+                    install_result.exec_allow_resolved,
+                ),
+                effective_sources=sources,
+            )
+            settled.append(True)
+
+    return reconcile
+
+
 def _run_mcp_lsp_integration(
     *,
     scope: InstallScope,
@@ -485,10 +506,10 @@ def _run_mcp_lsp_integration(
     diagnostics: Any,
     logger: InstallLogger,
     verbose: bool,
-    effective_allow_executables: dict[str, dict[str, bool]] | None = None,
-    effective_allow_resolved: bool = False,
+    executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     force: bool = False,
     trust_transitive_mcp: bool = False,
+    effective_sources=None,
 ) -> None:
     """Reconcile MCP and LSP servers against the current apm.yml.
 
@@ -506,6 +527,7 @@ def _run_mcp_lsp_integration(
     from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
     from apm_cli.policy.install_preflight import PolicyBlockError
 
+    effective_allow_executables, effective_allow_resolved = executable_context
     clear_apm_yml_cache()
     apm_package = APMPackage.from_apm_yml(manifest_file(Path(".")))
     effective_target = target_decision.value if target_decision is not None else None
@@ -536,7 +558,8 @@ def _run_mcp_lsp_integration(
         target_context=(apm_config, effective_target, scope),
         target_decision=target_decision,
         diagnostics=diagnostics,
-        executable_context=(effective_allow_executables, effective_allow_resolved),
+        executable_context=executable_context,
+        effective_sources=effective_sources,
     )
     prepared_lsp.require_capable_target()
 
@@ -562,6 +585,7 @@ def _run_mcp_lsp_integration(
                 target_decision=target_decision,
                 scope=scope,
                 executable_context=(effective_allow_executables, effective_allow_resolved),
+                effective_sources=effective_sources,
                 pre_install_lock=existing_lock,
             )
     except PolicyBlockError:
@@ -1346,7 +1370,10 @@ def _run_dep_update_locked(
             if reconcile_note:
                 logger.info(reconcile_note)
             elif (
-                not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
+                not _cache_rehydration_required
+                and not _restored_provenance
+                and not has_pin_repairs
+                and not (_existing_lock and _existing_lock.patch_evidence())
             ):
                 return _handle_unchanged_plan_no_op(
                     len(revision_pin_resolution.skips),
@@ -1429,6 +1456,19 @@ def _run_dep_update_locked(
         _existing_lock, _modules_dir, scope, apm_package
     )
 
+    retained_services_reconciled: list[bool] = []
+    reconcile_retained_services = _retained_update_service_callback(
+        retained_services_reconciled,
+        scope=scope,
+        project_root=_mcp_lsp_project_root,
+        existing_lock=_existing_lock,
+        lock_path=_lock_path,
+        logger=logger,
+        verbose=verbose,
+        force=force,
+        trust_transitive_mcp=trust_transitive_mcp,
+    )
+
     with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
             _fire_update_scripts(
@@ -1457,6 +1497,7 @@ def _run_dep_update_locked(
                 lsp_preflight=LspPreflight(),
                 trust_transitive_mcp=trust_transitive_mcp,
                 post_install_after_services=True,
+                reconcile_services=reconcile_retained_services,
             )
         except FrozenInstallError as e:
             _rich_error(str(e))
@@ -1531,7 +1572,7 @@ def _run_dep_update_locked(
                 _rich_error(f"Failed to record revision-pin tags in apm.lock.yaml: {e}")
                 sys.exit(1)
 
-    if plan_state.proceeded or reconcile_noop:
+    if (plan_state.proceeded or reconcile_noop) and not retained_services_reconciled:
         try:
             _run_mcp_lsp_integration(
                 scope=scope,
@@ -1542,8 +1583,10 @@ def _run_dep_update_locked(
                 diagnostics=getattr(result, "diagnostics", None),
                 logger=logger,
                 verbose=verbose,
-                effective_allow_executables=getattr(result, "exec_allow_map", None),
-                effective_allow_resolved=getattr(result, "exec_allow_resolved", False),
+                executable_context=(
+                    getattr(result, "exec_allow_map", None),
+                    getattr(result, "exec_allow_resolved", False),
+                ),
                 force=force,
                 trust_transitive_mcp=trust_transitive_mcp,
             )

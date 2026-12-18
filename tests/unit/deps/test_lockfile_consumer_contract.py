@@ -63,6 +63,7 @@ _LOCKED_DEPENDENCY_VALUES = {
     "carried_licenses": (CarriedLicense("LICENSE", "LICENSE", f"sha256:{'f' * 64}"),),
     # Survives as the lockfile version, not as a per-row key.
     "content_hash_framed": True,
+    "patch": None,  # Patch evidence has a separate remote-root fixture.
     "exec_status": "gated_pending_approval",
     "exec_allowed_types": ("hooks",),
     "name": "consume-contract",

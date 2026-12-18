@@ -212,6 +212,113 @@ def _record_declared(lockfile: LockFile | None, declared) -> LockFile | None:
     return lockfile if changed else None
 
 
+def bind_retained_copy(ctx: InstallContext, lock: LockFile) -> None:
+    """Prepare and bind the Claude copy at the install lockfile write owner."""
+    from apm_cli.claude_plugins.prepared_copy import prepare_claude_copy
+    from apm_cli.claude_plugins.registrar import marketplace_binding
+    from apm_cli.deps.plugin_parser import parse_plugin_manifest
+    from apm_cli.install.service import InstallService
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    key = ctx.retained_claude_key
+    if (
+        key is None
+        or key in ctx.retired_patch_keys
+        or InstallService.frozen_disposition(ctx).replay
+    ):
+        return
+    image = ctx.effective_patch_sources[key]
+    prepared = prepare_claude_copy(
+        key, prospective_lock=lock, effective_source=image, trust_bin=ctx.trust_bin is True
+    )
+    plugin = parse_plugin_manifest(prepared.path / ".claude-plugin/plugin.json")
+    market, root = marketplace_binding(ctx.apm_modules_dir.parent, ctx.project_root)
+    lock.dependencies[key].native_plugin = NativePluginRecord(
+        plugin["name"], prepared.payload_hash, market, root
+    )
+    ctx.retained_claude_copy = prepared
+
+
+def reconcile_retained(ctx: InstallContext, result) -> None:
+    from apm_cli.claude_plugins.registrar import verify_patched_claude_deployment
+    from apm_cli.install.patch_preparation import PatchEvidenceRefusal
+    from apm_cli.install.service import InstallService
+
+    key = ctx.retained_claude_key
+    lock = LockFile.read(get_lockfile_path(ctx.apm_dir))
+    if key in ctx.retired_patch_keys and lock is not None and ctx.apm_modules_dir is not None:
+        _restore_unpatched_claude(ctx, result, key, lock)
+        return
+    if lock is None or key not in lock.patch_evidence() or ctx.apm_modules_dir is None:
+        raise PatchEvidenceRefusal(f"{key}: missing staged Claude patch evidence.")
+    policy = getattr(ctx.policy_fetch, "policy", None)
+    if InstallService.frozen_disposition(ctx).replay:
+        verify_patched_claude_deployment(key, policy=policy)
+        return
+    prepared = ctx.retained_claude_copy
+    if prepared is None:
+        raise PatchEvidenceRefusal(f"{key}: missing verified Claude copy.")
+
+    from apm_cli.claude_plugins.registrar import RetainedNativeDeployment
+
+    def settle() -> None:
+        verified = verify_patched_claude_deployment(key, policy=policy)
+        if verified != prepared:
+            raise PatchEvidenceRefusal(f"{key}: deployed Claude payload differs from preparation.")
+        ctx.transaction.complete(result)
+
+    reconcile_native_plugins(
+        modules_dir=ctx.apm_modules_dir,
+        scope=ctx.scope,
+        previous=native_ownership(ctx.existing_lockfile) if ctx.existing_lockfile else None,
+        lockfile=lock,
+        deploy_root=ctx.project_root,
+        logger=ctx.logger,
+        retained=RetainedNativeDeployment(patched_copies={key: prepared}, settle=settle),
+    )
+
+
+def _restore_unpatched_claude(ctx: InstallContext, result, key: str, lock: LockFile) -> None:
+    from apm_cli.claude_plugins.registrar import (
+        verify_claude_native_cache,
+        verify_claude_registration,
+    )
+    from apm_cli.install.patch_preparation import PatchEvidenceRefusal
+    from apm_cli.install.source_helpers import retained_upstream_matches_lock
+
+    row = lock.get_dependency(key)
+    if (
+        row is None
+        or row.patch is not None
+        or row.native_plugin is None
+        or row.deployed_files
+        or key not in ctx.claude_native_plugins
+        or row.content_hash != ctx.existing_lockfile.dependencies[key].content_hash
+    ):
+        raise PatchEvidenceRefusal(f"{key}: missing admitted upstream Claude deployment.")
+    source = row.to_dependency_ref().get_install_path(ctx.apm_modules_dir)
+
+    from apm_cli.claude_plugins.registrar import RetainedNativeDeployment
+
+    def settle() -> None:
+        if not retained_upstream_matches_lock(row, source, lockfile=lock):
+            raise PatchEvidenceRefusal(f"{key}: restored Claude publisher content differs.")
+        verify_claude_registration(key, row.native_plugin)
+        verify_claude_native_cache(modules_dir=ctx.apm_modules_dir, locked=row, source_root=source)
+        ctx.transaction.complete(result)
+
+    reconcile_native_plugins(
+        modules_dir=ctx.apm_modules_dir,
+        scope=ctx.scope,
+        previous=native_ownership(ctx.existing_lockfile),
+        lockfile=lock,
+        prepared=ctx.claude_native_plugins,
+        deploy_root=ctx.project_root,
+        logger=ctx.logger,
+        retained=RetainedNativeDeployment(settle=settle, restored_keys=frozenset({key})),
+    )
+
+
 def _with_reconciled_services(previous: LockFile | None, committed: LockFile | None):
     """*previous* carrying the MCP/LSP records *committed* holds for what reached disk.
 

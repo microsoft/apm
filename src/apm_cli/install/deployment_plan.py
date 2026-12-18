@@ -488,3 +488,26 @@ def finish_replayed_package(
     )
     if config.on_package is not None:
         config.on_package(dep_key, list(result.get("deployed_files") or ()), scratch_root)
+
+
+def workflow_deploy_options(target: str, ctx, package_key: str) -> dict[str, bool]:
+    if target == "copilot-app" and (
+        package_key in getattr(ctx, "effective_patch_sources", {})
+        or package_key in getattr(ctx, "retired_patch_keys", ())
+    ):
+        from apm_cli.install.service import InstallService
+
+        return {
+            "verify_workflows_only": InstallService.frozen_disposition(
+                ctx
+            ).withhold_lockfile_writes,
+            "require_workflow_binding": True,
+        }
+    return {}
+
+
+def record_workflow_receipts(ctx, target: str, package: str, integration_result) -> None:
+    if ctx is not None and target == "copilot-app":
+        receipts = getattr(integration_result, "expected_workflow_receipts", None)
+        if isinstance(receipts, dict) and receipts:
+            ctx.expected_workflow_receipts.setdefault(package, {}).update(receipts)

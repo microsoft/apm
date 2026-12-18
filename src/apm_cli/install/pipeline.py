@@ -51,7 +51,7 @@ from apm_cli.install.helpers.plan_inputs import confirm_update_plan
 from ..agent_plugins.errors import AgentPluginError
 from ..codex_plugins.client import CodexNativeError
 from ..copilot_plugins.settings import CopilotSettingsCollisionError
-from ..deps.egress_route import EgressSurface, is_proxy_only, is_refused
+from ..deps.egress_route import EgressSurface, is_proxy_only
 from ..deps.lockfile_write_authority import after_lockfile_commit, commit_point_seam_for_tests
 from ..models.dependency.materialization import MaterializationPathCollisionError
 from ..models.results import InstallDisposition, InstallResult
@@ -75,11 +75,11 @@ from .outcome import (
     result_from_install_context,
     stop_before_integration,
 )
+from .pipeline_entry import _preflight_auth_check
 from .pipeline_entry import preview_install as _preview_install
 from .source_helpers import (
     lockfile_refresh_command,
     proxy_only_lock_entries,
-    ref_update_operation_label,
 )
 from .transaction import InstallTransaction, transactional_pipeline
 
@@ -152,9 +152,11 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     )
     from apm_cli.integration.skill_adoption import locked_skill_sources
 
+    from .patch_preparation import selected_patch_keys
     from .phases import integrate as _integrate_phase
     from .service import InstallService
 
+    patched = bool(selected_patch_keys(ctx) or ctx.retired_patch_keys)
     session = (
         None
         if ctx.lockfile_only or ctx.dry_run
@@ -162,10 +164,14 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     )
     locked = locked_skill_sources(ctx) if session is not None else None
     if session is not None:
+        if patched:
+            session.defer_flush = True
+            ctx.patch_pending_write = session.pending_write
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
         ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
-        retire_receipts_of_missing_projects()
+        if not patched:
+            retire_receipts_of_missing_projects()
     try:
         with (
             contextlib.nullcontext()
@@ -182,209 +188,24 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     return session
 
 
-def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
-    """Verify auth for every distinct (host, org) before write phases.
+def _finish_retained_native(
+    ctx: InstallContext, result: InstallResult, *, publish: bool
+) -> InstallResult:
+    from .phases import claude_plugins, copilot_plugins
 
-    Called only when ``update_refs`` is set, so we know the pipeline is
-    about to overwrite ``apm.yml``, ``apm.lock.yaml``, and
-    ``apm_modules/``.  A single ``git ls-remote`` per cluster catches
-    stale tokens before any file is touched.
-
-    For ADO clusters the probe runs through
-    :meth:`AuthResolver.try_with_fallback` (``ADO_APM_PAT`` -> ``az`` bearer
-    -> path-scoped ``git credential fill``) -- the same chain as the clone path. Without this,
-    ``apm install -g`` (which skipped preflight) would succeed but
-    ``apm install -g --update`` would fail on the same machine with the
-    same creds. See #1212.
-
-    For generic hosts, the probe uses the same transport the real clone
-    would use, mirroring :meth:`TransportSelector.select`: SSH only when
-    the dep carries an explicit ``ssh://`` scheme; otherwise HTTPS (token
-    embedded when available, plain HTTPS for anonymous public deps).
-    SSH failures are detected via :func:`is_ssh_auth_failure_signal`;
-    HTTPS failures via :func:`apm_cli.core.auth_outcome.classify_auth_outcome`.
-
-    Raises :class:`AuthenticationError` (with ``build_error_context``
-    payload) on the first auth failure that survives the fallback.
-    """
-    import subprocess as _sp
-
-    from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
-    from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
-    from ..models.dependency.host_virtual import dependency_repository_owner
-    from ..utils.git_env import redact_git_diagnostic
-    from ..utils.github_host import (
-        is_azure_devops_hostname,
-        is_github_hostname,
-        is_ssh_auth_failure_signal,
-    )
-
-    logger = getattr(ctx, "logger", None)
-
-    def _trace(line: str) -> None:
-        """Emit a verbose tracing line; best-effort, never raises."""
-        if not verbose or logger is None:
-            return
-        with contextlib.suppress(Exception):
-            logger.verbose_detail(line)
-
-    if is_refused(EgressSurface.SOURCE_PROBE):
-        return  # Registry-only mode sends no source-host probe; the proxy serves downloads.
-    seen: builtins.set = builtins.set()
-    for dep in ctx.deps_to_install:
-        dep = dep.source_reference
-        host = dep.host
-        if not host or is_github_hostname(host):
-            continue  # github.com uses API probe with unauth fallback
-        org = dependency_repository_owner(dep)
-        key = (host, dep.port, org)
-        if key in seen:
-            continue
-        seen.add(key)
-
-        dep_ctx = auth_resolver.resolve_for_dep(dep)
-
-        from ..deps.github_downloader import GitHubPackageDownloader
-
-        _dl = GitHubPackageDownloader(auth_resolver=auth_resolver)
-        _dl.github_host = host
-        is_generic = not is_github_hostname(host) and not is_azure_devops_hostname(host)
-
-        # For generic hosts, mirror TransportSelector.select() when picking
-        # the probe transport: SSH only when the dep carries an explicit
-        # ssh:// scheme. Shorthand deps (no explicit scheme) default to
-        # HTTPS regardless of token presence -- TransportSelector's default
-        # is plain HTTPS without a token and authenticated HTTPS with one.
-        # Forcing SSH on tokenless generic hosts would break anonymous
-        # access to public Gitea/Forgejo deps that have neither an HTTPS
-        # token nor a configured SSH key.
-        _explicit_scheme = (getattr(dep, "explicit_scheme", None) or "").lower()
-        _use_ssh = is_generic and _explicit_scheme == "ssh"
-
-        probe_url = _dl._build_repo_url(
-            dep.repo_url,
-            use_ssh=_use_ssh,
-            dep_ref=dep,
-        )
-        probe_env = auth_resolver.git_env_for_remote(
-            dep_ctx,
-            probe_url,
-        )
-
-        endpoint = dep_ctx.host_info.display_name
-        host_display = endpoint if not org else f"{endpoint}/{org}"
-
-        def _run_ls_remote(url, env):
-            # auth-delegated: ADO probes run inside auth_resolver.try_with_fallback;
-            # other hosts use the AuthResolver-built probe_env.
-            try:
-                from ..utils.git_env import git_remote_refs
-
-                return git_remote_refs(
-                    url,
-                    timeout=30,
-                    env=env,
-                    options=("--heads", "--exit-code"),
-                )
-            except _sp.TimeoutExpired:
-                return None  # network timeout sentinel; treated as non-auth
-
-        chain_attempts = AuthAttemptLog()
-        if dep.is_azure_devops() and not _use_ssh:
-
-            def _ado_probe(_token, git_env, url=probe_url):
-                run = _run_ls_remote(url, git_env)
-                if run is None:
-                    # A timeout is an outcome, not a success: the chain must
-                    # not treat it as an accepted credential.
-                    raise _sp.TimeoutExpired("git ls-remote", 30)
-                if run.returncode != 0:
-                    raise AuthAttemptFailed(result=run)
-                return run
-
-            try:
-                result = auth_resolver.try_with_fallback(
-                    host,
-                    _ado_probe,
-                    org=org,
-                    port=dep.port,
-                    path=dep.repo_url,
-                    host_type=dep.host_type,
-                    remote_url=probe_url,
-                    attempts=chain_attempts,
-                    verbose_callback=_trace if verbose else None,
-                )
-            except AuthAttemptFailed as failed:
-                result = failed.result
-            except _sp.TimeoutExpired:
-                result = None
-            except AdoAuthChainExhaustedError as exhausted:
-                _trace(f"Preflight: {host_display} -- auth rejected")
-                raise AuthenticationError(
-                    f"Authentication failed for {host}",
-                    diagnostic_context=(
-                        f"\n    {exhausted}\n"
-                        + auth_resolver.build_error_context(
-                            host,
-                            ref_update_operation_label(),
-                            org=org,
-                            dep_url=dep.repo_url,
-                            attempts=exhausted.attempts,
-                        )
-                        + "\n\n    No files were modified."
-                        + "\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
-                    ),
-                ) from exhausted
-        else:
-            result = _run_ls_remote(probe_url, probe_env)
-
-        if result is None:
-            continue  # timeout fallthrough -- handled by the real phase
-
-        if result.returncode != 0:
-            stderr_text = result.stderr or ""
-            if _use_ssh:
-                # Generic SSH transport: check SSH-specific failure signals.
-                if not is_ssh_auth_failure_signal(stderr_text):
-                    continue  # non-auth SSH failure (network, unknown host key) -- defer
-                _trace(f"Preflight: {host_display} -- SSH auth rejected")
-                raise AuthenticationError(
-                    f"SSH authentication failed for {host}",
-                    diagnostic_context=(
-                        f"    SSH authentication was rejected by {host_display}.\n"
-                        f"    Ensure your SSH key is loaded in ssh-agent "
-                        f"(ssh-add -l) and that the\n"
-                        f"    public key is authorised on the server.\n\n"
-                        f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
-                        f"    No files were modified.\n"
-                        f"    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
-                    ),
-                )
-            else:
-                if not classify_auth_outcome(
-                    host_info=dep_ctx.host_info,
-                    error=stderr_text,
-                    credential_presented=bool(dep_ctx.token),
-                ).is_auth_failure:
-                    continue  # non-auth git failure (network, ref-not-found) -- defer
-                _trace(f"Preflight: {host_display} -- auth rejected")
-                _diag = auth_resolver.build_error_context(
-                    host,
-                    ref_update_operation_label(),
-                    org=org,
-                    dep_url=dep.repo_url,
-                    attempts=chain_attempts if dep.is_azure_devops() else None,
-                )
-                raise AuthenticationError(
-                    f"Authentication failed for {host}",
-                    diagnostic_context=(
-                        _diag
-                        + "\n\n    No files were modified."
-                        + "\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
-                    ),
-                )
-        else:
-            _trace(f"Preflight: {host_display} -- accepted")
+    if ctx.retained_claude_key or ctx.retained_copilot_key:
+        if result.disposition is InstallDisposition.FAILED:
+            return ctx.transaction.complete(result)
+        try:
+            registrar = claude_plugins if ctx.retained_claude_key else copilot_plugins
+            registrar.reconcile_retained(ctx, result)
+        except BaseException:
+            ctx.transaction.rollback()
+            raise
+        return result
+    if (ctx.retained_codex_key or ctx.retired_patch_keys) and publish:
+        return ctx.transaction.complete(result)
+    return result
 
 
 @transactional_pipeline
@@ -471,7 +292,13 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     reset_run_memos()
 
-    from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_source_root
+    from ..core.scope import (
+        InstallScope,
+        get_apm_dir,
+        get_deploy_root,
+        get_manifest_path,
+        get_source_root,
+    )
 
     if scope is None:
         scope = InstallScope.PROJECT
@@ -488,6 +315,16 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     source_root = get_source_root(scope)  # source reads (apm.yml, .apm/)
     apm_dir = get_apm_dir(scope)
 
+    from .patch_preparation import (
+        load_patch_intents,
+        refuse_patch_activation,
+        selected_patch_keys,
+    )
+    from .service import InstallService
+
+    frozen_disposition = InstallService.frozen_disposition(frozen)
+    patch_intents = load_patch_intents(get_manifest_path(scope).parent) if apm_dir else {}
+
     # Check whether the source root has local .apm/ primitives (#714).
     # Sources resolve from $PWD even when --root redirects writes, so the
     # check uses source_root rather than project_root.
@@ -500,6 +337,15 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # local content exists (e.g. .apm/ was deleted but old files remain).
     _old_local_deployed: builtins.list = []
     _early_lockfile = LockFile.read(get_lockfile_path(apm_dir)) if apm_dir else None
+    removed_patches = frozenset()
+    if not frozen and not dry_run and not lockfile_only and _early_lockfile is not None:
+        removed_patches = frozenset(_early_lockfile.patch_evidence().keys() - patch_intents.keys())
+    InstallService.verify_patch_lock_intent(
+        patch_intents,
+        _early_lockfile,
+        frozen_disposition=frozen_disposition,
+        removing=removed_patches,
+    )
     if _early_lockfile is not None:  # a corrupt bundle hash refuses first (R140)
         from ..core.deployment_ledger import DeploymentLedgerCodec as _Ledger
 
@@ -537,7 +383,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         retained_local_work,
     )
 
-    if not dry_run and is_no_work_install(
+    no_work_eligible = not dry_run and not (patch_intents or removed_patches)
+    if no_work_eligible and is_no_work_install(
         all_apm_deps=all_apm_deps,
         root_has_local_primitives=_root_has_local_primitives,
         local_cleanup_pending=(
@@ -595,6 +442,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         project_root=project_root,
         apm_dir=apm_dir,
         source_root=source_root,
+        patch_intents=patch_intents,
+        retired_patch_keys=removed_patches,
         apm_package=apm_package,
         update_refs=update_refs,
         frozen=frozen,
@@ -662,6 +511,14 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     finally:
         ctx.tui.__exit__()
 
+    if patch_intents and not only_packages and not refused:
+        missing = patch_intents.keys() - selected_patch_keys(ctx)
+        if missing:
+            raise DirectDependencyError(
+                f"Unable to resolve retained patch source for {', '.join(sorted(missing))}."
+            )
+    if lockfile_only:
+        refuse_patch_activation(selected_patch_keys(ctx))
     if dry_run:
         return _preview_install(ctx, run_gates=not refused)
 
@@ -943,6 +800,14 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         if _receipts is not None:
             _receipts.carry_after_commit(ctx.apm_dir)
 
+        def bind_deployment_claims() -> None:
+            if materialization_session is not None:
+                after_lockfile_commit(
+                    lambda: materialization_session.bind_committed_claims(
+                        LockFile.read(get_lockfile_path(ctx.apm_dir))
+                    )
+                )
+
         # ------------------------------------------------------------------
         # Phase: Post-deps local .apm/ content.
         # Skipped in lockfile_only mode -- no file deployment occurred.
@@ -952,12 +817,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
             _run_phase("post_deps_local", _post_deps_local_phase, ctx)
             check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
-            if materialization_session is not None:
-                after_lockfile_commit(
-                    lambda: materialization_session.bind_committed_claims(
-                        LockFile.read(get_lockfile_path(ctx.apm_dir))
-                    )
-                )
+            if not (ctx.effective_patch_sources or ctx.retired_patch_keys):
+                bind_deployment_claims()
 
         # ------------------------------------------------------------------
         # Phase: Optional install-time content audit (external_scanners flag).
@@ -968,7 +829,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
             _run_phase("audit", _audit_phase, ctx)
         commit_point_seam_for_tests()
-        transaction.release_deploy_targets()
+        if not (ctx.effective_patch_sources or ctx.retired_patch_keys):
+            transaction.release_deploy_targets()
 
         # ------------------------------------------------------------------
         # Phase: native plugin registration (#2703, #3921), LAST: after the
@@ -979,15 +841,34 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # ------------------------------------------------------------------
         if not lockfile_only:
             _run_phase("services", services, ctx)
-            if services.native_registration_allowed(ctx):
+            if not (
+                ctx.effective_patch_sources or ctx.retired_patch_keys
+            ) and services.native_registration_allowed(ctx):
                 _run_phase("codex_plugins", codex_plugins, ctx)
                 _run_phase("claude_plugins", claude_plugins, ctx)
+
+        if (
+            ctx.effective_patch_sources or ctx.retired_patch_keys
+        ) and materialization_session is not None:
+            try:
+                if ctx.service_failure is not None:
+                    raise ctx.service_failure
+                codex_plugins.reconcile_retained(ctx)
+            except BaseException:
+                transaction.rollback()
+                raise
+            transaction.release_deploy_targets()
+            transaction.publish_patch_lockfile = True
+
+            after_lockfile_commit(materialization_session.flush)
+            bind_deployment_claims()
 
         # Emit verbose integration stats + bare-success fallback + return result
         from .phases import finalize as _finalize_phase
 
         _perf_stats.render_summary(logger, project_root=str(ctx.project_root))
-        return record_install_outcome(ctx, _run_phase("finalize", _finalize_phase, ctx))
+        result = record_install_outcome(ctx, _run_phase("finalize", _finalize_phase, ctx))
+        return _finish_retained_native(ctx, result, publish=not frozen)
 
     except (AgentPluginError, CodexNativeError, ClaudeNativePluginError):
         # Preserve schema-routing and native-boundary diagnostics verbatim.

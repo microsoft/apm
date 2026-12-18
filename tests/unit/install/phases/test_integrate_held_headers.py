@@ -45,6 +45,8 @@ def _ctx(tmp_path: Path) -> SimpleNamespace:
         logger=None,
         skill_baseline_refused=False,
         frozen=False,
+        retired_patch_keys=frozenset(),
+        effective_patch_sources={},
         **dict.fromkeys(_COUNTERS, 0),
     )
 

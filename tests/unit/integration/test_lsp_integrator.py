@@ -1512,6 +1512,23 @@ class TestOpenCodeTarget:
         data = json.loads((tmp_path / "opencode.json").read_text(encoding="utf-8"))
         assert data["lsp"]["gopls"]["command"] == ["gopls", "serve"]
 
+    def test_install_refuses_configuration_that_differs_after_write(self, tmp_path):
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        def replace_write(path, content, *, owner_only):
+            path.write_bytes(b"{}")
+
+        with (
+            patch.object(LSPIntegrator, "_atomic_write_config", side_effect=replace_write),
+            pytest.raises(RequiredIntegrationError, match="changed during synchronization"),
+        ):
+            LSPIntegrator.install(
+                [_gopls_dep()],
+                project_root=tmp_path,
+                target_runtimes=["opencode"],
+                fail_on_write_error=True,
+            )
+
     def test_interrupted_install_write_keeps_existing_config(self, tmp_path):
         from apm_cli.install.errors import RequiredIntegrationError
 

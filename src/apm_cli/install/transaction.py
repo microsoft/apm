@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
+from apm_cli.install.failure_residue import _report_kept_journal
+from apm_cli.install.failure_residue import kept_journal_remedy as kept_journal_remedy
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -259,56 +261,6 @@ def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> No
         replay_abandoned_deploys(get_modules_dir(scope), logger, get_manifest_path(scope))
 
 
-def _report_kept_journal(exc: Any, logger: Any) -> None:
-    """Name each path of a journal replay kept, and where its copies are."""
-    if logger is None:
-        return
-    if exc.home is not None:
-        _report_group_writable_home(exc, logger)
-        return
-    if exc.applied:
-        logger.error("An interrupted install left deployed files that could not all be restored:")
-    else:
-        logger.error(
-            "An interrupted install left a deploy journal that cannot be replayed "
-            "safely; nothing was restored:"
-        )
-    for path, reason in exc.issues:
-        logger.error(f"  {path}: {reason}")
-    logger.error(kept_journal_remedy(exc.store))
-
-
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
-    )
-
-
-def _report_group_writable_home(exc: Any, logger: Any) -> None:
-    """Name APM_HOME, its fix and the paths an interrupted install left (#5385)."""
-    logger.warning(
-        f"An interrupted install left deployed files, but APM_HOME ({exc.home}) is group "
-        "writable and its group cannot be shown private to you, so they were not restored:"
-    )
-    for path, _reason in exc.issues:
-        logger.warning(f"  {path}")
-    import shlex
-
-    logger.warning(
-        f"Run 'chmod g-w {shlex.quote(str(exc.home))}', then run the command again; "
-        f"the journal is kept at {exc.store} and is replayed then."
-    )
-
-
 class InstallTransaction:
     """Own install completion meaning and rollback-scoped filesystem state.
 
@@ -381,6 +333,8 @@ class InstallTransaction:
         except BaseException:
             self._release_workspace_lock()
             raise
+        self.prepared_sources = contextlib.ExitStack()
+        self.publish_patch_lockfile = False
         self._lock = threading.RLock()
         self._deploy_journal: DeployJournal | None = None
         self._journal_released = False
@@ -510,23 +464,43 @@ class InstallTransaction:
 
     def commit(self, result: InstallResult) -> InstallResult:
         """Finalize staged resolution paths and mark *result* committed."""
+
+        def settle() -> None:
+            if self.publish_patch_lockfile or not self._settle_at_lockfile_commit():
+                self._settle_deploy_journal()
+            cleanup_issues = self._resolution.commit() or []
+            self.committed = True
+            self._settle_materialization_moves()
+            self._ref_pins.commit()
+            self._verdicts.commit()
+            self._completed = True
+            cleanup_issues.extend(self._resolution.remove_abandoned_roots())
+            self._report_resolution_cleanup_issues(cleanup_issues)
+            self._publish_deploy_evidence()
+            self._settle_manifest_journal()
+
         with self._lock:
             if self._rolled_back:
                 raise RuntimeError("Cannot commit an install transaction after rollback")
             try:
                 if not self.committed:
-                    if not self._settle_at_lockfile_commit():
-                        self._settle_deploy_journal()
-                    cleanup_issues = self._resolution.commit() or []
-                    self.committed = True
-                    self._settle_materialization_moves()
-                    self._ref_pins.commit()
-                    self._verdicts.commit()
-                    self._completed = True
-                    cleanup_issues.extend(self._resolution.remove_abandoned_roots())
-                    self._report_resolution_cleanup_issues(cleanup_issues)
-                    self._publish_deploy_evidence()
-                    self._settle_manifest_journal()
+                    if self.publish_patch_lockfile:
+                        from apm_cli.deps.lockfile_write_authority import (
+                            LockfileCommitError,
+                            after_lockfile_commit,
+                            discard_staged_lockfile_writes,
+                            flush_lockfile_writes,
+                        )
+
+                        # Later receipt callbacks can fail after the lockfile is durable.
+                        after_lockfile_commit(settle, first=True)
+                        try:
+                            flush_lockfile_writes()
+                        except LockfileCommitError:
+                            discard_staged_lockfile_writes()
+                            raise
+                    if not self.committed:
+                        settle()
                 if (
                     self._validation is not None
                     and self._validation.has_failures
@@ -540,7 +514,7 @@ class InstallTransaction:
                 raise
             finally:
                 if self.committed:
-                    self._release_workspace_lock()
+                    self._close_attempt_resources()
 
     def hold_deploy_evidence(self) -> None:
         """Take what the pipeline staged for the deploy store into this attempt.
@@ -601,7 +575,7 @@ class InstallTransaction:
                     self._report_resolution_cleanup_issues(cleanup_issues)
                     self._completed = True
                 finally:
-                    self._release_workspace_lock()
+                    self._close_attempt_resources()
             return result
         if result.disposition in {
             InstallDisposition.CANCELLED,
@@ -889,7 +863,7 @@ class InstallTransaction:
                 self._rolled_back = True
                 self._completed = True
             finally:
-                self._release_workspace_lock()
+                self._close_attempt_resources()
 
     def fail(self, error: BaseException) -> InstallResult:
         """Rollback and return a structured failed install result."""
@@ -919,6 +893,12 @@ class InstallTransaction:
             self._manifest_existed,
             link=getattr(self, "_manifest_link", None),
         )
+
+    def _close_attempt_resources(self) -> None:
+        try:
+            self.prepared_sources.close()
+        finally:
+            self._release_workspace_lock()
 
     def _release_workspace_lock(self) -> None:
         """Release this transaction's nested lifecycle acquisition once."""

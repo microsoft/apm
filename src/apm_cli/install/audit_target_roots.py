@@ -31,6 +31,13 @@ def replay_deployment_frame(
     return project_root / APM_MODULES_DIR, (scratch_root, project_root)
 
 
+def prepare_replay_target_roots(scratch_root: Path, targets: list[TargetProfile]) -> list[str]:
+    """Seed scratch roots and identify the live paths protected during replay."""
+    for target in targets:
+        (scratch_root / target.root_dir).mkdir(parents=True, exist_ok=True)
+    return [*sorted(governed_root_dirs(targets)), "apm.lock.yaml", "AGENTS.md"]
+
+
 def governed_root_dirs(targets: list[TargetProfile] | None) -> set[str]:
     """Return the set of top-level managed directory names to walk.
 

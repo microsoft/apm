@@ -206,6 +206,7 @@
         "src/apm_cli/claude_plugins/registrar.py",
         "src/apm_cli/native_plugins/carry.py",
         "src/apm_cli/native_plugins/claude_marketplaces.py",
+        "src/apm_cli/claude_plugins/prepared_copy.py",
         "src/apm_cli/native_plugins/layout.py",
         "src/apm_cli/native_plugins/record.py",
         "src/apm_cli/native_plugins/scopes.py",
@@ -227,6 +228,7 @@
         "src/apm_cli/codex_plugins/ledger.py",
         "src/apm_cli/codex_plugins/manifest.py",
         "src/apm_cli/codex_plugins/registrar.py",
+        "src/apm_cli/codex_plugins/prepared_snapshot.py",
         "src/apm_cli/codex_plugins/snapshot.py",
         "src/apm_cli/install/phases/codex_plugins.py",
         "src/apm_cli/utils/content_hash.py",
@@ -243,6 +245,7 @@
       "owner": "copilot_plugins/registrar.py (plan_legacy_copilot_retirement), applied inside claude_plugins/registrar.py reconcile_native_plugins",
       "selectors": [
         "src/apm_cli/copilot_plugins/registrar.py",
+        "src/apm_cli/copilot_plugins/generations.py",
         "src/apm_cli/copilot_plugins/settings.py"
       ],
       "guards": ["marketplace-integrations-copilot-ownership"]

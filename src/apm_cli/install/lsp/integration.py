@@ -14,10 +14,13 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from apm_cli.core.command_logger import InstallLogger
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.context import InstallContext
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.lsp import LSPDependency
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -119,7 +122,10 @@ def _resolve_lsp_target_runtimes(
     )
 
 
-def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
+def _graph_declares_trusted_lsp(
+    ctx: "InstallContext",
+    effective_sources: "Mapping[str, EffectiveServiceSource] | None" = None,
+) -> bool:
     """Return whether the root or a resolved package declares a trusted LSP server.
 
     Reads each downloaded package manifest; a package whose LSP executables
@@ -127,11 +133,14 @@ def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
     """
     from types import SimpleNamespace
 
+    from apm_cli.install.commit_gate import prospective_lockfile
     from apm_cli.install.exec_gate import check_executable_approval
     from apm_cli.install.template import effective_allow_map
+    from apm_cli.integration.service_sources import ServiceSourceError, effective_service_manifest
     from apm_cli.models.apm_package import APMPackage
 
-    if ctx.apm_package.get_lsp_dependencies():
+    trusted = bool(ctx.apm_package.get_lsp_dependencies())
+    if trusted and not effective_sources:
         return True
     graph = ctx.dependency_graph
     dependencies = (
@@ -144,14 +153,24 @@ def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
     # Resolved once, on the first package that declares LSP servers.
     allow_map = closed_exec_map(None)
     allow_resolved = False
+    lock = (
+        prospective_lockfile(ctx) if effective_sources else getattr(ctx, "existing_lockfile", None)
+    )
     for dep_ref in dependencies:
-        install_path = dep_ref.get_install_path(ctx.apm_modules_dir)
-        manifest = manifest_file(install_path)
+        key = dep_ref.get_unique_key()
+        locked = lock.get_dependency(key) if lock is not None else None
+        routed = effective_service_manifest(key, locked, effective_sources)
+        manifest = routed or manifest_file(dep_ref.get_install_path(ctx.apm_modules_dir))
         try:
             declared = (
-                manifest.is_file() and APMPackage.from_apm_yml(manifest).get_lsp_dependencies()
+                manifest.is_file()
+                and APMPackage.from_apm_yml(manifest, create_config=False).get_lsp_dependencies()
             )
-        except Exception:
+        except Exception as exc:
+            if routed is not None:
+                raise ServiceSourceError(
+                    f"Cannot parse effective LSP manifest for {key}: {exc}"
+                ) from exc
             _log.debug("Skipping unreadable package manifest %s", manifest, exc_info=True)
             continue
         if not declared:
@@ -160,13 +179,19 @@ def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
             allow_map, allow_resolved = effective_allow_map(ctx), True
         # Pinned-hook admission reads the package's files, so the approval owner
         # needs its install path as well as its identity (#4658).
-        package_info = SimpleNamespace(dependency_ref=dep_ref, install_path=install_path)
+        package_info = SimpleNamespace(dependency_ref=dep_ref, install_path=manifest.parent)
         if check_executable_approval(dep_ref.get_unique_key(), package_info, allow_map)[4]:
-            return True
-    return False
+            if not effective_sources:
+                return True
+            trusted = True
+    return trusted
 
 
-def preflight_lsp_targets(ctx: "InstallContext") -> None:
+def preflight_lsp_targets(
+    ctx: "InstallContext",
+    *,
+    effective_sources: "Mapping[str, EffectiveServiceSource] | None" = None,
+) -> None:
     """Fail an install before its first target write when LSP has no capable target.
 
     The pipeline runs this after packages are downloaded (their manifests are
@@ -175,7 +200,7 @@ def preflight_lsp_targets(ctx: "InstallContext") -> None:
     preflight = getattr(ctx, "lsp_preflight", None)
     if not isinstance(preflight, LspPreflight) or ctx.lockfile_only:
         return
-    if not _graph_declares_trusted_lsp(ctx):
+    if not _graph_declares_trusted_lsp(ctx, effective_sources):
         return
     from apm_cli.core.scope import InstallScope
 
@@ -632,6 +657,7 @@ def prepare_lsp_integration(  # noqa: PLR0913
     executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     no_policy: bool = False,
     claude_native_keys: frozenset[str] = frozenset(),
+    effective_sources: "Mapping[str, EffectiveServiceSource] | None" = None,
 ) -> PreparedLspIntegration:
     """Collect trusted declarations once before native-service reconciliation."""
     from apm_cli.integration.lsp_integrator import LSPIntegrator
@@ -645,12 +671,17 @@ def prepare_lsp_integration(  # noqa: PLR0913
     if not isinstance(lsp_deps, list):
         logger.verbose_detail("LSP dependencies were not a list; defaulting to empty")
         lsp_deps = []
-    if should_install and apm_modules_path.exists():
+    if should_install and (
+        effective_sources
+        or apm_modules_path.exists()
+        or (existing_lock is not None and any(existing_lock.patch_evidence()))
+    ):
         transitive_lsp = LSPIntegrator.collect_transitive(
             apm_modules_path,
             lock_path,
             diagnostics=diagnostics,
             claude_native_keys=claude_native_keys,
+            effective_sources=effective_sources,
         )
         if transitive_lsp:
             logger.verbose_detail(f"Collected {len(transitive_lsp)} transitive LSP dependency(ies)")

@@ -232,6 +232,7 @@ def load_org_policy(project_root: Path, logger: CommandLogger | None = None) -> 
 
 @click.command("approve", short_help="Approve executable primitives for packages")
 @click.argument("packages", nargs=-1)
+@click.option("--retained-patch", is_flag=True, help="Review and pin one retained patch image.")
 @click.option("--pending", is_flag=True, help="List packages with unapproved executables.")
 @click.option("--all", "approve_all", is_flag=True, help="Approve every package with executables.")
 @click.option(
@@ -269,6 +270,7 @@ def approve_cmd(
     list_decisions: bool,
     user_scope: bool,
     global_scope: bool,
+    retained_patch: bool = False,
 ) -> None:
     """Approve executable primitives (hooks, MCP, LSP, bin, canvas) for packages.
 
@@ -297,6 +299,12 @@ def approve_cmd(
     try:
         _reject_quoted_specs(packages, "approve", user_store=user_scope, global_scope=global_scope)
         manifest = _find_manifest(user_scope, global_scope)
+
+        if retained_patch:
+            if len(packages) != 1 or any((pending, approve_all, recommended, list_decisions)):
+                raise click.UsageError("--retained-patch requires one canonical dependency key.")
+            _approve_retained_patch(manifest, user_scope, packages[0], logger)
+            return
 
         if list_decisions:
             _list_decisions(manifest, logger=logger)
@@ -811,6 +819,130 @@ def _approve_all_pending(
     pending = _without_policy_denied(manifest, pending, logger=logger)
     if pending:
         _record_and_save(manifest, user_scope, allow, deny, pending, logger=logger, bulk=True)
+
+
+def _approve_retained_patch(manifest, user_scope, key, logger):
+    """Review a retained image reconstructed from the verified upstream cache."""
+    from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+    from ..deps.patch_evidence import LockedPatchEvidence, PreparedPatchEvidence
+    from ..install.audit_patches import (
+        PatchReplayError,
+        verify_audit_patch_policy,
+    )
+    from ..install.exec_gate import trust_context_for_policy
+    from ..install.patch_consent import is_native_patch_source
+    from ..install.patch_image import VerifiedPackageSource, patched_source_image
+    from ..install.patch_preparation import load_patch_intents, patch_package_boundary
+    from ..integration.service_sources import EffectiveServiceSource
+    from ..policy.matcher import check_dependency_allowed
+    from ..security.executables import (
+        _is_interactive,
+        locked_dependency_approval,
+    )
+
+    if not _is_interactive():
+        raise click.ClickException(
+            "Review retained patch executable consent in an interactive terminal."
+        )
+    try:
+        intent = load_patch_intents(manifest.parent).get(key)
+        lock = LockFile.read(get_lockfile_path(manifest.parent))
+        dependency = lock.dependencies.get(key) if lock is not None else None
+        if intent is None or dependency is None or dependency.get_unique_key() != key:
+            raise ValueError(
+                "a canonical root patch registration and its upstream lock row are required"
+            )
+        ref = dependency.to_dependency_ref()
+        approval = locked_dependency_approval(dependency, ref.reference or "")
+        policy = _load_org_policy(manifest.parent, logger=logger)
+        verify_audit_patch_policy(policy, {key})
+        if policy.dependencies is not None:
+            allowed, reason = check_dependency_allowed(ref, policy.dependencies)
+            if not allowed:
+                raise ValueError(reason)
+        pin = dependency.resolved_commit or dependency.version
+        if (
+            ref.is_local
+            or approval.original_identity is not None
+            or not pin
+            or pin == "cached"
+            or not dependency.content_hash_framed
+            or not dependency.content_hash
+        ):
+            raise ValueError("verified remote upstream evidence is required")
+        source = ref.get_install_path(manifest.parent / "apm_modules")
+        evidence = VerifiedPackageSource(
+            key, pin, dependency.content_hash, carried_licenses=dependency.carried_licenses
+        )
+        with patched_source_image(
+            source,
+            evidence,
+            intent.artifact,
+            allow_unused=intent.allow_unused,
+            **patch_package_boundary(ref),
+        ) as image:
+            if image.patch_hash != intent.digest:
+                raise ValueError("patch artifact digest differs from the validated registration")
+            record = LockedPatchEvidence(
+                key, intent.path, image.patch_hash, image.image_hash, image.skipped
+            )
+            effective = EffectiveServiceSource(
+                image.path, PreparedPatchEvidence(record, evidence.content_hash)
+            )
+            native = dependency.native_plugin is not None or is_native_patch_source(source)
+            if native != is_native_patch_source(image.path):
+                raise ValueError("retained patch changes the package's native source kind")
+            trust = trust_context_for_policy(manifest, policy)
+            payload = _confirm_retained_patch(
+                effective, source, intent, trust, approval.key, native=native
+            )
+            if payload is False:
+                return
+            _save_retained_patch_consent(manifest, user_scope, effective, intent, payload)
+    except (OSError, ValueError, LockfileFormatError, PatchReplayError) as exc:
+        raise click.ClickException(f"Cannot approve retained patch for {key}: {exc}") from exc
+    _rich_success(f"Approved retained patch executable content for {key}.")
+
+
+def _confirm_retained_patch(effective, source, intent, trust, approval_key, *, native):
+    from ..install.patch_consent import (
+        check_patch_denials,
+        native_patch_payload_fingerprint,
+        patch_executable_types,
+    )
+
+    record = effective.evidence.record
+    types = patch_executable_types(effective, source, native=native)
+    payload = native_patch_payload_fingerprint(effective) if native else None
+    if not types and not native:
+        raise ValueError("the package declares no executables to approve")
+    check_patch_denials(trust, record.package, approval_key, types or frozenset({"hooks"}))
+    _rich_echo(f"{record.package} patched image {record.image_hash}")
+    _rich_echo(f"Patch artifact: {intent.path} ({intent.digest})")
+    _rich_echo(f"Executable types: {', '.join(sorted(types)) or 'none detected'}")
+    if not click.confirm("Approve executable content for this exact patched image?"):
+        return False
+    if payload is not None:
+        _rich_echo(f"Native payload fingerprint: {payload}")
+        if not click.confirm("Approve this exact native payload separately?"):
+            return False
+    return payload
+
+
+def _save_retained_patch_consent(manifest, user_scope, effective, intent, payload):
+    from ..install.patch_preparation import load_patch_intents
+    from ..security.executables import PATCHED_NATIVE_GRANT_KEY, RETAINED_PATCH_GRANT_KEY
+
+    record = effective.evidence.record
+    if load_patch_intents(manifest.parent).get(record.package) != intent:
+        raise ValueError("the retained patch changed during review")
+    effective.manifest(record.package)
+    allow, deny = _load_store(manifest, user_scope)
+    grants = allow.setdefault(record.package, {})
+    grants[RETAINED_PATCH_GRANT_KEY] = record.image_hash
+    if payload is not None:
+        grants.setdefault(PATCHED_NATIVE_GRANT_KEY, {})[payload] = record.image_hash
+    _save_store(manifest, user_scope, allow, deny)
 
 
 def _select_packages(

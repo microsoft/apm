@@ -1040,8 +1040,10 @@ def test_package_selector_identity_cannot_bypass_interpreted_references(
         ),
         pytest.param(
             "src/apm_cli/install/pipeline.py",
-            "        transaction.release_deploy_targets()\n",
-            "",
+            "        if not (ctx.effective_patch_sources or ctx.retired_patch_keys):\n"
+            "            transaction.release_deploy_targets()\n",
+            "        if not (ctx.effective_patch_sources or ctx.retired_patch_keys):\n"
+            "            pass\n",
             id="commit-order-journal-never-released",
         ),
         pytest.param(
@@ -1478,12 +1480,12 @@ def test_pinned_constraint_tag_name_must_use_resolver_owner(path: str, old: str,
             "def canonicalize_hook_sidecar_disabled(",
         ),
         (
-            "src/apm_cli/install/drift.py",
+            "src/apm_cli/install/drift_replay_support.py",
             "s_bytes = canonicalize_hook_sidecar(s_bytes)",
             "s_bytes = s_bytes",
         ),
         (
-            "src/apm_cli/install/drift.py",
+            "src/apm_cli/install/drift_replay_support.py",
             "p_bytes = canonicalize_hook_sidecar(p_bytes)",
             "p_bytes = p_bytes",
         ),
@@ -2838,8 +2840,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-mcp-declaration-scope",
         rule_id="mutation_writes.mcp_declaration_scope",
         path="src/apm_cli/integration/mcp_config_view.py",
-        old="root.get_all_mcp_dependencies()",
-        new="root.get_mcp_deps()",
+        old="root_deps = root.get_all_mcp_dependencies()",
+        new="root_deps = root.get_mcp_deps()",
         intent="MCP config view stops deriving scope from the aggregated declaration owner.",
     ),
     MutationCase(
@@ -3140,7 +3142,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-drift-claim-classification",
         rule_id="install-deployment-drift-claim-classification",
-        path="src/apm_cli/install/drift.py",
+        path="src/apm_cli/install/drift_replay_support.py",
         old="unmanaged = unmanaged_skill or claims.unclaimed(rel)",
         new="unmanaged = unmanaged_skill",
         intent="Audit reports an unclaimed differing file as a managed local edit.",
@@ -3353,8 +3355,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-lsp-capability-gate",
         rule_id="install-deployment-lsp-capability-gate",
         path="src/apm_cli/install/phases/integrate.py",
-        old="    preflight_lsp_targets(ctx)\n",
-        new="",
+        old="        preflight_lsp_targets(ctx)\n",
+        new="        pass\n",
         intent="The integrate phase deploys packages without the LSP capability gate.",
     ),
     MutationCase(
@@ -4668,7 +4670,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-egress-route-policy",
         rule_id="transport-platform-egress-route-policy",
-        path="src/apm_cli/install/pipeline.py",
+        path="src/apm_cli/install/pipeline_entry.py",
         old="if is_refused(EgressSurface.SOURCE_PROBE):",
         new="if False:",
         intent="The update auth preflight probes source hosts without asking the egress-route owner.",

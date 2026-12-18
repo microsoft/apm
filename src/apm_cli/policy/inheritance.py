@@ -212,6 +212,7 @@ def _merge_dependencies(parent: DependencyPolicy, child: DependencyPolicy) -> De
             _RESOLUTION_LEVELS, parent.require_resolution, child.require_resolution
         ),
         max_depth=min(parent.max_depth, child.max_depth),
+        deny_patched=parent.deny_patched or child.deny_patched,
         # Strict-wins: once a parent (org) policy enables the pin
         # requirement, a child cannot relax it. This matches
         # ``allow``/``deny``/``require`` semantics where the child can

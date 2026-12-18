@@ -270,6 +270,8 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
         user_scope: bool,
         force: bool,
         diagnostics,
+        verify_only: bool = False,
+        require_binding: bool = False,
     ) -> IntegrationResult:
         """Deploy workflow-shape prompts as Copilot App workflow rows.
 
@@ -322,6 +324,10 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
         """
         db_path = _db_mod.resolve_copilot_app_db_path()
         if db_path is None:
+            if verify_only:
+                raise CopilotAppDbError(
+                    "Cannot verify workflow deployment without the Copilot App database"
+                )
             return IntegrationResult(0, 0, 0, [])
 
         owner = _derive_package_owner(package_info)
@@ -407,7 +413,9 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
                 package=pkg_name,
             )
 
-        if repo_ctx is not None:
+        if repo_ctx is not None and verify_only:
+            project_id = _db_mod.workflow_project_id(db_path, repo_ctx.repo_root)
+        elif repo_ctx is not None:
             if _ws_mod.ws_available():
                 try:
                     with WsClient() as client:
@@ -453,6 +461,12 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
                             package=pkg_name,
                         )
 
+        if require_binding and (
+            repo_ctx is None
+            or project_id != _db_mod.workflow_project_id(db_path, repo_ctx.repo_root)
+        ):
+            raise CopilotAppDbError("Cannot verify the project binding for a retained workflow")
+
         if was_created and diagnostics is not None:
             # See github/github-app#5483 -- the App webview does not
             # currently refresh on externally-inserted ``projects``
@@ -474,6 +488,15 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
         synthetic_root = db_path.parent / "workflows"
         files_integrated = 0
         target_paths: list[Path] = []
+        expected_receipts: dict[str, str] = {}
+        workflow_ids = [
+            namespaced_id(owner, pkg_name, path.name.removesuffix(".prompt.md"))
+            for path, _, _ in parsed
+        ]
+        if len(workflow_ids) != len(set(workflow_ids)):
+            raise CopilotAppDbError(
+                f"Ambiguous Copilot App workflow identities in package {pkg_name}"
+            )
         for source_file, post, schedule in parsed:
             prompt_stem = source_file.name.removesuffix(".prompt.md")
             wf_id = namespaced_id(owner, pkg_name, prompt_stem)
@@ -492,9 +515,24 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
                 mode=schedule.mode,
                 project_id=project_id,
             )
+            locator = _db_mod.to_lockfile_uri(wf_id)
+            expected = _db_mod.expected_workflow_receipt_hash(row)
+            if verify_only:
+                if _db_mod.workflow_receipt_hash(db_path, locator) != expected:
+                    raise CopilotAppDbError(
+                        f"Stored workflow differs from expected replay: {locator}"
+                    )
+                expected_receipts[locator] = expected
+                target_paths.append(synthetic_root / wf_id)
+                continue
             try:
-                _db_mod.deploy_workflow(db_path, row)
+                if require_binding:
+                    _db_mod.deploy_workflow(db_path, row, require_same_project=True)
+                else:
+                    _db_mod.deploy_workflow(db_path, row)
             except CopilotAppDbError as exc:
+                if require_binding:
+                    raise
                 if diagnostics is not None:
                     diagnostics.warn(
                         message=f"Could not deploy {prompt_stem!r} to Copilot App: {exc}",
@@ -504,6 +542,7 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
                 continue
             files_integrated += 1
             target_paths.append(synthetic_root / wf_id)
+            expected_receipts[locator] = expected
 
         return IntegrationResult(
             files_integrated=files_integrated,
@@ -511,6 +550,7 @@ class CopilotAppWorkflowIntegrator(BaseIntegrator):
             files_skipped=files_skipped,
             target_paths=target_paths,
             links_resolved=0,
+            expected_workflow_receipts=expected_receipts,
             files_adopted=0,
         )
 

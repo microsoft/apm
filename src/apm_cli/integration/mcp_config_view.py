@@ -30,6 +30,7 @@ from apm_cli.deps.path_anchoring import (
 )
 from apm_cli.deps.plugin_root_render import plugin_root_of
 from apm_cli.integration._shared import deduplicate_deps
+from apm_cli.integration.service_sources import ServicePackageSources
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.models.validation import PackageType, detect_package_type
@@ -46,6 +47,7 @@ from apm_cli.security.trust_fingerprint import evidence_fingerprint
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.integration.service_sources import EffectiveServiceSource
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 
@@ -119,6 +121,30 @@ class CurrentMcpConfigView:
     # exactly the evidence this run would record, so recorded evidence must equal it.
     selection_replayed: bool = False
 
+    def report_admitted_dependencies(self, root: APMPackage, logger):
+        from apm_cli.security.trust import warn_one_off_trust
+
+        transitive_count = max(0, len(self.dependencies) - len(root.get_all_mcp_dependencies()))
+        if transitive_count:
+            logger.verbose_detail(f"Collected {transitive_count} transitive MCP dependency(ies)")
+        warn_one_off_trust(self.one_off_admitted, logger)
+        return list(self.dependencies)
+
+    def require_verified_patch_sources(self, lockfile, effective_sources) -> None:
+        """Refuse deployment when source discovery could not verify a patched package."""
+        from apm_cli.integration.service_sources import ServiceSourceError
+
+        if lockfile is None:
+            return
+        patch_keys = lockfile.patch_evidence().keys() | (effective_sources or {}).keys()
+        problems = [
+            f"{problem.package_key}: {problem.message}"
+            for problem in self.problems
+            if problem.package_key in patch_keys
+        ]
+        if problems:
+            raise ServiceSourceError("Cannot verify prepared MCP sources. " + "; ".join(problems))
+
     @classmethod
     def select(
         cls,
@@ -134,7 +160,7 @@ class CurrentMcpConfigView:
         include_dependency_mcp: bool = True,
         allow_pending: bool | None = None,
         active_package_keys: frozenset[str] | None = None,
-        claude_native_keys: frozenset[str] = frozenset(),
+        package_sources: ServicePackageSources | None = None,
     ) -> CurrentMcpConfigView:
         """Derive the view install, ``--frozen`` and audit compare with the lockfile.
 
@@ -146,6 +172,7 @@ class CurrentMcpConfigView:
         accepts any reason the server's structure permits, while consent is
         re-checked through ``consent_problems``.
         """
+        package_sources = package_sources or ServicePackageSources()
         view = cls.derive(
             root,
             lockfile,
@@ -157,7 +184,8 @@ class CurrentMcpConfigView:
             verify_admitted=exact and recorded is not None,
             allow_pending=allow_pending,
             active_package_keys=active_package_keys,
-            claude_native_keys=claude_native_keys,
+            claude_native_keys=package_sources.claude_native_keys,
+            effective_sources=package_sources.effective_sources,
         )
         if exact:
             view = replace(view, selection_replayed=True)
@@ -180,6 +208,7 @@ class CurrentMcpConfigView:
         allow_pending: bool | None = None,
         active_package_keys: frozenset[str] | None = None,
         claude_native_keys: frozenset[str] = frozenset(),
+        effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
     ) -> CurrentMcpConfigView:
         """Derive MCP truth for the resolver's complete active graph, when supplied.
 
@@ -205,7 +234,7 @@ class CurrentMcpConfigView:
                 verify_admitted=verify_admitted,
                 allow_pending=allow_pending,
                 active_package_keys=active_package_keys,
-                claude_native_keys=claude_native_keys,
+                package_sources=ServicePackageSources(claude_native_keys, effective_sources),
             )
         # Root is the authoring project: both prod and dev MCP are intentionally
         # included here (behaviour introduced in #1780). Transitive package deps
@@ -421,6 +450,8 @@ class CurrentMcpConfigView:
         for key, dependency in lockfile.dependencies.items():
             if key != "." and dependency.name:
                 declarers.setdefault(dependency.name, []).append(key)
+            if dependency.patch is not None and dependency.name != key:
+                declarers.setdefault(key, []).append(key)
         pending_names = {
             name
             for name, keys in declarers.items()
@@ -1071,7 +1102,7 @@ def _collect_locked_dependencies(
     verify_admitted: bool = False,
     allow_pending: bool | None = None,
     active_package_keys: frozenset[str] | None = None,
-    claude_native_keys: frozenset[str] = frozenset(),
+    package_sources: ServicePackageSources | None = None,
 ) -> _CollectedDependencies:
     """Collect MCP declarations from only package manifests named by the lockfile.
 
@@ -1079,17 +1110,22 @@ def _collect_locked_dependencies(
     (``claude_plugins.admission.native_service_runtimes``); writers skip them.
     """
     from apm_cli.claude_plugins.admission import native_service_runtimes
+    from apm_cli.integration.service_sources import ServiceSourceError, effective_service_manifest
 
+    package_sources = package_sources or ServicePackageSources()
+    effective_sources = package_sources.effective_sources
     result = _CollectedDependencies()
+    if effective_sources and (
+        lockfile is None or effective_sources.keys() - lockfile.dependencies.keys()
+    ):
+        raise ServiceSourceError(
+            "Effective MCP sources require matching locked dependency identities"
+        )
     if lockfile is None:
         return result
 
     collected = result.dependencies
-    problems = result.problems
     fingerprints = result.fingerprints
-    omissions = result.omissions
-    refusable = result.refusable
-    pending_packages = result.pending_packages
     direct_roots: dict[str, set[str] | None] = {}
     direct_index = DirectDependencyIndex(lockfile)
     parent_index = build_local_parent_index(lockfile)
@@ -1101,9 +1137,17 @@ def _collect_locked_dependencies(
             active_package_keys is not None and package_key not in active_package_keys
         ):
             continue
+        if (
+            allow_pending
+            and dependency.patch is not None
+            and (effective_sources is None or package_key not in effective_sources)
+        ):
+            result.pending_packages.add(package_key)
+            continue
         fallback_path = _fallback_manifest_path(dependency, modules_root, project_root)
         try:
-            manifest_path = _package_manifest_path(
+            routed = effective_service_manifest(package_key, dependency, effective_sources)
+            manifest_path = routed or _package_manifest_path(
                 dependency,
                 lockfile,
                 modules_root,
@@ -1113,7 +1157,7 @@ def _collect_locked_dependencies(
                 resolved_cache=resolved_cache,
             )
         except LocalResolutionError as exc:
-            problems.append(
+            result.problems.append(
                 McpSourceProblem(
                     package_key=package_key,
                     manifest_path=fallback_path,
@@ -1125,7 +1169,7 @@ def _collect_locked_dependencies(
             )
             continue
         except (OSError, ValueError) as exc:
-            problems.append(
+            result.problems.append(
                 McpSourceProblem(
                     package_key=package_key,
                     manifest_path=fallback_path,
@@ -1143,7 +1187,7 @@ def _collect_locked_dependencies(
             # A local Claude plugin's synthesized manifest is rebuilt from its
             # verified source during install; strict post-restoration checks
             # still compare it with the lockfile.
-            pending_packages.add(package_key)
+            result.pending_packages.add(package_key)
             if logger is not None:
                 logger.verbose_detail(
                     f"Deferring cold-cache MCP verification for '{package_key}' "
@@ -1153,6 +1197,7 @@ def _collect_locked_dependencies(
 
         if (
             allow_pending
+            and routed is None
             and dependency.source != "local"
             and (
                 not manifest_path.parent.exists()
@@ -1173,7 +1218,7 @@ def _collect_locked_dependencies(
                     require_locked=True,
                 )
             except ValueError as exc:
-                problems.append(
+                result.problems.append(
                     McpSourceProblem(
                         package_key,
                         manifest_path,
@@ -1181,7 +1226,7 @@ def _collect_locked_dependencies(
                     )
                 )
             else:
-                pending_packages.add(package_key)
+                result.pending_packages.add(package_key)
                 if logger is not None:
                     logger.verbose_detail(
                         f"Deferring cold-cache MCP verification for '{package_key}' "
@@ -1215,7 +1260,7 @@ def _collect_locked_dependencies(
                     diagnostics.warn(warning)
                 elif logger is not None:
                     logger.warning(warning)
-            problems.append(
+            result.problems.append(
                 McpSourceProblem(
                     package_key=package_key,
                     manifest_path=manifest_path,
@@ -1240,7 +1285,7 @@ def _collect_locked_dependencies(
             )
             authored_declarations = _authored_mcp_declarations(manifest)
         except (OSError, ValueError, UnicodeError, yaml.YAMLError) as exc:
-            problems.append(
+            result.problems.append(
                 McpSourceProblem(
                     package_key=package_key,
                     manifest_path=manifest_path,
@@ -1264,11 +1309,11 @@ def _collect_locked_dependencies(
             target = _strip_version(approval_keys[0]) if approval_keys else package_key
             result.approval_targets.setdefault(mcp_dependency.name, target)
             if mcp_dependency.requires_transitive_trust and dependency.depth > 1:
-                refusable.add(mcp_dependency.name)
+                result.refusable.add(mcp_dependency.name)
             if mcp_dependency.is_self_defined:
                 result.gated.add(mcp_dependency.name)
             if not include_dependency_mcp and mcp_dependency.name not in admitted:
-                omissions.setdefault(
+                result.omissions.setdefault(
                     mcp_dependency.name, {"declaration": fingerprint, "reason": "only-apm"}
                 )
                 continue
@@ -1280,9 +1325,11 @@ def _collect_locked_dependencies(
                 approval_keys,
             )
             verdict = admission.admit(subject)
-            native_runtimes = native_service_runtimes(package_key, dependency, claude_native_keys)
+            native_runtimes = native_service_runtimes(
+                package_key, dependency, package_sources.claude_native_keys
+            )
             if not verdict.allowed:
-                omissions.setdefault(
+                result.omissions.setdefault(
                     mcp_dependency.name,
                     {"declaration": fingerprint, "reason": str(verdict.reason)},
                 )
@@ -1315,10 +1362,15 @@ def _collect_locked_dependencies(
                     logger,
                     f"Trusting direct dependency MCP '{mcp_dependency.name}' from '{declarer}'",
                 )
+            effective = (effective_sources or {}).get(package_key)
+            if effective is not None:
+                from apm_cli.integration.service_sources import render_effective_mcp_paths
+
+                mcp_dependency = render_effective_mcp_paths(mcp_dependency, effective, modules_root)
             collected.append(
                 replace(
                     mcp_dependency,
-                    resolved_by=declarer,
+                    resolved_by=package_key if effective is not None else declarer,
                     approval_keys=approval_keys,
                     native_runtimes=native_runtimes,
                     declared_depth=dependency.depth or 1,
@@ -1453,6 +1505,7 @@ def _collect_transitive_compat(
 ) -> list[MCPDependency]:
     """Implement the legacy MCPIntegrator traversal through this owner."""
     from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.service_sources import ServiceSourceError
 
     if not modules_root.exists():
         return []
@@ -1466,6 +1519,8 @@ def _collect_transitive_compat(
             diagnostics=diagnostics,
             logger=logger,
         )
+    if lockfile.patch_evidence():
+        raise ServiceSourceError("Retained MCP declarations require verified effective sources")
     project_root = lock_path.parent if lock_path is not None else Path.cwd()
     with ExitStack() as scratch:
         collected = _collect_locked_dependencies(

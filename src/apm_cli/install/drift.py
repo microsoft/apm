@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import atexit
 import tempfile
-import tracemalloc
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copytree, rmtree
@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
+from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
@@ -48,9 +49,6 @@ from apm_cli.deps.path_anchoring import (
     build_local_parent_index,
     resolve_local_dep_base,
     resolve_local_dep_dir,
-)
-from apm_cli.install.audit_target_roots import (
-    canvas_deploy_prefixes as _canvas_deploy_prefixes,
 )
 from apm_cli.install.audit_target_roots import (
     governed_root_dirs as _governed_root_dirs,
@@ -64,7 +62,7 @@ from apm_cli.install.drift_render import (
     CheckLogger as CheckLogger,
 )
 from apm_cli.install.drift_render import (
-    _inline_diff_for,
+    _inline_diff_for as _inline_diff_for,
 )
 from apm_cli.install.drift_render import (
     render_drift as render_drift,
@@ -87,6 +85,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
+from apm_cli.integration.canvas_integrator import CanvasIntegrator
 from apm_cli.utils.console import STATUS_SYMBOLS
 from apm_cli.utils.guards import _ReadOnlyProjectGuard
 
@@ -94,7 +93,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.cache_pin import ColdPublisherEvidence
     from apm_cli.install.replay_transport import DeclaredTransportIndex
+    from apm_cli.integration.service_sources import EffectiveServiceSource
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +130,8 @@ class ReplayConfig:
     include_recorded_targets: bool = False
     # Gets (package key, deployed paths, scratch root) right after each render (#5048).
     on_package: Callable[[str, list[str], Path], None] | None = None
+    retained_patches: bool = False
+    on_service_source: Callable[[EffectiveServiceSource], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +273,8 @@ def _materialize_install_path(
     registries: dict[str, str] | None = None,
     declared_transports: DeclaredTransportIndex | None = None,
     local_modules_dir: Path | None = None,
+    cold_publishers: dict[str, ColdPublisherEvidence] | None = None,
+    codex_publishers_only: bool = False,
 ) -> Path:
     """Resolve the on-disk path for a locked dep's package contents.
 
@@ -332,11 +337,18 @@ def _materialize_install_path(
     candidate = dep_ref.get_install_path(apm_modules_dir)
     live_root = live_modules_dir or (project_root / "apm_modules")
     live_candidate = dep_ref.get_install_path(live_root)
+    if lock_dep.patch is not None:
+        from .audit_patches import check_unlinked_replay_path
+
+        try:
+            check_unlinked_replay_path(live_root, live_candidate)
+        except (OSError, ValueError) as exc:
+            raise CacheMissError(f"Unsafe retained-patch upstream path: {exc}") from exc
     if live_candidate.exists():
         try:
             _verify_remote_cache_candidate(lock_dep, live_candidate, lockfile)
         except CacheMissError:
-            if cache_only:
+            if cache_only or lock_dep.patch is not None:
                 raise
         else:
             if candidate != live_candidate:
@@ -345,6 +357,7 @@ def _materialize_install_path(
     if cache_only:
         _verify_remote_cache_candidate(lock_dep, live_candidate, lockfile)
 
+    observed_commit = None
     if lock_dep.source == "registry":
         if registry_resolver is None:
             raise CacheMissError(
@@ -386,22 +399,62 @@ def _materialize_install_path(
         )
         package_info = downloader.download_package(download_ref, candidate)
         resolved_reference = getattr(package_info, "resolved_reference", None)
-        if (
-            lock_dep.resolved_commit
-            and resolved_reference is not None
-            and getattr(resolved_reference, "resolved_commit", None)
-            not in {None, lock_dep.resolved_commit}
-        ):
+        observed_commit = getattr(resolved_reference, "resolved_commit", None)
+        if lock_dep.resolved_commit and observed_commit not in {None, lock_dep.resolved_commit}:
             raise CacheMissError(
                 f"scratch replay resolved {lock_dep.repo_url} to "
-                f"{resolved_reference.resolved_commit}, expected {lock_dep.resolved_commit}"
+                f"{observed_commit}, expected {lock_dep.resolved_commit}"
             )
     key = lock_dep.get_unique_key()
     if locked_content_mismatch(
         key, lock_dep, candidate, lockfile=lockfile, package_info=package_info
     ):
         raise DirectDependencyError(locked_content_failure(key, project_root, lock_dep, candidate))
+    if cold_publishers is not None and codex_publishers_only:
+        from apm_cli.codex_plugins.manifest import is_codex_compatibility_manifest
+        from apm_cli.models.validation import detect_package_type
+
+        if not lock_dep.patch or not is_codex_compatibility_manifest(
+            candidate, detect_package_type(candidate)[1]
+        ):
+            cold_publishers = None
+    if cold_publishers is not None and lock_dep.patch is not None and lock_dep.source != "registry":
+        from apm_cli.codex_plugins.registrar import is_codex_source_pin
+        from apm_cli.install.cache_pin import ColdPublisherEvidence
+
+        if (
+            not is_codex_source_pin(observed_commit)
+            or observed_commit != lock_dep.resolved_commit
+            or not lock_dep.content_hash
+            or not lock_dep.content_hash_framed
+        ):
+            raise CacheMissError(f"{key}: cold replay requires a verified full publisher commit.")
+        cold_publishers[key] = ColdPublisherEvidence(
+            key, candidate.resolve(), observed_commit, lock_dep.content_hash
+        )
     return candidate
+
+
+def _package_info_for_replay(
+    dependency: LockedDependency, install_path: Path, modules_dir: Path, frame: tuple[Path, Path]
+):
+    info = _build_package_info(dependency, install_path)
+    info.deployment_package_root = dependency.to_dependency_ref().get_install_path(modules_dir)
+    info.deployment_frame = frame
+    return info
+
+
+def _materialize_replay_source(lock_dep: LockedDependency, *args: Any, **kwargs: Any) -> Path:
+    from .audit_patches import PatchReplayError
+
+    try:
+        return _materialize_install_path(lock_dep, *args, **kwargs)
+    except Exception as exc:
+        if lock_dep.patch is None:
+            raise
+        raise PatchReplayError(
+            f"{lock_dep.get_unique_key()}: upstream source integrity or availability failed: {exc}"
+        ) from exc
 
 
 def _normalize_legacy_local_plugin_for_replay(
@@ -539,9 +592,24 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     CacheMissError
         Surfaced verbatim when a locked dep cannot be materialized.
     """
-    from apm_cli.claude_plugins.registrar import verify_claude_native_cache
     from apm_cli.deps.lockfile import _SELF_KEY, LockFile
-    from apm_cli.install.audit_target_roots import replay_deployment_frame, replay_targets
+    from apm_cli.install.audit_patches import (
+        AuditPatchReplay,
+        add_locked_cowork_target,
+        replay_module_roots,
+        replay_workflow_receipts,
+        retained_replay_source,
+        verify_replay_services,
+    )
+    from apm_cli.install.audit_target_roots import (
+        prepare_replay_target_roots,
+        replay_deployment_frame,
+        replay_targets,
+    )
+    from apm_cli.install.drift_replay_support import (
+        finish_replay_memory_trace,
+        start_replay_memory_trace,
+    )
     from apm_cli.install.native_plugin_admission import verify_native_plugin_cache
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.phases.local_content import (
@@ -563,6 +631,12 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         raise CacheMissError(f"lockfile at {config.lockfile_path} is empty or unreadable")
 
     project_root = config.project_root.resolve()
+    patches = AuditPatchReplay(
+        project_root,
+        lock,
+        enabled=config.retained_patches,
+        on_service_source=config.on_service_source,
+    )
     self_source_root = get_source_root(InstallScope.USER) if config.user_scope else project_root
     replays_root = (
         _root_holds_only_hook_primitives(self_source_root)
@@ -570,10 +644,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         else _project_has_root_primitives(project_root)
     )
     if _SELF_KEY not in lock.dependencies and replays_root:
-        # Install integrates root .apm/ content whenever the directory exists,
-        # even when it only merges hooks into shared configs and so records no
-        # local_deployed_files (#3369). Replay the same root package in memory.
-        # At user scope only a hooks-only ~/.apm qualifies (#4837).
         lock.dependencies[_SELF_KEY] = lock.project_self_entry()
     scratch_root = (
         config.scratch_root.resolve()
@@ -582,12 +652,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
-    apm_modules_dir = (
-        config.modules_root.resolve()
-        if config.modules_root is not None
-        else project_root / "apm_modules"
+    apm_modules_dir, live_modules_dir = replay_module_roots(
+        config, scratch_root, project_root, patched=bool(patches.records)
     )
-    live_modules_dir = project_root / "apm_modules"
     deployment_modules_dir, deployment_frame = replay_deployment_frame(
         scratch_root, project_root, user_scope=config.user_scope
     )
@@ -603,7 +670,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         ),
         config.targets,
     )
-    targets = replay_targets(converged_targets, lock=lock)
+    selected_targets = add_locked_cowork_target(lock, tuple(converged_targets), config)
+    targets = replay_targets(
+        tuple(t for t in selected_targets if t.name != "copilot-app"), lock=lock
+    )
     from apm_cli.install.replay_transport import replay_sources
 
     downloader, registry_resolver, registries, declared_transports = replay_sources(
@@ -620,33 +690,13 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         # Scratch writes, but hook commands name the live user root install -g wrote.
         integrators["hook"].replay_command_root = deployment_frame[1]
 
-    # Pre-create target root dirs in scratch so integrators with
-    # auto_create=False do not skip non-skill primitives during replay.
-    # During a real install, these directories already exist in the project;
-    # in the scratch replay they must be seeded explicitly.
-    for _target in targets:
-        _scratch_target_root = scratch_root / _target.root_dir
-        _scratch_target_root.mkdir(parents=True, exist_ok=True)
+    protected_subpaths = prepare_replay_target_roots(scratch_root, targets)
 
-    # Defense-in-depth: snapshot every file under a governed root and
-    # under apm.lock.yaml, then assert no mutation on exit. The primary
-    # write-redirect is ``scratch_root=scratch_root`` threaded into every
-    # integrator; this guard catches accidental direct-path writes that
-    # bypass the redirect (e.g. an integrator that hard-codes
-    # ``project_root / target.root_dir``). See guards.py for semantics.
-    governed = _governed_root_dirs(targets)
-    protected_subpaths = [*sorted(governed), "apm.lock.yaml", "AGENTS.md"]
-
-    snapshot_started = False
-    if logger.verbose:
-        try:
-            tracemalloc.start()
-            snapshot_started = True
-        except RuntimeError:
-            snapshot_started = False
+    snapshot_started = start_replay_memory_trace(logger.verbose)
 
     logger.replay_start()
     replayed_count = 0
+    cold_publishers = {} if config.user_scope else None
     from apm_cli.install.exec_gate import ReplayExecAllowMap
 
     served = ReplayRecords.for_replay(
@@ -656,6 +706,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     config = served.config
     gated_allow_map = ReplayExecAllowMap(
         project_root, config.policy_provider, user_scope=config.user_scope
+    )
+    patches.enforce_policy(gated_allow_map.policy)
+    verify_replay_services(
+        patches, lock, project_root, live_modules_dir, gated_allow_map, user_scope=config.user_scope
     )
     local_parent_index = build_local_parent_index(lock)
     local_resolved_cache: dict[str, Path] = {}
@@ -669,6 +723,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                 integrators["skill"].ownership_snapshot(replay_lockfile=lock),
                 _ReadOnlyProjectGuard(project_root, protected_subpaths),
                 config_file_provenance.replay_render(),
+                ExitStack() as patch_images,
             ):
                 for lock_dep in lock.get_all_dependencies():
                     if lock_dep.local_path == _SELF_KEY:
@@ -676,7 +731,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         # read where install reads it (#3772: $HOME at user scope).
                         install_path = self_source_root
                     else:
-                        install_path = _materialize_install_path(
+                        install_path = _materialize_replay_source(
                             lock_dep,
                             project_root,
                             apm_modules_dir,
@@ -690,14 +745,17 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             registries=registries,
                             declared_transports=declared_transports,
                             local_modules_dir=scratch_root / "apm_modules",
+                            cold_publishers=cold_publishers,
+                            codex_publishers_only=True,
                         )
-                        if declared_transports is not None:
+                        if declared_transports is not None and lock_dep.patch is None:
                             declared_transports.record_package(install_path, lock_dep)
                         if lock_dep.is_local_source:
                             install_path = _normalize_legacy_local_plugin_for_replay(
                                 lock_dep, install_path
                             )
 
+                    native_verified = False
                     if lock_dep.local_path == _SELF_KEY:
                         package_info = build_project_local_package_info(install_path)
                         package_info.root_local_project_root = self_source_root
@@ -706,9 +764,26 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         # (#4832: a user-root context link from ~/.apm).
                         package_info.deployment_package_root = self_source_root
                     else:
-                        package_info = _build_package_info(lock_dep, install_path)
-                        package_info.deployment_package_root = (
-                            lock_dep.to_dependency_ref().get_install_path(deployment_modules_dir)
+                        native_verified, install_path = retained_replay_source(
+                            patches,
+                            patch_images,
+                            lock_dep,
+                            install_path,
+                            live_modules_dir,
+                            config=config,
+                            trust=gated_allow_map,
+                            cold_publishers=cold_publishers,
+                            declared_transports=declared_transports,
+                            deployment_frame=deployment_frame,
+                            targets=selected_targets,
+                        )
+                        if native_verified and not patches.has_loose_claims(
+                            lock_dep.get_unique_key()
+                        ):
+                            replayed_count += 1
+                            continue
+                        package_info = _package_info_for_replay(
+                            lock_dep, install_path, deployment_modules_dir, deployment_frame
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
@@ -727,7 +802,12 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             scratch_root,
                             # Each dependency replays in the skill layout its claims record (#5092).
                             targets=replay_targets(
-                                converged_targets, recorded_paths=lock_dep.deployed_files
+                                [
+                                    target
+                                    for target in selected_targets
+                                    if target.name != "copilot-app"
+                                ],
+                                recorded_paths=lock_dep.deployed_files,
                             ),
                             integrators=IntegratorBundle(
                                 prompt=integrators["prompt"],
@@ -736,6 +816,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                                 instruction=integrators["instruction"],
                                 command=integrators["command"],
                                 hook=integrators["hook"],
+                                canvas=CanvasIntegrator()
+                                if lock_dep.patch and not config.user_scope
+                                else None,
                             ),
                             force=True,
                             managed_files=set(),
@@ -754,6 +837,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             allow_executables=replay_allow,
                         )
                     except AgentPluginTargetExcludedError:
+                        if native_verified:
+                            patches.verify_render(
+                                dep_key, (), scratch_root, selected_targets, complete=True
+                            )
                         continue
                     finish_replayed_package(
                         result,
@@ -762,6 +849,28 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         config,
                         converged_targets,
                     )
+                    expected_workflows = replay_workflow_receipts(
+                        patches, dep_key, package_info, deployment_frame[1], config, diagnostics
+                    )
+                    patches.verify_render(
+                        dep_key,
+                        result.get("deployed_files", ()),
+                        scratch_root,
+                        selected_targets,
+                        complete=config.targets is None,
+                        native_verified=native_verified,
+                        expected_workflows=expected_workflows,
+                    )
+                    if any(
+                        claim.locator.target in {"copilot-cowork", "cowork"}
+                        for claim in patches.claims.get(dep_key, ())
+                    ):
+                        patches.verify_live_loose_claims(
+                            dep_key, deployment_frame[1], selected_targets
+                        )
+                    replayed_count += 1
+                    if native_verified:
+                        continue
                     if result.get("native_plugin") and not result.get("native_claude_plugin"):
                         verify_native_plugin_cache(
                             lock_dep,
@@ -772,7 +881,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             scratch_root=scratch_root,
                         )
                         if identity := result.get("codex_source_identity"):
-                            from apm_cli.codex_plugins.registrar import verify_codex_source_identity
+                            from apm_cli.codex_plugins.registrar import (
+                                verify_codex_source_identity,
+                            )
 
                             candidate = lock_dep.to_dependency_ref().get_install_path(
                                 live_modules_dir
@@ -784,22 +895,15 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                                 **identity,
                             )
                     if result.get("native_plugin") and lock_dep.native_plugin is not None:
+                        from apm_cli.claude_plugins.registrar import verify_claude_native_cache
+
                         verify_claude_native_cache(
-                            modules_dir=live_modules_dir, locked=lock_dep, source_root=install_path
+                            modules_dir=live_modules_dir,
+                            locked=lock_dep,
+                            source_root=install_path,
                         )
-                    replayed_count += 1
     finally:
-        if snapshot_started:
-            try:
-                _, peak = tracemalloc.get_traced_memory()
-                tracemalloc.stop()
-                click.echo(
-                    f"{STATUS_SYMBOLS['info']} drift replay peak memory: "
-                    f"{peak / (1024 * 1024):.2f} MB",
-                    err=True,
-                )
-            except RuntimeError:
-                pass
+        finish_replay_memory_trace(snapshot_started)
 
     if not served.finish(logger, replayed_count):
         # A live package rendered onto a served destination: replay all live.
@@ -812,15 +916,11 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
 
 def _collect_tracked_files(lockfile: LockFile) -> dict[str, str]:
     """Return scanner membership claims as ``{path: package_owner}``."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
     return DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
 
 
 def _collect_hashed_files(lockfile: LockFile) -> set[str]:
     """Return every deployed path whose lock claim is explicitly file-shaped."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
     return set(DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile))
 
 
@@ -877,12 +977,12 @@ def diff_scratch_against_project(
     # Hook merge targets are shared with the user, never in deployed_files, so never
     # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars
     # compare all owned content, ignoring the live merge's JSON key order.
-    from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
+    from apm_cli.install.drift_replay_support import compare_replay_files, own_hook_entries_remain
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
     merge_config_specs = merge_hook_config_projection_specs(targets)
     merge_sidecar_paths = {sidecar_path for sidecar_path, _ in merge_config_specs.values()}
-    from apm_cli.install.drift_claims import ReplayClaims
+    from apm_cli.install.drift_claims import ReplayClaims, filter_replay_claims
 
     claims = ReplayClaims.build(
         _collect_tracked_files(lockfile),
@@ -895,132 +995,28 @@ def diff_scratch_against_project(
     )
     tracked = claims.tracked
 
-    # Imperative local bundles have no authored source tree for replay. Their
-    # deployed bytes are already bound by local_deployed_file_hashes and the
-    # policy/ci_checks.py::_check_content_integrity check, so comparing them to
-    # an empty scratch projection would misclassify every clean bundle file as
-    # orphaned.
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
-    local_bundle_paths = DeploymentLedgerCodec.local_bundle_paths(lockfile)
-    # An absolute claim under an external target root ($CODEX_HOME) is compared
-    # rebased onto that root, as its tracked claim is (#3714).
-    local_bundle_paths |= ReplayClaims.rebased(
-        local_bundle_paths, project_root, targets=tuple(targets), absolute_only=absolute_claims_only
+    scratch_files, project_files, local_bundle_paths = filter_replay_claims(
+        scratch_files,
+        project_files,
+        DeploymentLedgerCodec.local_bundle_paths(lockfile),
+        lockfile.patch_evidence(),
+        tracked,
+        targets,
+        project_root,
+        absolute_claims_only=absolute_claims_only,
     )
-    if local_bundle_paths:
-        scratch_files = {
-            relative_path: path
-            for relative_path, path in scratch_files.items()
-            if relative_path not in local_bundle_paths
-        }
-        project_files = {
-            relative_path: path
-            for relative_path, path in project_files.items()
-            if relative_path not in local_bundle_paths
-        }
 
-    # Canvas extensions are executable bundles that the drift replay does
-    # not re-integrate (their integrator is intentionally omitted from the
-    # replay bundle). Exclude their deploy prefixes from BOTH trees so a
-    # deployed canvas is never mis-reported as orphaned/unintegrated. Full
-    # canvas drift detection is a deferred follow-up.
-    _canvas_prefixes = _canvas_deploy_prefixes(targets)
-    if _canvas_prefixes:
-
-        def _is_canvas(rel: str) -> bool:
-            norm = rel.replace("\\", "/")
-            return any(norm.startswith(p) for p in _canvas_prefixes)
-
-        scratch_files = {r: p for r, p in scratch_files.items() if not _is_canvas(r)}
-        project_files = {r: p for r, p in project_files.items() if not _is_canvas(r)}
-
-    findings: list[DriftFinding] = []
-    from apm_cli.integration.base_integrator import BaseIntegrator
-    from apm_cli.utils.diagnostics import DiagnosticCollector
-
-    collision_diagnostics = DiagnosticCollector()
-    managed = set(tracked)
-    skill_roots = [
-        target.skills_deploy_path(project_root) for target in targets if target.supports("skills")
-    ]
-
-    for rel, scratch_path in sorted(scratch_files.items()):
-        project_path = project_files.get(rel)
-        if project_path is None:
-            # A case-only variant occupies the destination on a
-            # case-insensitive filesystem: install skipped it as user-authored.
-            if claims.unclaimed(rel) and (project_root / rel).is_file():
-                findings.append(DriftFinding(path=rel, kind="unmanaged-conflict", package=""))
-                continue
-            if tracked_files is not None and rel not in tracked_files:
-                continue
-            findings.append(
-                DriftFinding(
-                    path=rel,
-                    kind="unintegrated",
-                    package=tracked.get(rel, ""),
-                )
-            )
-            continue
-        unmanaged_skill = any(project_path.is_relative_to(root) for root in skill_roots) and (
-            BaseIntegrator.check_collision(
-                project_path, rel, managed, False, diagnostics=collision_diagnostics
-            )
-        )
-        unmanaged = unmanaged_skill or claims.unclaimed(rel)
-        try:
-            s_bytes = _normalize(scratch_path.read_bytes())
-            p_bytes = _normalize(project_path.read_bytes())
-            if projection_spec := merge_config_specs.get(rel):
-                from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
-
-                sidecar_rel, key = projection_spec
-                # This scope's rows only, before the duplicate check (#5658).
-                rows = [
-                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
-                ]
-                rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
-                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
-                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
-            elif rel in merge_sidecar_paths:
-                from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
-
-                s_bytes = canonicalize_hook_sidecar(s_bytes)
-                p_bytes = canonicalize_hook_sidecar(p_bytes)
-                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
-        except (OSError, ValueError) as exc:
-            findings.append(
-                DriftFinding(
-                    path=rel,
-                    kind="unmanaged-conflict" if unmanaged else "modified",
-                    package=tracked.get(rel, ""),
-                    inline_diff=f"(read error: {exc})",
-                )
-            )
-            continue
-        if s_bytes != p_bytes or (
-            unmanaged_skill
-            and not BaseIntegrator.is_content_identical_to_source(project_path, scratch_path)
-        ):
-            findings.append(
-                DriftFinding(
-                    path=rel,
-                    kind="unmanaged-conflict" if unmanaged else "modified",
-                    package=tracked.get(rel, ""),
-                    inline_diff=_inline_diff_for(scratch_path, project_path),
-                    owned_entries_only=not unmanaged
-                    and (projection_spec is not None or rel in merge_sidecar_paths)
-                    and _only_retired_sources_differ(s_bytes, p_bytes),
-                )
-            )
-        elif claims.unclaimed(rel):
-            # Content agrees, so nothing else in the audit will ever look at
-            # this file again: no manifest entry means no hash baseline and no
-            # Unicode scan. Reported only in the content-clean case -- when the
-            # bytes differ, a content or ownership finding already reports
-            # the failure with its appropriate remedy.
-            findings.append(DriftFinding(path=rel, kind="unrecorded", package=""))
+    findings = compare_replay_files(
+        scratch_files,
+        project_files,
+        claims,
+        scratch_root,
+        project_root,
+        targets,
+        tracked_files,
+        merge_config_specs,
+        merge_sidecar_paths,
+    )
 
     for rel in sorted(project_files.keys()):
         if rel in scratch_files:

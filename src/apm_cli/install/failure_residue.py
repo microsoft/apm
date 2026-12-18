@@ -11,8 +11,10 @@ names it truthfully instead of letting the failure read as a full rollback
 from __future__ import annotations
 
 import contextlib
+import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -135,3 +137,53 @@ def report_failed_install_residue(ctx: InstallContext) -> None:
         residue = failed_install_residue(ctx)
         if residue.files or residue.entries:
             ctx.logger.failed_install_residue(residue)
+
+
+def _report_kept_journal(exc: Any, logger: Any) -> None:
+    """Name each path of a journal replay kept, and where its copies are."""
+    if logger is None:
+        return
+    if exc.home is not None:
+        _report_group_writable_home(exc, logger)
+        return
+    if exc.applied:
+        logger.error("An interrupted install left deployed files that could not all be restored:")
+    else:
+        logger.error(
+            "An interrupted install left a deploy journal that cannot be replayed "
+            "safely; nothing was restored:"
+        )
+    for path, reason in exc.issues:
+        logger.error(f"  {path}: {reason}")
+    logger.error(kept_journal_remedy(exc.store))
+
+
+def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
+    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
+    import shlex
+
+    if windows:  # PowerShell: a literal path, single quotes doubled
+        quoted = "'" + str(store).replace("'", "''") + "'"
+        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
+    else:
+        remove = f"rm -r {shlex.quote(str(store))}"
+    return (
+        f"Review the listed paths against their pre-install copies in {store}, then run "
+        f'"{remove}" and run the command again.'
+    )
+
+
+def _report_group_writable_home(exc: Any, logger: Any) -> None:
+    """Name APM_HOME, its fix and the paths an interrupted install left (#5385)."""
+    logger.warning(
+        f"An interrupted install left deployed files, but APM_HOME ({exc.home}) is group "
+        "writable and its group cannot be shown private to you, so they were not restored:"
+    )
+    for path, _reason in exc.issues:
+        logger.warning(f"  {path}")
+    import shlex
+
+    logger.warning(
+        f"Run 'chmod g-w {shlex.quote(str(exc.home))}', then run the command again; "
+        f"the journal is kept at {exc.store} and is replayed then."
+    )

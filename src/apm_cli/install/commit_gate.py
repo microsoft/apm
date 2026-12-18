@@ -23,11 +23,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.context import InstallContext
+    from apm_cli.integration.service_sources import EffectiveServiceSource
 
 
 class _AnnouncedPolicyLogger:
@@ -201,7 +202,11 @@ def _lockfile_from_rows(ctx: InstallContext, rows: Any) -> LockFile:
 
 
 def _prepare_merged_mcp(
-    ctx: InstallContext, prospective: LockFile, native_keys: frozenset[str] = frozenset()
+    ctx: InstallContext,
+    prospective: LockFile,
+    native_keys: frozenset[str] = frozenset(),
+    *,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
 ) -> Any:
     """The merged MCP set the acquired packages declare, prepared silently."""
     from apm_cli.core.scope import is_user_scope
@@ -225,6 +230,7 @@ def _prepare_merged_mcp(
         claude_native_keys=frozenset(ctx.claude_native_keys) | native_keys,
         prospective_lock=prospective,
         dry_run=bool(ctx.dry_run),
+        effective_sources=effective_sources,
     )
     # A named install (and its --dry-run preview) writes only the named packages'
     # servers, so it judges only those; apm update reconciles every root (#5555).
@@ -240,12 +246,17 @@ def _prepare_merged_mcp(
     return replace(prepared, dependencies=dependencies, current_view=view)
 
 
-def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
+def _check_merged_mcp_policy(
+    ctx: InstallContext,
+    prospective: LockFile,
+    *,
+    effective_sources: Mapping[str, EffectiveServiceSource] | None = None,
+) -> None:
     """Collect the merged MCP set from acquired packages and enforce policy."""
     from apm_cli.core.scope import is_user_scope
 
     user_scope = is_user_scope(ctx.scope)
-    prepared = _prepare_merged_mcp(ctx, prospective)
+    prepared = _prepare_merged_mcp(ctx, prospective, effective_sources=effective_sources)
     view = prepared.current_view
     if ctx.dry_run and view is not None and ctx.logger is not None:
         from apm_cli.install.errors import policy_transitive_refusals
@@ -309,8 +320,12 @@ def check_before_deploy(ctx: InstallContext, write_plan: Sequence[PlannedPackage
     whole install here, before any write (#4381).
     """
     from apm_cli.install.integrity import enforce_installed_hash_policy
+    from apm_cli.install.patch_preparation import refuse_patch_activation, selected_patch_keys
     from apm_cli.install.service import InstallService
 
+    keys = selected_patch_keys(ctx)
+    if keys and keys != ctx.effective_patch_sources.keys():
+        refuse_patch_activation(keys)
     prospective = prospective_lockfile(ctx)
     if not ctx.dry_run:
         # --dry-run acquires nothing, so no content hash exists to check yet;
@@ -318,7 +333,9 @@ def check_before_deploy(ctx: InstallContext, write_plan: Sequence[PlannedPackage
         frozen = InstallService.frozen_disposition(ctx).withhold_lockfile_writes
         enforce_installed_hash_policy(ctx, ctx.existing_lockfile if frozen else prospective)
     if ctx.install_mcp and not ctx.lockfile_only and ctx.apm_package is not None:
-        _check_merged_mcp_policy(ctx, prospective)
+        sources = ctx.effective_patch_sources
+        _bind_prepared_patch_sources(prospective, sources)
+        _check_merged_mcp_policy(ctx, prospective, effective_sources=sources or None)
         if not ctx.dry_run:
             _refuse_native_mcp_collisions(ctx, prospective, write_plan)
     if write_plan and not ctx.dry_run and not ctx.force:
@@ -785,6 +802,57 @@ def _planned_keeps(
                 integrator._overwrite_plan = None
             kept.extend((owner, path, edit) for path, edit in planned)
     return kept
+
+
+def check_prepared_patch_services(
+    ctx: InstallContext, sources: Mapping[str, EffectiveServiceSource]
+) -> None:
+    """Run service admission on prepared images without letting the install commit."""
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.lsp.integration import preflight_lsp_targets
+    from apm_cli.install.service import InstallService
+    from apm_cli.install.template import effective_allow_map
+    from apm_cli.security.trust import McpAdmission
+
+    preflight_lsp_targets(ctx, effective_sources=sources)
+    if ctx.apm_package is None or ctx.apm_modules_dir is None:
+        return
+    if InstallService.frozen_disposition(ctx).replay and ctx.existing_lockfile is not None:
+        admission = McpAdmission.for_project(
+            ctx.project_root,
+            user_scope=is_user_scope(ctx.scope),
+            one_off=ctx.trust_transitive_mcp,
+            no_policy=ctx.no_policy,
+            trust_context=getattr(effective_allow_map(ctx), "trust_context", None),
+        )
+        InstallService.enforce_hydrated_mcp(
+            ctx.apm_package,
+            ctx.existing_lockfile,
+            ctx.apm_modules_dir,
+            admission=admission,
+            logger=ctx.logger,
+            active_package_keys=frozenset(ctx.update_plan_complete_dep_keys),
+            effective_sources=sources,
+        )
+    if ctx.install_mcp:
+        prospective = prospective_lockfile(ctx)
+        _bind_prepared_patch_sources(prospective, sources)
+        _check_merged_mcp_policy(ctx, prospective, effective_sources=sources)
+
+
+def _bind_prepared_patch_sources(
+    prospective: LockFile, sources: Mapping[str, EffectiveServiceSource]
+) -> None:
+    from apm_cli.integration.service_sources import ServiceSourceError
+
+    for key, source in sources.items():
+        dependency = prospective.dependencies.get(key)
+        if dependency is None:
+            raise ServiceSourceError(f"{key}: no prospective lock row for the prepared image.")
+        try:
+            prospective.dependencies[key] = source.evidence.bind(dependency)
+        except ValueError as exc:
+            raise ServiceSourceError(f"{key}: cannot bind prepared patch evidence: {exc}") from exc
 
 
 def check_before_lockfile(ctx: InstallContext, lockfile: LockFile | None) -> None:

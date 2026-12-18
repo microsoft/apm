@@ -72,7 +72,7 @@ _LOCAL_CLASSIFICATION = re.compile(
 _ROUTED_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/apm_cli/install/validation.py", ("auth_resolver.try_with_fallback(", "remote_url=")),
     (
-        "src/apm_cli/install/pipeline.py",
+        "src/apm_cli/install/pipeline_entry.py",
         ("auth_resolver.try_with_fallback(", "remote_url=probe_url"),
     ),
     (

@@ -184,7 +184,6 @@ class IntelliJClientAdapter(CopilotClientAdapter):
     remote_shape = remote_shape_row("intellij")
 
     supports_user_scope: bool = True
-    # Non-JSON or JetBrains-managed config: no native content comparison yet.
     compares_native_connections: bool = False
     _client_label: str = "JetBrains Copilot"
     target_name: str = "intellij"
@@ -291,6 +290,11 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 f"Cannot write JetBrains Copilot MCP config at '{path}'. "
                 + _rerun_after("check permissions and free space")
             ) from exc
+        if self._read_config(path) != config:
+            raise IntelliJConfigError(
+                f"JetBrains Copilot MCP config at '{path}' changed during synchronization. "
+                + _rerun_after("close other writers")
+            )
 
     def config_from_text(self, text: str, path: Path):
         """Another profile's JSONC ``mcp.json`` *text*: comments and trailing commas (#5649)."""

@@ -109,6 +109,7 @@ ACTIONABLE_POLICY_CASES = {
         "dependencies",
         "require_resolution",
     ): "dependencies:\n  require_resolution: block\n",
+    ("dependencies", "deny_patched"): "dependencies:\n  deny_patched: true\n",
     ("dependencies", "max_depth"): "dependencies:\n  max_depth: 1\n",
     (
         "dependencies",
@@ -258,6 +259,7 @@ def _mapping_leaf_paths(value: object, prefix: tuple[str, ...] = ()) -> set[tupl
 
 def test_policy_serializer_covers_every_dataclass_leaf() -> None:
     policy = ApmPolicy(
+        dependencies=DependencyPolicy(deny_patched=True),
         bin_deploy=BinDeployPolicy(
             deny_all=True,
             deny=("legacy/tool",),

@@ -512,6 +512,84 @@ class TestCopilotAppDeployUninstall:
         # projects rows -- see github/github-app#5483).
         assert "Restart the Copilot" in install_result.output, install_result.output
 
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        lock = LockFile.read(get_lockfile_path(consumer_dir))
+        claims = {
+            path: digest
+            for dependency in lock.dependencies.values()
+            for path, digest in dependency.deployed_file_hashes.items()
+            if cdb.is_copilot_app_uri(path)
+        }
+        (locator,) = claims
+        assert claims[locator] == cdb.workflow_receipt_hash(db, locator)
+
+        committed_lock = project_lock.read_bytes()
+        deploy_workflow = cdb.deploy_workflow
+
+        def change_workflow_after_deployment(db_path, row):
+            locator = deploy_workflow(db_path, row)
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE workflows SET prompt = ? WHERE id = ?",
+                    ("unverified content", row.id),
+                )
+            return locator
+
+        with monkeypatch.context() as scenario:
+            scenario.setattr(cdb, "deploy_workflow", change_workflow_after_deployment)
+            refused = runner.invoke(
+                cli,
+                ["install", str(pkg_dir), "--target", "copilot-app"],
+                env={**_BASE_ENV, "APM_COPILOT_APP_DB": str(db)},
+                catch_exceptions=False,
+            )
+        assert refused.exit_code != 0, refused.output
+        assert "workflow receipt does not match deployment" in refused.output
+        assert project_lock.read_bytes() == committed_lock
+
+        retried = runner.invoke(
+            cli,
+            ["install", "--target", "copilot-app"],
+            env={**_BASE_ENV, "APM_COPILOT_APP_DB": str(db)},
+            catch_exceptions=False,
+        )
+        assert retried.exit_code == 0, retried.output
+        assert cdb.workflow_receipt_hash(db, locator) == claims[locator]
+        assert project_lock.read_bytes() == committed_lock
+
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "UPDATE workflows SET prompt = ? WHERE id = ?",
+                ("changed outside APM", cdb.from_lockfile_uri(locator)),
+            )
+        changed = cdb.workflow_receipt_hash(db, locator)
+        assert changed != claims[locator]
+        with monkeypatch.context() as scenario:
+
+            def unexpected_write(*args, **kwargs):
+                pytest.fail("Audit replay called the live workflow writer")
+
+            scenario.setattr(cdb, "deploy_workflow", unexpected_write)
+            from apm_cli.install.drift import CheckLogger, ReplayConfig, run_replay
+
+            run_replay(
+                ReplayConfig(
+                    project_root=consumer_dir,
+                    lockfile_path=get_lockfile_path(consumer_dir),
+                    scratch_root=tmp_path / "replay",
+                    targets=frozenset({"copilot-app"}),
+                ),
+                CheckLogger(verbose=False),
+            )
+            runner.invoke(
+                cli,
+                ["audit"],
+                env={**_BASE_ENV, "APM_COPILOT_APP_DB": str(db)},
+                catch_exceptions=False,
+            )
+        assert cdb.workflow_receipt_hash(db, locator) == changed
+
         uninstall_result = runner.invoke(
             cli,
             ["uninstall", str(pkg_dir), "-v"],
@@ -534,6 +612,155 @@ class TestCopilotAppDeployUninstall:
                 f"--- uninstall output ---\n{uninstall_result.output}\n"
                 f"--- post-uninstall lockfile ---\n{_lock}\n"
             )
+
+    @pytest.mark.parametrize("opt_out", [False, True], ids=["applied", "opt-out"])
+    def test_retained_workflow_install_audit_and_frozen(
+        self, fake_home, tmp_path, monkeypatch, opt_out
+    ):
+        import subprocess
+
+        from apm_cli import config
+        from apm_cli.commands.export_patch import _unified_diff
+        from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+        from apm_cli.install.cache_pin import write_marker
+        from apm_cli.integration import copilot_app_db as cdb
+        from apm_cli.utils.content_hash import compute_file_hash, compute_package_hash
+
+        monkeypatch.setattr(config, "_config_cache", {"experimental": {"copilot_app": True}})
+        db = _seed_db(fake_home / "data.db")
+        monkeypatch.setenv("APM_COPILOT_APP_DB", str(db))
+        project = tmp_path / "consumer"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True)
+        monkeypatch.chdir(project)
+        root = project / "apm.yml"
+        initial = "name: consumer\nversion: 1.0.0\ndependencies: {apm: ['owner/source#main']}\n"
+        root.write_text(initial, encoding="utf-8")
+        upstream = project / "apm_modules/owner/source"
+        relative = ".apm/prompts/report.prompt.md"
+        prompt = upstream / relative
+        prompt.parent.mkdir(parents=True)
+        (upstream / "apm.yml").write_text("name: source\nversion: 1.0.0\n", encoding="utf-8")
+        original = "---\ninterval: manual\n---\nOriginal report.\n"
+        changed = original.replace("Original", "Patched")
+        prompt.write_bytes(original.encode())
+        commit = "b" * 40
+        write_marker(upstream, commit)
+        upstream_hash = compute_package_hash(upstream)
+        lock_path = get_lockfile_path(project)
+        lock = LockFile()
+        lock.set_content_hash_stream(framed=True)
+        lock.add_dependency(
+            LockedDependency(
+                repo_url="owner/source",
+                resolved_ref="main",
+                resolved_commit=commit,
+                content_hash=upstream_hash,
+            )
+        )
+        lock.write(lock_path)
+
+        runner = CliRunner()
+        ordinary = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+        assert ordinary.exit_code == 0, ordinary.output
+        patch = project / "patches/source@main.patch"
+        patch.parent.mkdir()
+        preimage = original.replace("Original", "Absent") if opt_out else original
+        patch.write_bytes(_unified_diff(preimage, changed, relative).encode())
+        root.write_text(
+            initial + "patches: [{package: owner/source, path: patches/source@main.patch}]\n",
+            encoding="utf-8",
+        )
+        if opt_out:
+            prior = lock_path.read_bytes()
+            refused = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+            assert refused.exit_code != 0 and "preimage does not match" in refused.output
+            assert lock_path.read_bytes() == prior
+            root.write_text(
+                root.read_text(encoding="utf-8").replace(
+                    "path: patches/source@main.patch}",
+                    "path: patches/source@main.patch, allow_unused: true}",
+                ),
+                encoding="utf-8",
+            )
+        installed = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+        assert installed.exit_code == 0, installed.output
+        locked = LockFile.read(lock_path).get_dependency("owner/source")
+        assert locked.content_hash == upstream_hash == compute_package_hash(upstream)
+        assert locked.patch.hash == compute_file_hash(patch)
+        assert locked.patch.skipped is opt_out
+        (locator,) = locked.deployed_file_hashes
+        assert locked.deployed_file_hashes[locator] == cdb.workflow_receipt_hash(db, locator)
+        with sqlite3.connect(db) as conn:
+            assert ("Original report." if opt_out else "Patched report.") in conn.execute(
+                "SELECT prompt FROM workflows"
+            ).fetchone()[0]
+        frozen_bytes = lock_path.read_bytes()
+        with monkeypatch.context() as readonly:
+
+            def unexpected_write(*args, **kwargs):
+                pytest.fail("Replay must never call the workflow writer")
+
+            readonly.setattr(cdb, "deploy_workflow", unexpected_write)
+            for args in (
+                ["audit"],
+                ["audit", "--ci"],
+                ["install", "--frozen", "--target", "copilot-app"],
+            ):
+                result = runner.invoke(cli, args, env=_BASE_ENV)
+                assert result.exit_code == 0, result.output
+                assert lock_path.read_bytes() == frozen_bytes
+
+        workflow_id = cdb.from_lockfile_uri(locator)
+        with sqlite3.connect(db) as conn:
+            (project_id,) = conn.execute(
+                "SELECT project_id FROM workflows WHERE id = ?", (workflow_id,)
+            ).fetchone()
+            conn.execute(
+                "UPDATE workflows SET prompt = ? WHERE id = ?", ("external edit", workflow_id)
+            )
+        drifted = cdb.workflow_receipt_hash(db, locator)
+        for args in (["audit", "--ci"], ["install", "--frozen", "--target", "copilot-app"]):
+            result = runner.invoke(cli, args, env=_BASE_ENV)
+            assert result.exit_code != 0, result.output
+            assert cdb.workflow_receipt_hash(db, locator) == drifted
+        for _ in range(2):
+            result = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+            assert result.exit_code == 0, result.output
+            assert lock_path.read_bytes() == frozen_bytes
+            assert cdb.workflow_receipt_hash(db, locator) == locked.deployed_file_hashes[locator]
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE workflows SET project_id = 'foreign' WHERE id = ?", (workflow_id,))
+        foreign = cdb.workflow_receipt_hash(db, locator)
+        refused = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+        assert refused.exit_code != 0, refused.output
+        assert "different project" in " ".join(refused.output.split())
+        assert cdb.workflow_receipt_hash(db, locator) == foreign
+        assert lock_path.read_bytes() == frozen_bytes
+
+        root.write_text(initial, encoding="utf-8")
+        refused = runner.invoke(cli, ["install", "--target", "copilot-app"], env=_BASE_ENV)
+        assert refused.exit_code != 0, refused.output
+        assert cdb.workflow_receipt_hash(db, locator) == foreign
+        assert lock_path.read_bytes() == frozen_bytes
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "UPDATE workflows SET project_id = ? WHERE id = ?", (project_id, workflow_id)
+            )
+        for args in (
+            ["install", "--target", "copilot-app"],
+            ["audit"],
+            ["audit", "--ci"],
+            ["install", "--frozen", "--target", "copilot-app"],
+        ):
+            result = runner.invoke(cli, args, env=_BASE_ENV)
+            assert result.exit_code == 0, (args, result.output)
+        restored = LockFile.read(lock_path).get_dependency("owner/source")
+        assert restored.patch is None
+        assert restored.content_hash == upstream_hash
+        assert restored.deployed_file_hashes[locator] == cdb.workflow_receipt_hash(db, locator)
+        with sqlite3.connect(db) as conn:
+            assert "Original report." in conn.execute("SELECT prompt FROM workflows").fetchone()[0]
 
     def test_global_install_with_workflow_emits_warning(
         self,

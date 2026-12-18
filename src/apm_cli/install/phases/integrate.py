@@ -117,7 +117,7 @@ def _resolve_download_strategy(
     # npm-like behavior: Branches always fetch latest, only tags/commits use cache
     # Resolve git reference to determine type
     resolved_ref = None
-    # Registry-sourced deps don't have a git reference to resolve — calling
+    # Registry-sourced deps don't have a git reference to resolve â€” calling
     # ``resolve_git_reference`` on them would issue ``git ls-remote`` against
     # the dep's notional host (default github.com), which can trigger an SSH
     # key-acceptance prompt or a wasted network call. Skip the git probe
@@ -717,6 +717,14 @@ def _kept_skill_values(ctx: InstallContext) -> frozenset[str]:
     return skill.kept_values() if isinstance(skill, SkillIntegrator) else frozenset()
 
 
+def _preflight_unpatched_lsp(ctx: InstallContext) -> None:
+    from apm_cli.install.lsp.integration import preflight_lsp_targets
+    from apm_cli.install.patch_preparation import selected_patch_keys
+
+    if not (selected_patch_keys(ctx) or ctx.retired_patch_keys):
+        preflight_lsp_targets(ctx)
+
+
 def run(ctx: InstallContext) -> None:
     """Execute the sequential integration phase.
 
@@ -741,9 +749,7 @@ def run(ctx: InstallContext) -> None:
 
     # LSP capability gate (#3727): declared LSP servers with no capable target
     # fail before this phase deploys anything to a target.
-    from apm_cli.install.lsp.integration import preflight_lsp_targets
-
-    preflight_lsp_targets(ctx)
+    _preflight_unpatched_lsp(ctx)
     session = getattr(
         getattr(ctx, "integrators", {}).get("skill"), "_materialization_session", None
     )
@@ -757,17 +763,18 @@ def run(ctx: InstallContext) -> None:
     # so direct failures can be surfaced immediately.
     direct_dep_keys = builtins.set(dep.get_unique_key() for dep in ctx.all_apm_deps)
 
-    # Int counters (written back to ctx at end of function)
-    installed_count = ctx.installed_count
-    unpinned_count = ctx.unpinned_count
-    total_prompts_integrated = ctx.total_prompts_integrated
-    total_agents_integrated = ctx.total_agents_integrated
-    total_skills_integrated = ctx.total_skills_integrated
-    total_sub_skills_promoted = ctx.total_sub_skills_promoted
-    total_instructions_integrated = ctx.total_instructions_integrated
-    total_commands_integrated = ctx.total_commands_integrated
-    total_hooks_integrated = ctx.total_hooks_integrated
-    total_links_resolved = ctx.total_links_resolved
+    primitive_counters = {
+        "prompts": "total_prompts_integrated",
+        "agents": "total_agents_integrated",
+        "skills": "total_skills_integrated",
+        "sub_skills": "total_sub_skills_promoted",
+        "instructions": "total_instructions_integrated",
+        "commands": "total_commands_integrated",
+        "hooks": "total_hooks_integrated",
+        "links_resolved": "total_links_resolved",
+    }
+    counters = {"installed": "installed_count", "unpinned": "unpinned_count", **primitive_counters}
+    totals = {key: getattr(ctx, field) for key, field in counters.items()}
 
     # Main loop: dispatch each dep to its per-source helper (TUI progress: #1116).
     prepared_integrations = []
@@ -831,7 +838,16 @@ def run(ctx: InstallContext) -> None:
         from apm_cli.install.phases.policy_gate import enforce_content_types
 
         enforce_content_types(ctx, materialized)
+        from apm_cli.install.patch_preparation import preflight_patch_materializations
+
+        materialized = preflight_patch_materializations(ctx, materialized)
         preflight_agent_plugin_materializations(materialized)
+        if ctx.effective_patch_sources:
+            effective = {source.dep_key: result for source, result in materialized}
+            prepared_integrations = [
+                (key, path, source, effective[key] if result is not None else None, terminal)
+                for key, path, source, result, terminal in prepared_integrations
+            ]
         _fail_explicit_target_without_deploy(ctx)
         replays, planned = split_replays(ctx, materialized)  # verified local plugins (#5838)
         deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)
@@ -877,6 +893,7 @@ def run(ctx: InstallContext) -> None:
                 logger=ctx.logger,
                 active_package_keys=frozenset(ctx.update_plan_complete_dep_keys),
                 include_dependency_mcp=ctx.install_mcp,
+                effective_sources=ctx.effective_patch_sources or None,
             )
             # Hook approval pins are re-checked through the trust owner before
             # any hook deploys or retires, as audit --ci checks them (#4188).
@@ -933,46 +950,17 @@ def run(ctx: InstallContext) -> None:
                 ctx.direct_dep_failed = True
             continue
 
-        # Accumulate counter deltas from this package
-        installed_count += deltas.get("installed", 0)
-        unpinned_count += deltas.get("unpinned", 0)
-        total_prompts_integrated += deltas.get("prompts", 0)
-        total_agents_integrated += deltas.get("agents", 0)
-        total_skills_integrated += deltas.get("skills", 0)
-        total_sub_skills_promoted += deltas.get("sub_skills", 0)
-        total_instructions_integrated += deltas.get("instructions", 0)
-        total_commands_integrated += deltas.get("commands", 0)
-        total_hooks_integrated += deltas.get("hooks", 0)
-        total_links_resolved += deltas.get("links_resolved", 0)
+        for key in totals:
+            totals[key] += deltas.get(key, 0)
 
-    # ------------------------------------------------------------------
-    # Integrate root project's own .apm/ primitives (#714).
-    # ------------------------------------------------------------------
     root_deltas = _integrate_root_project(ctx, deployment_plan=local_plan)
     if root_deltas:
-        total_prompts_integrated += root_deltas.get("prompts", 0)
-        total_agents_integrated += root_deltas.get("agents", 0)
-        total_skills_integrated += root_deltas.get("skills", 0)
-        total_sub_skills_promoted += root_deltas.get("sub_skills", 0)
-        total_instructions_integrated += root_deltas.get("instructions", 0)
-        total_commands_integrated += root_deltas.get("commands", 0)
-        total_hooks_integrated += root_deltas.get("hooks", 0)
-        total_links_resolved += root_deltas.get("links_resolved", 0)
+        for key in primitive_counters:
+            totals[key] += root_deltas.get(key, 0)
 
-    # ------------------------------------------------------------------
-    # Write int counters back to ctx (mutable containers already share
-    # the reference and need no write-back).
-    # ------------------------------------------------------------------
-    ctx.installed_count = installed_count
-    ctx.unpinned_count = unpinned_count
-    ctx.total_prompts_integrated = total_prompts_integrated
-    ctx.total_agents_integrated = total_agents_integrated
-    ctx.total_skills_integrated = total_skills_integrated
-    ctx.total_sub_skills_promoted = total_sub_skills_promoted
-    ctx.total_instructions_integrated = total_instructions_integrated
-    ctx.total_commands_integrated = total_commands_integrated
-    ctx.total_hooks_integrated = total_hooks_integrated
-    ctx.total_links_resolved = total_links_resolved
+    for key, field in counters.items():
+        setattr(ctx, field, totals[key])
+
     from apm_cli.install.deployment_plan import parked_kept_values_after_writes
 
     ctx.kept_deployed_values = _kept_skill_values(ctx) | parked_kept_values_after_writes(ctx)

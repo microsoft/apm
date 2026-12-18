@@ -41,6 +41,7 @@ class DependencyPolicy:
     # through ``policy.enforcement`` (off | warn | block). See
     # ``policy/_constraint_pinning.py`` for classification rules.
     require_pinned_constraint: bool = False
+    deny_patched: bool = False
 
     @property
     def effective_deny(self) -> tuple[str, ...]:

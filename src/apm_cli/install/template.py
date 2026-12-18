@@ -80,7 +80,9 @@ def effective_allow_map(ctx) -> dict | None:
         policy=policy,
         fallback_allow_executables=project_allow,
         logger=getattr(ctx, "logger", None),
-        migrate_user_legacy=not getattr(ctx, "dry_run", False),
+        migrate_user_legacy=not any(
+            getattr(ctx, flag, False) for flag in ("dry_run", "patch_intents")
+        ),
     )
     allow_map = materialize_exec_map(trust_ctx)
     # Cache the resolved context and allow map once per install so each

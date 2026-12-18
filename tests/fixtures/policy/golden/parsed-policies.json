@@ -23,6 +23,7 @@
         "microsoft/*"
       ],
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -100,6 +101,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -179,6 +181,7 @@
       "deny": [
         "test-blocked/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -256,6 +259,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -333,6 +337,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -412,6 +417,7 @@
       "deny": [
         "test-blocked/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -491,6 +497,7 @@
       "deny": [
         "untrusted/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -568,6 +575,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -645,6 +653,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -722,6 +731,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -799,6 +809,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -884,6 +895,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -961,6 +973,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -1038,6 +1051,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -1115,6 +1129,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": [
         "DevExpGbb/required-standards#v2.0.0"
@@ -1194,6 +1209,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": [
         "DevExpGbb/required-standards"
@@ -1275,6 +1291,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -1352,6 +1369,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -1435,6 +1453,7 @@
       "deny": [
         "untrusted-vendor/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": [
         "contoso-governance/coding-standards",
@@ -1515,6 +1534,7 @@
     "dependencies": {
       "allow": null,
       "deny": null,
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,
@@ -1598,6 +1618,7 @@
       "deny": [
         "test-blocked/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": [
         "DevExpGbb/required-standards"
@@ -1695,6 +1716,7 @@
       "deny": [
         "experimental/*"
       ],
+      "deny_patched": false,
       "max_depth": 50,
       "require": null,
       "require_pinned_constraint": false,

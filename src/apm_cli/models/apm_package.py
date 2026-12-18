@@ -363,6 +363,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
         "includes",
         "registries",
         "replace",
+        "patches",
         "dependencies",
         "devDependencies",
         "compilation",

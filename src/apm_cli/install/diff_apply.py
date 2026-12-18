@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.source_helpers import locked_install_path
+
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
 _SCRATCH = ".apm-fast-apply"
@@ -591,7 +593,7 @@ def _stage_all(
         key = next(
             k
             for k, d in lock.dependencies.items()
-            if _install_path(project_root, d) == install_path
+            if locked_install_path(project_root, d) == install_path
         )
         target = stage_root / APM_MODULES_DIR / install_path.relative_to(modules)
         staged.append(
@@ -754,6 +756,12 @@ def try_apply(
         lock = LockFile.read(lock_path)
         if lock is None:
             raise Decline("no lockfile")
+        from apm_cli.install.audit_replay import requires_retained_patch_replay
+
+        # Only the full pipeline verifies and applies retained patch intent,
+        # including digest changes and removal of a locked registration.
+        if requires_retained_patch_replay(project_root, lock_path):
+            raise Decline("retained patch evidence or manifest intent")
         if lock.apm_version != installed_apm_version():
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
@@ -913,7 +921,7 @@ def _render(
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
-        o.key for o in outcomes if str(_install_path(project_root, o.dep)) in copied
+        o.key for o in outcomes if str(locked_install_path(project_root, o.dep)) in copied
     )
     fast_output.render(
         project_root,
@@ -981,7 +989,7 @@ def _refuse_unproven_edges(project_root: Path, lock: Any, staged: list[tuple[Pat
         locked = lock.get_dependency(dep.get_unique_key())
         if locked is None:
             raise Decline("unlocked dependency edge")
-        install_path = _install_path(project_root, locked)
+        install_path = locked_install_path(project_root, locked)
         package_dir = copies.get(install_path, install_path)
         if not manifest_file(package_dir).is_file():
             continue
@@ -990,9 +998,3 @@ def _refuse_unproven_edges(project_root: Path, lock: Any, staged: list[tuple[Pat
         except (OSError, ValueError):
             raise Decline("unreadable package manifest") from None
         queue.extend((child, node) for child in package.get_apm_dependencies())
-
-
-def _install_path(project_root: Path, dep: Any) -> Path:
-    from apm_cli.constants import APM_MODULES_DIR
-
-    return dep.to_dependency_ref().get_install_path(project_root / APM_MODULES_DIR)

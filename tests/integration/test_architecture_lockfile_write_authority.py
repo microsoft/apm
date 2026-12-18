@@ -116,6 +116,8 @@ _FLUSH_SITE_BASELINE = frozenset(
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
         ("src/apm_cli/core/lifecycle_scripts.py", "fire"),
         ("src/apm_cli/install/phases/claude_plugins.py", "run"),
+        # A retained patch publishes before its deploy rollback journal is discarded.
+        ("src/apm_cli/install/transaction.py", "commit"),
     }
 )
 

@@ -283,3 +283,141 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
         except (OSError, ValueError, TypeError):
             edited.append((rel, []))
     return edited
+
+
+def compare_replay_files(
+    scratch_files,
+    project_files,
+    claims,
+    scratch_root,
+    project_root,
+    targets,
+    tracked_files,
+    merge_config_specs,
+    merge_sidecar_paths,
+):
+    """Compare files produced by replay against their live ownership and bytes."""
+    from apm_cli.install.drift import DriftFinding
+    from apm_cli.install.drift_render import _inline_diff_for
+    from apm_cli.utils.normalization import _normalize
+
+    tracked = claims.tracked
+    findings: list[DriftFinding] = []
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    collision_diagnostics = DiagnosticCollector()
+    managed = set(tracked)
+    skill_roots = [
+        target.skills_deploy_path(project_root) for target in targets if target.supports("skills")
+    ]
+
+    for rel, scratch_path in sorted(scratch_files.items()):
+        project_path = project_files.get(rel)
+        if project_path is None:
+            # A case-only variant occupies the destination on a
+            # case-insensitive filesystem: install skipped it as user-authored.
+            if claims.unclaimed(rel) and (project_root / rel).is_file():
+                findings.append(DriftFinding(path=rel, kind="unmanaged-conflict", package=""))
+                continue
+            if tracked_files is not None and rel not in tracked_files:
+                continue
+            findings.append(
+                DriftFinding(
+                    path=rel,
+                    kind="unintegrated",
+                    package=tracked.get(rel, ""),
+                )
+            )
+            continue
+        unmanaged_skill = any(project_path.is_relative_to(root) for root in skill_roots) and (
+            BaseIntegrator.check_collision(
+                project_path, rel, managed, False, diagnostics=collision_diagnostics
+            )
+        )
+        unmanaged = unmanaged_skill or claims.unclaimed(rel)
+        try:
+            s_bytes = _normalize(scratch_path.read_bytes())
+            p_bytes = _normalize(project_path.read_bytes())
+            if projection_spec := merge_config_specs.get(rel):
+                from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+
+                sidecar_rel, key = projection_spec
+                # This scope's rows only, before the duplicate check (#5658).
+                rows = [
+                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
+                ]
+                rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
+                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
+                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
+            elif rel in merge_sidecar_paths:
+                from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
+
+                s_bytes = canonicalize_hook_sidecar(s_bytes)
+                p_bytes = canonicalize_hook_sidecar(p_bytes)
+                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
+        except (OSError, ValueError) as exc:
+            findings.append(
+                DriftFinding(
+                    path=rel,
+                    kind="unmanaged-conflict" if unmanaged else "modified",
+                    package=tracked.get(rel, ""),
+                    inline_diff=f"(read error: {exc})",
+                )
+            )
+            continue
+        if s_bytes != p_bytes or (
+            unmanaged_skill
+            and not BaseIntegrator.is_content_identical_to_source(project_path, scratch_path)
+        ):
+            findings.append(
+                DriftFinding(
+                    path=rel,
+                    kind="unmanaged-conflict" if unmanaged else "modified",
+                    package=tracked.get(rel, ""),
+                    inline_diff=_inline_diff_for(scratch_path, project_path),
+                    owned_entries_only=not unmanaged
+                    and (projection_spec is not None or rel in merge_sidecar_paths)
+                    and _only_retired_sources_differ(s_bytes, p_bytes),
+                )
+            )
+        elif claims.unclaimed(rel):
+            # Content agrees, so nothing else in the audit will ever look at
+            # this file again: no manifest entry means no hash baseline and no
+            # Unicode scan. Reported only in the content-clean case -- when the
+            # bytes differ, a content or ownership finding already reports
+            # the failure with its appropriate remedy.
+            findings.append(DriftFinding(path=rel, kind="unrecorded", package=""))
+    return findings
+
+
+def start_replay_memory_trace(verbose: bool) -> bool:
+    """Start optional replay profiling without interfering with verification."""
+    if verbose:
+        import tracemalloc
+
+        try:
+            tracemalloc.start()
+        except RuntimeError:
+            return False
+        return True
+    return False
+
+
+def finish_replay_memory_trace(snapshot_started: bool) -> None:
+    import tracemalloc
+
+    import click
+
+    from apm_cli.utils.console import STATUS_SYMBOLS
+
+    if snapshot_started:
+        try:
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            click.echo(
+                f"{STATUS_SYMBOLS['info']} drift replay peak memory: {peak / (1024 * 1024):.2f} MB",
+                err=True,
+            )
+        except RuntimeError:
+            pass

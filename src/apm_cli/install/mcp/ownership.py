@@ -12,6 +12,7 @@ from typing import Any
 
 from apm_cli.install.mcp.fingerprint import _legacy_fingerprint_proof, proves_managed_fingerprint
 from apm_cli.install.mcp.fingerprint import mcp_native_hash as mcp_native_hash
+from apm_cli.install.mcp.retired_destinations import _moved_since_receipt
 
 logger = logging.getLogger(__name__)
 
@@ -60,20 +61,31 @@ _adoptable_root_names: ContextVar[frozenset[str]] = ContextVar(
 )
 
 
+_require_intellij_receipts: ContextVar[bool] = ContextVar(
+    "apm_require_intellij_mcp_receipts", default=False
+)
+
+
 @contextmanager
-def adoptable_root_mcp_entries(names: frozenset[str]) -> Iterator[None]:
+def adoptable_root_mcp_entries(
+    names: frozenset[str], *, require_intellij_receipts: bool = False
+) -> Iterator[None]:
     """Let one install adopt the root ``.mcp.json`` entries of *names* for ``copilot``.
 
     For a pre-0.37 lock's declared claims that a ``--frozen`` install already
     moved (no retired file holds them, see
     :class:`~apm_cli.install.mcp.retired_destinations.RetiredMcpClaims`), the
     lock could not record that write. An entry equal to the requested render
-    is that write; any other entry stays a conflict.
+    is that write; any other entry stays a conflict. Retained package service
+    installs also require IntelliJ connections to pass native comparison before
+    their write receipts can be accepted.
     """
     token = _adoptable_root_names.set(frozenset(names))
+    intellij = _require_intellij_receipts.set(require_intellij_receipts)
     try:
         yield
     finally:
+        _require_intellij_receipts.reset(intellij)
         _adoptable_root_names.reset(token)
 
 
@@ -95,6 +107,8 @@ def native_comparison_clients(
             )
         except ValueError:
             continue  # unsupported runtimes are reported by the install itself
+        if runtime == "intellij" and _require_intellij_receipts.get():
+            client.compares_native_connections = True
         if client.compares_native_connections:
             clients[runtime] = client
     return clients
@@ -559,30 +573,6 @@ def _healed_since_receipt(
         if client.proves_managed_fingerprint(unhealed, native_hash):
             return True
     return False
-
-
-def _moved_since_receipt(
-    client: Any,
-    native: dict,
-    info: dict | None,
-    *,
-    current: dict | None,
-    native_hash: str,
-    render_env: dict,
-) -> bool:
-    """Return whether *native* is the current render of a write the receipt proves.
-
-    The recorded fingerprint equals an earlier APM render of the same
-    declaration (for example the retired Copilot project entry a ``--frozen``
-    heal moved to ``.mcp.json`` without rewriting the lockfile), and *native*
-    is exactly what APM renders for it now. Any edit fails the second check.
-    """
-    if info is None or current is None or not client.matches_managed_server_config(native, current):
-        return False
-    return any(
-        client.proves_managed_fingerprint(legacy, native_hash)
-        for legacy in client.legacy_managed_renders(info, **render_env)
-    )
 
 
 def project_mcp_cleanup_reachable(

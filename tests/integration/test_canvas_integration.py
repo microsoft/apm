@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from apm_cli.install.drift import _canvas_deploy_prefixes
+from apm_cli.install.audit_target_roots import canvas_deploy_prefixes as _canvas_deploy_prefixes
 from apm_cli.integration.canvas_integrator import (
     CanvasIntegrator,
     is_canvas_bundle_path,

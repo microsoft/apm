@@ -415,7 +415,7 @@ class SkillIntegrator(BaseIntegrator):
             try:
                 yield
             finally:
-                if materialization_session is not None:
+                if materialization_session is not None and not materialization_session.defer_flush:
                     materialization_session.flush()
         finally:
             self._ownership_snapshots = None

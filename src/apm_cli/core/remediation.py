@@ -1858,6 +1858,11 @@ HOOKS_SKIPPED_UNAPPROVED = _entry(
     "approve its hooks",
     then="run 'apm install' to deploy them",
 )
+RETAINED_PATCH_APPROVAL = _entry(
+    "retained-patch-approval",
+    "apm approve --retained-patch {package}",
+    "review the image",
+)
 CANVAS_SKIPPED_UNAPPROVED = _entry(
     "canvas-skipped-unapproved",
     "apm approve {package}",

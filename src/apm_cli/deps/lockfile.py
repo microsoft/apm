@@ -68,6 +68,7 @@ from .lockfile_support import (  # noqa: F401
     recorded_generator,
 )
 from .lockfile_version_remedy import with_version_remedy
+from .patch_evidence import LockedPatchEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -434,6 +435,7 @@ class LockedDependency:
     # Stream ``content_hash`` was recorded in; set from the owning lockfile's
     # version, never serialized per row (see ``FRAMED_CONTENT_HASH_VERSION``).
     content_hash_framed: bool = field(default=True, repr=False, compare=False)
+    patch: LockedPatchEvidence | None = None
     # Forward-compat carrier: keys we don't recognise are preserved
     # through a from_dict / to_dict round-trip so an older APM build
     # reading a lockfile written by a newer build doesn't silently drop
@@ -558,6 +560,9 @@ class LockedDependency:
             result["anchored_local_path"] = self.anchored_local_path
         if self.content_hash:
             result["content_hash"] = self.content_hash
+        if self.patch is not None:
+            self._validate_patch()
+            result["patch"] = self.patch.to_lock_data()
         if self.is_dev:
             result["is_dev"] = True
         if self.discovered_via:
@@ -608,6 +613,15 @@ class LockedDependency:
         for k, v in self._unknown_fields.items():
             result.setdefault(k, v)
         return result
+
+    def _validate_patch(self) -> None:
+        if self.patch is not None:
+            try:
+                self.patch.validate_for(self)
+            except ValueError as exc:
+                raise LockfileFormatError(
+                    f"Invalid patch evidence for {self.get_unique_key()}: {exc}"
+                ) from exc
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LockedDependency:
@@ -716,6 +730,12 @@ class LockedDependency:
                 locked.resolved_ref or locked.resolved_commit
             ):
                 raise LockfileFormatError("Local replacement must not carry a Git ref or commit")
+        if "patch" in data:
+            try:
+                locked.patch = LockedPatchEvidence.from_lock_data(data["patch"])
+            except ValueError as exc:
+                raise LockfileFormatError(f"Invalid patch evidence: {exc}") from exc
+            locked._validate_patch()
         return locked
 
     @classmethod
@@ -1362,6 +1382,22 @@ class LockFile:
         """
         self.lockfile_version = self._required_lockfile_version()
 
+    def patch_evidence(self) -> dict[str, LockedPatchEvidence]:
+        """Collect unambiguous evidence by canonical dependency identity."""
+        evidence: dict[str, LockedPatchEvidence] = {}
+        paths: set[str] = set()
+        for key, dependency in self.dependencies.items():
+            record = dependency.patch
+            if record is None:
+                continue
+            dependency._validate_patch()
+            path = record.path.casefold()
+            if key != record.package or path in paths:
+                raise LockfileFormatError(f"Conflicting patch evidence for {key}")
+            paths.add(path)
+            evidence[key] = record
+        return evidence
+
     def to_yaml(self, *, user_scope: bool = False) -> str:
         """Serialize to YAML string; *user_scope* emits the user-lockfile row form."""
         from ..utils.yaml_io import machine_yaml_to_str
@@ -1373,6 +1409,7 @@ class LockFile:
         from ..core.deployment_ledger import DeploymentLedgerCodec
 
         self.validate_graph()
+        self.patch_evidence()
 
         if not self.deployment_ledger.records:
             self.deployment_ledger = DeploymentLedgerCodec.from_lockfile(self)
@@ -1519,7 +1556,12 @@ class LockFile:
         dependencies = [LockedDependency.from_dict(row) for row in data.get("dependencies", [])]
         project_per_row = DeploymentLedgerCodec.load_observes_per_row_projection(dependencies)
         for dep in dependencies:
+            key = dep.get_unique_key()
+            previous = lock.dependencies.get(key)
+            if previous is not None and (previous.patch is not None or dep.patch is not None):
+                raise LockfileFormatError(f"Duplicate dependency with patch evidence: {key}")
             lock.add_dependency(dep, project_ledger=project_per_row)
+        lock.patch_evidence()
         lock.mcp_servers = list(data.get("mcp_servers", []))
         lock.mcp_configs = dict(data.get("mcp_configs") or {})
         lock.mcp_omissions = dict(data.get("mcp_omissions") or {})

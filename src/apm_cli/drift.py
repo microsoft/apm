@@ -661,7 +661,11 @@ def _locked_commit(locked_dep: Any) -> str | None:
 
 
 def locked_copy_proof(
-    locked_dep: Any, package_path: Path, *, trust_marker: bool = False
+    locked_dep: Any,
+    package_path: Path,
+    *,
+    trust_marker: bool = False,
+    require_marker: bool = False,
 ) -> str | None:
     """Return how the copy at *package_path* proves it holds *locked_dep*, else None.
 
@@ -673,10 +677,19 @@ def locked_copy_proof(
     staleness, so by default only the git HEAD or the verified content hash
     prove a copy whose bytes may be deployed; *trust_marker* admits the
     marker for resolution freshness (:func:`locked_copy_is_stale`).
+    ``require_marker`` checks only the locked pin and surfaces a missing or
+    mismatched marker. Callers requiring a marker verify source bytes separately.
     """
     if locked_dep is None or not package_path.is_dir():
         return None
     commit = _locked_commit(locked_dep)
+    if require_marker:
+        from apm_cli.install.cache_pin import CachePinError, verify_marker
+
+        if commit is None:
+            raise CachePinError("Cannot verify a cache pin without a locked commit.")
+        verify_marker(package_path, commit)
+        return LOCKED_COPY_PIN
     if commit is not None:
         if (package_path / ".git").exists():
             try:

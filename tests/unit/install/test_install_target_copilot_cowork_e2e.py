@@ -552,3 +552,110 @@ class TestCoworkUninstallSyncIntegration:
 
         # Warning must have been emitted.
         assert len([m for m in messages if "OneDrive path not detected" in m]) == 1
+
+
+@pytest.mark.parametrize(
+    "target", ["copilot-cowork", "agent-skills", "grok-bot", "grok-cloud", "hermes", "openclaw"]
+)
+def test_retained_user_skill_install_audit_frozen_and_removal(
+    fake_home, tmp_path, monkeypatch, target
+):
+    from apm_cli import config
+    from apm_cli.commands.export_patch import _unified_diff
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+    from apm_cli.install.cache_pin import write_marker
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+    from apm_cli.utils.content_hash import compute_file_hash, compute_package_hash
+
+    flag = KNOWN_TARGETS[target].capability.experimental_flag
+    monkeypatch.setattr(config, "_config_cache", {"experimental": {flag: True} if flag else {}})
+    monkeypatch.chdir(tmp_path)
+    cowork = tmp_path / "managed-skills"
+    cowork.mkdir()
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    apm_home = fake_home / ".apm"
+    manifest = apm_home / "apm.yml"
+    initial = "name: consumer\nversion: 1.0.0\ndependencies: {apm: ['owner/bundle#main']}\n"
+    manifest.write_text(initial, encoding="utf-8")
+    upstream = apm_home / "apm_modules/owner/bundle"
+    path = ".apm/skills/report/SKILL.md"
+    source = upstream / path
+    source.parent.mkdir(parents=True)
+    (upstream / "apm.yml").write_text("name: bundle\nversion: 1.0.0\n", encoding="utf-8")
+    original = "---\nname: report\ndescription: Review a report\n---\nOriginal report.\n"
+    changed = original.replace("Original", "Patched")
+    source.write_bytes(original.encode())
+    commit = "b" * 40
+    write_marker(upstream, commit)
+    digest = compute_package_hash(upstream)
+    lock_path = get_lockfile_path(apm_home)
+    lock = LockFile()
+    lock.set_content_hash_stream(framed=True)
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="owner/bundle",
+            resolved_ref="main",
+            resolved_commit=commit,
+            content_hash=digest,
+        )
+    )
+    lock.write(lock_path)
+    runner = CliRunner()
+    install = ["install", "--global", "--target", target]
+    ordinary = runner.invoke(cli, install, env=_BASE_ENV)
+    assert ordinary.exit_code == 0, ordinary.output
+    patch = apm_home / "patches/bundle@main.patch"
+    patch.parent.mkdir()
+    patch.write_bytes(_unified_diff(original, changed, path).encode())
+    manifest.write_text(
+        initial + "patches: [{package: owner/bundle, path: patches/bundle@main.patch}]\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(cli, install, env=_BASE_ENV)
+    assert result.exit_code == 0, result.output
+    if target == "copilot-cowork":
+        deployed = cowork / "report/SKILL.md"
+        locator = "cowork://skills/report/SKILL.md"
+    else:
+        profile = scoped_profile_or_none(KNOWN_TARGETS[target], user_scope=True)
+        assert profile is not None
+        locator = f"{profile.skills_rel_root}/report/SKILL.md"
+        deployed = fake_home / locator
+    assert b"Patched report." in deployed.read_bytes()
+    row = LockFile.read(lock_path).get_dependency("owner/bundle")
+    assert row.content_hash == digest == compute_package_hash(upstream)
+    assert row.patch.hash == compute_file_hash(patch)
+    assert row.deployed_file_hashes == {locator: compute_file_hash(deployed)}
+    committed = lock_path.read_bytes()
+    monkeypatch.chdir(apm_home)
+    for args in (["audit"], ["audit", "--ci"], [*install, "--frozen"]):
+        result = runner.invoke(cli, args, env=_BASE_ENV)
+        assert result.exit_code == 0, result.output
+        assert lock_path.read_bytes() == committed
+
+    deployed.write_bytes(b"unauthorized edit")
+    for args in (["audit"], ["audit", "--ci"], [*install, "--frozen"]):
+        refused = runner.invoke(cli, args, env=_BASE_ENV)
+        if args == ["audit"] and target != "copilot-cowork":
+            assert "Drift detected" in refused.output
+        else:
+            assert refused.exit_code != 0, refused.output
+        assert deployed.read_bytes() == b"unauthorized edit"
+        assert lock_path.read_bytes() == committed
+    deployed.rename(tmp_path / "preserved-edit.md")
+    for _ in range(2):
+        result = runner.invoke(cli, install, env=_BASE_ENV)
+        assert result.exit_code == 0, result.output
+        assert b"Patched report." in deployed.read_bytes()
+        assert lock_path.read_bytes() == committed
+
+    manifest.write_text(initial, encoding="utf-8")
+    for args in (install, ["audit"], ["audit", "--ci"], [*install, "--frozen"]):
+        result = runner.invoke(cli, args, env=_BASE_ENV)
+        assert result.exit_code == 0, (args, result.output)
+    assert deployed.read_bytes() == original.encode()
+    restored = LockFile.read(lock_path).get_dependency("owner/bundle")
+    assert restored.patch is None
+    assert restored.content_hash == digest
+    assert restored.deployed_file_hashes == {locator: compute_file_hash(deployed)}
+    assert patch.is_file()

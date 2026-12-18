@@ -63,7 +63,7 @@ _ROUTE_CONSUMERS: Mapping[tuple[str, str], int] = MappingProxyType(
         ("src/apm_cli/install/helpers/ref_reuse.py", "SOURCE_ENUMERATION"): 1,
         ("src/apm_cli/install/phases/integrate.py", "SOURCE_ARCHIVE"): 1,
         ("src/apm_cli/install/pipeline.py", "SOURCE_ARCHIVE"): 1,
-        ("src/apm_cli/install/pipeline.py", "SOURCE_PROBE"): 1,
+        ("src/apm_cli/install/pipeline_entry.py", "SOURCE_PROBE"): 1,
         ("src/apm_cli/install/validation.py", "SOURCE_PROBE"): 4,
         ("src/apm_cli/marketplace/client.py", "MARKETPLACE_FILE"): 3,
         ("src/apm_cli/models/dependency/reference.py", "SOURCE_ARCHIVE"): 1,

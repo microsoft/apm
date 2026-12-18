@@ -31,7 +31,7 @@ def _make_pkg_with_dep() -> MagicMock:
 def _common_patches(deploy_root: Path) -> list[AbstractContextManager]:
     """Return a list of patch context managers shared by all tests."""
     return [
-        patch("apm_cli.deps.lockfile.LockFile"),
+        patch("apm_cli.deps.lockfile.LockFile.read", return_value=None),
         patch("apm_cli.deps.lockfile.get_lockfile_path", return_value=None),
         patch("apm_cli.core.scope.get_deploy_root", return_value=deploy_root),
         patch("apm_cli.core.scope.get_apm_dir", return_value=None),
@@ -61,7 +61,7 @@ class TestGitignoreScopeGuard:
 
         patches = _common_patches(tmp_path)
         with (
-            patches[0] as mock_lf_cls,
+            patches[0],
             patches[1],
             patches[2],
             patches[3],
@@ -72,7 +72,6 @@ class TestGitignoreScopeGuard:
             patches[8],
             patches[9] as mock_gitignore,
         ):
-            mock_lf_cls.read.return_value = None
 
             def _resolve_sets_deps(name, phase, ctx):
                 if name == "resolve":
@@ -94,7 +93,7 @@ class TestGitignoreScopeGuard:
 
         patches = _common_patches(tmp_path)
         with (
-            patches[0] as mock_lf_cls,
+            patches[0],
             patches[1],
             patches[2],
             patches[3],
@@ -105,7 +104,6 @@ class TestGitignoreScopeGuard:
             patches[8],
             patches[9] as mock_gitignore,
         ):
-            mock_lf_cls.read.return_value = None
 
             def _resolve_sets_deps(name, phase, ctx):
                 if name == "resolve":

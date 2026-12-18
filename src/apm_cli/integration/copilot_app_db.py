@@ -50,11 +50,13 @@ enabled by the caller.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -463,7 +465,100 @@ def _validate_row(row: WorkflowRow) -> None:
         raise ValueError(f"Invalid enabled {row.enabled}; expected 0 or 1")
 
 
-def deploy_workflow(db_path: Path, row: WorkflowRow) -> str:
+_WORKFLOW_RUNTIME_FIELDS = {"enabled", "next_run_at"}
+
+
+def _read_workflow(conn: sqlite3.Connection, workflow_id: str) -> sqlite3.Row | None:
+    # Older App schemas have no scheduled-run column. Their enabled field
+    # still participates in readback, and there is no schedule to verify.
+    columns = {column[1] for column in conn.execute("PRAGMA table_info(workflows)")}
+    if "next_run_at" not in columns:
+        return conn.execute(
+            """
+            SELECT id, name, prompt, interval, schedule_hour, schedule_day,
+                   model, reasoning_effort, mode, project_id, enabled, NULL AS next_run_at
+              FROM workflows WHERE id = ?
+            """,
+            (workflow_id,),
+        ).fetchone()
+    return conn.execute(
+        """
+        SELECT id, name, prompt, interval, schedule_hour, schedule_day,
+               model, reasoning_effort, mode, project_id, enabled, next_run_at
+          FROM workflows WHERE id = ?
+        """,
+        (workflow_id,),
+    ).fetchone()
+
+
+def _verify_workflow_write(
+    conn: sqlite3.Connection, row: WorkflowRow, *, require_disabled: bool
+) -> None:
+    stored = _read_workflow(conn, row.id)
+    if (
+        stored is None
+        or any(
+            value != getattr(row, field)
+            for field, value in dict(stored).items()
+            if field not in _WORKFLOW_RUNTIME_FIELDS
+        )
+        or (require_disabled and (stored["enabled"] != 0 or stored["next_run_at"] is not None))
+    ):
+        raise CopilotAppDbError(f"Stored workflow differs from the requested deployment: {row.id}")
+
+
+def workflow_project_id(db_path: Path, repo_root: Path) -> str:
+    """Resolve an existing repository binding without registering an App project."""
+    try:
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)
+        try:
+            _check_user_version(conn)
+            rows = conn.execute(
+                "SELECT id FROM projects WHERE main_repo_path = ?", (str(repo_root),)
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise CopilotAppDbError(f"Cannot read installed workflow project binding: {exc}") from exc
+    if len(rows) != 1 or not rows[0][0]:
+        raise CopilotAppDbError("Cannot verify a unique Copilot App workflow project binding")
+    return rows[0][0]
+
+
+def workflow_receipt_hash(db_path: Path, locator: str) -> str | None:
+    """Read the installed workflow payload and binding without changing SQLite state."""
+    workflow_id = from_lockfile_uri(locator)
+    try:
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)
+        try:
+            _check_user_version(conn)
+            conn.row_factory = sqlite3.Row
+            row = _read_workflow(conn, workflow_id)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise CopilotAppDbError(f"Cannot read installed workflow {workflow_id}: {exc}") from exc
+    if row is None:
+        return None
+    return _workflow_payload_hash(dict(row))
+
+
+def expected_workflow_receipt_hash(row: WorkflowRow) -> str:
+    """Hash the target transformation, including its workflow and project identities."""
+    return _workflow_payload_hash(asdict(row))
+
+
+def _workflow_payload_hash(fields: dict) -> str:
+    payload = {
+        field: value for field, value in fields.items() if field not in _WORKFLOW_RUNTIME_FIELDS
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(b"copilot-app-workflow-v1\0" + canonical).hexdigest()
+
+
+def deploy_workflow(db_path: Path, row: WorkflowRow, *, require_same_project: bool = False) -> str:
     """Insert or update a single workflow row owned by APM.
 
     On INSERT the row arrives with whatever the caller passed.  On
@@ -497,11 +592,16 @@ def deploy_workflow(db_path: Path, row: WorkflowRow) -> str:
         existing = conn.execute(
             """
             SELECT prompt, mode, interval, schedule_hour, schedule_day,
-                   model, reasoning_effort
+                   model, reasoning_effort, project_id
               FROM workflows WHERE id = ?
             """,
             (row.id,),
         ).fetchone()
+        if require_same_project and (
+            row.project_id is None
+            or (existing is not None and existing["project_id"] != row.project_id)
+        ):
+            raise CopilotAppDbError(f"Workflow belongs to a different project: {row.id}")
         if existing is None:
             # INSERT always writes enabled=0 regardless of row.enabled.
             # The user must opt in via the App UI -- a third-party package
@@ -584,6 +684,7 @@ def deploy_workflow(db_path: Path, row: WorkflowRow) -> str:
                     """,
                     (row.name, row.project_id, row.id),
                 )
+        _verify_workflow_write(conn, row, require_disabled=existing is None or execution_changed)
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")

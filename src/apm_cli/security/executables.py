@@ -639,12 +639,23 @@ def canonicalize_store_keys(
             continue
         if canonical == key:
             continue
+        exact = (
+            {kind: grant for kind, grant in value.items() if kind in EXACT_PATCH_GRANTS}
+            if isinstance(value, dict)
+            else {}
+        )
+        if exact:
+            value = {kind: grant for kind, grant in value.items() if kind not in exact}
+            if not value:
+                continue
+            if drop_raw:
+                result[key] = exact
         existing = result.get(canonical)
         if isinstance(existing, dict) and isinstance(value, dict) and store.endswith("deny"):
             result[canonical] = {**value, **existing}
         else:
             result.setdefault(canonical, value)
-        if drop_raw:
+        if drop_raw and not exact:
             result.pop(key, None)
         if (key, canonical) not in _CANONICALIZED_KEYS_NOTED:
             _CANONICALIZED_KEYS_NOTED.add((key, canonical))
@@ -1449,6 +1460,9 @@ ITEM_EXEC_TYPES = (EXEC_TYPE_HOOKS, EXEC_TYPE_MCP)
 # ``executables.allow.<pkg>.plugin: sha256:<64 hex>`` (#3902).
 PLUGIN_GRANT_KEY = "plugin"
 PLUGIN_ITEM = "."
+RETAINED_PATCH_GRANT_KEY = "retained-patch"
+PATCHED_NATIVE_GRANT_KEY = "patched-native"
+EXACT_PATCH_GRANTS = frozenset({RETAINED_PATCH_GRANT_KEY, PATCHED_NATIVE_GRANT_KEY})
 
 
 def _item_error(where: str, pkg_key: str, exec_type: str, item: object) -> ValueError:
@@ -1500,14 +1514,31 @@ def _parse_grant_block(
         parsed: dict[str, Any] = {}
         for exec_type, value in entry.items():
             exec_type_str = str(exec_type)
-            if allow_items and exec_type_str == PLUGIN_GRANT_KEY:
+            if allow_items and exec_type_str in {PLUGIN_GRANT_KEY, RETAINED_PATCH_GRANT_KEY}:
                 from .trust_fingerprint import is_fingerprint
 
                 if not where.endswith(".allow") or not is_fingerprint(value):
                     raise ValueError(
-                        f"apm.yml {where}.{pkg_key}.plugin: expected 'sha256:<64 hex>' under "
+                        f"apm.yml {where}.{pkg_key}.{exec_type_str}: expected 'sha256:<64 hex>' under "
                         "executables.allow. "
                         f"{EXECUTABLES_PIN_MALFORMED.bind(package=pkg_key).sentence()}"
+                    )
+                parsed[exec_type_str] = value
+                continue
+            if allow_items and exec_type_str == PATCHED_NATIVE_GRANT_KEY:
+                from .trust_fingerprint import is_fingerprint
+
+                if (
+                    not where.endswith(".allow")
+                    or not isinstance(value, dict)
+                    or not all(
+                        is_fingerprint(payload) and is_fingerprint(image)
+                        for payload, image in value.items()
+                    )
+                ):
+                    raise ValueError(
+                        f"apm.yml {where}.{pkg_key}.{exec_type_str}: "
+                        "expected a mapping of native payload fingerprints to image fingerprints"
                     )
                 parsed[exec_type_str] = value
                 continue
@@ -1547,9 +1578,17 @@ def split_item_grants(
         if not isinstance(pkg_key, str) or not isinstance(entry, dict):
             continue
         for exec_type, value in entry.items():
-            if exec_type == PLUGIN_GRANT_KEY:
+            if exec_type in {PLUGIN_GRANT_KEY, RETAINED_PATCH_GRANT_KEY}:
                 if is_fingerprint(value):
-                    items.setdefault(pkg_key, {})[PLUGIN_GRANT_KEY] = {PLUGIN_ITEM: value}
+                    items.setdefault(pkg_key, {})[exec_type] = {PLUGIN_ITEM: value}
+                continue
+            if exec_type == PATCHED_NATIVE_GRANT_KEY:
+                if isinstance(value, dict):
+                    items.setdefault(pkg_key, {})[exec_type] = {
+                        payload: image
+                        for payload, image in value.items()
+                        if is_fingerprint(payload) and is_fingerprint(image)
+                    }
                 continue
             if isinstance(value, bool):
                 types.setdefault(pkg_key, {})[str(exec_type)] = value
@@ -1649,8 +1688,25 @@ def warn_allow_executables_alias_once(logger: Any | None = None) -> None:
 
 
 def project_executables_gate_enabled(data: dict[str, Any]) -> bool:
-    """Return True when the project opts into the gate (any block present)."""
-    return data.get("executables") is not None or data.get("allowExecutables") is not None
+    """A grant scoped solely to retained patches leaves the ordinary gate unchanged."""
+    block = data.get("executables")
+    if data.get("allowExecutables") is not None:
+        return True
+    return block is not None and not _retained_only_block(block)
+
+
+def _retained_only_block(block: object) -> bool:
+    if not isinstance(block, dict) or set(block) != {"allow"}:
+        return False
+    allow = block["allow"]
+    return (
+        isinstance(allow, dict)
+        and bool(allow)
+        and all(
+            isinstance(entry, dict) and bool(entry) and set(entry) <= EXACT_PATCH_GRANTS
+            for entry in allow.values()
+        )
+    )
 
 
 def _user_config_file() -> Path:
@@ -1903,12 +1959,16 @@ def write_project_executables(
     if not isinstance(data, dict):
         return
 
+    had_gate = project_executables_gate_enabled(data)
     had_alias = data.pop("allowExecutables", None) is not None
     block: dict[str, Any] = {}
     if allow:
         block["allow"] = sorted_grant_map(allow)
     if deny:
         block["deny"] = sorted_grant_map(deny)
+
+    if had_gate and _retained_only_block(block):
+        block["deny"] = {}
 
     if block or had_alias or "executables" in data:
         data["executables"] = block
