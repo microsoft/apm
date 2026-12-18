@@ -680,9 +680,11 @@ def recall_settled_commit(apm_dir: Path) -> None:
 
 def clear_settled_commit(apm_dir: Path) -> None:
     """Once this command's install pass has published its after-commit state, the
-    settled run is finished: drop the marker. cost: one unlink when present."""
+    settled run is finished: drop the marker. It runs after the lockfile committed, so a
+    refused unlink (EACCES) keeps the marker rather than failing the command: the next
+    command runs its install pass again, which converges. cost: one unlink when present."""
     if settled_interrupted_commit():
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(OSError):
             unlink_in(None, _settled_marker(apm_dir))
         _remember(False)
 

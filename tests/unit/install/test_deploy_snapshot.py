@@ -472,6 +472,39 @@ def test_a_settled_commit_is_reported_so_the_rerun_finishes_it(
         assert _reconcile_note(False, False) is None
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX folder permissions, non-root"
+)
+def test_a_settled_marker_that_cannot_be_removed_keeps_the_command_green(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007: the clear runs after the lockfile committed, so an unlink refused by the
+    file system (EACCES) must not fail the command; the marker stays and the next command
+    runs its install pass again, which converges."""
+    from apm_cli.commands.update import _reconcile_note
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import (
+        clear_settled_commit,
+        note_settled_commit,
+        recall_settled_commit,
+    )
+
+    project = tmp_path / "project"
+    project.mkdir()
+    snapshots = apm_home / "install-snapshots"
+    with invocation_scope():
+        note_settled_commit(project)
+        snapshots.chmod(0o500)
+        try:
+            clear_settled_commit(project)  # must not raise
+        finally:
+            snapshots.chmod(0o700)
+    assert len(list(snapshots.glob("settled-*"))) == 1
+    with invocation_scope():
+        recall_settled_commit(project)
+        assert _reconcile_note(False, False) is not None
+
+
 def _tree(root: Path) -> dict[str, bytes | None]:
     """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
     return {
