@@ -57,18 +57,8 @@ SMOKE = frozenset(
 )
 
 # Cells red on a bug outside Law B (no concurrent actor needed). Strict: the fix flips them.
-# The team-set writer's fix rides in #6970 (green with its src); #6970 drops the marks.
-_S1 = KnownFailure(
-    "#6970", "apm targets remove drops a trailing apm.yml comment", r"overwritten or lost"
-)
-_S2 = KnownFailure(
-    "#6966", "a failed uninstall keeps its edits and prints success", r"left paths changed"
-)
-KNOWN_RED = {
-    "apm_cli.core.team_targets:_write:before:targets-remove:succeeds": _S1,
-    "apm_cli.core.team_targets:_write:before:targets-remove:faults": _S1,
-    "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": _S2,
-}
+# #6970 fixed the team-set writer (S1) and the failed uninstall (S2); none is left.
+KNOWN_RED: dict[str, KnownFailure] = {}
 
 
 def _cells() -> list:

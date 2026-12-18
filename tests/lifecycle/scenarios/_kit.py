@@ -1406,3 +1406,18 @@ def credit_step(
             evidence=evidence,
             scope=scope,
         )
+
+
+def approved_window(run, approve, snapshot, spec: str):
+    """Install *spec*; if the executables gate parks it, approve and install again.
+
+    Returns the snapshot taken right before the command whose result it returns, and
+    that result: a Parked install and its approve are earlier steps, never the final
+    command's writes (Law C judges one command's window)."""
+    before = snapshot()
+    result = run(("install", spec))
+    if "Parked" not in f"{result.stdout}{result.stderr}":
+        return before, result
+    approve(spec)
+    before = snapshot()
+    return before, run(("install",))

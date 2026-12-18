@@ -153,6 +153,29 @@ def test_uninstall_keeps_unmanaged_and_sibling(lifecycle_world, note) -> None:
     scenario.finish()
 
 
+@pytest.mark.parametrize(
+    ("removed", "survivor_mcp"),
+    [("p-kit", ("p-exec-mcp",))],
+    ids=["remove-kit-keep-exec"],
+)
+def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
+    lifecycle_world, removed, survivor_mcp
+) -> None:
+    """Uninstall re-reads apm.yml after rewriting it (survivor gating, MCP and LSP
+    sync); the approved survivor keeps its hooks, MCP and LSP servers, and only the
+    removed package's leave."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+
+    scenario.run(f"uninstall {removed}")
+    _survives(scenario, tree, f"uninstall {removed}", *survivor_mcp)
+    mcp = json.loads((scenario.world.project / ".mcp.json").read_text(encoding="utf-8"))
+    assert ("p-exec-mcp" in mcp["mcpServers"]) is (removed != "p-exec"), mcp
+
+
 def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     scenario, tree = _start(lifecycle_world, ("p-skill", "p-exec"))
     scenario.run("install p-skill p-exec")

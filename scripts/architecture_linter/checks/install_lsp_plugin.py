@@ -488,9 +488,14 @@ _CONSUMER_MANIFEST_TOKENS: dict[str, tuple[str, ...]] = {
         "data = load_manifest_roundtrip(apm_yml_path) or {}",
         "dump_yaml_roundtrip(data, apm_yml_path)",
     ),
+    # Uninstall stages its rewrite with the lockfile commit (#6966); the journal dumps it.
     _UNINSTALL_COMMAND: (
         "data = load_manifest_roundtrip(apm_yml_path) or {}",
-        "dump_yaml_roundtrip(data, apm_yml_path)",
+        "stage_manifest(",
+    ),
+    "src/apm_cli/commands/uninstall/manifest_commit.py": (
+        "write_manifest(apm_yml_path, data)",
+        "dump_yaml_roundtrip(data, path)",
     ),
 }
 

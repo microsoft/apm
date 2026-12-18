@@ -159,11 +159,13 @@ from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.machines._gate_kit import VERDICTS
 from tests.lifecycle.oracles import (
+    _BOOKKEEPING_NAMES,
     ORACLE_LAWS,
     Evidence,
     ExpectedCell,
     Observation,
     _crosses_link,
+    _lock_recorded,
     apm_home_snapshot,
     audit_warning_exit,
     check_cross_cutting,
@@ -171,6 +173,7 @@ from tests.lifecycle.oracles import (
     mutates,
     operation_for,
 )
+from tests.lifecycle.partial_progress import RemedyRun, run_remedy
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
 from tests.lifecycle.world.clone import clone, remove_tree, restored
 from tests.lifecycle.world.revisions import snapshot_refs
@@ -447,6 +450,16 @@ def _slot_problems(advice: str, action: Mapping) -> list[str]:
 def _hint_filled(advice: str, hint: Mapping) -> str:
     for name, value in (hint.get("values") or {}).items():
         advice = advice.replace(str(name), str(value))
+    return advice
+
+
+def designed_advice(journey: Mapping, n: int) -> str:
+    """The advice a later step runs for step *n*'s designed partial progress, or ""."""
+    advice = ""
+    for later in journey.get("steps") or ():
+        hint = later.get("hint") or {}
+        if hint.get("from") == n and hint.get("outcome"):
+            advice = _hint_filled(str(hint["advice"]), hint)
     return advice
 
 
@@ -941,6 +954,38 @@ class JourneyRun:
         paths = [name for name, value in self._paths().items() if isinstance(value, Path)]
         return norm.unwrap_at_paths(self._normalize(text), paths)
 
+    def _designed_remedy(self, step, command: _Command, before: Observation) -> dict:
+        """Designed partial progress (I7): a failed step whose advice a later step runs.
+
+        The advice runs twice in place, as the remedy predicate needs, then the world
+        is put back, so the later step still runs it on the failed step's state.
+        """
+        advice = designed_advice(self.journey, step["n"])
+        if not advice or command.result.returncode == 0:
+            return {}
+
+        def project() -> dict[str, str]:
+            return {
+                entry.relative_path: f"{entry.kind}:{entry.fingerprint}"
+                for entry in self._roots().snapshot("project").entries
+                if entry.relative_path.rsplit("/", 1)[-1] not in _BOOKKEEPING_NAMES
+            }
+
+        # The user runs the advice later, without the step's injected fault (its env).
+        stashed = {k: self.world.env.pop(k) for k in step.get("env") or () if k in self.world.env}
+        try:
+            with restored(self.world.root):
+                remedy: RemedyRun | None = run_remedy(
+                    tuple(shlex.split(advice)[1:]),
+                    run=lambda argv: self._execute(shlex.join(("apm", *argv))).result,
+                    snapshot=project,
+                )
+        finally:
+            self.world.env.update(stashed)
+        recorded = _lock_recorded(before.lock)
+        own = ("apm.yml", "apm.lock.yaml", "apm_modules", *recorded)
+        return {"own_writes": tuple(f"project:{path}" for path in own), "remedy": remedy}
+
     def _printed(self, n: int) -> str:
         """What step *n* printed, as a user sees it: ANSI and CRLF removed, nothing else.
 
@@ -1072,6 +1117,7 @@ class JourneyRun:
             paired_output=(
                 {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
             ),
+            **self._designed_remedy(step, command, before),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command

@@ -342,3 +342,93 @@ def test_the_split_compares_the_profiles_the_run_deploys(declared, flag, team, o
     assert set(split.team) | set(split.outside) == deployed
     if outside is not None:
         assert split.outside == outside
+
+
+@pytest.mark.parametrize(
+    ("text", "removed", "team"),
+    [
+        pytest.param(
+            "name: p\ntargets:\n  - claude\n# a trailing user comment\n",
+            ["claude"],
+            [],
+            id="emptied-trailing-comment",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # mine\n# kept note\nversion: 1.0.0\n",
+            ["claude"],
+            [],
+            id="emptied-before-next-key",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n  - copilot  # k\n# tail\nversion: 1.0.0\n",
+            ["copilot"],
+            ["claude"],
+            id="last-item-dropped",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n# between\n  - copilot  # k\nversion: 1.0.0\n",
+            ["claude"],
+            ["copilot"],
+            id="first-item-dropped",
+        ),
+    ],
+)
+def test_a_removal_never_drops_a_user_comment(
+    tmp_path: Path, text: str, removed: list[str], team: list[str]
+) -> None:
+    """S1 (QL, #6613 code): ruamel stores the text after a list item on that item, so
+    the writer moves a dropped item's comments instead of deleting them; apm.yml stays
+    valid YAML with the edited team set."""
+    import yaml
+
+    root = _project(tmp_path, text)
+
+    team_after, _ = remove_team_target(root, removed)
+
+    written = (root / "apm.yml").read_text(encoding="utf-8")
+    comments = [line[line.index("#") :] for line in text.splitlines() if "#" in line]
+    assert team_after == team
+    assert [c for c in comments if c not in written] == [], written
+    assert yaml.safe_load(written)["targets"] == team
+
+
+@pytest.mark.parametrize(
+    ("append", "expected"),
+    [
+        pytest.param(["cursor"], "targets:\n  - cursor\n# kept note\n", id="all-dropped-one-added"),
+        pytest.param([], "targets: []\n# kept note\n", id="all-dropped-none-added"),
+    ],
+)
+def test_a_block_list_emptied_then_refilled_stays_block(
+    tmp_path: Path, append: list[str], expected: str
+) -> None:
+    """S1 (PGM review): the writer picks flow style only for a list still empty after
+    its additions; a block list whose items are all replaced stays block, and the
+    dropped item's comment survives either way."""
+    from apm_cli.utils.yaml_io import drop_sequence_items, load_yaml_roundtrip, yaml_roundtrip_for
+
+    path = tmp_path / "apm.yml"
+    path.write_text("name: p\ntargets:\n  - claude\n# kept note\n", encoding="utf-8", newline="\n")
+    data = load_yaml_roundtrip(path)
+
+    drop_sequence_items(data, "targets", lambda item: False, append)
+
+    assert yaml_roundtrip_for(path, data) == "name: p\n" + expected
+
+
+def test_a_failed_removal_restores_a_save_made_before_the_edit_read(tmp_path: Path) -> None:
+    """S1 (QL 22:24; residual of t5a step D): the command snapshots apm.yml, the user
+    saves it, then the edit reads and rewrites it and the command fails. The restore
+    puts back the bytes the edit read, so the user's save is kept, not the snapshot."""
+    from apm_cli.core.team_targets import restore_team_manifest, team_manifest_bytes
+
+    root = _project(tmp_path, "name: p\ntargets:\n  - claude\n")
+    original = team_manifest_bytes(root)
+    saved = "name: p\ntargets:\n  - claude\n# the user's save\n"
+    (root / "apm.yml").write_text(saved, encoding="utf-8", newline="\n")
+    remove_team_target(root, ["claude"])
+
+    restored = restore_team_manifest(root, original)
+
+    assert restored is True
+    assert (root / "apm.yml").read_text(encoding="utf-8") == saved
