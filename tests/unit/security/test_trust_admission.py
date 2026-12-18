@@ -42,6 +42,7 @@ from apm_cli.security.trust_fingerprint import (
     hook_file_fingerprint,
     mcp_definition_fingerprint,
 )
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = pytest.mark.component
 
@@ -509,9 +510,12 @@ def test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin(
     assert not admit_native_plugin(materialize_exec_map(_ctx()), (PKG,), plugin).allowed
     asked: list[str] = []
     # A terminal session: the prompt owner's own interactivity check passes.
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_ci_runner_without_ci_set_never_waits_for_a_trust_answer.
+    for name in NON_INTERACTIVE_ENV:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
     monkeypatch.setattr("click.confirm", lambda text, **_: asked.append(text) or answer)
 
     granted = prompt_executable_approval([parked], allow_executables={})
@@ -564,24 +568,17 @@ def test_native_plugin_seam_keeps_admitting_after_a_mode_only_change(tmp_path: P
     assert admit_native_plugin(effective, (PKG,), plugin).allowed
 
 
-def test_native_plugin_pin_ignores_exec_bits_but_integrity_checks_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@_POSIX_MODES
+def test_native_plugin_pin_ignores_exec_bits_but_integrity_checks_them(tmp_path: Path) -> None:
     """Windows reads exec bits from file extensions, so pins must not depend on them."""
-    from types import SimpleNamespace
-
     from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     pin, integrity = native_plugin_fingerprint(plugin), compute_native_plugin_hash(plugin)
-    real_stat = Path.stat
-
-    def _flipped_exec(self: Path, *args, **kwargs):
-        result = real_stat(self, *args, **kwargs)
-        return SimpleNamespace(st_mode=result.st_mode ^ 0o100, st_size=result.st_size)
-
-    monkeypatch.setattr(Path, "stat", _flipped_exec)
+    # A real exec-bit flip: the digest reads each member's mode from its opened file.
+    hook = plugin / "hooks" / "session-start"
+    hook.chmod(hook.stat().st_mode ^ 0o100)
     assert native_plugin_fingerprint(plugin) == pin
     assert compute_native_plugin_hash(plugin) != integrity
 
@@ -700,6 +697,60 @@ def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
     # ... yet the plugin parks: the sealed (published) bytes still do.
     assert verdict.allowed is False, verdict
     assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["hook-hidden-after-seal", "inert-control"])
+def test_a_native_plugin_is_typed_on_its_sealed_bytes_not_the_live_tree(
+    tmp_path: Path, hidden: bool
+) -> None:
+    """#6825 review (Fgqqm): the native type and reference checks judge the sealed
+    bytes the copy publishes. A hook removed from the live tree after the seal (the
+    published bytes still carry it) leaves the plugin gated, never admitted ungated;
+    a plugin with no executable surface is still admitted ungated."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    if hidden:
+        plugin = _superpowers_plugin(tmp_path / "superpowers")
+    else:
+        plugin = tmp_path / "inert"
+        (plugin / "skills" / "s").mkdir(parents=True)
+        (plugin / "skills" / "s" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+    effective = materialize_exec_map(_ctx({}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if hidden:
+            shutil.rmtree(plugin / "hooks")  # the published (sealed) bytes keep the hook
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+    assert verdict.allowed is not hidden, verdict
+    assert (plugin / "hooks").exists() is False
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited-between-seals", "unchanged-control"])
+def test_the_first_seal_of_a_native_plugin_wins_for_the_command(
+    tmp_path: Path, edited: bool
+) -> None:
+    """#6825 review: the trust question and the final verdict judge one snapshot.
+
+    Planning seals the plugin before the question and admission seals it again; the
+    second seal never replaces the digests the first judgment used, so a hook edited
+    between the two still reads as changed after its seal.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_changed, seal_native_plugin
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    hook = plugin / "hooks" / "run-hook.cmd"
+    hook.write_text("exec original\n", encoding="utf-8")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if edited:
+            hook.write_text("exec swapped\n", encoding="utf-8")
+        seal_native_plugin(plugin)
+        changed = native_seal_changed(plugin)
+    assert (changed is not None) is edited, changed
+    assert hook.read_text(encoding="utf-8") == ("exec swapped\n" if edited else "exec original\n")
 
 
 def test_native_plugin_referencing_apm_owned_paths_is_parked(tmp_path: Path) -> None:
@@ -1340,21 +1391,24 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
 def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
     tmp_path: Path,
 ) -> None:
-    """#6802: the seal never follows a link; the native admission refuses the plugin."""
-    from apm_cli.security.trust_fingerprint import seal_native_plugin
-    from apm_cli.utils import sealed_files
+    """#6802: the seal never follows a link; the native admission refuses the plugin.
+
+    Sealed inside a command's invocation scope (#6825 review FfJl8): outside one
+    nothing binds at all, so the cell could not tell a refusal from no seal.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_members, seal_native_plugin
     from apm_cli.utils.sealed_probe import verified_bytes
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     (tmp_path / "outside.sh").write_text("echo outside\n", encoding="utf-8")
     (plugin / "linked").symlink_to(tmp_path / "outside.sh")
-    sealed_files.reset()
-    try:
+    with invocation_scope():
         seal_native_plugin(plugin)
         hooks = verified_bytes(plugin / "hooks" / "hooks.json")
-    finally:
-        sealed_files.reset()
+        members = native_seal_members(plugin)
     assert hooks is None
+    assert members is None  # the linked plugin sealed nothing verifiable
     # Nothing was bound or read through the link: the plugin and its target are untouched.
     assert (plugin / "linked").read_text(encoding="utf-8") == "echo outside\n"
     assert (plugin / "hooks" / "hooks.json").exists()

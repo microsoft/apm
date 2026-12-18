@@ -66,8 +66,8 @@ class PackageDeploymentPlan:
     @property
     def projection_targets(self) -> list[TargetProfile]:
         """Keep native bundles out of their unauthorized loose projections."""
-        if self.codex_native is not None:
-            return []
+        if self.codex_native is not None or getattr(self.claude_native, "held", False):
+            return []  # a held native plugin deploys nothing anywhere this run (#6825)
         targets = list(self.target_selection.targets)
         native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
@@ -155,6 +155,60 @@ def parked_kept_values_after_writes(ctx: InstallContext) -> frozenset[str]:
     return frozenset(value for value in remaining if spellings.alias(value, root) is None)
 
 
+def _deployed_copy(
+    ctx: Any,
+    package_name: str,
+    package_info: Any,
+    allow_executables: Any,
+    policy: Any,
+    transitive: bool,
+) -> Any:
+    """The intact copy the previous lock deployed for *package_name*, else ``None``.
+
+    Its deny check judges the deployed root itself (#6825 review): a hold keeps that
+    copy enabled, so a deny or an org MCP policy block that only its content
+    triggers (hooks or servers the new source dropped) must park it. cost: one
+    whole-plugin verdict and one MCP policy scan of the deployed root, asked only
+    when a changed source would otherwise be held.
+    """
+    from apm_cli.claude_plugins.admission import native_policy_violation
+    from apm_cli.native_plugins.carry import (
+        DeployedCopy,
+        deployed_matches_source,
+        deployed_native_fingerprint,
+    )
+
+    fingerprint = deployed_native_fingerprint(ctx, package_name)
+    if fingerprint is None:
+        return None
+    record = ctx.existing_lockfile.dependencies[package_name].native_plugin
+    root = Path(ctx.project_root).absolute() / record.root
+    return DeployedCopy(
+        fingerprint,
+        exact=lambda: deployed_matches_source(ctx, package_name, package_info.install_path),
+        denied=lambda: (
+            _deployed_denied(ctx, package_name, package_info, root, allow_executables)
+            or native_policy_violation(root, policy, transitive=transitive) is not None
+        ),
+    )
+
+
+def _deployed_denied(
+    ctx: Any, package_name: str, package_info: Any, root: Path, allow_executables: Any
+) -> bool:
+    """Whether a deny or org policy refuses the copy deployed at *root* itself."""
+    import copy
+
+    from apm_cli.security.trust import REASON_DENIED
+
+    from .exec_gate import native_plugin_verdict
+
+    deployed = copy.copy(package_info)
+    deployed.install_path = root
+    verdict = native_plugin_verdict(package_name, deployed, allow_executables, ctx=ctx)
+    return verdict is not None and verdict.reason == REASON_DENIED
+
+
 def keep_loose_for_parked_native(
     plan: PackageDeploymentPlan,
     ctx: InstallContext | None,
@@ -196,26 +250,6 @@ def keep_loose_for_parked_native(
     elif logger is not None:
         logger.warning(message)
     return kept
-
-
-def _native_skill_selection(
-    skill_subset: tuple | None, skill_pairing: Any, targets: Any
-) -> tuple | None:
-    """The skill selection a whole-plugin load must honor.
-
-    A per-target pairing (req-rs-018) can restrict one target while the flat
-    subset is ``None`` (all); a native load cannot honor that, so any target
-    restriction counts as a selection.
-    """
-    if skill_pairing is None:
-        return skill_subset
-    restricted = {
-        skill
-        for target in targets
-        if skill_pairing.selects_target(target.name)
-        for skill in skill_pairing.skills_for_target(target.name) or ()
-    }
-    return tuple(sorted(restricted)) or skill_subset
 
 
 def _warn_parked_plugin(package_name, package_info, allow_executables, diagnostics, logger, ctx):
@@ -347,17 +381,51 @@ def prepare_package_deployment(  # noqa: PLR0913
     log_package_target_restriction(logger, selection, package_name)
     if not selection.targets:
         return PackageDeploymentPlan(selection)
-    native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    from apm_cli.native_plugins.scopes import native_skill_selection
+
+    native_subset = native_skill_selection(skill_subset, skill_pairing, selection.targets)
     if empty_team.declared(ctx):
         native_subset = native_subset or ("*",)  # personal skills deploy loose (req-mf-030 (f))
+    from apm_cli.claude_plugins.admission import native_claude_harnesses
+
     from .trust_question import ask_trust_before_deploying
 
+    native_route = not is_first_party and bool(
+        native_claude_harnesses(
+            package_info,
+            targets=list(selection.targets),
+            scope=InstallScope.USER if native_claude_user_scope else scope,
+            skill_subset=native_subset,
+        )
+    )
+    from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
+
+    if native_route:
+        from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+        # The question and the final verdict judge one snapshot (#6825 review).
+        seal_native_plugin(Path(package_info.install_path))
+
+    verdicts: list = []  # ONE whole-plugin verdict (a seal hash) per approval map
+
+    def native_verdict(allow_executables: Any) -> Any:
+        # A "yes" returns a new map: only then is the plugin judged again (#6825 review).
+        if not verdicts or verdicts[0][0] is not allow_executables:
+            verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
+            verdicts[:] = [(allow_executables, verdict)]
+        return verdicts[0][1]
+
     allow_executables = ask_trust_before_deploying(
-        ctx, package_name, package_info, allow_executables, read_only=read_only
+        ctx,
+        package_name,
+        package_info,
+        allow_executables,
+        read_only=read_only,
+        native=native_route,
+        native_verdict=native_verdict,
     )
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
-    from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
 
     hook_filter = hook_file_admission(package_name, package_info, allow_executables)
     verdict = _warn_parked_plugin(
@@ -403,6 +471,9 @@ def prepare_package_deployment(  # noqa: PLR0913
         policy=org_policy,
         transitive=transitive,
     )
+    native_skip_bin = resolve_bin_skip(
+        True, trust_bin, non_interactive=not stdout_is_interactive()
+    )[0]
     # The project's own content is never deployed as one of its native plugins.
     native_claude_plugin = (
         None
@@ -413,14 +484,18 @@ def prepare_package_deployment(  # noqa: PLR0913
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
             skill_subset=native_subset,
-            admit=lambda: native_plugin_verdict(
-                package_name, package_info, allow_executables, ctx=ctx
-            ),
+            admit=lambda: native_verdict(allow_executables),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
-            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
-                0
-            ],
+            skip_bin=native_skip_bin,
             policy=org_policy,
+            # Only a copy still deployed intact is kept without --trust-bin (req-sc-014).
+            deployed=_deployed_copy(
+                ctx, package_name, package_info, allow_executables, org_policy, transitive
+            )
+            if native_skip_bin
+            and trust_bin is None
+            and (Path(package_info.install_path) / "bin").exists()
+            else None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )
@@ -467,8 +542,14 @@ def prepare_package_deployment(  # noqa: PLR0913
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
         hook_filter.admits_any()
+    from apm_cli.claude_plugins.admission import loads_whole
+
+    admitted = native_claude_plugin is not None and not native_claude_plugin.parked
     report = partial(
         _report_parked_hooks,
+        # The one routing decision (#6825 review): a whole route keeps its native verdict.
+        whole=admitted
+        and loads_whole([t.name for t in selection.targets], native_claude_plugin.harnesses),
         package_info=package_info,
         package_name=package_name,
         scope=scope,
@@ -496,6 +577,8 @@ def _report_parked_hooks(
     logger: Any,
     ctx: Any = None,
     at_write: bool = False,
+    whole: bool = False,
+    withheld: tuple[str, ...] = (),
 ) -> None:
     """Name each hook file the pin admission parked (a deny is named by the skip line).
 
@@ -507,9 +590,13 @@ def _report_parked_hooks(
     if at_write and trust is not None:
         from .exec_gate import current_exec_decision
 
-        status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
+        status, allowed = current_exec_decision(
+            lambda: trust, package_info, package_name, whole=whole, withheld=withheld
+        )
         if status is not None:
             ctx.package_exec_status[package_name] = status
+        else:  # no executable left to write: the lock claims no exec status (#6825)
+            ctx.package_exec_status.pop(package_name, None)
         if allowed:
             ctx.package_exec_allowed_types[package_name] = allowed
         else:
@@ -551,7 +638,10 @@ def _recheck_hook_pins(
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.
     rebuilt = source.with_hook_admission(now)
-    report(now, hooks=True, at_write=True)
+    kept = rebuilt.hook_source_selection
+    written = kept is not None and any(map(kept.descriptors_for, kept.descriptor_files))
+    # No hook left to write: the lock never credits hooks deployed (#6825 review).
+    report(now, hooks=True, at_write=True, withheld=() if written else ("hooks",))
     return rebuilt
 
 

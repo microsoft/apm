@@ -212,15 +212,22 @@ def test_removing_the_last_team_harness_declares_the_empty_team(
     assert "target:" not in written.replace("targets:", "")
 
 
+@pytest.mark.parametrize(
+    "undeclared", ["", "target: null\n", "target:\n"], ids=["omitted", "null", "empty"]
+)
 def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, undeclared: str
 ) -> None:
-    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes."""
+    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes.
+
+    A legacy ``target:`` whose value is null declares no team either (#6923 Copilot,
+    team_targets.py:83): it is never rewritten to ``targets: []``, which would turn
+    autodetect into an empty team."""
     from click.testing import CliRunner
 
     from apm_cli.commands.targets import targets
 
-    root = _project(tmp_path, "name: team\nversion: 1.0.0\n")
+    root = _project(tmp_path, f"name: team\nversion: 1.0.0\n{undeclared}")
     original = (root / "apm.yml").read_bytes()
     monkeypatch.chdir(root)
 
@@ -335,3 +342,160 @@ def test_the_split_compares_the_profiles_the_run_deploys(declared, flag, team, o
     assert set(split.team) | set(split.outside) == deployed
     if outside is not None:
         assert split.outside == outside
+
+
+@pytest.mark.parametrize(
+    ("text", "removed", "team"),
+    [
+        pytest.param(
+            "name: p\ntargets:\n  - claude\n# a trailing user comment\n",
+            ["claude"],
+            [],
+            id="emptied-trailing-comment",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # mine\n# kept note\nversion: 1.0.0\n",
+            ["claude"],
+            [],
+            id="emptied-before-next-key",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n  - copilot  # k\n# tail\nversion: 1.0.0\n",
+            ["copilot"],
+            ["claude"],
+            id="last-item-dropped",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n# between\n  - copilot  # k\nversion: 1.0.0\n",
+            ["claude"],
+            ["copilot"],
+            id="first-item-dropped",
+        ),
+    ],
+)
+def test_a_removal_never_drops_a_user_comment(
+    tmp_path: Path, text: str, removed: list[str], team: list[str]
+) -> None:
+    """S1 (QL, #6613 code): ruamel stores the text after a list item on that item, so
+    the writer moves a dropped item's comments instead of deleting them; apm.yml stays
+    valid YAML with the edited team set."""
+    import yaml
+
+    root = _project(tmp_path, text)
+
+    team_after, _ = remove_team_target(root, removed)
+
+    written = (root / "apm.yml").read_text(encoding="utf-8")
+    comments = [line[line.index("#") :] for line in text.splitlines() if "#" in line]
+    assert team_after == team
+    assert [c for c in comments if c not in written] == [], written
+    assert yaml.safe_load(written)["targets"] == team
+
+
+@pytest.mark.parametrize(
+    ("append", "expected"),
+    [
+        pytest.param(["cursor"], "targets:\n  - cursor\n# kept note\n", id="all-dropped-one-added"),
+        pytest.param([], "targets: []\n# kept note\n", id="all-dropped-none-added"),
+    ],
+)
+def test_a_block_list_emptied_then_refilled_stays_block(
+    tmp_path: Path, append: list[str], expected: str
+) -> None:
+    """S1 (PGM review): the writer picks flow style only for a list still empty after
+    its additions; a block list whose items are all replaced stays block, and the
+    dropped item's comment survives either way."""
+    from apm_cli.utils.yaml_io import drop_sequence_items, load_yaml_roundtrip, yaml_roundtrip_for
+
+    path = tmp_path / "apm.yml"
+    path.write_text("name: p\ntargets:\n  - claude\n# kept note\n", encoding="utf-8", newline="\n")
+    data = load_yaml_roundtrip(path)
+
+    drop_sequence_items(data, "targets", lambda item: False, append)
+
+    assert yaml_roundtrip_for(path, data) == "name: p\n" + expected
+
+
+def test_a_failed_removal_restores_a_save_made_before_the_edit_read(tmp_path: Path) -> None:
+    """S1 (QL 22:24; residual of t5a step D): the command snapshots apm.yml, the user
+    saves it, then the edit reads and rewrites it and the command fails. The restore
+    puts back the bytes the edit read, so the user's save is kept, not the snapshot."""
+    from apm_cli.core.team_targets import restore_team_manifest, team_manifest_bytes
+
+    root = _project(tmp_path, "name: p\ntargets:\n  - claude\n")
+    original = team_manifest_bytes(root)
+    saved = "name: p\ntargets:\n  - claude\n# the user's save\n"
+    (root / "apm.yml").write_text(saved, encoding="utf-8", newline="\n")
+    remove_team_target(root, ["claude"])
+
+    restored = restore_team_manifest(root, original)
+
+    assert restored is True
+    assert (root / "apm.yml").read_text(encoding="utf-8") == saved
+
+
+# #6998: a removal stages apm.yml and publishes it later (with the lockfile commit).
+# A save made in between is kept (QL ruling R) or, when it touched targets: or no
+# longer parses, refused with apm.yml as the user saved it.
+def _staged_removal(tmp_path: Path, saved: str):
+    from apm_cli.core.team_targets import stage_team_target_removal
+
+    project = _project(tmp_path, _MANIFEST.replace("[claude]", "[claude, cursor]"))
+    _team, _unchanged, publish = stage_team_target_removal(project, ["cursor"])
+    (project / "apm.yml").write_text(saved, encoding="utf-8", newline="\n")
+    return project, publish
+
+
+def test_a_save_made_before_the_publish_is_kept_and_the_removal_lands(tmp_path: Path) -> None:
+    saved = _MANIFEST.replace("[claude]", "[claude, cursor]") + "# the user's note\n"
+    project, publish = _staged_removal(tmp_path, saved)
+
+    publish()
+
+    text = (project / "apm.yml").read_text(encoding="utf-8")
+    assert text.count("# the user's note\n") == 1
+    assert "targets: [claude] " in text and "cursor" not in text
+    assert publish.kept_save
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        pytest.param(_MANIFEST.replace("[claude]", "[claude, cursor, codex]"), id="targets"),
+        pytest.param(_MANIFEST + "targets: [unclosed\n", id="unparseable"),
+    ],
+)
+def test_a_save_the_removal_cannot_apply_over_refuses_and_keeps_it(
+    tmp_path: Path, saved: str
+) -> None:
+    from apm_cli.core.team_targets import TeamSetChangedError
+
+    project, publish = _staged_removal(tmp_path, saved)
+
+    with pytest.raises(TeamSetChangedError, match="changed while"):
+        publish()
+
+    assert (project / "apm.yml").read_text(encoding="utf-8") == saved
+
+
+def test_a_save_over_a_sealed_manifest_is_kept_and_the_removal_lands(tmp_path: Path) -> None:
+    """The command sealed apm.yml's pre-command bytes; the re-read renders the save."""
+    from apm_cli.core.team_targets import stage_team_target_removal
+    from apm_cli.utils import sealed_files
+
+    before = _MANIFEST.replace("[claude]", "[claude, cursor]")
+    project = _project(tmp_path, before)
+    manifest = project / "apm.yml"
+    sealed_files.seal_image(project, {"apm.yml": before.encode()}, {})
+    try:
+        _team, _unchanged, publish = stage_team_target_removal(project, ["cursor"])
+        manifest.write_text(before + "# the user's note\n", encoding="utf-8", newline="\n")
+
+        publish()
+    finally:
+        sealed_files.unseal_image(project)
+
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("# the user's note\n") == 1
+    assert "targets: [claude] " in text and "cursor" not in text
+    assert publish.kept_save

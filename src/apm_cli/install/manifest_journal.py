@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -57,8 +58,14 @@ def _digest(data: bytes) -> str:
 def _record_path(workspace: Path) -> Path:
     from apm_cli.core.scope import get_apm_home
 
-    key = _digest(str(Path(os.path.abspath(workspace))).encode("utf-8"))[:32]
-    return get_apm_home() / "install-snapshots" / f"{_PREFIX}{key}.json"
+    return get_apm_home() / "install-snapshots" / _record_name(os.path.abspath(workspace))
+
+
+@functools.lru_cache(maxsize=64)
+def _record_name(workspace: str) -> str:
+    """The record file name of an absolute *workspace* path: one sha256 per path per
+    process, since replay, settle and the journal each ask (a pure function)."""
+    return f"{_PREFIX}{_digest(str(Path(workspace)).encode('utf-8'))[:32]}.json"
 
 
 def manifest_record_path(workspace: Path) -> Path:
@@ -260,7 +267,9 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     """
     journal = _ACTIVE
     if journal is None or Path(os.path.abspath(path)) != journal.manifest_path:
-        return False
+        from apm_cli.install.manifest_restore import note_direct_write
+
+        return note_direct_write(path)  # the caller writes it: its owner knows (#6664)
     from apm_cli.utils.yaml_io import yaml_roundtrip_for
 
     journal.publish(yaml_roundtrip_for(path, data))
@@ -305,7 +314,7 @@ class ManifestJournal:
         self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
         if not any(ref() is not None for ref in _OWNERS):
             forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
-        _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
+        _JOURNALED.setdefault(self.manifest_path, prior)  # a restore puts back only our bytes
         self._begun = False  # QL: no record (or marker) before the first write it names
         _ACTIVE = self
 
@@ -498,8 +507,10 @@ def restore_overwrites_user(path: Any) -> bool:
         return False  # not journaled here: the caller's own restore stands
     try:
         current = published_status(_resolved(named))
-        wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing
-        return wrote is None or _regular_or_none(named) != wrote
+        wrote, held = _WRITTEN.get(_write_token(current)), _regular_or_none(named)  # (#6664)
+        if wrote is None:  # never written here: a save only if it moved since the start
+            return held != _JOURNALED[named]
+        return held is None or _digest(held) != wrote
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
@@ -511,9 +522,10 @@ def restore_overwrites_user(path: Any) -> bool:
         return True
 
 
-# The apm.yml paths this process journals; each published one's write token -> bytes (#6649).
-_JOURNALED: set[Path] = set()
-_WRITTEN: dict[tuple[int, ...], bytes] = {}
+# The apm.yml paths this process journals -> their bytes when the command began; each
+# published one's write token -> the sha256 of the bytes that write produced (#6649, #6664).
+_JOURNALED: dict[Path, bytes | None] = {}
+_WRITTEN: dict[tuple[int, ...], str] = {}
 
 
 def _write_token(status: os.stat_result) -> tuple[int, ...]:
@@ -548,23 +560,6 @@ def publish_now(journal: ManifestJournal) -> Callable[[], None]:
     return publish
 
 
-def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
-    """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
-
-    Dropping the staged bytes is its restore, reported as one. ``False`` when
-    nothing was staged (the caller restores the file from its snapshot).
-    """
-    if journal is None or journal.staged is None:
-        return False
-    if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
-        journal._forget_staged()
-        return False
-    journal.discard()
-    if logger is not None:
-        logger.progress("apm.yml restored to its previous state.")
-    return True
-
-
 def _write_manifest(
     path: Path, text: str, exact: bool, before_publish: Callable[[], bool] | None = None
 ) -> None:
@@ -579,7 +574,7 @@ def _write_manifest(
         new_file_mode=umask_file_mode(target),
         normalize_line_endings=not exact,
         before_publish=before_publish,
-        written=lambda status: _WRITTEN.__setitem__(_write_token(status), data),
+        written=lambda status: _WRITTEN.__setitem__(_write_token(status), _digest(data)),
     )
 
 
@@ -650,7 +645,7 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     return record
 
 
-_COMMANDS = ("install", "update")
+_COMMANDS = ("install", "update", "uninstall")  # uninstall: its edit rides the lock (#6966)
 
 
 _LISTS = ("written", "packages", "options", "bootstrap_options")
@@ -790,7 +785,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     current = _regular_or_none(target)
     retry = _retry(record)
     fix = _interrupted(record)
-    update = record["command"] == "update"
+    update = record["command"] != "install"  # an update or uninstall changed it
     change = "changed in" if update else "added to"
     retry_advice = (
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
@@ -869,10 +864,12 @@ def unfinished_manifest_advice(
         return refused_record(path, exc)
     from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
 
-    fix = _interrupted(record)
-    retry = (
-        INTERRUPTED_UPDATE_RETRY.with_command(fix)
-        if record["command"] == "update"
+    fix, kind = _interrupted(record), record["command"]
+    retry = (  # an uninstall's record is replayed by the install that restores apm.yml
+        continue_remedy("--global" in record["options"])
+        if kind == "uninstall"
+        else INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if kind == "update"
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
     source = os.path.realpath(os.path.dirname(record["manifest"]))  # never through apm.yml
@@ -886,7 +883,8 @@ def unfinished_manifest_advice(
 
         retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
-    return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
+    kind = "uninstall" if kind == "uninstall" else "install"
+    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(
@@ -913,6 +911,8 @@ def rollback_manifest(
     the snapshot is kept as recovery data (#5707), as replay does with
     :func:`_same_link`. An apm.yml *journal* only staged is dropped instead (#6383).
     """
+    from apm_cli.install.manifest_restore import drop_staged_manifest
+
     if drop_staged_manifest(journal, logger):
         return
     if manifest_existed is None:
@@ -946,18 +946,21 @@ def rollback_manifest(
                     "Inspect and remove that new manifest before retrying."
                 )
         return
+    from apm_cli.install import manifest_restore as _mr
     from apm_cli.install.manifest_restore import ManifestKept, keep_unrestored_snapshot, note_kept
     from apm_cli.utils.atomic_io import entries_identity
 
     try:  # the entries the ownership check below proves: a save after it is kept (#6649)
         judged = entries_identity(manifest_path, _resolved(manifest_path))
         if snapshot is None or restore_overwrites_user(manifest_path):
-            return  # nothing to put back, or the user's bytes are there now (#6467)
+            return None if snapshot is None else _mr.keep_user_save(manifest_path, logger)
         if link is not None and manifest_link_identity(manifest_path) != link:
             keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return
         if _regular_or_none(manifest_path) == snapshot:
             return
+        if journal is None and _mr.kept_unjournaled_save(manifest_path, snapshot, logger):
+            return  # this command never wrote apm.yml: the bytes there are the user's
         restore_manifest_from_snapshot(manifest_path, snapshot, judged)  # a link stays a link
         if logger is not None:
             logger.progress("apm.yml restored to its previous state.")

@@ -7,6 +7,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -33,6 +34,10 @@ from apm_cli.utils.sealed_files import member_digest
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
     from apm_cli.integration.cleanup import DeploymentEvidence
+
+
+# The survivor rebuild in scope (BaseIntegrator.survivor_ownership), else None.
+_SURVIVOR_OWNS: ContextVar[Callable[[str], bool] | None] = ContextVar("survivor_owns", default=None)
 
 
 def discover_primitives(*args: Any, **kwargs: Any) -> Any:
@@ -389,7 +394,8 @@ class BaseIntegrator:
                 or not). Integrators never write through a linked
                 destination, regardless of ``force`` or ownership.
         """
-        if target_path.is_symlink():
+        verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
+        if verdict == "refuse":
             raise PathTraversalError(
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
@@ -411,24 +417,48 @@ class BaseIntegrator:
                 unexcludable
             )
             return True
-        if managed_files is None:
-            managed_files = set()
-        # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        managed = rel_key in managed_files
+        managed = rel_key in (managed_files or set()) or BaseIntegrator.survivor_owns(rel_key)
         exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
         if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
-        if not target_path.exists():
-            return False
-        if managed:
-            return False
-        if force:
-            from apm_cli.core.deployment_personal import personal_force_replaced
+        if verdict == "write":
+            if force and not managed and target_path.exists():
+                from apm_cli.core.deployment_personal import personal_force_replaced
 
-            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
-                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
+                if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                    diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(
+                        replaced
+                    )
             return False
+        if diagnostics is not None:
+            diagnostics.skip(rel_path)
+        else:
+            _rich_warning(
+                f"Skipping {rel_path} -- local file exists (not managed by APM). "
+                f"{LOCAL_FILE_UNMANAGED.sentence()}"
+            )
+        return True
+
+    @staticmethod
+    def collision_verdict(
+        target_path: Path, rel_path: str, managed_files: set[str] | None, force: bool
+    ) -> str:
+        """The one collision decision: ``"refuse"``, ``"skip"`` or ``"write"``.
+
+        Pure (path metadata only), so a preview asks the very predicate the writers
+        act on (#6927 Fkvwl). A linked destination is refused; an existing file no
+        managed key (or managed case/normalization alias) names is the user's and is
+        skipped unless *force*.
+        """
+        if target_path.is_symlink():
+            return "refuse"
+        managed_files = set() if managed_files is None else managed_files
+        rel_key = rel_path.replace("\\", "/")
+        if not target_path.exists() or rel_key in managed_files or force:
+            return "write"
+        if BaseIntegrator.survivor_owns(rel_key):
+            return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
         anchor = rel_key[: len(PurePath(rel_key).anchor)]
@@ -444,20 +474,9 @@ class BaseIntegrator:
             alias = stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
         else:
             alias = None
-        if alias is not None:
-            # A managed file renamed upstream only by case/normalization is
-            # still APM-owned on case-insensitive filesystems: its stored
-            # spelling is the managed key (set lookups, no inventory scan).
-            return False
-
-        if diagnostics is not None:
-            diagnostics.skip(rel_path)
-        else:
-            _rich_warning(
-                f"Skipping {rel_path} -- local file exists (not managed by APM). "
-                f"{LOCAL_FILE_UNMANAGED.sentence()}"
-            )
-        return True
+        # A managed file renamed upstream only by case/normalization is still
+        # APM-owned on case-insensitive filesystems (set lookups, no inventory scan).
+        return "write" if alias is not None else "skip"
 
     @staticmethod
     def keeps_tracked(
@@ -535,6 +554,43 @@ class BaseIntegrator:
             )
             write_seam.mkdir(root, parents=True, exist_ok=True)
             yield root, is_primary, root_targets[resolved]
+
+    @staticmethod
+    @contextmanager
+    def survivor_ownership(lockfile, dep_key: str, deploy_root: Path) -> Iterator[None]:
+        """Scope one survivor's rebuild (uninstall, prune) so its own files are its own.
+
+        Removing one package keeps a survivor's files (a gated hook, a canvas); the
+        rebuild then meets them on disk. Judged with no managed set, each was reported
+        as a local file not managed by APM, with a hint to move it aside. Inside this
+        scope a collision consults :meth:`survivor_owns`, which hashes only that path:
+        it is the survivor's when its bytes match the lock's recorded hash, so an edited
+        file stays the user's and is never overwritten. No collision, no hashing.
+        """
+        locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+        recorded = dict(getattr(locked, "deployed_file_hashes", None) or {})
+        verdicts: dict[str, bool] = {}
+
+        def owns(rel_key: str) -> bool:
+            if rel_key not in verdicts:
+                from apm_cli.install.phases.lockfile import compute_deployed_hashes
+
+                digest = recorded.get(rel_key)
+                current = compute_deployed_hashes([rel_key], deploy_root) if digest else {}
+                verdicts[rel_key] = digest is not None and current.get(rel_key) == digest
+            return verdicts[rel_key]
+
+        token = _SURVIVOR_OWNS.set(owns if recorded else None)
+        try:
+            yield
+        finally:
+            _SURVIVOR_OWNS.reset(token)
+
+    @staticmethod
+    def survivor_owns(rel_path: str) -> bool:
+        """Whether the survivor being rebuilt owns *rel_path* with its recorded bytes."""
+        owns = _SURVIVOR_OWNS.get()
+        return owns is not None and owns(rel_path.replace("\\", "/"))
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:

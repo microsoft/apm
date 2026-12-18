@@ -180,6 +180,68 @@ def test_policy_status_lists_the_user_key_layer_at_user_scope(lifecycle_world: W
     assert str(user) in layers[1]["source"], layers
 
 
+@pytest.mark.parametrize("admin", [True, False], ids=["beneath-admin", "alone"])
+def test_policy_status_shows_a_configured_user_key_that_fails_to_load(
+    lifecycle_world: World, admin: bool
+) -> None:
+    """A configured ``policy-source`` whose file is gone is still the user key layer,
+    shown with its failure: omitting it would report no user policy at all (a false
+    status) while -g installs fail closed on it."""
+    world = lifecycle_world
+    if admin:
+        _admin(world, policy_documents()["allow"])
+    user = _policy_file(world, "user-policy.yml", policy_documents()["deny-pkg"])
+    configured = driver.run(world, ["config", "set", "policy-source", str(user)])
+    assert configured.returncode == 0, _output(configured)
+    user.unlink()
+
+    layers = _layers(world, "-g")
+    table = driver.run(world, ["policy", "status", "-g"])
+
+    rows = [layer for layer in layers if layer["layer"] == "user key"]
+    assert len(rows) == 1 and str(user) in rows[0]["source"], layers
+    assert rows[0]["state"] not in ("found", "absent", "no_git_remote"), layers
+    assert table.returncode == 0, _output(table)
+    assert "user key" in table.stdout and rows[0]["state"] in table.stdout, table.stdout
+
+
+@pytest.mark.parametrize(
+    ("selection", "state"),
+    [("APM_POLICY_SOURCE", "cache_miss_fetch_fail"), ("--policy", "absent")],
+    ids=["selected-source-shows-its-routed-failure", "policy-flag-keeps-its-outcome"],
+)
+def test_policy_status_names_a_failing_project_selection_with_its_state(
+    lifecycle_world: World, selection: str, state: str
+) -> None:
+    """#6929 rule (e): a selected source that fails to load is projected by its owner
+    with its routed failure, so the APM_POLICY_SOURCE row reads that failure (it read
+    ``absent``); a failing ``--policy`` row keeps its own outcome, unchanged."""
+    world = lifecycle_world
+    missing = world.root / "policies" / "missing-policy.yml"
+    flags: list[str] = []
+    if selection == "--policy":
+        flags = ["--policy-source", str(missing)]
+    else:
+        world.env["APM_POLICY_SOURCE"] = str(missing)
+
+    status = driver.run(world, ["policy", "status", "--json", *flags])
+    table = driver.run(world, ["policy", "status", *flags])
+
+    assert status.returncode == 0, _output(status)
+    named = [row for row in json.loads(status.stdout)["layers"] if str(missing) in row["source"]]
+    assert len(named) == 1 and named[0]["state"] == state, status.stdout
+    assert table.returncode == 0 and f"({state})" in table.stdout, _output(table)
+
+
+def test_policy_status_without_a_user_key_still_names_none(lifecycle_world: World) -> None:
+    """Control: with no ``policy-source`` configured the user key layer says none."""
+    status = driver.run(lifecycle_world, ["policy", "status", "--json", "-g"])
+
+    assert status.returncode == 0, _output(status)
+    layers = json.loads(status.stdout)["layers"]
+    assert [(layer["layer"], layer["source"]) for layer in layers] == [("user key", "none")], layers
+
+
 # -- unmanaged_files judges an outside client root by its absolute path ------
 
 

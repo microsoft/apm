@@ -544,6 +544,63 @@ def test_a_locked_release_a_later_range_excludes_steps_up_once(lifecycle_world, 
     scenario.finish()
 
 
+def _literal_beside_a_range_with_a_child(lifecycle_world) -> dict[str, str]:
+    """``lifecycle/g-tags`` v1.0.0 (no dependency) and v2.0.0, which requires
+    ``lifecycle/g-leaf#v1.0.0``; g-one ranges g-tags ``>=1.0.0`` and g-two pins
+    ``v1.0.0``, at the same depth."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    leaf = factory.create(
+        "g-leaf",
+        source_tree=skill_package(LocalPackageFactory(lifecycle_world.root / "l"), "g-leaf"),
+    )
+    factory.tag(leaf, "v1.0.0", factory.commit(leaf, message="g-leaf v1"))
+    serve_repository(lifecycle_world, "lifecycle/g-leaf", leaf.origin)
+    plain = skill_package(LocalPackageFactory(lifecycle_world.root / "t1"), "g-tags")
+    repository = factory.create("g-tags", source_tree=plain)
+    first = factory.commit(repository, message="g-tags v1")
+    factory.tag(repository, "v1.0.0", first)
+    needs = skill_package(
+        LocalPackageFactory(lifecycle_world.root / "t2"),
+        "g-tags",
+        dependencies=("lifecycle/g-leaf#v1.0.0",),
+    )
+    (repository.worktree / "apm.yml").write_bytes((needs / "apm.yml").read_bytes())
+    second = factory.commit(repository, message="g-tags v2")
+    factory.tag(repository, "v2.0.0", second)
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+    return {"v1.0.0": first.sha, "v2.0.0": second.sha}
+
+
+def test_a_same_depth_literal_beside_a_fetched_range_installs_the_literals_release(
+    lifecycle_world,
+) -> None:
+    """#6891: g-one's ``>=1.0.0`` fetches g-tags v2.0.0, whose child makes a later level
+    re-sort, and g-two's unfetched ``v1.0.0`` literal wins. The literal is checked
+    against the release this install materialized (v2.0.0), which it excludes, so g-tags
+    re-selects to v1.0.0: the lock records v1.0.0 at its commit and v2.0.0's child
+    g-leaf is neither locked nor deployed."""
+    commits = _literal_beside_a_range_with_a_child(lifecycle_world)
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    specs = {
+        name: str(skill_package(factory, name, dependencies=(f"lifecycle/g-tags#{ref}",)))
+        for name, ref in (("g-one", ">=1.0.0"), ("g-two", "v1.0.0"))
+    }
+    kinds = {"g-one": ("skill",), "g-two": ("skill",), "g-tags": ("skill",)}
+    requires = {"g-one": ("g-tags",), "g-two": ("g-tags",)}
+    packages = {**specs, "g-tags": "lifecycle/g-tags#v1.0.0"}
+    scenario = _scenario(lifecycle_world, packages, kinds=kinds, requires=requires)
+
+    step = scenario.run("install g-one g-two")
+
+    (row,) = _tags_rows(scenario)
+    assert (row.resolved_ref, row.resolved_commit) == ("v1.0.0", commits["v1.0.0"]), step.output
+    urls = {dep.repo_url for dep in scenario.lock().get_package_dependencies()}
+    assert "lifecycle/g-leaf" not in urls, step.output
+    assert not (lifecycle_world.project / ".agents" / "skills" / "g-leaf").exists()
+    scenario.assert_deployed()
+    scenario.finish()
+
+
 def _cross_required(lifecycle_world) -> None:
     """g-a and g-b at v1.0.0 and v2.0.0; each v2.0.0 requires the other ``<2.0.0``."""
     factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
@@ -1132,6 +1189,44 @@ def test_the_ab_graph_installs_a_consistent_pair_and_no_abandoned_rows(lifecycle
     before = CHECKED[0]
     scenario.finish()
     assert CHECKED[0] >= before + 2, "Scenario.finish() must run the commit oracle (#6797)"
+
+
+def test_a_restart_stages_each_unchanged_remote_once(lifecycle_world, tmp_path: Path) -> None:
+    """#6901 Copilot local_content:626 (red at e69ae0ed): a restart pass re-staged every
+    remote it reached, even one whose selector and pick were unchanged. On the A/B graph
+    plus an unchanged root g-c, two restarts re-staged g-c's unchanged (reference,
+    range_pick) each time: 8 stagings at e69ae0ed's src, 6 with the reuse, counted in the
+    real CLI (measured on POSIX, non-root, F1b capture of 86422b2d)."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    _ab_graph(lifecycle_world)
+    scenario = _scenario(
+        lifecycle_world,
+        {
+            "g-a": "lifecycle/g-a#>=1.0.0",
+            "g-b": "lifecycle/g-b#>=1.0.0",
+            "g-c": "lifecycle/g-c#>=1.0.0",
+        },
+        kinds={"g-a": ("skill",), "g-b": ("skill",), "g-c": ("skill",)},
+    )
+    log = tmp_path / "staging.jsonl"
+    plain = dict(lifecycle_world.env)
+    lifecycle_world.env.update(counted_env(plain, log, fs=False, calls=True))
+    lifecycle_world.env["APM_PERF_COUNT_STAGING"] = "1"
+    try:
+        step = scenario.run("install g-a g-b g-c")
+    finally:
+        lifecycle_world.env.clear()
+        lifecycle_world.env.update(plain)
+
+    counters = read_spawn_log(log)
+    if not counters["modules"]:
+        pytest.skip("the call counters load only in a Python entry point, not the binary")
+    staged = counters["calls"].get("_activate_validated_candidate", 0)
+    assert step.result.returncode == 0, step.output
+    rows = {row.repo_url: row.resolved_ref for row in scenario.lock().get_package_dependencies()}
+    assert rows["lifecycle/g-a"] == rows["lifecycle/g-b"] == "v1.0.0", step.output
+    assert staged == 6, (staged, step.output)
 
 
 def _section_74(lifecycle_world) -> dict[str, str]:

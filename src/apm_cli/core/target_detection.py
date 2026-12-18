@@ -17,12 +17,12 @@ Detection priority (highest to lowest):
    - Multiple target folders -> all
    - None exist -> minimal (AGENTS.md only, no folder integration)
 
-"copilot" is the user-facing target name; "agents" is a deprecated alias.
+"copilot" is the user-facing target name. The "agents" alias was removed from
+the CLI in v1.0.0 (#6296); a manifest's singular ``target:`` still admits it.
 "vscode" is a deprecated alias of "copilot" (#3866); the internal compile
 family for Copilot is still spelled "vscode".
 """
 
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
@@ -30,7 +30,6 @@ from typing import Literal, Union
 
 import click
 
-from apm_cli.core.deprecations import deprecation_message
 from apm_cli.core.target_catalog import (
     AUTO_DETECT_ORDER,
     SIGNAL_SCAN_ORDER,
@@ -45,30 +44,10 @@ from apm_cli.core.target_catalog import (
     get_target_capability,
     is_vendor_target_id,
     normalize_target_name,
+    removed_flag_target_alias,
+    removed_flag_target_alias_message,
     target_error_values,
 )
-
-
-class AgentsTargetDeprecationWarning(DeprecationWarning):
-    """Raised when the legacy ``--target agents`` alias is used.
-
-    Scoped subclass so that :mod:`apm_cli.cli` can suppress *only* this
-    deprecation (keeping all other ``DeprecationWarning`` s visible).
-    """
-
-
-# Module-level flag: set by :func:`parse_target_field` when the raw input
-# contains the ``"agents"`` token, BEFORE alias resolution collapses it.
-# Consumed by downstream phases (e.g. ``phases/targets.py``) that need to
-# emit a formatted logger warning.  Single-threaded CLI; reset at the top
-# of each :func:`parse_target_field` call.
-_agents_alias_detected: bool = False
-
-
-def agents_alias_was_detected() -> bool:
-    """Return *True* if the most recent ``parse_target_field()`` saw ``'agents'``."""
-    return _agents_alias_detected
-
 
 # Target values (internal canonical form). The catalog validates them at its
 # boundary (``parse_target_field`` / ``TargetParamType``); this alias is advisory.
@@ -497,8 +476,8 @@ def parse_target_field(
     * ``None`` -> ``None`` (auto-detect at consumption time -- this is the
       "field absent" path; an apm.yml without ``target:`` lands here).
     * Single token (``"claude"``) -> the same lowercased token as ``str``.
-      Aliases are NOT resolved for solo input -- ``"agents"`` returns
-      ``"agents"`` to match the long-standing CLI contract; downstream
+      Aliases are NOT resolved for solo input -- ``"agents"`` (still admitted
+      under a manifest's ``target:``; refused on the CLI) returns ``"agents"``; downstream
       consumers handle the alias set explicitly. The deprecated ``vscode``
       alias is the exception: it always resolves to ``copilot``.
     * CSV string (``"claude,copilot"``) -> deduplicated ``List[str]`` with
@@ -528,9 +507,6 @@ def parse_target_field(
     """
     if value is None:
         return None
-
-    global _agents_alias_detected
-    _agents_alias_detected = False
 
     # ---- collect raw tokens ----
     if isinstance(value, str):
@@ -576,17 +552,6 @@ def parse_target_field(
                 ),
             )
 
-    # ---- deprecation warning for legacy "agents" alias (once per call) ----
-    # Only a CLI token is a flag; a manifest value (``source_path`` set) is
-    # warned once by the manifest owner with manifest wording (C5a, #3967).
-    if "agents" in raw_parts and source_path is None:
-        _agents_alias_detected = True
-        warnings.warn(
-            deprecation_message("target-agents"),
-            AgentsTargetDeprecationWarning,
-            stacklevel=2,
-        )
-
     # ---- "all" handling ----
     if "all" in raw_parts:
         non_all_tokens = {t for t in raw_parts if t != "all"}
@@ -605,7 +570,7 @@ def parse_target_field(
         return expanded
 
     # Single-token input is returned as-is (no alias resolution).  This
-    # preserves the long-standing CLI contract where ``--target agents``
+    # preserves the long-standing contract where a manifest ``target: agents``
     # yields ``"agents"`` rather than ``"copilot"``; every
     # downstream consumer (active_targets, agents_compiler,
     # _CROSS_TARGET_MAPS, _get_target_prefixes) already accepts both alias
@@ -655,6 +620,15 @@ def warn_deprecated_target_alias_flag(
     _rich_warning(deprecated_target_alias_message(alias, where=flag), symbol="warning", err=True)
 
 
+def refuse_removed_flag_target_alias(value: object, *, flag: str = "--target") -> None:
+    """Refuse a target alias removed from the CLI (#6296) like an unknown target."""
+    if removed_flag_target_alias(value) is None:
+        return
+    from apm_cli.core.errors import UnknownTargetError
+
+    raise UnknownTargetError(removed_flag_target_alias_message(flag))
+
+
 def canonical_runtime_option(
     ctx: click.Context | None, param: click.Parameter | None, value: str | None
 ) -> str | None:
@@ -662,6 +636,7 @@ def canonical_runtime_option(
     refuse an unknown name exactly as ``--target`` does (exit 2, #6608 C3i S4)."""
     if value is None:
         return value
+    refuse_removed_flag_target_alias(value, flag="--runtime")
     warn_deprecated_target_alias_flag(value, flag="--runtime")
     token = canonical_target_token(value.strip().lower())
     TargetParamType().convert(token, param, ctx)
@@ -694,7 +669,7 @@ class TargetParamType(click.ParamType):
         -t claude             -> "claude"
         -t claude,copilot     -> ["claude", "copilot"]
         -t all                -> "all"
-        -t copilot,agents     -> "copilot"  (deduped aliases)
+        -t copilot,agents     -> error  (alias removed in v1.0.0)
         -t vscode             -> "copilot"  (deprecated alias; warns once)
     """
 
@@ -706,6 +681,7 @@ class TargetParamType(click.ParamType):
         param: click.Parameter | None,
         ctx: click.Context | None,
     ) -> str | list[str] | None:
+        refuse_removed_flag_target_alias(value)
         try:
             parsed = parse_target_field(value)
             warn_deprecated_target_alias_flag(value)
@@ -760,7 +736,7 @@ class ResolvedTargets:
     """Result of target resolution -- the single source of truth."""
 
     targets: list[str]  # sorted canonical target names
-    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <csv>'
+    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <evidence>'
     auto_create: bool  # always True after resolution (three-guard collapse)
 
 
@@ -833,6 +809,8 @@ def canonical_policy_target_name(value: str | None) -> str | None:
 MANIFEST_TARGET_SOURCE = "apm.yml"
 # Provenance label of a decision the user passed on the command line.
 FLAG_TARGET_SOURCE = "--target flag"
+# Provenance label of a decision taken from the saved ``apm config target``.
+CONFIG_TARGET_SOURCE = "apm config target"
 
 
 @dataclass(frozen=True)
@@ -954,6 +932,23 @@ class TargetSplit:
     mode: Literal["declared", "inferred", "legacy"] = "legacy"
 
 
+def audited_team_decision(project_root, manifest) -> EffectiveTargetDecision:
+    """The target decision ``apm audit --ci`` judges against compilation-target policy:
+    the team selection ``apm install`` judges (#6655, ``overlay_policy.team_selection``).
+    apm.yml ``targets:`` when declared (``[]`` included, #6968); without them, a
+    non-empty team inferred from git (the committed lock and tracked markers, through
+    the install team owner ``manifest_split``), so the rule that refuses that team at
+    install fails the CI audit too. Otherwise (legacy, or an empty inferred team):
+    the manifest selection, as before."""
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = manifest_split(project_root, manifest)
+    if split.mode == "inferred" and split.declared:
+        return EffectiveTargetDecision(list(split.declared), "the team inferred from git")
+    return EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
+
+
 def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -1019,7 +1014,8 @@ def split_declared_targets(
     if inferred is not None:
         inferred_team = tuple(sorted(inferred.team))
         team, outside = _split_against(inferred_team, requested)
-        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+        # --target narrows this run; ownership stays with the whole inferred team (#6616).
+        return TargetSplit(inferred_team, team, outside, flag_source or inferred.source, "inferred")
     return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
 
 
@@ -1086,12 +1082,23 @@ def resolve_effective_target_decision(
 
     configured_target = get_install_target(create_config=create_config)
     if configured_target is not None:
-        return EffectiveTargetDecision(configured_target, "apm config target")
+        return EffectiveTargetDecision(configured_target, CONFIG_TARGET_SOURCE)
 
     if user_scope or not auto_detect:
         return EffectiveTargetDecision(None, "auto-detect")
 
-    resolved = resolve_targets(project_root)
+    from apm_cli.core.errors import NoHarnessError
+
+    try:
+        resolved = resolve_targets(project_root)
+    except NoHarnessError:
+        # A project whose team is inferred needs no marker in the checkout (#6616):
+        # the targets phase deploys that team and this developer's harnesses.
+        from apm_cli.install.team_split import defers_markerless
+
+        if not defers_markerless(project_root):
+            raise
+        return EffectiveTargetDecision(None, "auto-detect")
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
 
 
@@ -1266,6 +1273,89 @@ def _validate_canonical_v2(tokens: list[str]) -> None:
             )
 
 
+def validate_manifest_targets(tokens: list[str]) -> None:
+    """Refuse each token apm.yml could not declare now (#6607): the stable targets pass, an
+    experimental one only while its flag is on (apm_yml.is_manifest_target, as --target and
+    the team editor gate it); any other name keeps the unknown-target refusal."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
+
+
+def personal_target_problem(token: str) -> str | None:
+    """Why *token* cannot be a clone's personal harness, or None (#6912 review): a
+    user-scope-only harness (Cowork) cannot deploy into the project, and one that deploys
+    through an external locator (copilot-app's database rows) writes outputs the personal
+    overlay cannot record or remove. The profile decides; there is no name list."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(token)
+    if profile is None:
+        return None
+    if not profile.project_scope_supported:
+        return "user-scope only"
+    if profile.external_locator_encoder is not None:
+        return "deployed outside the project tree"
+    return None
+
+
+def validate_personal_targets(tokens: list[str]) -> None:
+    """:func:`validate_manifest_targets`, then refuse each :func:`personal_target_problem`."""
+    validate_manifest_targets(tokens)
+    refuse_personal_problems(tokens)
+
+
+def refuse_personal_problems(tokens: Iterable[str]) -> None:
+    """Refuse each enabled token :func:`personal_target_problem` names (a disabled
+    experimental one is left to install's flag gate, which skips it with the hint)."""
+    from apm_cli.core.apm_yml import is_manifest_target
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.remediation import COWORK_PERSONAL_PACKAGE, COWORK_PERSONAL_USER_SCOPE
+
+    for token in (t for t in tokens if is_manifest_target(t)):
+        problem = personal_target_problem(token)
+        if problem == "user-scope only":
+            raise TargetResolutionError(
+                f"The '{token}' target requires --global (user scope); a --local harness "
+                "deploys into this project. A --global install deploys your user manifest's "
+                "packages: "
+                + COWORK_PERSONAL_USER_SCOPE.sentence()
+                + " "
+                + COWORK_PERSONAL_PACKAGE.sentence()
+            )
+        if problem:
+            raise TargetResolutionError(
+                f"The '{token}' target is {problem}, which a --local harness cannot record "
+                "or remove; declare it in apm.yml targets: as a team harness instead."
+            )
+
+
+def excluded_personal_defaults(
+    names: Iterable[str], *, flag_gate: bool = False
+) -> list[tuple[str, str]]:
+    """(name, reason) for each inherited name (an `apm config` target default) that a clone
+    may not save as its own: the same checks as an added name (#6912 review). With
+    *flag_gate* a disabled one is left out: install's flag gate names it with its hint."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    out = []
+    for name in names:
+        if flag_gate and not is_manifest_target(name):
+            continue
+        reason = None if is_manifest_target(name) else "not an enabled target"
+        reason = reason or personal_target_problem(name)
+        if reason:
+            out.append((name, reason))
+    return out
+
+
+def eligible_personal_targets(names: Iterable[str]) -> list[str]:
+    """*names* without the :func:`excluded_personal_defaults` ones."""
+    names = list(names)
+    excluded = {name for name, _ in excluded_personal_defaults(names)}
+    return [name for name in names if name not in excluded]
+
+
 #: Provenance label when install falls back to the lockfile's recorded targets.
 RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
 
@@ -1382,12 +1472,7 @@ def resolve_targets(
     value originated from a configured default rather than the CLI, so the
     provenance line does not misattribute a config default to ``--target``.
     """
-    from apm_cli.core.errors import (
-        AmbiguousHarnessError,
-        NoHarnessError,
-        render_ambiguous_error,
-        render_no_harness_error,
-    )
+    from apm_cli.core.errors import NoHarnessError, render_no_harness_error
 
     # Priority 1: --target flag
     if flag is not None:
@@ -1426,13 +1511,22 @@ def resolve_targets(
             auto_create=True,
         )
 
-    if len(target_set) >= 2:
-        raise AmbiguousHarnessError(render_ambiguous_error(project_root, target_set))
+    if len(target_set) == 1:
+        return ResolvedTargets(
+            targets=target_set,
+            source=f"auto-detect from {', '.join(signal_sources)}",
+            auto_create=True,
+        )
 
-    # Exactly 1 target detected
+    # Several root harnesses: deploy to each and name its evidence, never stop
+    # on ambiguity (#5955 T3). Only root markers count (SIGNAL_WHITELIST).
+    evidence = {
+        target: ", ".join(sorted(s.source for s in signals if s.target == target))
+        for target in target_set
+    }
     return ResolvedTargets(
         targets=target_set,
-        source=f"auto-detect from {', '.join(signal_sources)}",
+        source="auto-detect from " + ", ".join(f"{t} ({evidence[t]})" for t in target_set),
         auto_create=True,
     )
 

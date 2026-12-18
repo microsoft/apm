@@ -30,16 +30,18 @@ _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
 # variable handling, so existing _INPUT_VAR_RE call sites are unaffected.
 _ENV_VAR_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
 
-# Superset of _ENV_VAR_RE that also matches the legacy ``<VAR>`` syntax
-# (uppercase identifier only). Used as the single-pass translation target so
-# resolved values are NOT re-scanned -- a literal value whose text happens to
-# contain ``${...}`` does not get recursively expanded. ``${input:...}`` is
-# intentionally not matched here so input-variable handling stays disjoint.
-_ENV_PLACEHOLDER_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>|" + _ENV_VAR_RE.pattern)
+# ``<UPPER>`` text in a value an MCP registry returns. apm.yml no longer
+# accepts ``<VAR>`` (#6297): the install entry refuses a project's and the MCP
+# view holds back a dependency's, so only registry-provenance values reach the
+# translation below, which keeps today's registry behaviour.
+_REGISTRY_ANGLE_PLACEHOLDER_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
 
-# Detects the legacy ``<VAR>`` placeholder syntax only. Used to aggregate
-# deprecation warnings across all servers in a single install run.
-_LEGACY_ANGLE_VAR_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+# Superset of _ENV_VAR_RE that also matches registry ``<UPPER>`` text. Used as
+# the single-pass translation target so resolved values are NOT re-scanned --
+# a literal value whose text happens to contain ``${...}`` does not get
+# recursively expanded. ``${input:...}`` is intentionally not matched here so
+# input-variable handling stays disjoint.
+_ENV_PLACEHOLDER_RE = re.compile(_REGISTRY_ANGLE_PLACEHOLDER_RE.pattern + "|" + _ENV_VAR_RE.pattern)
 _RUNTIME_TEMPLATE_VARIABLE_RE = re.compile(r"(?<!\$)\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 # MCP Registry v0.1 names the container registry type ``oci``; the adapters
@@ -217,7 +219,7 @@ def _translate_env_placeholder(value):
     Translations:
         ``${env:VAR}``     -> ``${VAR}``     (strip ``env:`` prefix)
         ``${VAR}``         -> ``${VAR}``     (no-op)
-        ``<VAR>``          -> ``${VAR}``     (legacy syntax migration)
+        ``<VAR>``          -> ``${VAR}``     (registry values only, #6297)
         ``${VAR:-default}``-> passthrough    (regex doesn't match)
         ``$VAR`` (bare)    -> passthrough    (regex doesn't match)
         ``${input:foo}``   -> passthrough    (regex doesn't match)
@@ -236,21 +238,9 @@ def _translate_env_placeholder(value):
     return _ENV_PLACEHOLDER_RE.sub(_to_brace, value)
 
 
-def _extract_legacy_angle_vars(value):
-    """Return the set of legacy ``<VAR>`` names present in *value*.
-
-    Used to aggregate deprecation warnings across all servers in a single
-    install run, so authors see one helpful list instead of one warning per
-    occurrence.
-    """
-    if not isinstance(value, str):
-        return set()
-    return set(_LEGACY_ANGLE_VAR_RE.findall(value))
-
-
 def _has_env_placeholder(value):
     """True if *value* is a string containing any recognised env-var
-    placeholder syntax (``${VAR}``, ``${env:VAR}``, or legacy ``<VAR>``).
+    placeholder syntax (``${VAR}``, ``${env:VAR}``, or registry ``<UPPER>``).
 
     Used to distinguish placeholder-sourced env values (which translate)
     from hardcoded literal defaults (which stay literal).
@@ -432,12 +422,10 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         self.user_scope = user_scope
         self.written_mcp_hashes: dict[str, str] = {}
         # Per-server tracking populated by the env-resolution helpers and
-        # consumed by ``configure_mcp_server`` for the post-install summary
-        # and the aggregated legacy-syntax deprecation warning. Defined on
-        # the base so every adapter has the attributes regardless of which
-        # subclass path constructed it.
+        # consumed by ``configure_mcp_server`` for the post-install summary.
+        # Defined on the base so every adapter has the attribute regardless of
+        # which subclass path constructed it.
         self._last_env_placeholder_keys: set[str] = set()
-        self._last_legacy_angle_vars: set[str] = set()
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return the target runtime's env-var placeholder syntax for *name*."""
@@ -1562,7 +1550,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 if isinstance(raw_value, TrustedEnvLiteral):
                     translated[name] = raw_value
                 elif _has_env_placeholder(raw_value):
-                    self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(raw_value))
                     translated[name] = self._translate_env_placeholder_for_runtime(raw_value)
                     placeholder_keys.extend(
                         m.group(1) for m in _ENV_VAR_RE.finditer(translated[name])
@@ -1675,9 +1662,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_overrides: Pre-collected overrides (ignored in translate mode).
         """
         if self._supports_runtime_env_substitution:
-            legacy_keys = _extract_legacy_angle_vars(value)
-            self._last_legacy_angle_vars.update(legacy_keys)
-            self._last_env_placeholder_keys.update(legacy_keys)
+            self._last_env_placeholder_keys.update(_REGISTRY_ANGLE_PLACEHOLDER_RE.findall(value))
             for match in _ENV_VAR_RE.finditer(value):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
@@ -1733,7 +1718,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             return resolve_launcher_argument(
                 self, processed, resolved_env, runtime_vars, host_environment
             )
-        self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
         processed = self._translate_env_placeholder_for_runtime(processed)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative

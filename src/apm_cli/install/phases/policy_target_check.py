@@ -54,11 +54,33 @@ def run(ctx: InstallContext) -> None:
     #    apm config target, or auto-detect) through its canonical projection.
     # ------------------------------------------------------------------
     from apm_cli.install.harness_overlay import policy_decision
+    from apm_cli.install.overlay_policy import withhold_refused_personal
 
-    # A personal harness is judged exactly like a team one (S4).
+    # A detected personal harness a blocking rule refuses is withheld before any write
+    # (#5955 clause 8); a stated one is judged exactly like a team one (S4).
+    withhold_refused_personal(ctx, ctx.policy_fetch.policy)
     target_decision = policy_decision(ctx, ctx.target_decision)
     if target_decision is None or target_decision.canonical_targets is None:
         return  # no target to check -- trivially passes
+    # enforce judges the team's selection (targets: [] included); this run's personal
+    # harnesses are judged by allow only (#6968).
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.overlay_policy import judges_run_decision, team_selection
+    from apm_cli.models.apm_package import package_target_selection
+
+    own_run = judges_run_decision(ctx)
+    declared = (
+        not own_run
+        and ctx.apm_package is not None
+        and package_target_selection(ctx.apm_package) is not None
+    )
+    team = EffectiveTargetDecision(
+        team_selection(ctx), "apm.yml" if declared else target_decision.source
+    )
+    personal = tuple(
+        n for n in target_decision.canonical_targets if n not in (team.canonical_targets or ())
+    )
 
     from apm_cli.install.overlay_services import note_judged_targets
 
@@ -77,8 +99,10 @@ def run(ctx: InstallContext) -> None:
         ctx.deps_to_install,
         lockfile=ctx.existing_lockfile,
         policy=policy,
-        effective_target=target_decision.canonical_targets,
-        effective_target_source=target_decision.source,
+        effective_target=team.canonical_targets,
+        effective_target_source=team.source,
+        effective_personal_targets=personal,
+        effective_deployed_targets=target_decision.canonical_targets,
         fetch_outcome=ctx.policy_fetch.outcome,
         fail_fast=False,  # ensure target check runs even if dep checks re-pass
         registries=registries_map,
@@ -101,6 +125,14 @@ def run(ctx: InstallContext) -> None:
             continue  # already handled by policy_gate
         if check.passed:
             continue
+        user_scope = getattr(ctx, "scope", None) is InstallScope.USER
+        if own_run and (user_scope or target_decision.from_flag):
+            # The run's own selection is judged and no team edit changes it (T2, T3).
+            from apm_cli.policy.compilation_target import run_selection_enforce_failure
+
+            check = run_selection_enforce_failure(
+                check, target_decision.canonical_targets, user_scope=user_scope
+            )
 
         severity = "block" if enforcement == "block" else "warn"
 

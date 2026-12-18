@@ -30,7 +30,7 @@ from pathlib import Path
 from tests.utils.apm_launcher import ENTRY_GUARD_DIR, guarded_env
 
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
-_TABLES = ("spawns", "git_verbs", "fs", "calls", "fallbacks")
+_TABLES = ("spawns", "git_verbs", "fs", "calls", "fallbacks", "fills", "self")
 
 # Rule (e), the harness env: a count row's child reads no host-dependent string. The
 # install verdict key hashes the env the run reads (as it must), so an inherited PATH,
@@ -102,6 +102,7 @@ def counted_env(
     fs: bool = True,
     calls: bool = False,
     journal: bool = False,
+    phases: bool = False,
     pin: Path | None = None,
 ) -> dict[str, str]:
     """*env* with the counters on, appending one JSON line per process to *log*.
@@ -120,6 +121,8 @@ def counted_env(
         counted["APM_PERF_COUNT_CALLS"] = "1"
     if journal:  # opt-in: only the journal journeys budget it (#6383)
         counted["APM_PERF_COUNT_JOURNAL"] = "1"
+    if phases:  # opt-in: fs counts per install phase, for the #5838 floor table
+        counted["APM_PERF_COUNT_PHASES"] = "1"
     guarded = guarded_env(counted)
     if pin is not None:
         hooks = _pinned_hooks(pin)
@@ -131,12 +134,17 @@ def counted_env(
 def read_spawn_log(path: Path | None) -> dict:
     """The counters summed over every process that wrote *path*; the log is removed."""
     counters: dict = {table: {} for table in _TABLES} | {"modules": 0, "written": []}
+    counters["phases"] = {}
     if path is None or not path.is_file():
         return counters
     for line in path.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
         counters["modules"] = max(counters["modules"], record["modules"])
         counters["written"].extend(record.get("written", ()))
+        for phase, counts in record.get("phases", {}).items():
+            summed = counters["phases"].setdefault(phase, {})
+            for name, count in counts.items():
+                summed[name] = summed.get(name, 0) + count
         for table in _TABLES:
             for name, count in record.get(table, {}).items():
                 counters[table][name] = counters[table].get(name, 0) + count
@@ -155,6 +163,7 @@ def run_counted(
     fs: bool = True,
     calls: bool = False,
     journal: bool = False,
+    phases: bool = False,
     pin: bool = False,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run *argv* with the counters on; return the result and its counters.
@@ -166,7 +175,13 @@ def run_counted(
         argv,
         cwd=cwd,
         env=counted_env(
-            env, log, fs=fs, calls=calls, journal=journal, pin=log.parent if pin else None
+            env,
+            log,
+            fs=fs,
+            calls=calls,
+            journal=journal,
+            phases=phases,
+            pin=log.parent if pin else None,
         ),
         capture_output=True,
         text=True,

@@ -1,0 +1,28 @@
+{
+  "issue": 6923,
+  "pr": [
+    6886,
+    6923
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "After a team dropped its last dependency but committed an edited copy of a deployed file, install took the no-work path: it kept the file silently ('No changes') and never named it, unlike when a dependency survives. With apm.yml declaring a null legacy target (target: null, or a bare target:), apm targets remove of a harness that was not a team target exited 0 and rewrote apm.yml to targets: [], turning autodetect into an explicit empty team. ManifestTargetDeclaration.spelling names the last declared key even when its value is null, so team_targets._write's no-team guard (spelling is None) missed it and the spelling migration forced the write. The guard now treats a null-valued declaration as declaring no team, so the removal is refused and writes nothing, exactly as with no key. Fixed in t5a step E.",
+  "why_missed": "The J29 oracle asserted only that an edited tracked leftover is kept, never that the user is told; and the no-work check (receipt_cleanup_pending) counted only unedited leftovers, so with no dependency left install skipped receipt cleanup, whose kept line names the edit. The no-work check also counted a force-added personal output as cleanup work, though cleanup vetoes it (J29), and the dry run counted a kept edit as a change, so a preview advertised cleanup that would change nothing. the no-team refusal was pinned only with the target key omitted; a legacy target: whose value is null reads as declared (spelling 'target') with an empty team, and no cell removed an unrelated harness from it",
+  "failure_modes": [
+    "outcome",
+    "cleanup"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned",
+    "team.noop_edit_keeps_declaration"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_tracked_leftover_is_kept_and_named_once_per_install",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_unreadable_leftover_is_kept_and_summarised_as_unverified",
+    "tests/lifecycle/scenarios/test_tracked_team_orphan_rollback.py::test_a_force_added_personal_output_is_no_cleanup_work_once_the_team_drops_it",
+    "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says At b7b41bba the unreadable-leftover cell is red: once the unreadable file is the only leftover, install warns it could not verify it and then prints 'No changes -- install state already up to date'. At 142253da the force-added cell is red (install --dry-run --target cursor prints 'Run without --dry-run to apply' for a file cleanup keeps) and the edited-leftover cell is red at its preview assertion once only the kept edit is left. tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing[omitted] (no key: refused before and after); tests/unit/core/test_team_targets.py::test_add_then_remove_keeps_every_comment_and_key_in_order (an explicit list still adds and removes the name)"
+}

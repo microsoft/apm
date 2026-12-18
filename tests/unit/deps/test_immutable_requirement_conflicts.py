@@ -10,7 +10,6 @@ from apm_cli.deps.apm_resolver import APMDependencyResolver
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef, ResolvedReference
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = pytest.mark.component
 
@@ -575,6 +574,54 @@ def test_a_reselection_lists_tags_once_and_records_a_final_chain(tmp_path: Path)
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
 
 
+def test_a_range_restart_keeps_the_update_scope_the_download_callback_holds(
+    tmp_path: Path,
+) -> None:
+    """RC4 B (#6901): a targeted update shares one update-key set between the resolver
+    and the install's download callback, which captured it before resolution. A range
+    re-pick restarts the pass and resets the scope to the requested keys; it must reset
+    that same set in place, so the callback never checks an abandoned pass's scope (a
+    transitive moving-ref dep reused stale)."""
+    _project(tmp_path, "^1.0.0", "<1.5", transitive=True)
+    parent = tmp_path / "apm_modules" / "org" / "parent"
+    _manifest(parent, "parent", ["org/mid"])
+    _manifest(tmp_path / "apm_modules" / "org" / "mid", "mid", ["org/shared#<1.5"])
+    refs = Mock()
+    refs.list_remote_refs = lambda dep: [
+        RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=sha * 40)
+        for tag, sha in (("v1.4.0", "c"), ("v1.6.0", "d"))
+    ]
+    captured = {"org/parent"}  # the set resolve.py's download callback closes over
+    seen: list[bool] = []
+    resolver = None
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        seen.append(resolver._update_keys is captured)
+        if dep_ref.ref_kind == "semver":
+            dep_ref.reference = f"v{getattr(dep_ref, 'range_pick', None) or '1.6.0'}"
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    resolver = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+        update_refs=True,
+        update_keys=captured,
+    )
+    graph = resolver.resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    # A restart happened: the re-selection pass took the lower release.
+    assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "v1.4.0"
+    assert resolver._update_keys is captured
+    assert seen and all(seen), seen
+    assert "org/parent" in captured
+    # The re-selection fetched and materialized the lower release.
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
+
+
 @pytest.mark.parametrize("prefix", ["v", ""], ids=["v-tags", "bare-tags"])
 def test_a_root_entry_with_several_root_edges_records_the_first_root_range(
     tmp_path: Path, prefix: str
@@ -667,10 +714,11 @@ def test_a_reselection_never_moves_off_a_literal_tag(tmp_path: Path, literal: st
     diagnostic = "\n".join(graph.resolution_errors)
     assert "conflicting version ranges" in diagnostic, diagnostic
     assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
-    if literal == "v1.9.0":  # the download's tag is the literal's node: it is the selection
-        assert "Selected v1.9.0, which does not satisfy <1.5" in diagnostic, diagnostic
-    else:  # a commit keeps its own node: it is named as a requirement, never as discarded
-        assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+    # Rule (e), #6891: the fetched release is the range's download, never the unfetched
+    # literal's node, so a tag and a commit are both named as requirements no release
+    # satisfies (formerly "Selected v1.9.0, which does not satisfy <1.5" for a tag).
+    assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+    assert f"No release satisfies every range (^1.2.0, <1.5, {literal})" in diagnostic, diagnostic
     assert not (tmp_path / "apm.lock.yaml").exists(), "a refused resolution writes no lock"
 
 
@@ -1390,23 +1438,42 @@ def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_un
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
 
 
-def test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install(tmp_path) -> None:
-    """Named residual (#6797, QL ruling i; #6809 Cycles paragraph): the root declares
-    org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range edge whose node loses
-    to the literal, requires a itself. Cycle detection runs on the final pass's
-    traversal tree, so that losing subtree's cycle refuses the install although the
-    final selection (a@1, no edges) is acyclic. main applies the same rule."""
+def test_a_cycle_in_the_selected_graph_refuses(tmp_path) -> None:
+    """#6809 Cycles paragraph (#6891, QL): the root declares org/a ``>=1.0.0`` and
+    ``v3.0.0``; both admit a@3, the release the range fetched, and a@3 requires a itself.
+    The selection holds the cycle, so the install is refused and writes no lock."""
+    deps = {
+        ("org/a", "v1.0.0"): [],
+        ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v3.0.0"], deps)
+
+    assert not graph.is_valid()
+    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
+    assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+def test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses(tmp_path) -> None:
+    """Former named residual (#6797, QL ruling i; #6809 Cycles paragraph), removed by
+    #6891: the root declares org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range
+    edge whose node loses the re-sort to the unfetched literal, requires a itself. The
+    literal is now checked against the materialized a@3, which it excludes, so org/a
+    re-selects to v1.0.0 before the final pass; that pass never reaches a@3's cycle and
+    the install succeeds with the acyclic selection (a@1, no edges)."""
     deps = {
         ("org/a", "v1.0.0"): [],
         ("org/a", "v2.0.0"): [],
         ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
     }
 
-    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v1.0.0"], deps)
+    graph, passes, final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v1.0.0"], deps)
 
-    assert not graph.is_valid()
-    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
-    assert not (tmp_path / "apm.lock.yaml").exists()
+    assert graph.is_valid(), graph.resolution_errors
+    assert not graph.circular_dependencies
+    assert (passes, final) == (2, {"org/a": "v1.0.0"})
+    with open(tmp_path / "apm_modules" / "org" / "a" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.0.0"
 
 
 @pytest.mark.parametrize("constraint", [">=1.0.0", ""], ids=["range-row", "literal-row"])
@@ -1495,14 +1562,6 @@ def test_a_moved_tag_never_admits_a_pin_through_a_resorted_winner(tmp_path) -> N
         assert fh.read() == "v1.4.0"  # what was fetched (C), which the pin on D never holds
 
 
-_RESORTED_LITERAL = KnownFailure(
-    "#6891",
-    "a re-sorted unfetched literal winner is validated instead of the materialized release",
-    r"'v2\.0\.0' == 'v1\.0\.0'",
-)
-
-
-@_RESORTED_LITERAL.mark()
 def test_a_resorted_literal_tag_winner_is_checked_against_the_fetched_release(tmp_path) -> None:
     """#6891 (Copilot immutable_requirements:676, follow-up F-6803-resorted-literal-winner,
     pre-existing on main): org/x ``>=1.0.0`` fetches v2.0.0, which has a child, so a later

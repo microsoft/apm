@@ -45,6 +45,13 @@ APPROVED_BYTES_INVENTORY: tuple[tuple[str, str, str, str, str | None], ...] = (
         None,
     ),
     ("src/apm_cli/integration/write_seam.py", "<module>", "copy2", "verified_bytes(", None),
+    (
+        "src/apm_cli/claude_plugins/admission.py",
+        "<module>",
+        "plan_native_claude_plugin",
+        "seal_native_plugin(",
+        None,
+    ),
 )
 
 

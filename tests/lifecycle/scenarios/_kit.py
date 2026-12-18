@@ -48,6 +48,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     check_obligation,
     kept_previous_pair,
@@ -445,6 +446,9 @@ class Scenario:
         """
         self.world = world
         self.scope = scope
+        if scope == "user":
+            # Before any snapshot: the first step's changed set is the command's alone.
+            driver.seed_world_homes(world)
         if not isinstance(packages, Mapping):
             packages = {name: world.packages[name].spec for name in packages}
         self.specs: dict[str, str] = dict(packages)
@@ -728,6 +732,7 @@ class Scenario:
             user_bytes=dict(self.user_bytes),
             cell_paths=cell_paths,
             user_scope=self.scope == "user",
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def snapshot(self) -> ArtifactSnapshotSet:
@@ -1401,3 +1406,18 @@ def credit_step(
             evidence=evidence,
             scope=scope,
         )
+
+
+def approved_window(run, approve, snapshot, spec: str):
+    """Install *spec*; if the executables gate parks it, approve and install again.
+
+    Returns the snapshot taken right before the command whose result it returns, and
+    that result: a Parked install and its approve are earlier steps, never the final
+    command's writes (Law C judges one command's window)."""
+    before = snapshot()
+    result = run(("install", spec))
+    if "Parked" not in f"{result.stdout}{result.stderr}":
+        return before, result
+    approve(spec)
+    before = snapshot()
+    return before, run(("install",))

@@ -1,0 +1,27 @@
+{
+  "issue": 6959,
+  "pr": 6959,
+  "fixed_in": "Unreleased",
+  "summary": "The crash law reported six kill points as not converging because the rerun wrote the verified-state record (home/.apm/verdict.key and verdicts/*.json) that the control never writes. That record is now treated as a cache, by exact path, and one more install in both worlds must give the same exit code, output and deployed bytes.",
+  "failure_modes": [
+    "transaction",
+    "cache"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.deploy_snapshot:DeployJournal.discard:before]",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.deploy_snapshot:DeployJournal.discard:after]",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.deploy_snapshot:DeployJournal.mark_commit:before]",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.deploy_snapshot:DeployJournal.mark_commit:after]",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.manifest_journal:ManifestJournal.mark_commit:before]",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state[apm_cli.install.manifest_journal:ManifestJournal.mark_commit:after]",
+    "tests/lifecycle/crash/test_seam_links.py::test_only_the_verified_state_cache_is_left_out_of_home",
+    "tests/lifecycle/crash/test_seam_links.py::test_the_next_install_must_match_the_controls",
+    "tests/lifecycle/crash/test_kill_points.py::test_the_cache_oracle_replays_a_record_where_the_fast_path_applies",
+    "tests/lifecycle/crash/test_kill_points.py::test_a_record_written_after_a_kill_replays_the_converged_outcome"
+  ],
+  "why_missed": "the crash law compared all HOME state, and the verified-state cache (#4977) added an HOME write after the law was written.",
+  "negative_control": "tests/lifecycle/crash/test_seam_links.py::test_only_the_verified_state_cache_is_left_out_of_home (verdicts/x.json.tmp, verdicts/old/x.json, verdict.key.bak, verdicts.json, config.json and the suffix lookalikes verdict.key@dir and verdicts/x.json@mode stay compared); tests/lifecycle/crash/test_seam_links.py::test_the_next_install_must_match_the_controls (another stdout line, a stderr-only warning or another exit code on the next install breaks the law); tests/lifecycle/crash/test_kill_points.py::test_a_dropped_journal_phase_breaks_convergence still fails the law; tests/lifecycle/crash/test_kill_points.py::test_without_a_record_the_replay_witness_fails (APM_NO_CACHE=1: the seam's next install replays nothing); mutation: keep the owner's _NO_HIT_ENV flags in the seam's _env -> the replay witness fails under GITHUB_ACTIONS=true CI=true (a 'desired state already deployed' no-op, not the record); tests/lifecycle/crash/test_kill_points.py::test_a_damaged_record_after_a_kill_is_never_replayed (the record the rerun wrote after a DeployJournal.discard kill is damaged: the next install replays nothing and runs in full, to the control's outcome)"
+}

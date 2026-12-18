@@ -463,6 +463,10 @@ def refuse_denied_install_entry(
         )
     # Two local sources on one slot refuse before the scripts gate discovers policy (#6544).
     reject_manifest_file_before_write(get_manifest_path(scope), scope)
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this scope's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(get_manifest_path(scope).parent, no_policy=no_policy)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )
@@ -690,7 +694,7 @@ def _refuse_native_mcp_collisions(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
     from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
-    from apm_cli.install.overlay_services import service_preflight_decision
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.service import InstallService
 
     filters = ctx.lsp_preflight
@@ -717,7 +721,8 @@ def _refuse_native_mcp_collisions(
         user_scope=is_user_scope(ctx.scope),
         logger=ctx.logger,
         replay_claims=InstallService.frozen_disposition(ctx).withhold_lockfile_writes,
-        runtime=filters.runtime,
+        # The MCP write's own runtime filter (Copilot service_integration:104).
+        runtime=team_service_runtime(filters.runtime, ctx.target_decision, decision),
         exclude=filters.exclude,
         apm_config=lsp_target_config(ctx.apm_package),
         explicit_target=decision.value,

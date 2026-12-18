@@ -7,6 +7,7 @@ harness_overlay.py (its 1000-line cap); harness_overlay re-exports these names.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.install.overlay_state import in_git_checkout
@@ -26,28 +27,55 @@ def team_service_decision(ctx, decision, package):
     if decision is None or package is None or not in_git_checkout(root):
         return decision
     from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.team_split import split_against_team
 
     value = decision.value
     names = [] if value is None else ([value] if isinstance(value, str) else list(value))
     if "all" in names:
         # Compare expanded harness names, not the sentinel (--target all).
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    # The run's team (declared, or inferred for this run) through its one owner (#6616).
+    split = split_against_team(ctx, package, names or None, from_flag=decision.from_flag)
+    if split.mode == "inferred" and not names and not split.declared:
+        # Nothing stated and an empty team: the services get no runtime, never
+        # re-detection, which would give a personal (or, in CI, an untracked) harness a
+        # shared MCP file and a team lock row (D4, D3). A new project whose harness is
+        # the team's (a tracked marker) has a team set and keeps its services below.
+        return EffectiveTargetDecision([], split.source)
+    if split.mode == "inferred" and not decision.from_flag and _team_recorded(root, split):
+        # Config, detection or a service-only re-resolution gives way to the whole
+        # inferred team, possibly an explicit empty set (#6616): never unrestricted. A
+        # new project (no lock anywhere, no team) keeps today's auto-detected services.
+        # The inference's own source: *names* would read as a --target flag (#6616).
+        source = split_against_team(ctx, package, None).source
+        return EffectiveTargetDecision(sorted(split.declared or ()), source)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
     # #6608 8eVL): a personal profile never puts its service records in the team lock.
     personal = {name for name in names if name in outside or _profile(name) in outside}
     if split.mode == "legacy" or not personal:
         return decision
+    chosen = set(getattr(ctx, "personal_targets", ()) or ())
+    personal_only = all(name in chosen or _profile(name) in chosen for name in names)
+    if split.mode == "inferred" and (
+        not _team_recorded(root, split)
+        or (decision.from_flag and not split.declared and not personal_only)
+    ):
+        # A new project: an explicit --target selects the team (P01). An empty team (an
+        # MCP-only lock) has no runtime to fall back to: the stated --target selects the
+        # services' runtimes, judged by policy as stated (QL 04:20), unless every stated
+        # target is this run's personal harness: those fall back to the team (QL 07:20).
+        return decision
     kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
+    if split.mode == "inferred":
+        # The team's whole set (--target narrowed only the run), possibly empty, never
+        # config or detection again (#6616): no personal harness in a shared file or lock.
+        return EffectiveTargetDecision(
+            sorted(split.declared or ()), split.source or decision.source
+        )
     from apm_cli.core.target_detection import resolve_package_target_decision
 
     return resolve_package_target_decision(
@@ -172,6 +200,36 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
     return kept
 
 
+def team_service_runtime(runtime: str | None, before, after, logger=None) -> str | None:
+    """The ``--runtime`` filter for the team's services (#6865 install.py:1200).
+
+    A runtime naming a personal harness the team projection removed (``--target claude
+    --runtime claude`` with team copilot) filters nothing: the services land on the
+    team's harnesses exactly as with ``--target claude`` alone, and *logger* says so.
+    """
+    if runtime is None or before is None or after is None or after is before:
+        return runtime
+    removed = set(before.canonical_targets or ()) - set(after.canonical_targets or ())
+    # A service-only runtime (intellij) is judged through its primitive profile (copilot),
+    # as team_service_decision judges it (Copilot overlay_services:185).
+    if runtime not in removed and _profile(runtime) not in removed:
+        return runtime
+    if logger is not None:
+        team = ", ".join(after.canonical_targets or ())
+        logger.progress(
+            f"--runtime {runtime} is your personal harness; team services follow the "
+            f"team targets ({team})"
+        )
+    return None
+
+
+def _team_recorded(root: Path, split) -> bool:
+    """Whether the inferred team is on record: it names a harness, or a lock exists."""
+    from apm_cli.core.team_inputs import no_lock_anywhere
+
+    return bool(split.declared) or not no_lock_anywhere(root)
+
+
 def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
     """Judge where the services land when no target check published a judgment (#6865).
 
@@ -187,8 +245,8 @@ def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
     if not writes or set(landing) <= judged or (memo is not None and "pairs" in memo):
         return
     from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
+    from apm_cli.policy.compilation_target import _check_compilation_target
     from apm_cli.policy.install_preflight import emit_check_violations, enforced_entry_policy
-    from apm_cli.policy.policy_checks import _check_compilation_target
 
     user_scope = is_user_scope(ctx.scope)
     root = manifest_root(get_deploy_root(ctx.scope), user_scope=user_scope)
@@ -216,3 +274,23 @@ def note_judged_targets(targets) -> None:
     memo = invocation_memo(_JUDGED)
     if memo is not None:
         memo["judged"] = frozenset(memo.get("judged", ())) | frozenset(targets or ())
+
+
+def team_read_roots(team: Iterable[str]) -> frozenset[str]:
+    """Project folders any team harness reads: its own root and its skill root."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots: set[str] = set()
+    for name in team:
+        target = KNOWN_TARGETS[name]
+        if target.root_dir:
+            roots.add(target.root_dir.rstrip("/"))
+        skills = target.primitives.get("skills")
+        deploy_root = getattr(skills, "deploy_root", None) if skills is not None else None
+        if deploy_root:
+            roots.add(deploy_root.rstrip("/"))
+    return frozenset(roots)
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")

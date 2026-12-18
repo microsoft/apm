@@ -601,12 +601,15 @@ def test_a_g_batch_opens_a_root_link_only_as_the_identity_its_verdict_judged(
     assert (_tree(other), _tree(dotfiles)) == before
 
 
+@pytest.mark.parametrize("read_first", [False, True], ids=["judged-first", "read-before"])
 def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_first: bool
 ) -> None:
     """R-198u: ~/.claude reaches the dotfiles through a second link; that hop is
     replaced (same target, new link) while the chain is judged, so the verdict is
-    not about the chain now there: the delete is refused by name and not memoized."""
+    not about the chain now there: the delete is refused by name and not memoized.
+    *read_first* lstats the hop once more before the delete judges it, as another
+    reader may (the order a single-shot swap depended on)."""
     from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
     from apm_cli.integration import write_seam
 
@@ -620,24 +623,145 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     claude.symlink_to(hop, target_is_directory=True)
     before = _tree(dotfiles)
     real_lstat = os.lstat
-    replaced = []
+    inodes = [real_lstat(hop).st_ino]
+    deleting = []
+
+    def replace_hop() -> None:
+        # The old link moves aside, never unlinked, so no later link can be handed a
+        # judged inode back (Linux reuses a freed inode at once): the new link at the
+        # hop is a chain the verdict has never seen, whatever the clock tick.
+        os.rename(hop, tmp_path / f"judged-hop-{len(inodes)}")
+        hop.symlink_to(dotfiles, target_is_directory=True)
+        inodes.append(real_lstat(hop).st_ino)
 
     def lstat(path, *args, **kwargs):
+        # While the delete runs, every read of the hop is followed by a new link to the
+        # same target: no two reads see the same link, whatever reads it first.
         result = real_lstat(path, *args, **kwargs)
-        if not replaced and os.fspath(path) == str(hop):
-            replaced.append(True)
-            hop.unlink()
-            hop.symlink_to(dotfiles, target_is_directory=True)
+        if deleting and os.fspath(path) == str(hop):
+            replace_hop()
         return result
 
     monkeypatch.setattr(os, "lstat", lstat)
     with invocation_scope(), following_user_links([claude]):
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            deleting.append(True)
+            replace_hop()  # after the scope judged it: the delete never reads that link
+            if read_first:
+                os.lstat(hop)
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        deleting.clear()
         memo = invocation_memo("path-security-followed-user-link") or {}
         assert not [key for key in memo if key[0] == str(claude)]
-    assert replaced
+    assert len(inodes) > 2 and len(set(inodes)) == len(inodes), inodes
     assert _tree(dotfiles) == before
+
+
+@pytest.mark.parametrize("swap", ["other-directory", "respelled"])
+def test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    """R-198u: while the delete judges the chain, the hop is re-pointed by unlink plus
+    symlink (the path that may reuse its inode). *other-directory* points it at another
+    dotfiles tree; *respelled* at the same tree by another spelling, with the hop's lstat
+    still answering the judged link's stat, as a reused inode within one clock tick does:
+    only the hop's readlink bytes tell the chains apart. Refused by name, nothing
+    memoized, both trees unchanged."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    other = tmp_path / "other" / "claude"
+    _skills(dotfiles, "s1")
+    _skills(other, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    targets = {
+        "other-directory": [str(other), str(dotfiles)],
+        "respelled": [os.path.join("dotfiles", "..", "dotfiles", "claude"), str(dotfiles)],
+    }[swap]
+    before = (_tree(dotfiles), _tree(other))
+    real_lstat = os.lstat
+    judged = []
+    deleting = []
+
+    def lstat(path, *args, **kwargs):
+        if not (deleting and os.fspath(path) == str(hop)):
+            return real_lstat(path, *args, **kwargs)
+        # Every read of the hop re-points it (unlink, then symlink: no os.replace).
+        judged.append(real_lstat(path, *args, **kwargs))
+        hop.unlink()
+        hop.symlink_to(targets[len(judged) % 2], target_is_directory=True)
+        return judged[0] if swap == "respelled" else judged[-1]
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            deleting.append(True)
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        deleting.clear()
+        memo = invocation_memo("path-security-followed-user-link") or {}
+        assert not [key for key in memo if key[0] == str(claude)]
+    assert judged
+    assert (_tree(dotfiles), _tree(other)) == before
+
+
+def test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: the verdict on ~/.claude's chain is memoized, then, after it is judged and
+    before the delete opens the link, the hop is re-pointed at ANOTHER dotfiles tree.
+    The open binds to the judged directory (the fstat check against the verdict's key,
+    or the preflight's pinned descriptor): the delete is refused, or lands only in the
+    judged tree, and the other tree's bytes never change."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    other = tmp_path / "other" / "claude"
+    _skills(dotfiles, "s1")
+    _skills(other, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    other_before = _tree(other)
+    real_open = os.open
+    swapped = []
+    deleting = []
+
+    def open_(path, flags, *args, **kwargs):
+        name = os.fspath(path)
+        follows = not flags & os.O_NOFOLLOW
+        if deleting and not swapped and follows and name in (claude.name, str(claude)):
+            # Judged, not yet opened: the hop now names the other tree (the old link
+            # moves aside, so its inode is never handed back).
+            os.rename(hop, tmp_path / "judged-hop")
+            hop.symlink_to(other, target_is_directory=True)
+            swapped.append(name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes():
+            deleting.append(True)
+            try:
+                write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+                refused = False
+            except PathTraversalError:
+                refused = True
+        memo = invocation_memo("path-security-followed-user-link") or {}
+
+    assert swapped, "the delete never opened the judged link"
+    assert any(key[0] == str(claude) for key in memo) or refused, memo
+    assert _tree(other) == other_before
+    assert refused or not (dotfiles / "skills" / "s1" / "SKILL.md").exists()
 
 
 def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(

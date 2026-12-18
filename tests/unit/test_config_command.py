@@ -245,6 +245,22 @@ class TestConfigSet:
         assert result.exit_code == 1
         assert "install_target" not in read_config(isolated_config)
 
+    @pytest.mark.parametrize("value", ["agents", "claude,agents"])
+    def test_set_target_refuses_removed_agents_alias(self, runner, isolated_config, value):
+        """#6296: exits like an unknown --target, names the fix, keeps the config bytes."""
+        runner.invoke(config, ["set", "target", "claude"])
+        before = isolated_config.read_bytes()
+
+        result = runner.invoke(config, ["set", "target", value])
+
+        assert result.exit_code == 2
+        assert (
+            "'apm config set target agents' was removed in v1.0.0: it meant 'copilot' "
+            "(.github/), not '.agents/'. Use 'apm config set target copilot' for .github/ "
+            "or 'apm config set target agent-skills' for .agents/skills/."
+        ) in flat(result.output)
+        assert isolated_config.read_bytes() == before
+
     def test_set_self_update_channel(self, runner, isolated_config):
         """Set self-update channel preference."""
         result = runner.invoke(config, ["set", "self-update.channel", "prerelease"])

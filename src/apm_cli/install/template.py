@@ -299,12 +299,18 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
     like the files the lock claims (#6608)."""
     promoted = getattr(ctx, "promoted_claims", None) or {}
-    if not getattr(ctx, "personal_targets", ()) and not promoted:
+    from apm_cli.install.overlay_policy import policy_withheld
+
+    # A policy-withheld harness's receipted copy stays APM's own, even one only the
+    # receipt still holds: a team harness that now writes the same path adopts it,
+    # never refuses it as unknown (#6915).
+    personal = (*getattr(ctx, "personal_targets", ()), *policy_withheld(ctx))
+    if not personal and not promoted:
         return frozenset(getattr(ctx, "personal_claimed", ()) or ())
     from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
     from apm_cli.install.overlay_state import personal_claims
 
-    claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
+    claims = {**promoted, **personal_claims(ctx.project_root, personal)}
     session = getattr(skill, "_materialization_session", None)
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     from apm_cli.policy.schema import unmanaged_deny_refuses
@@ -312,7 +318,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     denied = unmanaged_deny_refuses(policy)
     kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
     refused: set[str] = set()
-    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    ctx.personal_claimed |= adopt_personal_receipts(
+        session, claims, ctx.targets, kept, refused, promoted=frozenset(promoted)
+    )
     refuse_personal_edits(session, refused)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
@@ -388,7 +396,9 @@ def preflight_skill_materializations(
         check(local, local_plan)
         local_plan = veto.narrow(".", local_plan, local)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
+    from apm_cli.install.overlay_pull_risk import keep_edited_personal
 
+    conflicts = keep_edited_personal(ctx, conflicts)  # an edited own file is never foreign
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
     veto.name(ctx)

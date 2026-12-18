@@ -265,7 +265,7 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
     refuses an existing project.
     """
     world = TeamWorld(tmp_path)
-    _team_project(world, declared=None)
+    _team_project(world, declared=None).converge()  # D2: the committed marker is the team's
     ci = world.ci()
     before, lock_before = ci.snapshot(), world.lock_bytes(ci)
 
@@ -275,6 +275,49 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
     assert installed.returncode == 0, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(ci), who="ci", args=args)
     oracles.ci_team_only(before, ci.snapshot(), ["claude"], args=args)
+
+
+def test_ci_frozen_passes_once_ana_follows_the_printed_share_remedy(tmp_path: Path) -> None:
+    """TEAM-INFERENCE remedy (D2, QL triage; fixed by #7008 O8a): Ana's first install runs
+    before CLAUDE.md is tracked, so claude stays hers and one line says how to share it.
+    Once she runs every command it prints and commits, a fresh CI install must pass, name
+    its source once, and never tell CI to move aside a team file her share committed."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\nlicense: MIT\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    first = ana.apm("install")
+    hints = [line for line in first.stdout.splitlines() if "stays yours" in line]
+    assert first.returncode == 0 and len(hints) == 1, _args(ana, first)
+    commands = oracles.quoted_apm_commands(hints[0])
+    # 358d0287's remedy, never 'commit the folder' (which left CI frozen red).
+    assert commands == ["apm targets add claude", "apm install"], hints
+    assert "commit apm.yml and apm.lock.yaml" in hints[0], hints
+    for command in commands:  # every command the hint prints, as printed
+        ran = ana.apm(*command.split()[1:])
+        assert ran.returncode == 0, (hints, _args(ana, ran))
+    ana.commit_push("team setup, sharing claude as the install advised")
+    ci = world.ci()
+
+    installed = ci.apm("install")
+
+    args = _args(ci, installed)
+    output = installed.stdout + installed.stderr
+    assert installed.returncode == 0, (
+        "following the printed share remedy leaves CI frozen red",
+        args,
+    )
+    assert "move it aside" not in output, args
+    sources = [
+        line for line in output.splitlines() if "Targets:" in line or "inferred from" in line
+    ]
+    assert len(sources) == 1, (sources, args)
 
 
 def test_ci_with_nothing_to_infer_names_the_team_declaration(tmp_path: Path) -> None:

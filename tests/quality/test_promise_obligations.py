@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.lifecycle import oracles, receipts
+from tests.lifecycle import consent_law, oracles, receipts
 from tests.lifecycle.obligations import (
     OBLIGATIONS_PATH,
     PROMISE_PREFIX,
@@ -76,6 +76,8 @@ _APPROVED_APPLY = {
         "audit",
     ],
     **{law: list(_OPS) for law in ("I5", "I6", "I7", "I8", "I9")},
+    # Law C (a refusal writes nothing) applies wherever I7 does: every refusing op.
+    "C": list(_OPS),
     # No removal through a link (#6453): every op that can remove a deployed path.
     "I10": [
         "install",
@@ -88,6 +90,8 @@ _APPROVED_APPLY = {
         "mcp-install",
         "approve-deny",
     ],
+    # Consent covers deploy (R4): every op that deploys executables.
+    "I11": ["install", "update", "bundle-install", "mcp-install"],
 }
 # 107 less the 12 user-scope org-deny cells (user scope is not governed by org
 # policy, #4087) plus the user-scope undeclare|plugin|deny cell.
@@ -124,7 +128,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 106
+    assert len(pairs) == 123  # 106 + Law C on its 13 ops + I11 on its 4 ops
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)
@@ -186,8 +190,9 @@ def _earn_install_receipts(tmp_path: Path) -> list[receipts.Receipt]:
     """One successful and one refused install through the oracle, on a still world."""
     state = LifecycleStateSnapshot.capture(tmp_path)
     artifacts = ArtifactSnapshotSet.capture({"project": tmp_path})
+    consent = consent_law.ConsentRoots(tmp_path, tmp_path / "apm-home", tmp_path / "cache")
     observation = oracles.Observation(
-        state, artifacts, frozenset(), tmp_path, None, frozenset({"absent"})
+        state, artifacts, frozenset(), tmp_path, None, frozenset({"absent"}), consent=consent
     )
     start = len(receipts.earned())
     # A converged install repeated as a no-op, then a refused one.
@@ -373,16 +378,28 @@ def test_receipt_scope_includes_and_excludes_by_prefix() -> None:
 
 
 def test_the_full_lifecycle_run_requires_its_receipts() -> None:
-    """lifecycle-full writes receipts to one directory and then requires a receipt per witness."""
+    """lifecycle-full shards write receipts to one directory; lifecycle-full-receipts merges
+    every shard's receipts into that directory and then requires a receipt per witness."""
     workflow = yaml.safe_load(
         (_ROOT / ".github/workflows/lifecycle-journeys.yml").read_text(encoding="utf-8")
     )
     steps = workflow["jobs"]["lifecycle-full"]["steps"]
     run = next(step for step in steps if "--ignore=tests/lifecycle/journeys" in step.get("run", ""))
+    upload = next(step for step in steps if "upload-artifact" in step.get("uses", ""))
+    assert steps.index(upload) > steps.index(run)
+    assert upload["if"] == "always()"
+    merge_job = workflow["jobs"]["lifecycle-full-receipts"]
+    assert "lifecycle-full" in merge_job["needs"]
+    merge_steps = merge_job["steps"]
+    download = next(step for step in merge_steps if "download-artifact" in step.get("uses", ""))
     check = next(
-        step for step in steps if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
+        step
+        for step in merge_steps
+        if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
     )
-    assert steps.index(check) > steps.index(run)
+    assert merge_steps.index(check) > merge_steps.index(download)
+    assert download["with"]["merge-multiple"] is True
+    assert download["with"]["path"] == run["env"][receipts.DIRECTORY_ENV]
     assert check["env"]["APM_LIFECYCLE_RECEIPTS_REQUIRED"] == "1"
     assert check["env"][RECEIPTS_SCOPE_ENV] == "tests/lifecycle/,!tests/lifecycle/journeys/"
     directory = run["env"][receipts.DIRECTORY_ENV]

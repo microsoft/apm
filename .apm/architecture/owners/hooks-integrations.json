@@ -121,16 +121,19 @@
     },
     {
       "id": "mcp-env-prompt",
-      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset",
-      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict)",
+      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset; whether a trust prompt may run: only with terminals on stdin and stdout and neither CI nor APM_NON_INTERACTIVE set",
+      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal, trust_prompt_allowed); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict), install/trust_question.py (asks_trust) and security/executables.py (_is_interactive) return trust_prompt_allowed",
       "selectors": ["src/apm_cli/utils/env_prompt.py"],
       "guards": ["hooks-integrations-mcp-env-prompt-owner"]
     },
     {
       "id": "mcp-env-reference",
-      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, and a dependency value that starts with a prefix a harness executes",
-      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution)",
-      "selectors": ["src/apm_cli/mcp_env_reference.py"],
+      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, a dependency value that starts with a prefix a harness executes, and an apm.yml <VAR> placeholder removed in v1.0.0 (#6297: refused in the project manifest before any write, held back for a dependency)",
+      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution); MCPDependency.removed_placeholders detects <VAR>, install/removed_placeholders.py refuses a project manifest's and integration/mcp_config_view.py holds a dependency's back (every install path: the fast path declines to it), except declarations the package's own plugin files produce (deps/plugin_parser.py plugin_mcp_declarations)",
+      "selectors": [
+        "src/apm_cli/mcp_env_reference.py",
+        "src/apm_cli/install/removed_placeholders.py"
+      ],
       "guards": ["hooks-integrations-mcp-env-reference-owner"]
     },
     {

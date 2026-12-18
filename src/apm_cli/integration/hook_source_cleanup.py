@@ -72,6 +72,7 @@ def retired_since(
     )
 
 
+@write_seam.link_site_scope()  # a -g config link: read and rewritten in one held directory
 def clean_source_entries(
     json_path: Path,
     source_markers: frozenset[str],

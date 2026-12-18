@@ -51,6 +51,54 @@ KILL_POINTS: dict[str, KillPoint] = {
 
 SIDES = ("before", "after")
 
+
+@dataclass(frozen=True)
+class CommitPoint:
+    """A durable write a command makes outside any ``*Journal`` (no journal phase to
+    name): the lockfile commit, an ``apm.yml`` write, the personal overlay record.
+    Killed like a journal phase; the crash law is the same."""
+
+    module: str
+    qualname: str
+    scenario: str
+
+    @property
+    def phase(self) -> str:
+        return f"{self.module}:{self.qualname}"
+
+
+_LOCK_AUTHORITY = "apm_cli.deps.lockfile_write_authority"
+
+# G8 (R9): the commands that had no kill point. Each scenario is killed on both
+# sides of the phases it reaches (measured with a phase tracer): targets remove of
+# the last team harness and update with a personal overlay run DeployJournal
+# phases; uninstall, approve and targets add --local journal nothing, so their
+# commit write is the point. Keyed "<scenario>/<phase>".
+COMMAND_KILL_POINTS: dict[str, KillPoint | CommitPoint] = {
+    f"{point.scenario}/{point.phase}": point
+    for point in (
+        KillPoint(_DEPLOY, "DeployJournal.after_write", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.discard", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.record", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.after_write", "update-with-overlay"),
+        KillPoint(_DEPLOY, "DeployJournal.mark_commit", "update-with-overlay"),
+        KillPoint(_DEPLOY, "DeployJournal.record", "update-with-overlay"),
+        CommitPoint(_LOCK_AUTHORITY, "_commit", "uninstall-with-overlay"),
+        CommitPoint("apm_cli.utils.atomic_io", "atomic_write_text", "approve"),
+        CommitPoint("apm_cli.install.overlay_state_file", "_write_state", "targets-add-local"),
+    )
+}
+# The PR-smoke subset (lifecycle_smoke): one cell per journal or commit kind; the
+# nightly runs every cell.
+COMMAND_SMOKE = frozenset(
+    {
+        (f"targets-remove-last/{_DEPLOY}:DeployJournal.record", "before"),
+        (f"update-with-overlay/{_DEPLOY}:DeployJournal.mark_commit", "after"),
+        (f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit", "before"),
+        ("approve/apm_cli.utils.atomic_io:atomic_write_text", "after"),
+    }
+)
+
 # Cells that break the law on a filed bug. Strict: a fix turns them green and
 # the entry must go. Never credited. Growing this set needs QL's ruling, and
 # tests/unit/test_kill_point_registry.py ratchets its size. The #6383 cells share
@@ -59,39 +107,11 @@ SIDES = ("before", "after")
 # empty target directories APM created.
 # Every #6383 cell breaks the same clause of the law.
 _SIGNATURE = r"neither the pre-state nor the converged state"
-# #6403: the only difference from the pre-state is empty directories APM created.
-# law_problems() classifies the FULL difference before truncating its diagnostics.
-_EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
 _REVIEW_BY = "2027-03-31"
 
 
-KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
-    (f"{_DEPLOY}:DeployJournal.restore", "before"): (
-        KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.restore", "after"): (
-        KnownFailure("#6403", "empty target directories left after the rollback", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-}
-KNOWN_RED_CEILING = 6
+KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {}
+KNOWN_RED_CEILING = 0
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -103,4 +123,42 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
     ),
     (9, "#6398 closes the four mark_commit windows of #6383"),
     (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
+    (
+        0,
+        "QL R9 crash-promise ruling: the law judges no user byte lost at the kill and "
+        "the rerun converging, not kill-instant atomicity; the six #6403 cells hold it",
+    ),
 )
+
+
+# G8 cells that break the law on a triaged bug (QL triage deputy and rulings,
+# 2026-12-18): A update+overlay left empty directories and a staging folder (#6403;
+# fixed by #7004, its cells now pass and are unbound); B (fixed by #7007, its cells
+# now pass and are unbound); C targets remove's after_write kill leaves an empty
+# .claude/rules after the rerun (#6403, still strict). #6998 fixes
+# C's apm.yml window and D's rerun (uninstall); D after its commit still leaves
+# APM's .gitattributes marking for the removed package, which the exit-1 rerun never
+# re-syncs (QL ruling (a): strict on #6403, the kill-point family). Strict, never credited; the ceiling only
+# shrinks.
+_NEITHER = r"neither the pre-state nor the converged state"
+_C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
+_GITATTRIBUTES_D = (
+    r"one rerun does not converge: \['extra: project/\.gitattributes'"
+    r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
+)
+_UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
+_REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
+_MARKING_D = KnownFailure(
+    "#6403",
+    "APM-only .gitattributes outlives a uninstall killed after the lock commit; "
+    "next install removes it",
+    _GITATTRIBUTES_D,
+)
+_REMOVE_C = KnownFailure("#6403", "empty .claude/rules after a killed targets-remove", _C_SIGNATURE)
+COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
+    # Under the R9 ruling the record cells hold (apm.yml is the command's own write,
+    # the rerun converges); after_write still leaves an empty .claude/rules.
+    **{(f"{_REMOVE}.after_write", side): (_REMOVE_C, _REVIEW_BY) for side in SIDES},
+    (_UNINSTALL, "after"): (_MARKING_D, _REVIEW_BY),
+}
+COMMAND_KNOWN_RED_CEILING = 3

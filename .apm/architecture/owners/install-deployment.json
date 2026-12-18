@@ -2,11 +2,25 @@
   "version": 1,
   "owners": [
     {
+      "id": "inferred-team-harness-set",
+      "decision": "Inferred team harness set on a shared project without apm.yml targets: the committed lock's harness rows plus the harnesses whose root marker git tracks; every other detected harness is personal and never enters the lock (#5955)",
+      "owner": "core/team_inference.py (infer_team_set, InferredTeam): pure, markers from target_detection.SIGNAL_WHITELIST; core/team_inputs.py (gather_team_inputs, inferred_team_notice) reads the committed lock and tracked markers and claims the once-per-clone notice through personal/store.py (checkout_state_file, name notices), with git through install/overlay_state.py (git_dir, tracked_paths, git_run); install/team_split.py (team_split, team_decision) is the single split_declared_targets call, read by personal routing and the team lockfile seam (install/team_lock.team_records), and keeps apm config target a personal default",
+      "selectors": ["src/apm_cli/core/team_inference.py", "src/apm_cli/core/team_inputs.py", "src/apm_cli/install/team_split.py"],
+      "guards": ["install-deployment-team-inference"]
+    },
+    {
       "id": "local-bundle-compile-staging",
       "decision": "Local bundle instructions staged under apm_modules/<slug>/.apm/ for compile-only targets are lockfile-proven, hash-bound compile input, never deployment claims",
       "owner": "deps/lockfile.py (local_staging_slug, LockFile.local_staged_files, local_staged_file_hashes, local_staging_slugs, absent_staging_slugs, retire_local_staging, carry_local_staging_from -- apm prune is the only retirement path; only lockfile.py and deployment_ledger.py write staged hashes; staged_hash_drift is the only staged-content verifier, used by apm audit content-integrity and apm compile) written by core/deployment_ledger.py (record_local_bundle_files staged=, staged_hashes=, staged_fallback_hashes=) from install/services.py (integrate_local_bundle staged_files, staged_file_hashes via compute_file_hash; staged_file_fallback_hashes bind collision-skipped files to the bundle bytes)",
       "selectors": ["src/apm_cli/install/local_bundle_handler.py"],
       "guards": ["install-deployment-bundle-compile-staging"]
+    },
+    {
+      "id": "personal-instruction-file",
+      "decision": "Where apm compile puts the team's instructions for a personal harness: the catalog's personal_instruction_file (1.0: CLAUDE.local.md) in an APM-marked section, excluded from git, withheld where the team owns it or it would silence AGENTS.md (#6672)",
+      "owner": "compilation/personal_instructions.py (compile_personal_instructions, retire_personal_instructions)",
+      "selectors": ["src/apm_cli/compilation/personal_instructions.py"],
+      "guards": ["install-deployment-personal-instruction-writer"]
     },
     {
       "id": "single-file-package-materialization",
@@ -113,6 +127,7 @@
         "src/apm_cli/install/manifest_reconcile.py",
         "src/apm_cli/install/target_governance.py",
         "src/apm_cli/install/helpers/absence_observation.py",
+        "src/apm_cli/install/helpers/dropped_targets.py",
         "src/apm_cli/install/helpers/reconciliation_scope.py",
         "src/apm_cli/core/deployment_state.py"
       ],
@@ -177,6 +192,7 @@
       "selectors": [
         "src/apm_cli/install/diff_apply.py",
         "src/apm_cli/install/diff_apply_audit.py",
+        "src/apm_cli/install/diff_apply_personal.py",
         "src/apm_cli/install/fast_edges.py",
         "src/apm_cli/install/fast_entry.py",
         "src/apm_cli/install/fast_output.py",
@@ -194,6 +210,7 @@
         "src/apm_cli/install/verdict_key.py",
         "src/apm_cli/install/verdict_key_windows.py",
         "src/apm_cli/install/verdict_policy.py",
+        "src/apm_cli/install/verdict_native.py",
         "src/apm_cli/install/verdict_record.py",
         "src/apm_cli/install/verdict_env_log.py",
         "src/apm_cli/install/verdict_attest.py",
@@ -201,6 +218,7 @@
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
       "guards": [
+        "install-deployment-diff-apply-personal-proof",
         "install-deployment-install-entry-routing",
         "install-deployment-replay-allowlists",
         "install-deployment-shell-bookkeeping-env",
@@ -226,9 +244,11 @@
         "src/apm_cli/install/deploy_snapshot.py",
         "src/apm_cli/install/deploy_replay_state.py",
         "src/apm_cli/install/deploy_state.py",
+        "src/apm_cli/install/deploy_undo.py",
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
         "src/apm_cli/install/manifest_restore.py",
+        "src/apm_cli/commands/uninstall/manifest_commit.py",
         "src/apm_cli/install/unfinished_install.py",
         "src/apm_cli/install/unfinished_marker.py",
         "src/apm_cli/utils/name_service.py",
@@ -566,6 +586,7 @@
         "src/apm_cli/integration/mcp_transport_resolution.py",
         "src/apm_cli/policy/parser.py",
         "src/apm_cli/policy/policy_checks.py",
+        "src/apm_cli/policy/compilation_target.py",
         "src/apm_cli/policy/content_types_check.py"
       ],
       "guards": ["install-deployment-policy-mcp-transport-projection"]
@@ -711,10 +732,10 @@
     },
     {
       "id": "personal-harness-overlay",
-      "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules, the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
-      "owner": "install/harness_overlay.py (personal_choice, personal_targets, plan_personal, reconcile_writes, route_personal_records); its per-clone files in install/overlay_state.py (state_path, sync_exclude, save_receipt, retire_personal), the state file read strictly in install/overlay_state_file.py (load_state, OverlayStateUnreadable); retirement deletes only inside the folder its check saw through utils/pinned_delete.py (unlink_in)",
-      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_rollback.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_shared_root.py", "src/apm_cli/install/overlay_pull_risk.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/install/overlay_lock_claims.py", "src/apm_cli/utils/pinned_delete.py"],
-      "guards": ["install-deployment-harness-overlay-owner"]
+      "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules (including D1 guarded sharing: one reader owner and one judge in install/overlay_cross_read.py: team_readers over each team harness's own roots plus the READERS catalog, and cross_read_denial, which asks the policy owner per reading team harness (block withholds, warn writes and warns, off is silent); SharedRootVeto in install/overlay_shared_root.py applies that verdict to a cross-read personal skill, and other cross-read personal content is withheld by DeployableSourcePlan.primitive_of), the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
+      "owner": "install/post_commit_state.py (_unfailing: a post-commit .git/apm state write never fails the command, #6982); install/harness_overlay.py (personal_choice, personal_targets, plan_personal, reconcile_writes, route_personal_records); its per-clone files in install/overlay_state.py (state_path, sync_exclude, save_receipt, retire_personal), the per-project saved choice in install/overlay_choice.py (read_saved_choice, write_choice), the state file read strictly in install/overlay_state_file.py (load_state, OverlayStateUnreadable); retirement deletes only inside the folder its check saw through utils/pinned_delete.py (unlink_in)",
+      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_choice.py", "src/apm_cli/install/overlay_rollback.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_shared_root.py", "src/apm_cli/install/overlay_pull_risk.py", "src/apm_cli/install/post_commit_state.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/install/overlay_lock_claims.py", "src/apm_cli/utils/pinned_delete.py", "src/apm_cli/install/overlay_revisions.py", "src/apm_cli/install/overlay_hints.py", "src/apm_cli/install/overlay_policy.py", "src/apm_cli/install/personal_target_edit.py", "src/apm_cli/install/overlay_cross_read.py", "src/apm_cli/install/overlay_retire.py"],
+      "guards": ["install-deployment-harness-overlay-owner", "install-deployment-overlay-cross-read-judge"]
     }
   ]
 }

@@ -2161,6 +2161,96 @@ def test_missing_declared_component_names_the_manifest_folder_cause(tmp_path):
     assert ".apm-resolution-staging" not in message
 
 
+class TestSealedPluginJsonReadBudget:
+    """A sealed plugin JSON member is capped before it is buffered, and MCP
+    discovery reads it once (#6825 review). Reads are counted at ``os.open`` /
+    ``os.read``, the descriptor boundary the seal reader uses."""
+
+    @pytest.fixture(autouse=True)
+    def _one_command(self):
+        from apm_cli.core.invocation_memo import invocation_scope
+
+        with invocation_scope():
+            yield
+
+    @staticmethod
+    def _seal(image: Path, rel: str) -> Path:
+        import hashlib
+
+        from apm_cli.utils.sealed_files import seal_image
+
+        member = image / rel
+        seal_image(image, {}, {rel: hashlib.sha256(member.read_bytes()).hexdigest()}, owner="kit")
+        return member
+
+    @staticmethod
+    def _count_reads(monkeypatch, target: Path) -> dict[str, int]:
+        counts = {"opens": 0, "bytes": 0}
+        watched: set[int] = set()
+        real_open, real_read, real_close = os.open, os.read, os.close
+
+        def counting_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if os.fspath(path) == os.fspath(target):
+                counts["opens"] += 1
+                watched.add(fd)
+            return fd
+
+        def counting_read(fd, size):
+            data = real_read(fd, size)
+            if fd in watched:
+                counts["bytes"] += len(data)
+            return data
+
+        def counting_close(fd):
+            watched.discard(fd)
+            real_close(fd)
+
+        monkeypatch.setattr(os, "open", counting_open)
+        monkeypatch.setattr(os, "read", counting_read)
+        monkeypatch.setattr(os, "close", counting_close)
+        return counts
+
+    def test_oversize_sealed_member_refused_before_it_is_buffered(self, tmp_path, monkeypatch):
+        from apm_cli.deps.plugin_parser import _MAX_PLUGIN_JSON_BYTES, _bounded_read_json
+
+        (tmp_path / ".mcp.json").write_bytes(
+            b"{" + b" " * (_MAX_PLUGIN_JSON_BYTES + (1 << 20)) + b"}"
+        )
+        member = self._seal(tmp_path, ".mcp.json")
+        counts = self._count_reads(monkeypatch, member)
+
+        with pytest.raises(ValueError, match="exceeds"):
+            _bounded_read_json(member)
+
+        assert counts["bytes"] <= _MAX_PLUGIN_JSON_BYTES
+
+    def test_under_cap_sealed_member_parses_from_one_read(self, tmp_path, monkeypatch):
+        from apm_cli.deps.plugin_parser import _bounded_read_json
+
+        document = {"mcpServers": {"a": {"command": "x"}}}
+        (tmp_path / ".mcp.json").write_text(json.dumps(document), encoding="utf-8")
+        member = self._seal(tmp_path, ".mcp.json")
+        counts = self._count_reads(monkeypatch, member)
+
+        assert _bounded_read_json(member) == document
+        assert counts == {"opens": 1, "bytes": member.stat().st_size}
+
+    def test_native_mcp_discovery_reads_a_sealed_member_once(self, tmp_path, monkeypatch):
+        from apm_cli.deps.plugin_parser import claude_native_mcp_servers
+
+        document = {"mcpServers": {"a": {"command": "x"}}}
+        (tmp_path / ".mcp.json").write_text(json.dumps(document), encoding="utf-8")
+        member = self._seal(tmp_path, ".mcp.json")
+        counts = self._count_reads(monkeypatch, member)
+
+        servers, unmodeled = claude_native_mcp_servers(tmp_path, {})
+
+        assert [(s["name"], s["transport"]) for s in servers] == [("a", "stdio")]
+        assert unmodeled == []
+        assert counts == {"opens": 1, "bytes": member.stat().st_size}
+
+
 @pytest.fixture
 def one_copy():
     """A raw-hashed local install's normalization: no .apm/skills tree copy (#5838)."""
