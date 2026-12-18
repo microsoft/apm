@@ -2,7 +2,7 @@
   "issue": 7112,
   "pr": 7115,
   "fixed_in": "Unreleased",
-  "summary": "After a 0.42 upgrade, a lockfile still recording a root self-defined MCP server's legacy <VAR> values was rewritten to the manifest's ${VAR} by the next plain apm install, which printed '[i] No changes -- install state already up to date': the install summary only knew about the lockfile phase's own write (record_lockfile_write), not a write by another writer such as the MCP integrator. The install logger now notes apm.lock.yaml's bytes before the command and the summary reports 'Updated apm.lock.yaml' whenever they changed, whichever writer changed them.",
+  "summary": "After a 0.42 upgrade, a lockfile still recording a root self-defined MCP server's legacy <VAR> values was rewritten to the manifest's ${VAR} by the next plain apm install, which printed '[i] No changes -- install state already up to date': the install summary only knew about the lockfile phase's own write (record_lockfile_write), not a write by another writer such as the MCP integrator. The install logger now notes apm.lock.yaml's bytes before the command and the summary reports 'Updated apm.lock.yaml' whenever they changed, whichever writer changed them. The same owner closes D7 (#6609): committing a harness folder makes the next install add its team lock row, which the summary now names instead of 'No changes'.",
   "failure_modes": [
     "observation"
   ],
@@ -11,7 +11,8 @@
   ],
   "why_missed": "the no-change cells ran a second install on a lock the first install had just written in the current format; no cell seeded a lock an older release wrote, so no writer outside the lockfile phase ever changed bytes on an otherwise unchanged run.",
   "regression_tests": [
-    "tests/integration/test_install_summary_lock_write_lifecycle.py::test_an_install_that_rewrites_the_lock_reports_it"
+    "tests/integration/test_install_summary_lock_write_lifecycle.py::test_an_install_that_rewrites_the_lock_reports_it",
+    "tests/lifecycle/scenarios/test_team_inferred.py::test_a_promotion_by_git_tracking_names_the_lock_update"
   ],
-  "negative_control": "mutation: InstallLogger._lockfile_changed ignores the byte comparison (returns False unless the lockfile phase recorded its write) -> test_an_install_that_rewrites_the_lock_reports_it fails on 'No changes ... not in' the rewrite run's stdout, as on main 70c58c85; the same cell's following install stays byte-stable and prints 'No changes' (control)."
+  "negative_control": "mutation: InstallLogger._lockfile_changed ignores the byte comparison (returns False unless the lockfile phase recorded its write) -> test_an_install_that_rewrites_the_lock_reports_it fails on 'No changes ... not in' the rewrite run's stdout, as on main 70c58c85; the same cell's following install stays byte-stable and prints 'No changes' (control).; test_a_promotion_by_git_tracking_names_the_lock_update was a strict #6609 known-failure on main and XPASSes with this fix, so its marker is retired here."
 }
