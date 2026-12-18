@@ -129,6 +129,17 @@ class Dev:
         self.git("commit", "--quiet", "-m", message)
         self.git("push", "--quiet", "origin", f"HEAD:{BRANCH}")
 
+    def converge(self) -> CommandResult:
+        """Install once more and push what that install converges on (D2): a harness
+        marker committed after the first install makes that harness the team's, so the
+        team's committed lock is the one this run records. Returns the run."""
+        result = self.apm("install")
+        assert result.returncode == 0, (self.name, result.stdout, result.stderr)
+        if self.status():
+            self.commit_push("team lock converged")
+        assert self.status() == [], (self.name, self.status(), result.stdout)
+        return result
+
     def pull(self) -> None:
         """Fast-forward this checkout to the shared remote."""
         self.git("pull", "--quiet", "--ff-only", "origin", BRANCH)
@@ -204,10 +215,11 @@ class TeamWorld:
         self.devs[name] = Dev(self, name, _harnesses(harness))
         return self.devs[name]
 
-    def ci(self, name: str = "ci") -> Dev:
-        """The CI runner: ``CI=true``, an empty HOME, no harness."""
+    def ci(self, name: str = "ci", harness: str | Iterable[str] | None = None) -> Dev:
+        """The CI runner: ``CI=true``, an empty HOME, no harness. *harness* models a
+        self-hosted runner whose HOME has that harness installed."""
         assert name not in self.devs, f"developer {name!r} exists"
-        self.devs[name] = Dev(self, name, (), ci=True)
+        self.devs[name] = Dev(self, name, _harnesses(harness), ci=True)
         return self.devs[name]
 
     def lock_bytes(self, dev: Dev) -> bytes | None:

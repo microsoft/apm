@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.lifecycle.crash import seam
-from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED
+from tests.lifecycle.crash.kill_points import KILL_POINTS
 from tests.lifecycle.crash.seam import KILLED, Cell, law_problems, snapshot
 
 pytestmark = [
@@ -109,11 +108,19 @@ def test_a_deployed_file_named_like_a_record_is_still_compared(tmp_path: Path) -
     ]
 
 
-def test_an_orphan_empty_directory_left_by_the_crash_breaks_the_law(tmp_path: Path) -> None:
+def test_an_orphan_empty_directory_breaks_the_law_only_when_the_rerun_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """QL ruling (R9): a directory APM created is no user byte, so it may exist at the
+    kill; the rerun must still converge, so an orphan the rerun keeps breaks the law."""
     cell = _cell(tmp_path, pre={}, after={}, after_dirs=(".claude/skills/orphan",))
     assert (tmp_path / "after" / ".claude" / "skills" / "orphan").is_dir()
+    assert law_problems(cell) == []  # the rerun converged: the orphan is gone
+    cell.converged_after_rerun = cell.after
     problems = law_problems(cell)
-    assert any("extra: project/.claude/skills/orphan@dir" in p for p in problems), problems
+    assert any(
+        p.startswith("one rerun does not converge") and "orphan@dir" in p for p in problems
+    ), problems
 
 
 def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
@@ -121,25 +128,23 @@ def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
     assert not (tmp_path / "after" / ".claude" / "agents").exists()
     problems = law_problems(cell)
     assert any("missing: project/.claude/agents@dir" in p for p in problems), problems
-    # A deletion is never the #6464 empty-directory residue.
-    signature = KNOWN_RED[(_RESTORE, "after")][0].match
-    assert not re.search(signature, "\n".join(problems)), problems
+    # A deletion is never the allowed created-directory residue: it is a user byte.
+    assert any(p.startswith("the kill changed bytes outside") for p in problems), problems
 
 
 def test_a_file_behind_six_empty_directories_is_not_the_empty_directory_cell(
     tmp_path: Path,
 ) -> None:
-    """The #6464 signature classifies the full difference, not a truncated list."""
+    """Created directories are exempt at the kill, never a file hidden among them."""
     dirs = tuple(f".claude/d{index}" for index in range(7))
     cell = _cell(tmp_path, pre={}, after={}, after_dirs=dirs)
     (tmp_path / "after" / "zz-unexpected.md").write_text("x\n", encoding="ascii")
     cell.after = snapshot({"project": tmp_path / "after"})
     message = "\n".join(law_problems(cell))
-    assert "zz-unexpected.md" not in message  # truncated out of the diagnostic
-    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert "extra: project/zz-unexpected.md" in message, message
+    assert "@dir" not in message, message  # directories alone are not reported
     only_dirs = _cell(tmp_path / "dirs", pre={}, after={}, after_dirs=dirs)
-    message = "\n".join(law_problems(only_dirs))
-    assert re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert law_problems(only_dirs) == []
 
 
 def test_a_permission_widening_that_survives_the_rerun_breaks_the_law(tmp_path: Path) -> None:
@@ -180,8 +185,8 @@ def test_a_mode_entry_without_its_added_directory_is_not_the_empty_directory_cel
     cell.after = {**cell.after, "project/stray.md@mode": b"0o644"}
     assert (tmp_path / "after" / ".claude" / "orphan").is_dir()
     message = "\n".join(law_problems(cell))
-    assert "(vs pre: files or removals," in message, message
-    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    assert "extra: project/stray.md@mode" in message, message
+    assert "orphan@dir" not in message, message
 
 
 _VERDICT_CACHE = (".apm/verdict.key", ".apm/verdicts/0a1b2c.json")
@@ -264,3 +269,35 @@ def test_the_next_install_must_match_the_controls(tmp_path: Path) -> None:
     assert failed.next_install.returncode == 1
     problems = law_problems(failed)
     assert any("the next install exits 1, the control's 0" in p for p in problems), problems
+
+
+def test_a_user_file_changed_at_the_kill_breaks_the_law(tmp_path: Path) -> None:
+    """QL mutation (R9): at any kill instant no user-owned byte changes, even when the
+    rerun converges and the converged state never touches that file."""
+    cell = _cell(tmp_path, pre={}, after={})
+    (tmp_path / "after" / "a.md").write_text("edited by the killed command\n", encoding="ascii")
+    cell.after = snapshot({"project": tmp_path / "after"})
+    problems = law_problems(cell)
+    assert problems == [
+        "the kill changed bytes outside the command's write set (1 entries): "
+        "['differs: project/a.md']"
+    ]
+
+
+def test_an_apm_file_missing_at_the_kill_keeps_the_law_when_the_rerun_converges(
+    tmp_path: Path,
+) -> None:
+    """QL ruling (R9): APM-owned deployed files missing at the kill are allowed when
+    the rerun converges; a non-converging rerun stays red (mutation)."""
+    pre = _state(tmp_path / "pre", {})
+    converged = _state(tmp_path / "converged", {}, (".claude/skills/s",))
+    (tmp_path / "converged" / ".claude/skills/s/SKILL.md").write_text("s\n", encoding="ascii")
+    converged = snapshot({"project": tmp_path / "converged"})
+    cell = _cell(tmp_path / "w", pre={}, after={})
+    cell.pre, cell.after, cell.converged = pre, pre, converged
+    cell.converged_after_rerun = converged
+    cell.roots = (str(tmp_path / "pre"), str(tmp_path / "converged"))
+    assert law_problems(cell) == []
+    cell.converged_after_rerun = pre  # the rerun never deploys it
+    problems = law_problems(cell)
+    assert any(p.startswith("one rerun does not converge") for p in problems), problems

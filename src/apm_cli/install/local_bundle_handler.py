@@ -30,7 +30,7 @@ import click
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
-from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
+from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
@@ -41,6 +41,23 @@ if TYPE_CHECKING:
     from apm_cli.policy.models import LocalBundleSubjects
 
     from .local_bundle_pending import BundleRecordStage
+
+
+def _warn_staged_instructions(logger, staged, targets, project_root, global_: bool) -> None:
+    """Issue #1207 D2.b: the compile hint for a bundle's staged instructions, a command
+    that runs (under an empty team it names the harness, G1/J34 S4)."""
+    names = sorted({t.name for t in targets})
+    remedy = (
+        BUNDLE_INSTRUCTIONS_STAGED
+        if global_
+        else runnable_compile(BUNDLE_INSTRUCTIONS_STAGED, Path(project_root), names)
+    )
+    logger.warning(
+        f"Bundle staged {len(staged)} instruction(s) "
+        f"for compile (target: {', '.join(names)}). "
+        f"{remedy.sentence()} "
+        "Reference: https://microsoft.github.io/apm/consumer/choose-harnesses/#compiled-outputs"
+    )
 
 
 def install_local_bundle(  # noqa: PLR0913
@@ -444,13 +461,7 @@ def install_local_bundle(  # noqa: PLR0913
 
         # Issue #1207 D2.b: post-install compile hint for staged instructions.
         if staged_instructions and not dry_run:
-            target_names = ", ".join(sorted({t.name for t in targets}))
-            logger.warning(
-                f"Bundle staged {len(staged_instructions)} instruction(s) "
-                f"for compile (target: {target_names}). "
-                f"{BUNDLE_INSTRUCTIONS_STAGED.sentence()} "
-                "Reference: https://microsoft.github.io/apm/consumer/choose-harnesses/#compiled-outputs"
-            )
+            _warn_staged_instructions(logger, staged_instructions, targets, project_root, global_)
 
         # Issue #1207 D2.c: route bundle ``mcp.json`` / ``.mcp.json`` (Anthropic plugin
         # format) through the MCP integrator, so each resolved target's native MCP config
