@@ -53,7 +53,9 @@ def _team(world: TeamWorld) -> Dev:
         ("update", "no-such-package"),
         ("uninstall", "no-such-package"),
         ("targets", "add", "not-a-harness"),
-        ("targets", "remove", "claude"),  # the last team target (LastTeamTargetError)
+        # Removing the last team target is the designed empty-team edit (req-mf-030);
+        # a harness that is not one refuses.
+        ("targets", "remove", "not-a-harness"),
         ("approve", "no-such-package"),
         ("deny", "no-such-package"),
         ("prune", "--no-such-option"),

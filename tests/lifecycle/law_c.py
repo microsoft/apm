@@ -45,6 +45,9 @@ _CACHE_ROOTS = (".cache/apm", "Library/Caches/apm", "AppData/Local/apm/Cache")
 # Content-addressed caches (QL A2): an allowed source fetched before an unrelated refusal
 # may leave entries; never when the refusal is a policy or egress denial.
 _CONTENT_CACHES = ("git", "http_v1")
+# A marketplace's index (QL A2): keyed on its OWN source, the marketplace. Re-derivable,
+# never executed; judged only when a denial names that marketplace itself.
+_MARKETPLACE_INDEX = ".apm/cache/marketplace"
 _SIGNALLED = 128
 # Resolution staging a failed run leaves (QL F): owned partial progress the next install
 # reclaims silently, proven by #7004's convergence witness
@@ -231,6 +234,37 @@ def unlocked_local_images(after: Capture) -> frozenset[str]:
     return frozenset(f"project:{_LOCAL_IMAGES}/{name}" for name in names - hashed)
 
 
+def _denial_lines(result: CommandResult) -> list[str]:
+    return [m.group(0) for m in _DENIAL.finditer(result.stdout + result.stderr)]
+
+
+def marketplace_index(after: Capture, result: CommandResult | None) -> frozenset[str]:
+    """``home:`` index files (and their folders) of marketplaces no denial line names."""
+    home = after.get("home")
+    if home is None or result is None:
+        return frozenset()
+    denied = _denial_lines(result)
+    entries = {entry.relative_path: entry.kind for entry in home.entries}
+    index = {
+        path
+        for path, kind in entries.items()
+        if kind != "directory" and path.startswith(_MARKETPLACE_INDEX + "/")
+    }
+    allowed = {
+        path
+        for path in index
+        if not any(
+            path.rsplit("/", 1)[-1].removesuffix(".meta.json").removesuffix(".json") in line
+            for line in denied
+        )
+    }
+    parents = {".apm/cache", _MARKETPLACE_INDEX}
+    under = {path for path in entries if path.startswith(".apm/cache/") and not _per_process(path)}
+    if allowed and under <= allowed | parents:
+        allowed |= parents & set(entries)
+    return frozenset(f"home:{path}" for path in allowed)
+
+
 def kept_contract(kept: frozenset[str] | None) -> frozenset[str]:
     """The I7-X2 contract writes as ``root:path``: none without a Kept line (None),
     else the files the install wrote (possibly none) and the lockfile recording them."""
@@ -274,7 +308,7 @@ def unexempt(
     """Law C's findings: ``root:path`` for every write no exemption covers. *actor* names
     the ``root:path`` an in-process test actor wrote during the run (QL D, Law B's
     actor_writes): each covers itself and everything under it."""
-    allowed = kept_contract(kept) | empty_apm_dirs(after)
+    allowed = kept_contract(kept) | empty_apm_dirs(after) | marketplace_index(after, result)
     images = tuple(unlocked_local_images(after))
     if result is not None and not denial(result):
         allowed |= content_cache(after)
