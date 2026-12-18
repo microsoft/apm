@@ -93,7 +93,7 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
             "return (list(parsed) or None), list(parsed)",
         ),
     ),
-    # ManifestTargetDeclaration._parsed, team_targets._declared and _write -- the legacy key is
+    # ManifestTargetDeclaration._parsed, team_targets._declared and its rendered set -- the legacy key is
     # read by its own parser, spelled by the rewrite owner and always migrated on edit.
     ("TEAM", "legacy-null"): (
         Branch(
@@ -103,11 +103,16 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
         Branch("src/apm_cli/core/team_targets.py", 'if declaration.spelling == "target":'),
         Branch(
             "src/apm_cli/core/team_targets.py",
-            'if targets != current or declaration.spelling != "targets":',
+            'if self.targets != self.current or self.spelling != "targets":',
         ),
     ),
-    # team_targets._write -- an edit that leaves no harness (main: refused).
-    ("TEAM", "explicit"): (Branch("src/apm_cli/core/team_targets.py", "if not targets"),),
+    # team_targets' rendered team set -- an edit that leaves no harness (main: refused).
+    ("TEAM", "explicit"): (
+        Branch(
+            "src/apm_cli/core/team_targets.py",
+            "if not self.targets and _declares_no_team(declaration):",
+        ),
+    ),
     # team_targets.remove_team_target -- a named harness is kept or dropped, or unchanged.
     ("NAMED", "member"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in current if n not in removed]"),

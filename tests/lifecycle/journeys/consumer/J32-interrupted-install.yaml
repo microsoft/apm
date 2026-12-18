@@ -103,15 +103,17 @@ steps:
     files: [apm_modules/, .claude/skills/s1/SKILL.md]
   # Step 11 (G8, R9): removing the last team harness is killed before its deploy journal
   # records a write. The R9 crash promise (QL ruling) allows the command's own write
-  # (apm.yml) at the kill; no user byte may change, and the rerun must converge.
+  # (apm.yml) at the kill but does not require it: #6998 stages apm.yml and publishes
+  # it with the lockfile commit, so a kill here leaves every byte as it was. No user
+  # byte may change, and the rerun must converge.
   - n: 11
     seam: killed-before-deploy-record
     run: [apm targets remove claude]
     exit: 137
-    files: [apm.yml]
+    files: []
   # Step 12 runs it again uninterrupted: the removal converges.
   - n: 12
     run: [apm targets remove claude]
     exit: 0
-    files: [apm.lock.yaml, .claude/skills/s1/SKILL.md]
+    files: [apm.lock.yaml, .claude/skills/s1/SKILL.md, .gitattributes]
     key_lines: ["Team targets in apm.yml: none (the team commits no harness files)"]

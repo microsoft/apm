@@ -22,6 +22,7 @@ import click
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.locking import serialized_lifecycle
 
 
@@ -164,6 +165,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         _rich_warning(exc.message, symbol="warning", err=True)
         active = []
 
+    personal = [name for name in _personal_harnesses(project_root) if name not in active]
     # Hoist signal scan out of the per-row loop -- detect_signals walks the
     # whole signal whitelist on every call, so doing it inside _row turned a
     # 7-target render into 7x filesystem scans for no extra information.
@@ -178,6 +180,14 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
 
     def _row(name: str) -> dict:
         is_active = name in active
+        if name in personal:  # this clone's own harness, never a team target (D8)
+            return {
+                "target": name,
+                "status": "personal",
+                "source": _PERSONAL_SOURCE,
+                "deploy_dir": CANONICAL_DEPLOY_DIRS.get(name, "?"),
+                "needs": None,
+            }
         active_source = _active_source(name)
         return {
             "target": name,
@@ -229,7 +239,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     click.echo(f"  {'TARGET':<12} {'STATUS':<10} {'SOURCE':<40} {'DEPLOY DIR'}")
     click.echo(f"  {'-' * 12} {'-' * 10} {'-' * 40} {'-' * 10}")
     for row in rows:
-        if row["status"] == "active":
+        if row["status"] in ("active", "personal"):
             source_col = row["source"] or ""
         else:
             source_col = f"needs {row['needs']}" if row["needs"] else ""
@@ -238,7 +248,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             f"  {row['target']:<12} {row['status']:<10} {source_col:<40} {row['deploy_dir']}"
         )
 
-    if not active:
+    if not active and not personal:
         from apm_cli.utils.console import _rich_info
 
         click.echo("")
@@ -247,6 +257,28 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             "or declare `targets:` in apm.yml.",
             symbol="info",
         )
+
+
+_PERSONAL_SOURCE = "yours, in this clone (not in apm.yml)"
+
+
+def _personal_harnesses(project_root: Path) -> list[str]:
+    """This clone's personal harnesses: the saved choice and those with deployed files.
+
+    Read-only, from the per-clone record; an unreadable record names nothing here
+    (the next install names it once).
+    """
+    from apm_cli.install.overlay_choice import read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        saved = read_saved_choice(project_root) or ()
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:
+        return []
+    deployed = {name for entry in receipt.values() for name in entry.consumers}
+    return sorted({*saved, *deployed})
 
 
 _LOCAL_HELP = (
@@ -402,8 +434,26 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
                 "they were saved while this command ran, so the removal was applied on top",
             )
         )
+    if action == "remove":  # after any migration: a refused one put apm.yml back
+        _release_personal(names, team)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
+
+
+def _release_personal(names: tuple[str, ...], team: list[str]) -> None:
+    """A harness the team dropped is this developer's own again, where they chose it.
+
+    Keyed on the final team set, not this run's delta, so a rerun after a failed
+    release still releases (release_team_held writes only on change)."""
+    from apm_cli.core.team_targets import requested_team_targets
+    from apm_cli.install.overlay_choice import release_team_held
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    dropped = [name for name in requested_team_targets(names) if name not in team]
+    try:
+        release_team_held(Path.cwd(), dropped)
+    except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
+        name_unreadable(error)
 
 
 def _restore_issues(issues, project_root: Path) -> tuple[str, str]:
@@ -444,6 +494,8 @@ def _put_manifest_back(original: bytes) -> bool:
     return False
 
 
+# The migration retires the team's records, so the .gitattributes block follows them (G1 S5).
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.TARGETS)
 def _retire_team_outputs(
     names: Iterable[str], original: bytes | None, publish: Callable[[], None] | None
@@ -456,6 +508,7 @@ def _retire_team_outputs(
     removal migrates it; ``apm install`` would not (req-mf-030 (c)).
     """
     from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.core.team_targets import requested_team_targets
     from apm_cli.deps.lockfile_write_authority import (
         forget_lockfile_companion,
         publish_with_lockfile,
@@ -469,8 +522,8 @@ def _retire_team_outputs(
     if publish is not None:
         publish_with_lockfile(publish)
     try:
-        deleted, kept, hook_files = retire_team_outputs(
-            Path.cwd(), diagnostics, CommandLogger("targets remove")
+        deleted, kept, hook_files, kept_compiled = retire_team_outputs(
+            Path.cwd(), diagnostics, CommandLogger("targets remove"), requested_team_targets(names)
         )
     except BaseException as exc:
         if publish is not None:
@@ -525,3 +578,5 @@ def _retire_team_outputs(
         _rich_warning(
             kept_note(path, "it changed since APM deployed it", "Delete it, or keep it as yours.")
         )
+    for path, why, next_step in kept_compiled:  # Law A: an edited or hand-written file stays
+        _rich_warning(kept_note(path, why, next_step))
