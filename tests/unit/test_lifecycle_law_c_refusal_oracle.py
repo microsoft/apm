@@ -526,3 +526,28 @@ def test_the_approved_window_holds_the_final_commands_writes_only(tmp_path: Path
 
     assert result.stdout == "[x] refused"
     assert written == {"wrote-3"}
+
+
+def test_a_folder_the_actor_created_is_the_actors_until_apm_writes_under_it(
+    tmp_path: Path,
+) -> None:
+    """A seam step's user write creates its folders; they are the actor's, but an APM
+    write beside the user's file in that folder stays red (J28 step 14)."""
+    roots = {"project": tmp_path / "project"}
+    roots["project"].mkdir()
+    before = law_c.capture(roots)
+    skill = roots["project"] / ".claude" / "skills" / "my-other"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("mine", encoding="utf-8")
+    actor = ("project:.claude/skills/my-other/SKILL.md",)
+    only_actor = law_c.capture(roots)
+    (skill / "apm-copy.md").write_text("apm", encoding="utf-8")
+    with_apm = law_c.capture(roots)
+
+    assert law_c.unexempt(before, only_actor, actor=actor) == []
+    assert law_c.unexempt(before, with_apm, actor=actor) == [
+        "project:.claude",
+        "project:.claude/skills",
+        "project:.claude/skills/my-other",
+        "project:.claude/skills/my-other/apm-copy.md",
+    ]

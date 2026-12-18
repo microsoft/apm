@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Collection, Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -327,12 +327,13 @@ def unexempt(
 ) -> list[str]:
     """Law C's findings: ``root:path`` for every write no exemption covers. *actor* names
     the ``root:path`` an in-process test actor wrote during the run (QL D, Law B's
-    actor_writes): each covers itself and everything under it."""
+    actor_writes): each covers itself and everything under it, and a folder above one
+    is no write while every change under it is the actor's."""
     allowed = kept_contract(kept) | empty_apm_dirs(after) | marketplace_index(after, result)
     images = tuple(unlocked_local_images(after))
     if result is not None and not denial(result):
         allowed |= content_cache(after)
-    return [
+    found = [
         f"{root_id}:{path}"
         for root_id, path, change in writes(before, after)
         if not exempt(root_id, path, report, change)
@@ -340,6 +341,10 @@ def unexempt(
         and not (kept is not None and kept_receipt(root_id, path))
         and not any(_within(f"{root_id}:{path}", covered) for covered in tuple(actor) + images)
     ]
+    # A folder above an actor path is judged by the changes under it: the actor's alone.
+    above = {str(parent) for path in actor for parent in PurePosixPath(path).parents}
+    real = [path for path in found if path not in above]
+    return [path for path in found if path not in above or any(_within(w, path) for w in real)]
 
 
 def _inside(path: Path, other: Path) -> bool:

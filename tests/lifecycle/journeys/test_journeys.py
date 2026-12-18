@@ -913,7 +913,14 @@ class JourneyRun:
         world = world or self.world
         line = _sub(line)
         if line.split()[0] == "apm":
-            result = driver.run(world, line, scope=scope, preload=getattr(self, "_seam", None))
+            result = driver.run(
+                world,
+                line,
+                scope=scope,
+                preload=getattr(self, "_seam", None),
+                # A seam step's user_writes are the test actor's, not the command's (Law C).
+                actor_paths=getattr(self, "_seam_writes", ()),
+            )
         else:
             result = self._shell(line, world)
             words = shlex.split(line)
@@ -952,6 +959,7 @@ class JourneyRun:
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
+        self._seam_writes = tuple(f"project:{path}" for path in step.get("user_writes") or ())
         seam_log = self.world.root / "seam-writes.json"
         seam_log.unlink(missing_ok=True)
         self.world.env["APM_TEST_SEAM_WRITES"] = str(seam_log)
@@ -990,6 +998,7 @@ class JourneyRun:
             self.world.env.clear()
             self.world.env.update(saved)
             self._seam = None
+            self._seam_writes = ()
         facts = _StepFacts(step, commands, exits, start, end)
         if self.record_dir is not None:
             # Every step's transcript, for journey authors (goldens are only the O1 .txt files).
