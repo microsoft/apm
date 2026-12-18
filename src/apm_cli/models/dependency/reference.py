@@ -151,6 +151,8 @@ class DependencyReference(ProviderCoordinateMixin):
     # lockfile (the lockfile uses URL-based identity per design section6.1).
     source: str | None = None
     registry_name: str | None = None
+    # source == "oci" (#6989): the readable tag of an oci:// entry; the digest is ``reference``.
+    oci_tag: str | None = None
 
     # Marketplace dependency fields (parsed from plugin.json dict format)
     is_marketplace: bool = False
@@ -457,6 +459,8 @@ class DependencyReference(ProviderCoordinateMixin):
         """Format a scheme-free reference; *manifest_form* strips the manifest's host."""
         if self.is_local and self.local_path:
             return self.local_path
+        if self.source == "oci":
+            return self._oci_string()
 
         host = self.host or default_host()
         host_label = f"{host}:{self.port}" if self.port else host
@@ -475,6 +479,16 @@ class DependencyReference(ProviderCoordinateMixin):
         if self.reference:
             result = f"{result}#{self.reference}"
         return result
+
+    def _oci_string(self, *, with_tag: bool = True) -> str:
+        from ...deps.oci.reference import format_oci_reference
+
+        tag = self.oci_tag if with_tag else None
+        return format_oci_reference(self.host or "", self.port, self.repo_url, tag, self.reference)
+
+    def oci_lock_url(self) -> str:
+        """The lockfile ``resolved_url`` of an oci:// entry: origin and digest, no tag (#6989)."""
+        return self._oci_string(with_tag=False)
 
     def to_canonical(self) -> str:
         """Return the canonical scheme-free identity string for this dependency.
@@ -851,6 +865,12 @@ class DependencyReference(ProviderCoordinateMixin):
         git_url = entry["git"]
         if not isinstance(git_url, str) or not git_url.strip():
             raise ValueError("'git' field must be a non-empty string")
+        from ...deps.oci.reference import OCI_SCHEME
+
+        if git_url.strip().lower().startswith(OCI_SCHEME):  # reserved form (#6989)
+            raise ValueError(
+                "'git' cannot hold an oci:// reference; list it as a plain string dependency"
+            )
 
         # Monorepo parent inheritance (literal ``git: parent`` only; resolver expands)
         if git_url == "parent":
@@ -1722,6 +1742,20 @@ class DependencyReference(ProviderCoordinateMixin):
             raise ValueError("Dependency string contains invalid control characters")
         _support.screen_source(dependency_str)
 
+        # Cheap gate so non-OCI parses never import the OCI owner (startup budget).
+        if dependency_str.lstrip()[:4].lower() == "oci:":
+            from ...deps.oci.reference import parse_oci_reference
+
+            oci = parse_oci_reference(dependency_str)
+            return cls(
+                repo_url=oci.repository,
+                host=oci.host,
+                port=oci.port,
+                reference=oci.digest,
+                source="oci",
+                oci_tag=oci.tag,
+            )
+
         # --- Local path detection (must run before URL/host parsing) ---
         if cls.is_local_path(dependency_str):
             local = normalise_local_path_separators(dependency_str.strip())
@@ -1883,6 +1917,8 @@ class DependencyReference(ProviderCoordinateMixin):
                 f"Cannot serialize unresolved marketplace dependency "
                 f"'{self.marketplace_plugin_name}@{self.marketplace_name}'"
             )
+        if self.source == "oci":
+            return self._oci_string()
         if self.source == "registry":
             entry: dict[str, object] = {"id": self.repo_url}
             if self.registry_name:
@@ -1977,6 +2013,8 @@ class DependencyReference(ProviderCoordinateMixin):
         """String representation of the dependency reference."""
         if self.is_local and self.local_path:
             return self.local_path
+        if self.source == "oci":
+            return self._oci_string()
         if self.host:
             host_label = f"{self.host}:{self.port}" if self.port else self.host
             if self.artifactory_prefix:

@@ -344,9 +344,17 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_tran
             source=f"{_REPLACEMENT_SOURCE}{dep.to_dependency_ref().local_path}",
             basis="local",
         )
-    row = _check_selected_dep(
-        dep, downloader, verbose, registry_ctx, declared_transports=declared_transports
-    )
+    if dep.source == "oci":
+        from ..deps.oci.outdated import check_oci_locked_dep
+
+        declared = declared_transports.declaration(dep) if declared_transports else None
+        row = check_oci_locked_dep(
+            dep, declared
+        )  # the digest is the pin; only a tag label compares
+    else:
+        row = _check_selected_dep(
+            dep, downloader, verbose, registry_ctx, declared_transports=declared_transports
+        )
     basis = row.basis or _source_basis(row.source)
     if basis != row.basis:
         row = replace(row, basis=basis)

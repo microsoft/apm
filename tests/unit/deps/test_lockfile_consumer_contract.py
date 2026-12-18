@@ -68,6 +68,12 @@ _LOCKED_DEPENDENCY_VALUES = {
     "exec_allowed_types": ("hooks",),
     "name": "consume-contract",
     "extensions": {"x-vendor": {"k": "v"}},
+    # source: oci rows (1.1-02): the class that verified, never a trust input.
+    "evidence": {
+        "class": "content-only",
+        "signed_content_digest": f"sha256:{'c' * 64}",
+        "payload_digests": [f"sha256:{'d' * 64}"],
+    },
     "native_plugin": NativePluginRecord(
         "consume", f"sha256:{'a' * 64}", "apm-u-0a1b2c3d", "/home/u/.agents/plugins"
     ),

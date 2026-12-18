@@ -141,6 +141,11 @@ recorded hashes. See
 | `--accept-ref-change` | off | Accept a marketplace plugin whose ref changed since APM pinned it, for this install. It accepts every changed pin in this install; review the printed lines. Without it the install refuses (exit 1) and names both refs. Use it only after the publisher confirms the move, for example when a package you add brings the plugin. A catalog SHA that the pinned tag points to is accepted without the flag when APM can read the tag's commit; if it cannot (offline, no access), the install refuses. |
 | `--allow-insecure` | off | Permit direct `http://` (non-TLS) dependencies. |
 | `--allow-insecure-host HOSTNAME` | unset | Permit transitive `http://` dependencies from `HOSTNAME`. Repeatable. |
+| `--override CODE` | none | OCI pilot ([`apm trust`](../trust/)): waive one status outcome, `withdrawn` or a genuine `unknown`, for one `oci://` digest in this install. Needs `--digest` and `--reason`; the receipt (who, when, digest, why) is written to `.apm-local/audit-receipts.jsonl` before anything is installed, and the install fails if it cannot be written. Never waives a digest mismatch, missing signature evidence or an untrusted signer. |
+| `--digest SHA256` | none | The `sha256:<64 hex>` manifest digest `--override` applies to. |
+| `--reason TEXT` | none | Why the `--override` is needed; recorded in the receipt. |
+| `-o`, `--output FILE` | none | OCI pilot: write the `oci://` dependency outcome report (JSON, one entry per dependency) to FILE, also when the install is refused. A refused install writes nothing else; its `[x]` lines carry `outcome=<code> digest=sha256:<hex>`. A successful install also keeps the report in `.apm-local/oci-outcomes.json`. |
+| `--offline` | off | OCI pilot: make no network request for `oci://` dependencies or their status. Status is reported `unknown` with problem `offline`; a remembered withdrawal still blocks. A digest verified before is installed from the OCI blob cache and its signature re-verified; anything else fails closed. Other dependency sources are not affected. |
 
 ### Cache and network
 

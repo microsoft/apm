@@ -412,6 +412,14 @@ In text output, a deployed file that links into `apm_modules/` at a missing targ
 (for example after a fresh clone) gets one warning naming the file, the target and
 the remedy, `apm install`. It does not change the exit code.
 
+### OCI audit receipts
+
+When `apm install` used an `--override` or fetched an `oci://` dependency from
+a mirror, it appended a receipt to `.apm-local/audit-receipts.jsonl` before
+installing. The default text audit lists each receipt (kind, digest, who,
+when, why) and warns about unreadable lines. Receipts never change the exit
+code. See [Install from OCI registries](../../../consumer/install-from-oci-registries/).
+
 ### Deployment-owner integrity
 
 Before content scanning or drift, both modes validate the lockfile's

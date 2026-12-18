@@ -244,18 +244,18 @@ def test_a_policy_ref_naming_both_a_file_and_a_repo_is_refused(monkeypatch, tmp_
 
 
 def test_a_cache_entry_from_the_previous_format_is_ignored(monkeypatch, tmp_path) -> None:
-    """Cache format version 10 (#7084 floors): an entry written under format 9 is never read."""
+    """Cache format version 11 (OCI org block, #6989): an entry written under format 10 is never read."""
     from apm_cli.policy import discovery
 
     project = _isolated_cache(monkeypatch, tmp_path)
-    assert discovery.CACHE_SCHEMA_VERSION == "10"
+    assert discovery.CACHE_SCHEMA_VERSION == "11"
     policy = discovery.load_policy(_ALLOW.format(name="old"))[0]
     discovery._write_cache("contoso/.github", policy, project)
     meta_path = (
         discovery._get_cache_dir(project) / f"{discovery._cache_key('contoso/.github')}.meta.json"
     )
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta["schema_version"] = "9"
+    meta["schema_version"] = "10"
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
 
     assert discovery._read_cache_entry("contoso/.github", project) is None

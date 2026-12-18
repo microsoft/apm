@@ -45,7 +45,7 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
     LOCKFILE: (
         ('FRAMED_CONTENT_HASH_VERSION = "4"', "name the framed lockfile version"),
         (
-            'framed_content_hashes=data.get("lockfile_version") == FRAMED_CONTENT_HASH_VERSION',
+            'framed_content_hashes=data.get("lockfile_version") in FRAMED_VERSIONS',
             "derive the stream from the lockfile version",
         ),
         (STREAM_RULE, "own the recording stream rule"),

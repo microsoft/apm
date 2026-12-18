@@ -820,3 +820,168 @@ def test_the_7029_known_cell_matches_only_its_exact_refusal(line: str, matches: 
     from tests.lifecycle.scenarios.test_team_overlay import _RELEASE_NONFATAL
 
     assert bool(re.search(_RELEASE_NONFATAL.match, line)) is matches, line
+
+
+# --------------------------------------------------------------------------- carve-out G (#6989)
+
+_ORIGIN = "reg.example/nvidia/skills/x"
+_DIGEST = "sha256:" + "a" * 64
+
+
+def _status(sequence: int, status: str, seen: bool, **extra) -> bytes:
+    data = {
+        "version": 1,
+        "origin": _ORIGIN,
+        "digest": _DIGEST,
+        "highest_sequence": sequence,
+        "status": status,
+        "withdrawn_seen": seen,
+        **extra,
+    }
+    return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+
+
+def _refusal_writes(tmp_path: Path, before_files: dict, after_files: dict) -> list[str]:
+    """Law C as the driver judges a refused install that changed APM_HOME's OCI state."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True, exist_ok=True)
+    roots = {"home": home}
+
+    def lay(files: dict) -> None:
+        for rel, data in files.items():
+            path = home / ".apm" / rel
+            if data is None:
+                path.unlink(missing_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    lay(before_files)
+    before, state = law_c.capture(roots), law_c.oci_state_text(roots)
+    lay(after_files)
+    found = law_c.unexempt(before, law_c.capture(roots))
+    return law_c.without_strictening(found, state, law_c.oci_state_text(roots))
+
+
+STATUS = "oci-status/" + "1" * 64 + ".json"
+OTHER = "oci-status/" + "2" * 64 + ".json"
+CACHE = "oci-trust-cache/oci-trust-cache.json"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param({}, {STATUS: _status(3, "withdrawn", True)}, id="g1-withdrawal-added"),
+        pytest.param(
+            {STATUS: _status(3, "active", False)},
+            {STATUS: _status(4, "withdrawn", True)},
+            id="g1-sequence-raised-to-withdrawal",
+        ),
+        pytest.param(
+            {STATUS: _status(5, "active", False)},
+            {STATUS: _status(5, "active", True)},
+            id="g1-older-withdrawal-seen",
+        ),
+        pytest.param(
+            {CACHE: json.dumps({"k1": {"signer": "s", "expires": 9}}).encode()},
+            {
+                CACHE: json.dumps(
+                    {"k1": {"signer": "s", "expires": 9}, "k2": {"status": "revoked"}}
+                ).encode()
+            },
+            id="g2-revocation-added",
+        ),
+    ],
+)
+def test_carve_out_g_admits_a_verified_strictening_only(tmp_path, before, after):
+    assert _refusal_writes(tmp_path, before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "written"),
+    [
+        pytest.param(
+            {},
+            {STATUS: _status(4, "active", False)},
+            "home:.apm/" + STATUS,
+            id="mutant-refusal-writes-a-good-entry",
+        ),
+        pytest.param(
+            {STATUS: _status(6, "withdrawn", True)},
+            {STATUS: _status(2, "withdrawn", True)},
+            "home:.apm/" + STATUS,
+            id="mutant-sequence-lowered",
+        ),
+        pytest.param(
+            {STATUS: _status(3, "active", False), OTHER: _status(1, "active", False)},
+            {STATUS: _status(4, "withdrawn", True), OTHER: _status(2, "active", False)},
+            "home:.apm/" + OTHER,
+            id="mutant-unrelated-entry-rewritten",
+        ),
+        pytest.param(
+            {STATUS: _status(3, "withdrawn", True)},
+            {STATUS: None},
+            "home:.apm/" + STATUS,
+            id="mutant-withdrawal-removed",
+        ),
+        pytest.param(
+            {STATUS: _status(3, "withdrawn", True)},
+            {STATUS: _status(3, "active", False)},
+            "home:.apm/" + STATUS,
+            id="mutant-withdrawal-cleared",
+        ),
+        pytest.param(
+            {},
+            {CACHE: json.dumps({"k1": {"signer": "s", "expires": 9}}).encode()},
+            "home:.apm/" + CACHE,
+            id="mutant-good-crypto-result",
+        ),
+        pytest.param(
+            {CACHE: json.dumps({"k1": {"signer": "s", "expires": 9}}).encode()},
+            {
+                CACHE: json.dumps(
+                    {"k1": {"signer": "s", "expires": 99}, "k2": {"status": "revoked"}}
+                ).encode()
+            },
+            "home:.apm/" + CACHE,
+            id="mutant-ttl-extended-beside-a-revocation",
+        ),
+        pytest.param(
+            {},
+            {STATUS: b'{"status": "withdrawn"'},
+            "home:.apm/" + STATUS,
+            id="mutant-partial-file",
+        ),
+    ],
+)
+def test_carve_out_g_keeps_every_other_oci_state_write_a_law_c_finding(
+    tmp_path, before, after, written
+):
+    assert written in _refusal_writes(tmp_path, before, after)
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81",  # manifest
+        "sha256:01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782",  # signed content
+    ],
+)
+def test_a_withdrawal_remembered_under_any_status_key_is_a_g1_strictening(digest: str) -> None:
+    """Carve-out G1 accepts the req-oci-018 keys: manifest, layer and signed content digest."""
+    from apm_cli.deps.oci.install import PAYLOAD_STATUS_ORIGIN
+    from apm_cli.deps.oci.status import _STORE_VERSION
+
+    record = {
+        "version": _STORE_VERSION,
+        "origin": PAYLOAD_STATUS_ORIGIN,
+        "digest": digest,
+        "highest_sequence": 1,
+        "status": "withdrawn",
+        "withdrawn_seen": True,
+    }
+    key = "apm_home:oci-status/" + "a" * 64 + ".json"
+    good = {key: json.dumps({**record, "status": "active", "withdrawn_seen": False}).encode()}
+
+    assert law_c.strictenings({}, {key: json.dumps(record).encode()}) == {key}
+    assert law_c.strictenings({}, good) == frozenset()

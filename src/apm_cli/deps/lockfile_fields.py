@@ -108,6 +108,8 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "declared_license": _A,
         "carried_licenses": _F,
         "extensions": _A,
+        # source: oci evidence record (OpenAPM 1.1-02, F11); only on version 5 locks.
+        "evidence": _A,
         "exec_status": _A,
         "exec_allowed_types": _A,
         "name": _A,
@@ -185,3 +187,64 @@ def vendor_only(fields: Mapping[Any, Any]) -> dict[Any, Any]:
 def is_vendor_key(key: object) -> bool:
     """Whether *key* is an ``x-`` vendor extension key (req-lk-014)."""
     return isinstance(key, str) and key.startswith("x-")
+
+
+def needs_v5(lock: Any) -> bool:
+    """Whether *lock* holds anything lockfile_version "4" cannot carry (OpenAPM 1.1).
+
+    The one predicate for the 1.1 base version "5" (amendment 1.1-03 owns it):
+    a ``source: oci`` entry (1.1-02) today; 1.1-03 adds a deliberate zero skill
+    selection here. Without one, the lock is written as "4" again.
+    """
+    return any(getattr(dep, "source", None) == "oci" for dep in lock.dependencies.values())
+
+
+def v5_version(lock: Any, hashed: bool, error: type[Exception]) -> str | None:
+    """``"5"`` while :func:`needs_v5` holds (refusing an unframed package hash), else ``None``."""
+    if not needs_v5(lock):
+        return None
+    if hashed and not lock.framed_content_hashes:
+        raise error("a version 5 lock needs the framed content-hash stream")
+    return "5"
+
+
+def oci_row_inconsistency(lock: Any) -> str | None:
+    """Why a ``source: oci`` entry disagrees with its own ``resolved_url``, else ``None``.
+
+    req-oci-005: ``resolved_hash`` must equal the digest in ``resolved_url``, and
+    ``host``, ``port`` and ``repo_url`` its origin. Checked before any request.
+    """
+    rows = [d for d in lock.dependencies.values() if getattr(d, "source", None) == "oci"]
+    if not rows:
+        return None
+    from .oci.reference import InvalidOciReference, parse_oci_reference
+
+    for dep in rows:
+        key = dep.get_unique_key()
+        try:
+            url = parse_oci_reference(dep.resolved_url or "")
+        except InvalidOciReference:
+            return f"apm.lock.yaml entry {key} has no valid oci:// resolved_url"
+        if url.digest != dep.resolved_hash:
+            return (
+                f"apm.lock.yaml entry {key}: resolved_hash {dep.resolved_hash} differs from "
+                f"the digest in its resolved_url ({url.digest})"
+            )
+        if (url.host, url.port, url.repository) != (dep.host, dep.port, dep.repo_url):
+            return (
+                f"apm.lock.yaml entry {key}: host, port and repo_url differ from the origin "
+                f"in its resolved_url ({url.origin})"
+            )
+    return None
+
+
+def dependency_order(dep: Any) -> tuple:
+    """Lockfile entry order: depth, then repo_url (req-lk-005); stable otherwise.
+
+    ``source: oci`` entries with equal keys are one repository on several
+    registries: they are ordered by host, then port, an absent port first
+    (amendment 1.1-02). Other entries keep their insertion order on ties.
+    """
+    if getattr(dep, "source", None) != "oci":
+        return (dep.depth, dep.repo_url, "", -1)
+    return (dep.depth, dep.repo_url, dep.host or "", -1 if dep.port is None else dep.port)

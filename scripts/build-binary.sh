@@ -72,9 +72,29 @@ if [ -n "$BUILD_SHA" ]; then
     trap 'if [ -f "${VERSION_FILE}.bak" ]; then mv "${VERSION_FILE}.bak" "$VERSION_FILE"; fi' EXIT
 fi
 
-# Build binary
+# cryptography also publishes manylinux_2_34 wheels, which uv prefers on a
+# newer build host. Under a glibc floor, reinstall the locked version from the
+# manylinux wheel for that floor (hashes from uv.lock) so the bundle keeps it.
+if [ "$PLATFORM" = "linux" ] && [ -n "${APM_MAX_GLIBC:-}" ]; then
+    WHEEL_PLATFORM="$(uname -m)-manylinux_${APM_MAX_GLIBC//./_}"
+    echo -e "${YELLOW}Installing cryptography for ${WHEEL_PLATFORM}...${NC}"
+    PINNED_REQ="$(mktemp)"
+    uv export --frozen --all-extras --no-emit-project --no-header --no-annotate \
+        --format requirements-txt \
+        | awk '/^cryptography==/ {keep = 1; print; next} keep && /^ +--hash=/ {print; next} {keep = 0}' \
+        > "$PINNED_REQ"
+    if ! grep -q '^cryptography==' "$PINNED_REQ"; then
+        echo -e "${RED}cryptography is missing from uv.lock export${NC}"
+        exit 1
+    fi
+    uv pip install --reinstall --no-deps --require-hashes \
+        --python-platform "$WHEEL_PLATFORM" -r "$PINNED_REQ"
+    rm -f "$PINNED_REQ"
+fi
+
+# Build binary (--no-sync keeps the floor-compatible wheel installed above)
 echo -e "${YELLOW}Building binary with PyInstaller...${NC}"
-uv run pyinstaller build/apm.spec
+uv run --no-sync pyinstaller build/apm.spec
 
 # Check if build was successful (onedir mode creates dist/apm/apm)
 if [ ! -f "dist/apm/apm" ]; then

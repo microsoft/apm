@@ -35,7 +35,16 @@ pytestmark = [
 # Recorded on Linux CPython 3.12 after #4118: --help 332, --version 334
 # (main before #4118: --help 767 including 37 GitPython modules).
 MODULE_BUDGET = 400
-MUST_NOT_IMPORT = ("git", "gitdb", "smmap", "apm_cli.commands", "apm_cli.deps.github_downloader")
+MUST_NOT_IMPORT = (
+    "git",
+    "gitdb",
+    "smmap",
+    "apm_cli.commands",
+    "apm_cli.deps.github_downloader",
+    # OCI signature verification loads these lazily, on the oci:// path only (#6989).
+    "cryptography",
+    "_cffi_backend",
+)
 _STARTUP_ARGS = (("--help",), ("--version",))
 _IMPORT_LINE = re.compile(r"^import time:\s+\d+\s+\|\s+\d+\s+\|\s?(?P<name>.*)$")
 _SH_EXEC = re.compile(r"""^'''exec' ['"]?(?P<python>[^'"\s]+)""", re.MULTILINE)

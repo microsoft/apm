@@ -231,7 +231,7 @@ def _verify_hash_pin(
 POLICY_CACHE_DIR = "policy_v1"
 DEFAULT_CACHE_TTL = 3600  # 1 hour
 MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
-CACHE_SCHEMA_VERSION = "10"  # Bump when cache format changes to auto-invalidate
+CACHE_SCHEMA_VERSION = "11"  # Bump when cache format changes to auto-invalidate
 
 
 def policy_disabled_by_env(*, requested: bool = False) -> bool:
@@ -1842,6 +1842,11 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
     }
     if policy.marketplace.allow is not None:
         serialized["marketplace"] = {"allow": list(policy.marketplace.allow)}
+    from .oci_policy import oci_to_dict
+
+    oci = oci_to_dict(policy.oci)
+    if oci is not None:
+        serialized["oci"] = oci
     if policy.bin_deploy.deny_all or policy.bin_deploy.deny:
         serialized["bin_deploy"] = {
             "deny_all": policy.bin_deploy.deny_all,

@@ -1,0 +1,27 @@
+# Exercises: req-oci-004 (ordering), req-lk-005 (amendment 1.1-02, Experimental)
+# Valid: one repository on two hosts. The entries' (repo_url, virtual_path) keys
+# are equal, so they are ordered by host, then by port (absent first).
+lockfile_version: "5"
+dependencies:
+  - repo_url: nvidia/skills/openfold3-nim
+    host: mirror.example.com
+    source: oci
+    resolved_url: oci://mirror.example.com/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+    resolved_hash: "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81"
+    evidence:
+      class: manifest-signature
+  - repo_url: nvidia/skills/openfold3-nim
+    host: mirror.example.com
+    port: 5000
+    source: oci
+    resolved_url: oci://mirror.example.com:5000/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+    resolved_hash: "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81"
+    evidence:
+      class: manifest-signature
+  - repo_url: nvidia/skills/openfold3-nim
+    host: nvcr.io
+    source: oci
+    resolved_url: oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+    resolved_hash: "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81"
+    evidence:
+      class: manifest-signature

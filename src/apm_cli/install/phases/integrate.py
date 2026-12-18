@@ -259,13 +259,16 @@ def _resolve_download_strategy(
     if _already_resolved_sha_match and logger:
         logger.verbose_detail(f"  {dep_key}: callback SHA matches remote -- skipping re-download")
 
-    skip_download = _already_resolved_sha_match or _compute_skip_download(
-        install_path_exists=install_path.exists(),
-        is_cacheable=is_cacheable,
-        update_refs=update_refs,
-        already_resolved=already_resolved,
-        lockfile_match=lockfile_match,
-        ref_changed=ref_changed,
+    # An oci:// callback fetched and verified the declared digest this run (#6989).
+    skip_download = (_already_resolved_sha_match or (already_resolved and _source == "oci")) or (
+        _compute_skip_download(
+            install_path_exists=install_path.exists(),
+            is_cacheable=is_cacheable,
+            update_refs=update_refs,
+            already_resolved=already_resolved,
+            lockfile_match=lockfile_match,
+            ref_changed=ref_changed,
+        )
     )
 
     # A same-SHA callback receipt binds validated bytes to their published path.

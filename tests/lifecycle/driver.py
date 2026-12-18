@@ -171,6 +171,7 @@ def run(
     roots = law_c.world_roots(world)
     before = law_c.capture(roots) if roots else None
     cover = law_c.exclude_text(roots)
+    oci_state = law_c.oci_state_text(roots)
     owned = law_a.observe(world, scope=scope) if law_a.enabled() else None
     result = runner.run(
         args,
@@ -183,7 +184,8 @@ def run(
         hook(args, result, scope)
     if before is not None and law_c.judges(result, env):
         repair = (roots, cover, law_c.exclude_text(roots))
-        _judge_law_c(args, result, before, law_c.capture(roots), actor_paths, repair)
+        strict = (oci_state, law_c.oci_state_text(roots))
+        _judge_law_c(args, result, before, law_c.capture(roots), actor_paths, repair, strict)
     if owned is not None and (later := law_a.observe(world, since=owned, scope=scope)) is not None:
         if found := law_a.judge(owned, later, tuple(args)):
             raise law_a.LawAViolation(law_a.message(" ".join(args), found))
@@ -197,6 +199,7 @@ def _judge_law_c(
     after,
     actor: Collection[str] = (),
     repair: tuple = ({}, None, None),
+    strict: tuple = (None, None),
 ) -> None:
     """Law C on every lifecycle command: a refusal writes nothing (tests/lifecycle/law_c.py)."""
     from tests.lifecycle import oracles
@@ -206,5 +209,6 @@ def _judge_law_c(
     report = oracles._requested_report(result.command)
     found = law_c.unexempt(before, after, report, kept, result, actor)
     found = law_c.without_cover_repair(found, *repair)
+    found = law_c.without_strictening(found, *strict)  # QL carve-out G (#6989)
     if found:
         raise law_c.LawCViolation("Law C: " + law_c.message(args[0], result, found))

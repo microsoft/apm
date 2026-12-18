@@ -268,8 +268,8 @@ def deploy_rows(data: Mapping, owner: str) -> list[dict]:
 
 
 # Ways 0.39.2 must still refuse a lockfile (promise 4), keyed by case id.
-def _v5(text: str) -> str:
-    return re.sub(r"(?m)^lockfile_version: .*$", "lockfile_version: '5'", text)
+def _v6(text: str) -> str:
+    return re.sub(r"(?m)^lockfile_version: .*$", "lockfile_version: '6'", text)
 
 
 def _dup_apm_version(text: str) -> str:
@@ -298,7 +298,7 @@ _unknown_host_type = _row_field("host_type", "future-host")
 
 
 UNREADABLE: Mapping[str, Callable[[str], str]] = {
-    "unsupported-version": _v5,
+    "unsupported-version": _v6,
     "duplicate-apm-version": _dup_apm_version,
     "duplicate-lockfile-version": _dup_lockfile_version,
     "unknown-kind": _unknown_kind,

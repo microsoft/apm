@@ -27,6 +27,9 @@ _SOURCE_ROOT = _REPO_ROOT / "src" / "apm_cli"
 _DECLARED_IMPORT_ROOTS = {
     "click": "click",
     "colorama": "colorama",
+    # Marker-gated (no darwin-x86_64 wheel): imported lazily by deps/oci only, and
+    # a missing wheel there is the unsupported-platform outcome (#6989).
+    "cryptography": "cryptography",
     "filelock": "filelock",
     "frontmatter": "python-frontmatter",
     "git": "gitpython",

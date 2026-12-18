@@ -233,6 +233,7 @@ export default defineConfig({
 						{ label: 'Add and remove packages', slug: 'consumer/install-packages' },
 						{ label: 'Install from a marketplace', slug: 'consumer/installing-from-marketplaces' },
 						{ label: 'Install plugins', slug: 'consumer/install-plugins' },
+						{ label: 'Install from OCI registries', slug: 'consumer/install-from-oci-registries' },
 						{ label: 'Add MCP and LSP servers', slug: 'consumer/install-mcp-servers' },
 						{ label: 'Choose your harnesses', slug: 'consumer/choose-harnesses' },
 						{ label: 'Approve hooks and MCP servers', slug: 'consumer/approve-executables' },

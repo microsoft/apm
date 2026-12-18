@@ -793,3 +793,80 @@ def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool =
         f"--no-policy does not apply while {POLICY_SOURCE_ENV} selects the policy source; "
         "only the operator-level APM_POLICY_DISABLE=1 turns policy enforcement off."
     )
+
+
+# --------------------------------------------------------------------------- oci:// install options
+
+
+def _remember_oci_option(ctx: click.Context, param: click.Parameter, value: object) -> object:
+    if value:
+        from ..install.oci_wiring import OCI_OPTIONS_META_KEY  # only when an OCI option is given
+
+        ctx.find_root().meta.setdefault(OCI_OPTIONS_META_KEY, {})[param.name] = value
+    return value
+
+
+def _check_oci_overrides(ctx: click.Context, _param: click.Parameter, _value: object) -> None:
+    if "apm_cli.install.oci_wiring" in sys.modules:  # loaded only once an OCI option was given
+        from ..install.oci_wiring import requested_overrides
+
+        requested_overrides(ctx)  # exit 2 on a partial or malformed --override
+
+
+def oci_install_options(func):
+    """``--override CODE --digest D --reason TEXT`` and ``--offline`` for ``apm install`` (#6989)."""
+    for opt in reversed(
+        (
+            click.option(
+                "--override",
+                "oci_override",
+                type=click.Choice(["withdrawn", "unknown"]),
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="Waive one OCI status outcome (withdrawn or unknown) for one digest; recorded locally.",
+            ),
+            click.option(
+                "--digest",
+                "oci_override_digest",
+                metavar="SHA256",
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="The sha256 digest the --override applies to.",
+            ),
+            click.option(
+                "--reason",
+                "oci_override_reason",
+                metavar="TEXT",
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="Why the --override is needed (written to the audit receipt).",
+            ),
+            click.option(
+                "--offline",
+                "oci_offline",
+                is_flag=True,
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="Make no network request for oci:// dependencies or their status (status: unknown, offline).",
+            ),
+            click.option(
+                "-o",
+                "--output",
+                "oci_output",
+                metavar="FILE",
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="Write the oci:// dependency outcome report (JSON) to FILE, also when the install is refused.",
+            ),
+            # Never given on the command line, so click processes it after the
+            # options above and it can validate them together (exit 2 on misuse).
+            click.option(
+                "--oci-override-check",
+                hidden=True,
+                expose_value=False,
+                callback=_check_oci_overrides,
+            ),
+        )
+    ):
+        func = opt(func)
+    return func

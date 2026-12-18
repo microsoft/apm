@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-oci-v1.schema.json",
+  "title": "Proposed OpenAPM OCI source lock entries (amendment 1.1-02)",
+  "description": "Experimental capability (Appendix F). Adds source: oci entries and their evidence object over the lockfile-v0.1.68 contract, and lockfile_version \"5\", which amendment 1.1-03 defines; a lockfile holding a source: oci entry is version \"5\". Every document lockfile-v0.1.68 accepts is accepted. Structural validation supplements req-oci-003 to req-oci-011; one identity with two digests (req-oci-004), and resolved_url naming the same host, port and repository, require consumer validation. Earlier schemas are unchanged.",
+  "type": "object",
+  "required": [
+    "lockfile_version",
+    "dependencies"
+  ],
+  "properties": {
+    "lockfile_version": {
+      "enum": [
+        "1",
+        "2",
+        "4",
+        "5"
+      ]
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "apm_version": {
+      "type": "string"
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "if": {
+          "type": "object",
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "const": "oci"
+            }
+          }
+        },
+        "then": {
+          "$ref": "#/$defs/ociEntry"
+        },
+        "else": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry"
+        }
+      }
+    },
+    "mcp_servers": {
+      "$ref": "lockfile-v0.1.68.schema.json#/properties/mcp_servers"
+    },
+    "mcp_configs": {
+      "$ref": "lockfile-v0.1.68.schema.json#/properties/mcp_configs"
+    },
+    "local_deployed_files": {
+      "$ref": "lockfile-v0.1.68.schema.json#/properties/local_deployed_files"
+    },
+    "local_deployed_file_hashes": {
+      "$ref": "lockfile-v0.1.68.schema.json#/properties/local_deployed_file_hashes"
+    },
+    "attestations": {
+      "$ref": "lockfile-v0.1.68.schema.json#/properties/attestations"
+    }
+  },
+  "patternProperties": {
+    "^x-[a-z][a-z0-9-]*$": {}
+  },
+  "additionalProperties": true,
+  "if": {
+    "required": [
+      "dependencies"
+    ],
+    "properties": {
+      "dependencies": {
+        "type": "array",
+        "contains": {
+          "type": "object",
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "const": "oci"
+            }
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "lockfile_version": {
+        "const": "5"
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "ociEntry": {
+      "type": "object",
+      "required": [
+        "repo_url",
+        "host",
+        "source",
+        "resolved_url",
+        "resolved_hash",
+        "evidence"
+      ],
+      "properties": {
+        "repo_url": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*$",
+          "description": "The repository, byte-exact. With host and port it is the entry identity (req-oci-004)."
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+          "description": "The registry host as written, lowercased, with no alias resolution (Section 4.3.1 host; no brackets)."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "not": {
+            "const": 443
+          },
+          "description": "Kept when it is not the scheme default; :443 is omitted on https."
+        },
+        "source": {
+          "const": "oci"
+        },
+        "resolved_url": {
+          "type": "string",
+          "pattern": "^oci://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:(?!443(?![0-9]))[1-9][0-9]{0,4})?/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$",
+          "description": "The canonical origin and manifest digest, never a mirror (req-oci-014). Its digest equals resolved_hash and its origin equals host, port and repo_url (req-oci-005), and its port is at most 65535; the consumer checks these."
+        },
+        "resolved_hash": {
+          "$ref": "#/$defs/digest",
+          "description": "The image manifest digest (req-oci-005)."
+        },
+        "depth": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/depth"
+        },
+        "resolved_by": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/resolved_by"
+        },
+        "package_type": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/package_type"
+        },
+        "deployed_files": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/deployed_files"
+        },
+        "deployed_file_hashes": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/deployed_file_hashes"
+        },
+        "is_dev": {
+          "$ref": "lockfile-v0.1.68.schema.json#/$defs/entry/properties/is_dev"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "resolved_commit": false,
+        "content_hash": false
+      },
+      "patternProperties": {
+        "^x-[a-z][a-z0-9-]*$": {}
+      },
+      "additionalProperties": true
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "enum": [
+            "manifest-signature",
+            "content-only"
+          ],
+          "description": "The strongest class that verified; manifest-signature is stronger than content-only (req-oci-011)."
+        },
+        "signed_content_digest": {
+          "$ref": "#/$defs/digest",
+          "description": "The digest the content-only signature names as subject over the covered payload files; a re-pack of the same files keeps it (req-oci-016)."
+        },
+        "payload_digests": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/digest"
+          },
+          "description": "The payload layer digests (req-oci-016)."
+        },
+        "signer": {
+          "$ref": "#/$defs/digest",
+          "description": "A signer key fingerprint, for audit only; never a trust input."
+        }
+      },
+      "if": {
+        "properties": {
+          "class": {
+            "const": "content-only"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "signed_content_digest",
+          "payload_digests"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "payload_digests"
+              ]
+            },
+            {
+              "required": [
+                "signed_content_digest"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -53,7 +53,7 @@ from .carried_license import CarriedLicense, records_from_lock_data, records_to_
 from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
 from .lockfile_extensions import carry_unknown_fields, unknown_top_level
-from .lockfile_fields import DEPENDENCY_FIELDS
+from .lockfile_fields import DEPENDENCY_FIELDS, dependency_order, v5_version
 from .lockfile_support import (  # noqa: F401
     LockfileConflictError,
     LockfileFormatError,
@@ -76,9 +76,11 @@ logger = logging.getLogger(__name__)
 _SELF_KEY = "."
 _ALLOWED_HOST_TYPES = set(accepted_host_types())
 _ALLOWED_EXEC_STATUS = {"deployed", "gated_pending_approval", "denied", "absent"}
-SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4"})
+SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4", "5"})
 # Version 4 records package content hashes in the framed stream; 1-3 in the legacy one.
 FRAMED_CONTENT_HASH_VERSION = "4"
+OCI_LOCKFILE_VERSION = "5"  # OpenAPM 1.1 base (1.1-03); written only while needs_v5(lock)
+FRAMED_VERSIONS = frozenset({FRAMED_CONTENT_HASH_VERSION, OCI_LOCKFILE_VERSION})
 _REPRODUCIBLE_EPOCH = "1970-01-01T00:00:00+00:00"
 
 
@@ -449,6 +451,7 @@ class LockedDependency:
     # in declaration order. Omitted from YAML when empty so lockfiles that
     # declare no extensions stay byte-identical. Values are not interpreted.
     extensions: dict[str, Any] = field(default_factory=dict)
+    evidence: dict[str, Any] | None = None  # source: oci (F11): no-downgrade input, never trust
     # Intact native plugin APM deployed and declared for this dependency; the
     # only ownership evidence for native settings keys and deployed roots.
     native_plugin: native_rec.NativePluginRecord | None = None
@@ -606,7 +609,7 @@ class LockedDependency:
             result["declaring_parent"] = self.declaring_parent
         if self.anchored_local_path:
             result["anchored_local_path"] = self.anchored_local_path
-        if self.content_hash:
+        if self.content_hash and self.source != "oci":  # req-oci: digests anchor oci rows
             result["content_hash"] = self.content_hash
         if self.is_dev:
             result["is_dev"] = True
@@ -648,6 +651,7 @@ class LockedDependency:
             result["carried_licenses"] = records_to_lock_data(self.carried_licenses)
         if self.extensions:
             result["extensions"] = dict(self.extensions)
+        result.update({"evidence": dict(self.evidence)} if self.evidence else {})
         if self.exec_status:
             result["exec_status"] = self.exec_status
         result.update(native_rec.native_lock_fields(self.native_plugin, self.native_declared))
@@ -751,6 +755,7 @@ class LockedDependency:
             exec_allowed_types=_normalize_exec_allowed_types(data.get("exec_allowed_types")),
             name=data.get("name"),
             extensions=_copy_extension_map(data.get("extensions")),
+            evidence=data["evidence"] if isinstance(data.get("evidence"), dict) else None,
             _unknown_fields=unknown_fields,
         )
         try:
@@ -864,15 +869,9 @@ class LockedDependency:
         elif dep_ref.is_local:
             source = "local"
         else:
-            source = None
-
-        # Prefer the concrete resolved identifier for ``resolved_ref`` so that
-        # ``build_update_plan`` can detect real version changes by comparing
-        # old_ref (locked concrete) vs new_ref (freshly resolved concrete).
-        # Registry deps: store the resolved version (e.g. "1.0.3"), not the
-        # range ("^1.0.0").  Git-semver deps: store the resolved tag.  Both
-        # preserve the original selector in their dedicated fields
-        # (``version`` / ``constraint`` respectively).
+            source = "oci" if dep_ref.source == "oci" else None
+        oci_pin = (dep_ref.oci_lock_url(), dep_ref.reference) if source == "oci" else (None, None)
+        # ``resolved_ref``: the concrete identifier, so build_update_plan compares concrete values.
         if git_semver_resolution is not None:
             resolved_ref_val: str | None = git_semver_resolution.resolved_tag
         elif registry_resolution is not None:
@@ -934,10 +933,10 @@ class LockedDependency:
                 else None
             ),
             resolved_url=(
-                registry_resolution.resolved_url if registry_resolution is not None else None
+                registry_resolution.resolved_url if registry_resolution is not None else oci_pin[0]
             ),
             resolved_hash=(
-                registry_resolution.resolved_hash if registry_resolution is not None else None
+                registry_resolution.resolved_hash if registry_resolution is not None else oci_pin[1]
             ),
             constraint=(
                 # A diamond's final chain (#6797) wins over the download-time range.
@@ -1223,8 +1222,8 @@ class LockFile:
         return self.get_dependency(key) is not None
 
     def get_all_dependencies(self) -> list[LockedDependency]:
-        """Get all dependencies sorted by depth then repo_url."""
-        return sorted(self.dependencies.values(), key=lambda d: (d.depth, d.repo_url))
+        """Get all dependencies sorted by depth then repo_url (oci ties: host, then port)."""
+        return sorted(self.dependencies.values(), key=dependency_order)
 
     def get_package_dependencies(self) -> list[LockedDependency]:
         """Get all dependencies excluding the virtual self-entry."""
@@ -1379,7 +1378,9 @@ class LockFile:
     def _required_lockfile_version(self) -> str:
         """Return the minimum schema version required by current lock state."""
         hashed = any(dep.content_hash for dep in self.dependencies.values())
-        if self.framed_content_hashes and hashed:
+        if v5 := v5_version(self, hashed, LockfileFormatError):
+            return v5
+        if self.framed_content_hashes and (hashed or self.version_floor == "4"):  # F8: 5 -> 4
             return FRAMED_CONTENT_HASH_VERSION
         # Local deployed-file hashes are plain file hashes, framing-independent:
         # a lock recording them and no unframed package hash is current (RA-018).
@@ -1391,7 +1392,7 @@ class LockFile:
 
     def is_origin_recording_format(self) -> bool:
         """Whether this lock's version is one only APM 0.37+ writes (#4228)."""
-        return self.lockfile_version == FRAMED_CONTENT_HASH_VERSION
+        return self.lockfile_version in FRAMED_VERSIONS
 
     def without_author_local_state(self) -> LockFile:
         """Return a shallow copy without the packager's own local install state.
@@ -1569,7 +1570,7 @@ class LockFile:
             lockfile_version=data.get("lockfile_version", "1"),
             generated_at=data.get("generated_at"),
             apm_version=data.get("apm_version"),
-            framed_content_hashes=data.get("lockfile_version") == FRAMED_CONTENT_HASH_VERSION,
+            framed_content_hashes=data.get("lockfile_version") in FRAMED_VERSIONS,
         )
         lock._apm_version_null = "apm_version" in data and data["apm_version"] is None
         recorded_targets = data.get("manifest_targets")
@@ -1618,8 +1619,8 @@ class LockFile:
                 raise LockfileFormatError("'replacements' must be a list")
         if rekeyed:
             apply_legacy_folded_renames(lock, rekeyed, parent_paths)
-        if lock._needs_v3() and data.get("lockfile_version", "1") not in {"3", "4"}:
-            raise LockfileFormatError("Replacement evidence requires lockfile_version '3' or '4'")
+        if lock._needs_v3() and data.get("lockfile_version", "1") not in {"3", *FRAMED_VERSIONS}:
+            raise LockfileFormatError("Replacement evidence requires lockfile_version '3' or later")
         if lock.replacements is not None:
             lock._rekey_port_blind_parents()
         lock.validate_graph()
@@ -1712,7 +1713,7 @@ class LockFile:
             except LockfileFormatError:
                 existing = None
         if existing is not None and existing.lockfile_version != "1":
-            self.version_floor = "2"
+            self.version_floor = "4" if existing.lockfile_version == OCI_LOCKFILE_VERSION else "2"
             self.sync_lockfile_version()
         user_scope = DeploymentLedgerCodec.prepare_lockfile_write(self, existing, path)
         carry_unknown_fields(self, existing)  # before the no-op check (#5549)

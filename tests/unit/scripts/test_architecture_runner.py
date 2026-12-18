@@ -776,6 +776,8 @@ install-deployment-immutable-requirements
 install-deployment-registry-dependency-intent
 install-deployment-remote-read-reuse
 install-deployment-registry-url-scheme
+install-deployment-oci-digest-identity
+install-deployment-audit-receipt-writer
 install-deployment-request-defaults
 install-deployment-require-hashes-enforcement
 install-deployment-resolution-replacement
@@ -967,6 +969,7 @@ transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
 transport-platform-network-host-parsing
+transport-platform-oci-registry-credentials
 transport-platform-origin-bounded-redirect
 transport-platform-private-not-found-owner
 transport-platform-proxy-http-token

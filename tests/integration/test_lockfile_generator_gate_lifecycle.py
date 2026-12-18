@@ -191,14 +191,14 @@ def test_flow_style_and_legacy_lockfiles_follow_the_format(
         lock = project.root / name
         project.lock.unlink(missing_ok=True)
         lock.write_text(
-            f'{{"lockfile_version": "5", "apm_version": "{newer}", "dependencies": []}}\n',
+            f'{{"lockfile_version": "6", "apm_version": "{newer}", "dependencies": []}}\n',
             encoding="utf-8",
         )
         before = project.tree()
         for args in (("install",), ("pack", "--json")):
             result = project.run(*args)
             assert result.returncode == 1, evidence(result)
-            assert "Unsupported lockfile version '5'" in collapsed(result.stdout + result.stderr)
+            assert "Unsupported lockfile version '6'" in collapsed(result.stdout + result.stderr)
             assert_no_move_aside(result)
             assert project.tree() == before, (name, args)
             if args[0] == "pack":
@@ -476,7 +476,7 @@ def test_unreadable_lockfile_refuses_every_writer_unchanged(
         assert not changed(before, project.tree()), (case, args)
         if case == "unsupported-version":
             output = collapsed(result.stdout + result.stderr)
-            assert "Unsupported lockfile version '5'" in output, evidence(result)
+            assert "Unsupported lockfile version '6'" in output, evidence(result)
             assert "apm self-update" in output, evidence(result)
 
 

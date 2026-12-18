@@ -1,0 +1,19 @@
+# Exercises: req-oci-004, req-oci-010 (amendment 1.1-02, Experimental)
+# Valid: a minimal source: oci entry. host (lowercased, :443 omitted), port and
+# repo_url are the identity; resolved_url is the canonical origin plus the
+# manifest digest, and resolved_hash is that digest. evidence is required; for
+# content-only it names the signed content digest (the signature's subject over
+# the payload files) and the payload layer digests. No content_hash or
+# resolved_commit. A lockfile holding an oci entry is version "5" (amendment 1.1-03).
+lockfile_version: "5"
+dependencies:
+  - repo_url: nvidia/skills/openfold3-nim
+    host: nvcr.io
+    source: oci
+    resolved_url: oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+    resolved_hash: "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81"
+    evidence:
+      class: content-only
+      signed_content_digest: "sha256:01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782"
+      payload_digests:
+        - "sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402"

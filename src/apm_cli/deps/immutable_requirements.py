@@ -190,7 +190,7 @@ class ImmutableRequirements:
             self._check_inherited_commit(dep, node)
         if (
             dep.is_local
-            or dep.source == "registry"
+            or dep.source in ("registry", "oci")  # oci: the digest is the immutable pin
             or dep.artifactory_prefix
             or not dep.reference
             # A commit inherited from the parent follows the parent's own requirement.
