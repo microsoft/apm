@@ -1489,7 +1489,7 @@ name the same harnesses that detection finds, both select the same team.
 ### 0.1.105: `AGENTS.md` content stays team content under an empty `targets:` list
 
 Amendment for issue #6981 (scope record
-https://github.com/microsoft/apm/issues/6981#issuecomment-7821613202; part of
+https://github.com/microsoft/apm/issues/6981#issuecomment-7831882433; part of
 epic #6609). Status: adopted for OpenAPM 1.0.0 final by maintainer decision
 of 2026-12-17, together with 0.1.89. Review panels are not run before 1.0,
 so no Section 9.3 panel or public comment period was held for it. It
