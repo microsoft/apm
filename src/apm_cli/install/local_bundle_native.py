@@ -726,18 +726,29 @@ def native_bundle_slugs(deploy_root: Path, *, user_scope: bool) -> frozenset[str
 
 
 def checked_native_slugs(
-    deploy_root: Path, *, user_scope: bool
-) -> tuple[frozenset[str] | None, BundleNativeError | None]:
-    """:func:`native_bundle_slugs`, and why the receipt cannot back a retirement (#6826)."""
+    deploy_root: Path, *, user_scope: bool, selected: Iterable[str] = ()
+) -> tuple[frozenset[str] | None, BundleNativeError | None, dict[str, str]]:
+    """:func:`native_bundle_slugs`, why the receipt cannot back a retirement, and each
+    *selected* bundle whose plugin copy retirement would keep, with the copy and why (#6826).
+    """
+    from apm_cli.native_plugins.layout import kept_reason
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
     try:
         receipt = _Receipt.load(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
-        return None, exc
+        return None, exc, {}
     try:
         receipt.verify(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
-        return frozenset(receipt.plugins), exc
-    return frozenset(receipt.plugins), None
+        return frozenset(receipt.plugins), exc, {}
+    root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
+    kept = {}
+    for slug in sorted(set(selected) & set(receipt.plugins)):
+        name, fingerprint = (str(receipt.plugins[slug][k]) for k in ("name", "fingerprint"))
+        if reason := kept_reason(root, name, fingerprint, compute_native_plugin_hash):
+            kept[slug] = f"{root / name}: {reason}"
+    return frozenset(receipt.plugins), None, kept
 
 
 def report_kept_native(slugs: Iterable[str], exc: Exception, logger: Any) -> None:

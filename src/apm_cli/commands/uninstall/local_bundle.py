@@ -399,23 +399,36 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
 
 
 def _selected_native(
-    slugs: list[str], bundle_scope: _BundleScope, scope: Any
-) -> tuple[set[str], set[str], Exception | None]:
-    """``(native, registered, refusal)`` for the selected bundles.
+    slugs: list[str], bundle_scope: _BundleScope, scope: Any, logger: Any
+) -> tuple[set[str], set[str]]:
+    """``(native, registered)`` for the selected bundles; exit 1 when one would be kept.
 
     *registered* are on the native route (#6823); *native* adds those an earlier
-    uninstall retired natively but could not drop the record of (#6826). *refusal*
-    is why the receipt cannot back a retirement: then every registered bundle is kept.
+    uninstall retired natively but could not drop the record of (#6826). A receipt
+    that cannot back a retirement, or a plugin copy retirement would keep (a user
+    edit), refuses here, before any bundle is retired, and in a dry run too (#6826).
     """
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_native import checked_native_slugs
+    from ...install.local_bundle_native import checked_native_slugs, report_kept_native
     from ...install.local_bundle_pending import NATIVE_RETIRING, retiring_bundle_slugs
 
-    known, refusal = checked_native_slugs(bundle_scope.root, user_scope=is_user_scope(scope))
+    known, refusal, kept = checked_native_slugs(
+        bundle_scope.root, user_scope=is_user_scope(scope), selected=slugs
+    )
     # An unreadable receipt removes nothing: each selected bundle is kept and named.
     registered = set(slugs) if known is None else known & set(slugs)
+    if refusal is not None and registered:
+        report_kept_native(registered, refusal, logger)
+        sys.exit(1)
+    for slug, copy in kept.items():
+        logger.error(
+            f"Local bundle '{slug}' was not removed: its native plugin copy {copy}. "
+            "Nothing was removed. Restore that folder or delete it by hand, then retry."
+        )
+    if kept:
+        sys.exit(1)
     resumed = retiring_bundle_slugs(bundle_scope.lock_dir, NATIVE_RETIRING) & set(slugs)
-    return registered | resumed, registered, refusal
+    return registered | resumed, registered
 
 
 def _retire_native(
@@ -452,30 +465,16 @@ def _retire_native(
 def _refuse_loose(
     loose: list[str],
     deployed: dict,
-    resuming: set[str],
     bundle_scope: _BundleScope,
     *,
     scope: Any,
     logger: Any,
     dry_run: bool,
 ) -> None:
-    """Every refusal of the loose hooks, before either route removes anything (#6826)."""
+    """Every other refusal of the loose hooks, before either route removes anything (#6826)."""
     from ...core.scope import is_user_scope
     from ...install.local_bundle_hook_trust import bundle_hooks_in_use
 
-    missing = [slug for slug in loose if slug not in deployed and slug not in resuming]
-    for slug in missing:
-        logger.error(
-            f"Local bundle '{slug}' has no hooks deployed. 'apm uninstall' removes a "
-            "local bundle's deployed hooks only; no changes were made."
-        )
-    if missing:
-        if others := sorted(deployed):
-            logger.error(
-                f"Local bundles with deployed hooks: {', '.join(others)}. "
-                f"{_by_name_remedy(scope).sentence()}"
-            )
-        sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     _refuse_unproven_bundle_hooks(
@@ -528,23 +527,30 @@ def uninstall_local_bundles(
     Every refusal of either route runs before either removes anything (#6826).
     """
     from ...install.local_bundle_hook_trust import installed_local_bundles, retire_bundle_hooks
-    from ...install.local_bundle_native import report_kept_native
     from ...install.local_bundle_pending import retiring_bundle_slugs
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     deployed = _owned(bundle_scope)
     # An earlier uninstall removed these hooks but could not update the record (#4987).
     resuming = retiring_bundle_slugs(lock_dir, "hooks")
-    native, registered, refusal = _selected_native(slugs, bundle_scope, scope)
+    native, registered = _selected_native(slugs, bundle_scope, scope, logger)
     loose = [s for s in slugs if s not in native or s in deployed or s in resuming]
     native_only = [s for s in native if s not in loose]
-    if refusal is not None and registered and not dry_run:
-        report_kept_native(registered, refusal, logger)
+    missing = [slug for slug in loose if slug not in deployed and slug not in resuming]
+    for slug in missing:
+        logger.error(
+            f"Local bundle '{slug}' has no hooks deployed. 'apm uninstall' removes a "
+            "local bundle's deployed hooks only; no changes were made."
+        )
+    if missing:
+        if others := sorted(deployed):
+            logger.error(
+                f"Local bundles with deployed hooks: {', '.join(others)}. "
+                f"{_by_name_remedy(scope).sentence()}"
+            )
         sys.exit(1)
     if loose:
-        _refuse_loose(
-            loose, deployed, resuming, bundle_scope, scope=scope, logger=logger, dry_run=dry_run
-        )
+        _refuse_loose(loose, deployed, bundle_scope, scope=scope, logger=logger, dry_run=dry_run)
     if dry_run:
         for slug in sorted(registered):
             logger.dry_run_notice(f"Would remove the native plugin of local bundle '{slug}'")
