@@ -179,7 +179,7 @@ warnings go to stderr. The envelope matches `apm list -f json` and
 
 ```json
 {
-  "schema_version": 1, "command": "update", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "update", "apm_version": "1.0.0", "ok": true,
   "data": {
     "scope": "project",
     "selected": [],

@@ -99,7 +99,7 @@ for target-owned files.
 
 ```yaml
 lockfile_version: "4"
-apm_version: "0.37.0"
+apm_version: "1.0.0"
 dependencies:
   - repo_url: https://github.com/acme-corp/security-baseline
     resolved_commit: a1b2c3d4e5f6789012345678901234567890abcd

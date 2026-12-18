@@ -260,16 +260,9 @@ stderr and runs, and a rewrite keeps the fields your APM does not know.
 `apm audit --ci` is the exception: it fails with exit 1 when the newer APM
 wrote fields your APM does not know, and names them. Upgrade APM in CI.
 
-APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM:
-
-```text
-Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.39.2,
-newer than this APM 0.39.1. ...
-```
-
-Upgrade those installs to 0.39.2 or later (`apm self-update`,
-`brew upgrade apm`, or `python3 -m pip install --upgrade apm-cli`), CI and
-update bots first. A lockfile whose `apm_version` or `lockfile_version`
+APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM; upgrade
+them as [Upgrade order](../../reference/compatibility/#upgrade-order)
+describes. A lockfile whose `apm_version` or `lockfile_version`
 appears twice is refused: restore it from version control. From 0.39.2, an
 `apm_version` that is not a valid APM version only warns; the next rewrite
 stamps the running APM. See [Compatibility](../../reference/compatibility/).
