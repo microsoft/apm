@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.89 selects a [manifest schema](/apm/specs/schemas/manifest-v0.1.89.schema.json) (the 0.1.48 dependency/MCP correction that also admits `targets: []`). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/). To validate a manifest, pick a schema from [Published JSON schemas](../../specs/schemas/).
 
 <dl>
 <dt>Version</dt><dd>0.3 (Working Draft)</dd>
