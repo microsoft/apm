@@ -937,3 +937,49 @@ def test_a_subproject_reads_only_its_own_receipt_rows(tmp_path) -> None:
     before = _state({sibling: _TEAM, **dict.fromkeys(personal, _TEAM)}, personal=personal)
     found = law_a.judge(before, _state({}), ())
     assert found == [f"A1 removed user-owned {sibling}"], found
+
+
+def test_a_native_receipt_claims_only_pristine_plugin_copies_and_catalog(tmp_path) -> None:
+    """#7131: a local bundle's native receipt makes its plugin copy and the catalog APM
+    wrote the team's, each only with the bytes APM wrote; an edited one is the user's."""
+    import json
+
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    project, apm_home = tmp_path / "project", tmp_path / "apm-home"
+    copy = project / ".agents" / "bundle-plugins" / "rh"
+    copy.mkdir(parents=True)
+    (copy / "plugin.json").write_bytes(_TEAM)
+    catalog = project / ".agents" / "bundle-plugins" / ".claude-plugin" / "marketplace.json"
+    catalog.parent.mkdir(parents=True)
+    listed = {
+        "name": "apm-p-1",
+        "owner": {"name": "APM"},
+        "plugins": [{"name": "rh", "source": "./rh"}],
+    }
+    catalog.write_text(json.dumps(listed, indent=2) + "\n", encoding="utf-8")
+    root = str(project.resolve())
+    digest = hashlib.sha256(f"project:{root}".encode()).hexdigest()[:16]
+    receipt = apm_home / "bundle-native" / f"{digest}.json"
+    receipt.parent.mkdir(parents=True)
+    plugin = {"name": "rh", "fingerprint": compute_native_plugin_hash(copy)}
+    receipt.write_text(
+        json.dumps({"root": root, "marketplace": "apm-p-1", "plugins": {"rh": plugin}}),
+        encoding="utf-8",
+    )
+    copied, cataloged = (
+        ".agents/bundle-plugins/rh/plugin.json",
+        (".agents/bundle-plugins/.claude-plugin/marketplace.json"),
+    )
+
+    def owners() -> dict[str, str]:
+        files = {copied: (copy / "plugin.json").read_bytes(), cataloged: catalog.read_bytes()}
+        dirs, claims = law_a._native_bundle_claims(project, apm_home, "project")
+        state = _state(files, team=claims, team_dirs=dirs)
+        return {path: law_a.owner(state, path) for path in files}
+
+    assert owners() == {copied: "team", cataloged: "team"}
+    catalog.write_text(catalog.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert owners() == {copied: "team", cataloged: "user"}
+    (copy / "plugin.json").write_bytes(_MINE)
+    assert owners() == {copied: "user", cataloged: "user"}

@@ -7,8 +7,9 @@ project's deployment receipt (APM_HOME), the personal receipt under
 - ``team``: a path the lock claims holding the bytes it recorded (or no
   recorded hash), a path the deployment receipt says APM wrote and nobody
   edited since, a local bundle's native plugin copy its receipt (APM_HOME)
-  records still holding the recorded fingerprint, with the catalog beside it
-  (#7131), or a file carrying APM's generated-file header;
+  records still holding the recorded fingerprint, and the catalog beside them
+  holding exactly what APM writes for those plugins (#7131), or a file carrying
+  APM's generated-file header;
 - ``personal``: a path the personal receipt or a personal profile's checkout
   record (``.git/apm/personal-skills.json``) claims, untracked, holding the
   bytes it recorded;
@@ -256,26 +257,38 @@ def _lock_claims(project: Path) -> tuple[dict[str, str | None], tuple[str, ...]]
 _BUNDLE_PLUGINS = ".agents/bundle-plugins"
 
 
-def _native_bundle_dirs(root: Path, apm_home: Path | None, scope: str) -> tuple[str, ...]:
-    """The plugin copies a local bundle's native receipt records for *root* whose bytes
-    still hold the recorded fingerprint, and the catalog beside them (#7131).
+def _native_bundle_claims(
+    root: Path, apm_home: Path | None, scope: str
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """``(dirs, files)`` a local bundle's native receipt claims under *root* (#7131).
 
     The receipt's own location rule: ``APM_HOME/bundle-native/<16 hex>.json`` keyed by
-    the scope and *root*'s real path, and naming that root. An edited copy is the user's.
+    the scope and *root*'s real path, and naming that root. Each recorded plugin copy
+    whose bytes still hold the recorded fingerprint is a team folder; an edited copy is
+    the user's. The catalog beside them is claimed only with the exact bytes APM writes
+    for the receipt's plugins (the law's own copy of that format), so an edited catalog
+    stays the user's too.
     """
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
     if apm_home is None:
-        return ()
+        return (), {}
     resolved = str(root.resolve())
     digest = hashlib.sha256(f"{scope}:{resolved}".encode()).hexdigest()[:16]
     try:
         data = json.loads(world_bytes(apm_home / "bundle-native" / f"{digest}.json"))
     except (OSError, ValueError):
-        return ()
+        return (), {}
     plugins = data.get("plugins") if isinstance(data, dict) else None
     if data.get("root") != resolved or not isinstance(plugins, dict):
-        return ()
+        return (), {}
+    names = sorted(
+        {
+            record["name"]
+            for record in plugins.values()
+            if isinstance(record, dict) and isinstance(record.get("name"), str)
+        }
+    )
     dirs = []
     for record in plugins.values():
         name = record.get("name") if isinstance(record, dict) else None
@@ -289,7 +302,14 @@ def _native_bundle_dirs(root: Path, apm_home: Path | None, scope: str) -> tuple[
         except (OSError, ValueError, RuntimeError):
             continue
         dirs.append(f"{_BUNDLE_PLUGINS}/{name}")
-    return (*dirs, f"{_BUNDLE_PLUGINS}/.claude-plugin") if dirs else ()
+    catalog = {
+        "name": data.get("marketplace"),
+        "owner": {"name": "APM"},
+        "plugins": [{"name": name, "source": f"./{name}"} for name in names],
+    }
+    text = (json.dumps(catalog, indent=2) + "\n").encode("utf-8")
+    files = {f"{_BUNDLE_PLUGINS}/.claude-plugin/marketplace.json": hashlib.sha256(text).hexdigest()}
+    return tuple(dirs), (files if names else {})
 
 
 def _ledger(project: Path) -> frozenset[str]:
@@ -587,7 +607,11 @@ def observe(world, since: Ownership | None = None, scope: str = "project") -> Ow
     files = _walk(root, skipped)
     team, dirs = _lock_claims(lock_dir)
     apm_home_path = Path(apm_home) if apm_home else None
-    dirs += _native_bundle_dirs(root, apm_home_path, "user" if root != Path(project) else "project")
+    native_dirs, native_files = _native_bundle_claims(
+        root, apm_home_path, "user" if root != Path(project) else "project"
+    )
+    dirs += native_dirs
+    team = {**native_files, **team}
     manifest = _read(lock_dir / "apm.yml")
     git_dir, common = _git_dirs(root)
     mcp, mcp_writes, mcp_configs = _mcp(
