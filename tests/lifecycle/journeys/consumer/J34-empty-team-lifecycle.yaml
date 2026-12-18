@@ -121,11 +121,12 @@ steps:
   - n: 11
     files: []
     run: [apm compile]
-    exit: 2
-    key_lines: ["Pass --target <harness> to compile for your own harness."]
+    exit: 0
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
     note: >-
-      catalog step 7 (ii): plain compile under targets [] is refused by design
-      (req-mf-030 (f), QL ruling S4); a hint that names it is the defect (step 9)
+      catalog step 7 (ii): under targets [] a plain compile writes only the team
+      AGENTS.md (#6981 part 2, spec 0.1.105); this AGENTS.md is hand-written and
+      unmarked, so it is kept byte-identical and no personal harness file is touched
   - n: 12
     files: []
     run:
@@ -161,8 +162,8 @@ steps:
   - n: 15
     files: []
     run: [apm compile --clean]
-    exit: 2
-    key_lines: ["Pass --target <harness> to compile for your own harness."]
+    exit: 0
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
     note: >-
       step 13 printed "run 'apm compile --clean' to remove the orphaned AGENTS.md files";
       run as printed under targets [] it is refused (the S1 cell on step 13 covers the hint)
@@ -358,6 +359,31 @@ steps:
     run: ["git -c maintenance.auto=false -c gc.auto=0 commit -qam \"edit the hand-written part\"", apm audit --ci]
     exit: 0
     note: "#6981 (b'): a hand edit outside the managed block never trips agents-md-current"
+  - n: 42
+    files: [apm.yml, apm.lock.yaml, .agents/*]
+    run:
+      - apm targets remove codex
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "the team commits no harness files"
+    exit: 0
+    git_clean: true
+    file_lines: {apm.yml: ["targets: []"], AGENTS.md: [Hand-written by the team., Prefer small reviewed commits.]}
+    note: "#6981 part 2: the managed-block team migrates to targets []"
+  - n: 43
+    files: [AGENTS.md]
+    edit:
+      - {replace: .apm/instructions/local.instructions.md, old: Prefer small reviewed commits., new: Prefer small reviewed commits with tests.}
+    run: [apm compile, git check-ignore -q AGENTS.md]
+    exit: [0, 1]
+    file_lines: {AGENTS.md: [Hand-written by the team., Prefer small reviewed commits with tests., Two approvals for anything under src/.]}
+    note: >-
+      (ii) under targets [] a plain compile writes the team AGENTS.md block, and the
+      file stays committable: git ignores it nowhere (not in .git/info/exclude)
+  - n: 44
+    files: []
+    run: [apm compile --clean]
+    exit: 0
+    note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
   # S7, I9 cosmetic, 1.0.x card
   - id: migration-names-the-kept-skill-twice
@@ -472,3 +498,34 @@ known_cells:
     tracking: "#6981"
     step: 38
     match: 'agents-md-current|out of date'
+  # #6981 part 2 (#7001): plain compile under targets [] writes only the team AGENTS.md
+  - id: plain-compile-refused-under-empty-team
+    law: O5
+    tracking: "#7001"
+    step: 11
+    match: "'apm compile' exited 2"
+  - id: plain-clean-refused-under-empty-team
+    law: O5
+    tracking: "#7001"
+    step: 15
+    match: "'apm compile --clean' exited 2"
+  - id: plain-compile-writes-no-team-block-under-empty-team
+    law: O5
+    tracking: "#7001"
+    step: 43
+    match: "'apm compile' exited 2"
+  - id: plain-compile-leaves-the-team-block-stale-under-empty-team
+    law: O9
+    tracking: "#7001"
+    step: 43
+    match: AGENTS\.md
+  - id: plain-compile-block-lacks-the-edit-under-empty-team
+    law: KEY
+    tracking: "#7001"
+    step: 43
+    match: AGENTS\.md
+  - id: plain-clean-refused-in-the-managed-empty-team
+    law: O5
+    tracking: "#7001"
+    step: 44
+    match: "'apm compile --clean' exited 2"
