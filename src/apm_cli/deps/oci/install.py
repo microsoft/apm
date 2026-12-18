@@ -201,25 +201,46 @@ def _source_for(authority: str, ref: OciReference, settings: OciSettings) -> Cac
     return CachedSource(client, settings.blob_store, ref.digest, offline=settings.offline)
 
 
-def _open_first(ref: OciReference, settings: OciSettings) -> tuple[CachedSource, bytes, str]:
+# Discovery that failed only for these reasons may be retried at the next endpoint.
+_TRANSPORT_FAILURES = frozenset(
+    f"unavailable: {o.value}" for o in (OciOutcome.NETWORK, OciOutcome.TLS, OciOutcome.THROTTLED)
+)
+Discover = Callable[[CachedSource, bytes], Evidence]
+
+
+def _discovery_unreachable(evidence: Evidence) -> bool:
+    return evidence.outcome is not OciOutcome.OK and any(
+        problem in _TRANSPORT_FAILURES for problem in evidence.problems
+    )
+
+
+def _open_first(
+    ref: OciReference, settings: OciSettings, discover: Discover | None = None
+) -> tuple[CachedSource, bytes, str, Evidence | None]:
+    """The first endpoint (mirrors, then origin) that serves the manifest and, with
+    *discover*, answers evidence discovery; a manifest still in the blob cache needs no
+    request. Discovery that only failed in transport moves on to the next endpoint, so the
+    evidence is always checked at the endpoint whose source serves the bytes."""
     endpoints = endpoints_for(ref, settings)
-    if endpoints and settings.blob_store is not None:
-        # A cached manifest that still hashes to the digest needs no endpoint; evidence
-        # discovery (online) still asks the first endpoint.
-        source = _source_for(endpoints[0], ref, settings)
-        if source.has_manifest(ref.digest):
-            return source, source.get_manifest(ref.digest), SERVED_FROM_CACHE
     failures: list[str] = []
     outcomes: set[OciOutcome] = set()
-    for authority in endpoints:
+    for index, authority in enumerate(endpoints):
         source = _source_for(authority, ref, settings)
+        cached = source.has_manifest(ref.digest)
         try:
-            return source, source.get_manifest(ref.digest), authority
+            manifest_bytes = source.get_manifest(ref.digest)
         except OciError as exc:
             if exc.outcome in (OciOutcome.DIGEST_MISMATCH, OciOutcome.INSECURE_TRANSPORT):
                 raise
             failures.append(f"{authority}: {exc}")
             outcomes.add(exc.outcome)
+            continue
+        evidence = None if discover is None else discover(source, manifest_bytes)
+        if evidence is not None and index + 1 < len(endpoints) and _discovery_unreachable(evidence):
+            failures.append(f"{authority}: evidence discovery unreachable")
+            outcomes.add(OciOutcome.NETWORK)
+            continue
+        return source, manifest_bytes, SERVED_FROM_CACHE if cached else authority, evidence
     # One shared cause (auth-required, not-found, tls...) stays itself; mixed causes are network.
     code = outcomes.pop() if len(outcomes) == 1 else OciOutcome.NETWORK
     raise OciError(code, "; ".join(failures) or "no endpoint")
@@ -251,11 +272,9 @@ def _fetch_after_status(
     from .trust_manifest import verify_manifest_evidence
     from .trust_oms import verify_oms_payload
 
-    source, manifest_bytes, served_by = _open_first(ref, settings)
-    manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
-    evidence = None
-    if rule.evidence == "manifest":
-        evidence = verify_manifest_evidence(
+    def discover(source: CachedSource, manifest_bytes: bytes) -> Evidence:
+        parse_manifest(manifest_bytes)  # the APS profile is checked before any signature
+        return verify_manifest_evidence(
             _EvidenceAdapter(source),
             ref.digest,
             rule,
@@ -264,6 +283,13 @@ def _fetch_after_status(
             cache=settings.cache,
             now=now.timestamp(),
         )
+
+    manifest_rule = rule.evidence == "manifest"
+    source, manifest_bytes, served_by, evidence = _open_first(
+        ref, settings, discover if manifest_rule else None
+    )
+    manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
+    if evidence is not None:
         evidence.raise_for_outcome()
     config = validate_config(source.get_blob(_descriptor(config_desc)), manifest)
     artifact = extract_payload(source.get_blob(_descriptor(layer_desc)), config, manifest=manifest)
