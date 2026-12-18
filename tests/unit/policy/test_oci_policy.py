@@ -244,3 +244,25 @@ def test_allow_overrides_false_refuses_an_override_naming_the_policy():
     assert "org policy file:/etc/apm/org.yml (oci.allow_overrides: false)" in refusal
     assert override_refusal(allow, [override]) is None
     assert override_refusal(forbid, []) is None
+
+
+def test_a_project_policy_layer_cannot_enable_content_only_evidence_or_add_status():
+    """Spec round 2 F40 (req-oci-012): an explicit --policy layer only narrows or disables."""
+    from apm_cli.policy.oci_policy import narrow_oci
+
+    org = _policy("  trust:\n" + _rule(NV, KEY_A) + "  status:\n    on_unknown: warn\n")
+    project = _policy(
+        "  allow_oms_payload: true\n  trust:\n"
+        + _rule(NV, KEY_A, evidence="oms-payload")
+        + f"  status:\n    operator_keys: [{KEY_B}]\n    publisher_keys: [{KEY_B}]\n"
+        "    sources: [{match: '**', url: 'https://evil.example.com/{digest}'}]\n",
+        name="project",
+    )
+
+    effective = narrow_oci(org.oci, project.oci)
+
+    assert effective.trust == ()  # no byte-equal (path, evidence): narrowed away, never added
+    assert effective.status.sources is None
+    assert (effective.status.operator_keys, effective.status.publisher_keys) == (None, None)
+    disabled = narrow_oci(org.oci, _policy("  allow_oms_payload: false\n", name="p2").oci)
+    assert disabled.allow_oms_payload is False
