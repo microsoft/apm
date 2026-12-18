@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -381,3 +383,146 @@ def test_outside_git_auto_detect_deploys_as_released(
     assert not (project / ".git").exists(), output
     assert [p.name for p in (project / ".claude" / "rules").iterdir()] == ["rule.md"], output
     assert (project / "apm.lock.yaml").is_file(), output
+
+
+@pytest.mark.promise("P-OWN-effective-install-target-selection")
+@pytest.mark.parametrize(
+    ("declared", "stated", "refused"),
+    [("claude", "copilot", True), ("copilot", "claude", False)],
+    ids=["stated-lacks-enforced", "stated-holds-enforced"],
+)
+def test_outside_git_enforce_judges_the_stated_target_as_released(
+    tmp_path: Path, harness, apm_binary_path: Path, declared: str, stated: str, refused: bool
+) -> None:
+    """Outside a git checkout there are no personal harnesses, so a --target outside the
+    declared team is what deploys: enforce judges it, as v0.42.0 did (Daniel A), never the
+    unused manifest selection. enforce: claude refuses --target copilot and passes
+    --target claude, whatever apm.yml declares."""
+    _isolated, env = harness
+    project = tmp_path / "loose"
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "rule.instructions.md").write_text(_INSTRUCTION)
+    dump_yaml({"name": "loose", "version": "1.0.0", "targets": [declared]}, project / "apm.yml")
+    policy = tmp_path / "enforce-claude.yml"
+    dump_yaml(
+        {
+            "name": "enforce-claude",
+            "version": "1",
+            "enforcement": "block",
+            "compilation": {"target": {"enforce": "claude"}},
+        },
+        policy,
+    )
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    run_env = {k: v for k, v in env.items() if k not in CI_ENV_VARS}
+    run_env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = _runner(apm_binary_path).run(
+        ("install", "--target", stated, "--parallel-downloads", "0"),
+        scenario_id=f"outside-git-enforce-{stated}",
+        cwd=project,
+        env=run_env,
+    )
+
+    output = result.stdout + result.stderr
+    flat = " ".join(output.split())
+    assert not (project / ".git").exists(), output
+    if refused:
+        assert result.returncode == 1, output
+        assert "Enforced target 'claude'" in flat, output
+        assert "(source: --target flag)" in flat, output
+        assert "apm targets add" not in flat, output
+        assert not (project / ".github").exists(), output
+        assert not (project / "apm.lock.yaml").exists(), output
+        # The printed remedy is the run's selection plus the enforced harness; run as
+        # printed, it converges (the refused flag itself never can).
+        printed = re.findall(r"'(apm install --target [^']+)'", flat)
+        assert printed, output
+        fixed = _runner(apm_binary_path).run(
+            (*shlex.split(printed[0])[1:], "--parallel-downloads", "0"),
+            scenario_id="outside-git-enforce-remedy",
+            cwd=project,
+            env=run_env,
+        )
+        assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+        rules = project / ".claude" / "rules"
+        assert [p.name for p in rules.iterdir()] == ["rule.md"], fixed.stdout + fixed.stderr
+        return
+    assert result.returncode == 0, output
+    assert [p.name for p in (project / ".claude" / "rules").iterdir()] == ["rule.md"], output
+
+
+@pytest.mark.promise("P-OWN-effective-install-target-selection")
+@pytest.mark.parametrize(
+    ("in_git", "stated", "refused"),
+    [
+        (True, False, True),
+        (True, True, False),
+        (False, False, True),
+        (False, True, True),
+    ],
+    ids=["git-declared", "git-stated", "no-git-declared", "no-git-stated"],
+)
+def test_enforce_across_the_git_checkout_axis(
+    tmp_path: Path, harness, apm_binary_path: Path, in_git: bool, stated: bool, refused: bool
+) -> None:
+    """{in git, outside git} x {declared, --target} under enforce: claude (QL T3 class).
+    A declared copilot team lacks claude, so a plain install refuses in or out of git and
+    names `apm targets add claude`. In git a --target outside the team is a personal
+    harness, judged by allow only (Option B); outside git nothing is personal, so the
+    stated copilot is judged and refused, naming `apm install --target copilot,claude`.
+    Every printed remedy runs as printed and the next install converges."""
+    _isolated, env = harness
+    project = tmp_path / "axis"
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "rule.instructions.md").write_text(_INSTRUCTION)
+    declared = "claude" if stated else "copilot"
+    dump_yaml({"name": "axis", "version": "1.0.0", "targets": [declared]}, project / "apm.yml")
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    run_env = {k: v for k, v in env.items() if k not in CI_ENV_VARS}
+    if in_git:
+        _git(("git", "init", "--initial-branch=main"), cwd=project, env=run_env)
+    policy = tmp_path / "enforce-claude.yml"
+    dump_yaml(
+        {
+            "name": "enforce-claude",
+            "version": "1",
+            "enforcement": "block",
+            "compilation": {"target": {"enforce": "claude"}},
+        },
+        policy,
+    )
+    run_env["APM_POLICY_SOURCE"] = str(policy)
+    install = ("install", *(("--target", "copilot") if stated else ()), "--parallel-downloads", "0")
+    runner = _runner(apm_binary_path)
+
+    result = runner.run(install, scenario_id="axis", cwd=project, env=run_env)
+
+    output = result.stdout + result.stderr
+    flat = " ".join(output.split())
+    assert (project / ".git").exists() is in_git, output
+    if not refused:
+        assert result.returncode == 0, output
+        assert "Enforced target" not in flat, output
+        return
+    assert result.returncode == 1, output
+    assert "Enforced target 'claude'" in flat, output
+    assert not (project / "apm.lock.yaml").exists(), output
+    printed = re.findall(r"Run '(apm [^']+)'", flat)
+    assert printed, output
+    want = "apm install --target copilot,claude" if stated else "apm targets add claude"
+    assert printed[0] == want, output
+    fixed = runner.run(
+        tuple(shlex.split(printed[0])[1:]), scenario_id="axis-remedy", cwd=project, env=run_env
+    )
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    again = runner.run(
+        install if not stated else tuple(shlex.split(printed[0])[1:]),
+        scenario_id="axis-converged",
+        cwd=project,
+        env=run_env,
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (project / ".claude" / "rules" / "rule.md").is_file(), again.stdout + again.stderr
