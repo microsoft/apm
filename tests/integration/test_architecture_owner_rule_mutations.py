@@ -1463,6 +1463,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             "def _drop(path: Path) -> None:\n    path.unlink()\n\n\ndef _retire(\n",
             id="bundle-retire-new-helper-raw-unlink",
         ),
+        pytest.param(
+            "src/apm_cli/integration/write_seam.py",
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            '        atomic_io.write_in_place(site, b"")\n'
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            id="seam-writer-writes-before-recording-in-a-held-link-site",
+        ),
     ],
 )
 def test_integrator_writes_cannot_bypass_the_deploy_write_seam(
@@ -5198,6 +5205,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
+        guard_id="registry-delegation-link-verdict-fill-owner",
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        path="src/apm_cli/utils/path_security.py",
+        old="    key = _judging_key(text) or _link_identity(text)\n",
+        new=(
+            "    key = _judging_key(text) or _link_identity(text)\n"
+            '    _ = invocation_memo("path-security-user-owned-link")\n'
+        ),
+        intent="A link verdict memo is read beside its one fill owner, skipping the re-check.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
@@ -5207,6 +5225,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    raw_targets = vars(package).get("targets")\n'
         ),
         intent="Package-target authorization re-reads the raw manifest targets field.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-marketplace-catalog-policy",
+        rule_id="registry_delegation.marketplace_catalog_policy",
+        path="src/apm_cli/marketplace/client.py",
+        old="    refuse_denied_catalog(source)  # a cache written before the rule is not served\n",
+        new="",
+        intent="A cached marketplace catalog is served without judging marketplace.allow.",
     ),
     MutationCase(
         guard_id="registry-delegation-mcp-effective-registries",
@@ -7847,9 +7873,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
-            "                fail_on_write_error=True,\n"
-            "                stored_configs=lockfile.mcp_configs,\n",
-            "                fail_on_write_error=True,\n",
+            "                    fail_on_write_error=True,\n"
+            "                    stored_configs=lockfile.mcp_configs,\n",
+            "                    fail_on_write_error=True,\n",
         ),
         (
             "src/apm_cli/core/conflict_detector.py",
@@ -7920,8 +7946,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "        retire_mcp_claims(\n",
-            "        unrecorded_retirement(\n",
+            "        released = retire_mcp_claims(\n",
+            "        released = unrecorded_retirement(\n",
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
@@ -8694,9 +8720,9 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
     [
         pytest.param(
             "src/apm_cli/policy/policy_checks.py",
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             '    raw_target = (raw_yml or {}).get("target")\n'
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             id="audit-raw-get",
         ),
         pytest.param(

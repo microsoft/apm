@@ -6,7 +6,9 @@ each oracle is shown both passing on a sound state and failing on a broken one.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
@@ -16,6 +18,7 @@ import pytest
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import TeamWorld, harness_home_dir
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
@@ -361,3 +364,74 @@ def test_a_symlink_into_another_harness_is_a_foreign_write(tmp_path: Path) -> No
         oracles.no_foreign_harness_writes(
             before, after, own=["cursor"], team=["claude"], args="install"
         )
+
+
+def test_a_team_world_commit_never_starts_git_auto_maintenance(tmp_path: Path) -> None:
+    """#7035: a base-less TeamWorld dev's git starts no detached auto-maintenance.
+
+    That child creates and removes .git/objects/maintenance.lock while the Law C
+    snapshot walks the project (#6961 fixed only the builder world). git's trace2
+    log shows the child the commit spawns, so the cell does not depend on the race.
+    """
+    bob = TeamWorld(tmp_path).dev("bob")
+    bob.write("README.md", "team\n")
+    bob.git("add", "-A")
+    trace = tmp_path / "trace2.jsonl"
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "init"],
+        cwd=bob.project,
+        env={**bob.env, "GIT_TRACE2_EVENT": str(trace)},
+        capture_output=True,
+        check=True,
+    )
+    events = trace.read_text(encoding="utf-8").splitlines()
+    spawned = [e for e in events if '"child_start"' in e and '"maintenance"' in e]
+
+    assert spawned == [], spawned
+    assert not (bob.project / ".git" / "objects" / "maintenance.lock").exists()
+
+
+def test_every_isolated_environment_quiets_git_maintenance(tmp_path: Path) -> None:
+    """#7035: IsolatedApmEnvironment.create is the one owner of the world's git
+    maintenance keys, so every world built on it (builder, TeamWorld, GateWorld,
+    scenarios) runs git with auto-maintenance off.
+    Control: the same git without the environment's config reports both unset.
+    The probes run outside any repository (cwd=tmp_path): a CI checkout's local
+    gc.auto=0 (actions/checkout writes it) would answer them otherwise, as the
+    CI-shaped control shows. GIT_CEILING_DIRECTORIES stops repository discovery
+    above tmp_path, so no enclosing checkout can answer either."""
+    created = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = {**created.subprocess_env(), "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
+    bare = {**env, "GIT_CONFIG_GLOBAL": os.devnull}
+    checkout = tmp_path / "checkout"
+    subprocess.run(("git", "init", "-q", str(checkout)), env=env, check=True)
+    with (checkout / ".git" / "config").open("a", encoding="utf-8") as local:
+        local.write("[gc]\n\tauto = 0\n")
+
+    def probe(key: str, probe_env: dict[str, str], cwd: Path) -> tuple[int, str]:
+        read = subprocess.run(
+            ("git", "config", "--get", key),
+            cwd=cwd,
+            env=probe_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return read.returncode, read.stdout.strip()
+
+    outside = subprocess.run(
+        ("git", "rev-parse", "--is-inside-work-tree"),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert outside.returncode != 0, outside.stdout
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        assert probe(key, env, tmp_path) == (0, wanted), key
+        assert probe(key, bare, tmp_path) == (1, ""), key
+    # CI-shaped control: inside a checkout with a local gc.auto=0, the /dev/null
+    # control no longer reads unset, so it could not prove create's keys there
+    # (its .git is below the ceiling, so discovery still finds it).
+    assert probe("gc.auto", bare, checkout) == (0, "0")

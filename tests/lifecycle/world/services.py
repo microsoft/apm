@@ -108,6 +108,7 @@ POLICY_VARIANTS = (
     "deny-p-skill-tree",
     "mcp-deny-all",
     "allow-list",
+    "explicit-targets",
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
@@ -158,6 +159,14 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
     base = {"version": "1.0", "enforcement": "block"}
     return {
         "allow": {"name": "allow", **base},
+        # J34 (iFood shape): the org requires a declared target set, which an empty
+        # team (targets: []) satisfies, and allows four harnesses.
+        "explicit-targets": {
+            "name": "explicit-targets",
+            **base,
+            "manifest": {"require_explicit_targets": True},
+            "compilation": {"target": {"allow": ["copilot", "claude", "cursor", "codex"]}},
+        },
         "deny-pkg": {
             "name": "deny-pkg",
             **base,

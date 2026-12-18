@@ -31,7 +31,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import sys
 import tempfile
 import threading
@@ -42,7 +41,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from apm_cli.install import deploy_replay_state as _links
-from apm_cli.install import deploy_undo
 from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
@@ -319,7 +317,7 @@ class DeployJournal:
             except OSError as exc:
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
-        deploy_undo.run_undo(self.token)  # after the paths they cover (S-H2-3, Law C)
+        _links.run_undo(self.token)  # after the paths they cover (S-H2-3, Law C)
         if issues and self.store is not None:
             issues.append((self._retain(), RETAINED_COPIES_REASON))
         elif not keep:
@@ -374,7 +372,7 @@ class DeployJournal:
 
     def discard(self) -> None:
         """Delete the stored copies and the empty store parent."""
-        deploy_undo.drop_undo(self.token)
+        _links.drop_undo(self.token)
         _modes.close_held(self)
         store, self.store = self.store, None
         if store is None:
@@ -424,13 +422,13 @@ class _Replay:
     copy: Path | None
     expected: Mapping[str, str]
     ancestors: tuple[Path, ...]
-    # Each written path below the unit ("" for the unit itself) -> its last
-    # write event: ("pending", expected hash) when begun, never sealed, or the sealed state.
+    # Each path below the unit ("" = itself) -> its last write: ("pending", hash) or the seal.
     events: Mapping[str, Any] = field(default_factory=dict)
     # The state replay puts back: the journaled copy's, or nothing.
     prior: dict[str, Any] = field(default_factory=lambda: dict(_ABSENT))
     # The verified recorded mode replay gives the restored path (#5111).
     mode: int | dict[str, int] | None = None
+    link: Path | None = None  # a -g link's unit: restored in its judged directory (#5578)
 
 
 def _read_manifest(
@@ -600,7 +598,8 @@ def _validate_unit(
     if mode is None:
         raise _Unproven(rel, "the journal does not record a verifiable mode")
     prior = _modes.with_recorded_mode(_state(copy), mode)
-    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode)
+    link = _links.journaled_link(line, bases.root, _inside)
+    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode, link=link)
 
 
 def _check_vouched(
@@ -645,7 +644,7 @@ def _shared_config_vouched(
         return False  # a write never sealed, or a missing file: nothing proves it
     if current == sealed:
         try:
-            prior = _read_no_follow(copy)
+            prior = _links.read_no_follow(copy)
         except OSError:
             return False
         return vouches_for_current_bytes(path, prior, journal=journal)
@@ -718,16 +717,6 @@ def _unit_paths(
     return paths[0], tuple(paths[1:])
 
 
-def _read_no_follow(path: Path) -> bytes:
-    """The bytes of regular file *path*, refusing a symbolic link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"{path} is not a regular file")
-        return handle.read()
-
-
 def _apply(unit: _Replay) -> None:
     """Put *unit*'s prior state back; the bytes written must re-hash as recorded."""
     path = unit.path
@@ -737,10 +726,12 @@ def _apply(unit: _Replay) -> None:
         return
     if unit.copy is None:
         raise OSError("no journal copy to restore from")
+    if unit.link is not None:
+        return _links.apply_through_link(unit, _links.read_no_follow(unit.copy))
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".apm-replay-{secrets.token_hex(8)}"  # moded before the rename
     try:
-        _modes.stage_private(unit.copy, staged, unit.kind, _read_no_follow)
+        _modes.stage_private(unit.copy, staged, unit.kind, _links.read_no_follow)
         written = {"": compute_file_hash(staged)} if unit.kind == "file" else _tree_hashes(staged)
         if written != unit.expected or unit.mode is None:
             raise OSError("restored bytes do not re-hash to the recorded hash")
@@ -985,8 +976,7 @@ def replay_abandoned_journals(
         if not store.is_dir() or store.is_symlink() or os.path.lexists(store / _RETAINED_MARKER):
             continue
         if not os.path.lexists(store / _MANIFEST):
-            # An in-memory journal (a fast apply, or an older APM) recorded
-            # nothing replay can prove: reclaim it, as every install did before.
+            # An in-memory journal (fast apply, older APM) proves nothing: reclaim it as before.
             _modes.remove_store(store)
             continue
         if not _replays_for(store, root, workspace):

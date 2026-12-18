@@ -8,6 +8,8 @@ by ``allow`` only, never by ``enforce``.
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -311,6 +313,20 @@ def test_a_user_scope_run_is_judged_by_what_it_deploys(tmp_path: Path) -> None:
     assert result.returncode == 1, args
     assert "Enforced target 'claude'" in result.stdout + result.stderr, args
     assert not list((bob.home / ".copilot").rglob("*.md")), args
+    # The remedy is a user-scope selection holding the enforced target, never the
+    # project's `apm targets add`; running it as printed converges (QL T2, #7024 rule).
+    output = result.stdout + result.stderr
+    assert "apm targets add" not in output, args
+    printed = re.findall(r"'(apm install -g --target [^']+)'", output)
+    assert printed, args
+    remedy = shlex.split(printed[0])[1:]
+    fixed = bob.apm(*remedy)
+    assert fixed.returncode == 0, _args(bob, fixed)
+    assert list((bob.home / ".claude").rglob("*.md")), _args(bob, fixed)
+    # The refused flag states a selection without claude, so the converged repeat is the
+    # remedy's own selection (I2).
+    again = bob.apm(*remedy)
+    assert again.returncode == 0, _args(bob, again)
 
 
 _ALLOW_CLAUDE = (

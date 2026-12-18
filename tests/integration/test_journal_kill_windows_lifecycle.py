@@ -278,7 +278,8 @@ _ALL_READERS = (
     ("run", "start"),
     ("lock",),
     ("prune",),
-    ("uninstall", "./packages/alpha"),
+    # uninstall replays the record like install and update (G8 D, #6998); its dry run reads.
+    ("uninstall", "--dry-run", "./packages/alpha"),
     ("install", "--dry-run", "--no-policy"),
     ("approve", "alpha"),
     ("deny", "alpha"),
@@ -352,6 +353,34 @@ def test_a_kill_before_the_rollback_of_a_failed_lock_write_is_detected_then_repl
     output = " ".join(f"{replayed.stdout} {replayed.stderr}".split())
     assert replayed.returncode == 0, evidence(replayed)
     assert "left by an interrupted install" in output, evidence(replayed)
+    assert _state(world) == converged
+
+
+def test_an_uninstall_after_the_kill_replays_then_uninstalls_and_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A non-dry uninstall is a mutating entry (G8 D, #6998; QL ruling): right after the
+    same kill it replays the record (rolling the failed install back), then removes the
+    package, and ends exactly where an uninterrupted uninstall of the same project ends."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    removed = control.apm("uninstall", "./packages/alpha")
+    assert removed.returncode == 0, evidence(removed)
+    converged = _state(control)
+
+    world = _world(tmp_path / "killed", apm_binary_path)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    assert _state(world) != converged, "the kill did not leave the half-applied window"
+
+    uninstalled = world.apm("uninstall", "./packages/alpha")
+
+    output = " ".join(f"{uninstalled.stdout} {uninstalled.stderr}".split())
+    assert uninstalled.returncode == 0, evidence(uninstalled)
+    assert "left by an interrupted install" in output, evidence(uninstalled)
+    assert "Uninstall complete" in output, evidence(uninstalled)
     assert _state(world) == converged
 
 

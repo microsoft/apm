@@ -29,6 +29,9 @@ from typing import IO, Any
 from apm_cli.utils import atomic_io
 from apm_cli.utils.realpath_win import release_held
 
+# A block whose reads and writes of a followed -g link share one verified site (#5578).
+link_site_scope = atomic_io.link_site_scope
+
 # (path, contents, expected[, size=]): contents=False records only an absent path
 # (mkdir); expected is the content hash the write will leave there, or
 # "absent" / "dir", or None when the writer cannot know it (#4863).
@@ -266,15 +269,18 @@ def record_before_write(
     expected: str | None = None,
     size: int | None = None,
     walked_at_publish: bool = False,
+    target: Path | None = None,
 ) -> None:
     """Record *path* before it is created, replaced or removed.
 
     *follow* marks a writer that writes through a symlink (an append or an
     in-place write): the link's destination is recorded too, since that is
     where the bytes change. Replacing or removing writers record the link only.
+    *target* is that destination as a held link site verified it
+    (``atomic_io.holding_link_site``): recorded as is, never re-resolved.
     *size* is the byte length of the content *expected* hashes, when the writer knows it (#5411).
     *walked_at_publish* marks a writer whose atomic publish walks the path itself
-    (``atomic_io.publish_target``): that walk, closest to the write, is the one kept.
+    (``atomic_io._link_site``): that walk, closest to the write, is the one kept.
     """
     if _planning:
         raise PlannedWriteError(f"Install planned a write to {path} before its preflight passed")
@@ -284,14 +290,28 @@ def record_before_write(
     if recorder is not None:
         extra = {} if size is None else {"size": size}
         recorder(Path(path), True, expected, **extra)
-        if follow and os.path.islink(path):
-            recorder(Path(os.path.realpath(path)), True, expected, **extra)
+        followed = _followed_destination(path, follow, target)
+        if followed is not None:
+            recorder(followed, True, expected, **extra)
 
 
-def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) -> None:
+def _followed_destination(
+    path: str | os.PathLike[str], follow: bool, target: Path | None
+) -> Path | None:
+    if target is not None:
+        return target
+    if follow and os.path.islink(path):
+        return Path(os.path.realpath(path))
+    return None
+
+
+def record_after_write(
+    path: str | os.PathLike[str], *, follow: bool = False, target: Path | None = None
+) -> None:
     """Report that the write to *path* finished, so the journal seals its bytes (#4863).
 
-    *follow* reports a symlink's destination too, as :func:`record_before_write` does.
+    *follow* and *target* report a symlink's destination too, as
+    :func:`record_before_write` does.
     """
     from apm_cli.utils.path_security import forget_named
 
@@ -299,8 +319,9 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
     after = _after
     if after is not None:
         after(Path(path))
-        if follow and os.path.islink(path):
-            after(Path(os.path.realpath(path)))
+        followed = _followed_destination(path, follow, target)
+        if followed is not None:
+            after(followed)
 
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
@@ -351,17 +372,27 @@ def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     if _previewing:
         return
     lf = kwargs.get("normalize_line_endings", True)
-    # A -g write through a user's link changes the target's bytes: journal them too.
-    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
-    record_before_write(
-        path,
-        follow=follow,
-        expected=_text_hash(data, lf=lf),
-        size=_text_size(data, lf=lf),
-        walked_at_publish=True,
-    )
-    atomic_io.atomic_write_text(path, data, **kwargs)
-    record_after_write(path, follow=follow)
+    # A -g write through a user's link changes the target's bytes: journal them too,
+    # at the target the held site verified, which is where the write lands.
+    with atomic_io.holding_link_site(Path(path)) as site:
+        target = site.target if site is not None else None
+        record_before_write(
+            path,
+            expected=_text_hash(data, lf=lf),
+            size=_text_size(data, lf=lf),
+            walked_at_publish=True,
+            target=target,
+        )
+        atomic_io.atomic_write_text(path, data, **kwargs)
+        record_after_write(path, target=target)
+
+
+def _encoded_text(data: str, encoding: str, newline: str | None) -> bytes:
+    """The bytes ``Path.write_text(data, encoding=, newline=)`` writes."""
+    ending = os.linesep if newline is None else newline
+    if ending not in ("", "\n"):
+        data = data.replace("\n", ending)
+    return data.encode(encoding)
 
 
 def write_text(
@@ -371,9 +402,16 @@ def write_text(
     if _previewing:
         return
     expected = _text_hash(data, encoding=encoding, newline=newline)
-    record_before_write(path, follow=True, expected=expected)
-    path.write_text(data, encoding=encoding, newline=newline)
-    record_after_write(path, follow=True)
+    with atomic_io.holding_link_site(Path(path)) as site:
+        if site is None:
+            record_before_write(path, follow=True, expected=expected)
+            path.write_text(data, encoding=encoding, newline=newline)
+            record_after_write(path, follow=True)
+            return
+        # A -g write through a user's link: in place, in the directory its verdict judged.
+        record_before_write(path, expected=expected, target=site.target)
+        atomic_io.write_in_place(site, _encoded_text(data, encoding, newline))
+        record_after_write(path, target=site.target)
 
 
 def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
@@ -386,16 +424,17 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     text = json_config_text(
         path, data, default_trailing_newline=kwargs.get("default_trailing_newline", True)
     )
-    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
-    record_before_write(
-        path,
-        follow=follow,
-        expected=_text_hash(text),
-        size=_text_size(text, lf=False),
-        walked_at_publish=True,
-    )
-    written = _write(path, data, **kwargs)
-    record_after_write(path, follow=follow)
+    with atomic_io.holding_link_site(Path(path)) as site:
+        target = site.target if site is not None else None
+        record_before_write(
+            path,
+            expected=_text_hash(text),
+            size=_text_size(text, lf=False),
+            walked_at_publish=True,
+            target=target,
+        )
+        written = _write(path, data, **kwargs)
+        record_after_write(path, target=target)
     return written
 
 
@@ -403,8 +442,13 @@ def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
     """``open(path, mode)`` for writing, through the seam."""
     if _previewing:
         return open(os.devnull, mode, **kwargs)
-    record_before_write(path, follow=True)
-    return _SealOnClose(open(path, mode, **kwargs), path)
+    with atomic_io.holding_link_site(Path(path)) as site:
+        if site is None:
+            record_before_write(path, follow=True)
+            return _SealOnClose(open(path, mode, **kwargs), path)
+        # A -g write through a user's link: opened in the directory its verdict judged.
+        record_before_write(path, target=site.target)
+        return _SealOnClose(atomic_io.open_at_site(site, mode, **kwargs), path, site.target)
 
 
 def copy2(source: Path, destination: Path) -> Path:
@@ -619,9 +663,10 @@ def _file_hash(source: Path) -> str:
 class _SealOnClose:
     """A file opened through the seam: closing it reports the finished write."""
 
-    def __init__(self, handle: IO[Any], path: Path) -> None:
+    def __init__(self, handle: IO[Any], path: Path, target: Path | None = None) -> None:
         self._handle = handle
         self._path = path
+        self._target = target
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._handle, name)
@@ -636,4 +681,4 @@ class _SealOnClose:
         closed = self._handle.closed
         self._handle.close()
         if not closed:
-            record_after_write(self._path, follow=True)
+            record_after_write(self._path, follow=self._target is None, target=self._target)

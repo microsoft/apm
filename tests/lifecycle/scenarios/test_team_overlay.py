@@ -6194,6 +6194,62 @@ def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
     assert rel not in _receipt_digests(bob), args
 
 
+# Position 6 (T2 carry, #6970 x #6985): a lock save that fails retires nothing personal.
+_LOCK_SAVE_FAULTS = {
+    # ENOSPC at the lockfile write itself, before anything is staged for the commit.
+    "stage": (
+        "import errno\n"
+        "import apm_cli.deps.lockfile as lockfile_module\n"
+        "def failing_write(self, path, *args, **kwargs):\n"
+        "    raise OSError(errno.ENOSPC, 'No space left on device', str(path))\n"
+        "lockfile_module.LockFile.write = failing_write\n"
+    ),
+    # The staged lockfile cannot replace apm.lock.yaml (the src fault seam, atomic_io).
+    "replace": "import os\nos.environ['APM_TEST_FAIL_LOCK_REPLACE'] = '1'\n",
+}
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _personal_state(dev, rel: str) -> tuple:
+    git = dev.project / ".git"
+    return (
+        _tree_bytes(git / "apm"),
+        _tree_bytes(git / "info"),
+        (dev.project / rel).read_bytes(),
+        (dev.project / "apm.lock.yaml").read_bytes(),
+    )
+
+
+@pytest.mark.parametrize("fault", sorted(_LOCK_SAVE_FAULTS))
+def test_an_uninstall_whose_lock_save_fails_retires_no_personal_file(
+    tmp_path: Path, fault: str
+) -> None:
+    """Personal copies retire only once the survivor lock is committed (#6985, I7): when
+    the save fails, uninstall exits 1 and Bob's personal record, its exclude block and
+    his personal copy stay byte for byte; no line claims a removal or completion."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    assert rel in _receipt_digests(bob), rel
+    before = _personal_state(bob, rel)
+
+    result = driver.run(
+        bob, ("uninstall", "./packages/review"), preload=_LOCK_SAVE_FAULTS[fault], fault=True
+    )
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert not _said(result, "Uninstall complete"), args
+    assert not _said(result, "personal file"), args
+    assert _personal_state(bob, rel) == before, args
+
+
 _RELEASE_NONFATAL = KnownFailure(
     "#7029",
     "a personal-record write failure while releasing a tracked personal claim aborts "

@@ -34,6 +34,7 @@ from .claude_agents_md import (
     user_claude_md_imports_agents_md,
     without_claude_rule_instructions,
     without_directory_instructions,
+    without_team_claude_rules,
 )
 from .claude_formatter import CLAUDE_HEADER, ClaudeFormatter
 from .config_file import apply_compilation_section
@@ -59,6 +60,7 @@ from .root_context_protection import (
     _get_deployed_instruction_filenames,
     _instruction_rule_filename,
     compile_outside_declared_team,
+    declares_claude_only_team,
     dedup_rule_instructions,
     hand_authored_root_context_blocks_write,
     team_compile_families,
@@ -516,6 +518,18 @@ class AgentsCompiler:
                     "progress",
                     "Instructions already in .claude/rules/ -- omitting them from"
                     " AGENTS.md to avoid duplicate context",
+                    symbol="info",
+                )
+            primitives = claude_primitives
+        elif declares_claude_only_team(self.base_dir) and not config.no_dedup:
+            # A declared Claude-only team reads AGENTS.md through Claude alone, so
+            # what its lock records as .claude/rules/ files is not repeated (#7014).
+            claude_primitives = without_team_claude_rules(primitives, self.base_dir)
+            if claude_primitives is not primitives:
+                self._log(
+                    "progress",
+                    "Instructions the lock records in .claude/rules/ -- omitting them"
+                    " from AGENTS.md so Claude reads each once",
                     symbol="info",
                 )
             primitives = claude_primitives

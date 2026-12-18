@@ -52,6 +52,13 @@ def _publish_no_clobber(staged: Path, destination: Path) -> None:
         raise OSError(code, os.strerror(code), str(destination))
 
 
+def _activity_lock(lock_path: Path) -> FileLock:
+    """Another run's activity lock: releasing it never removes its file (Windows unlinks)."""
+    if os.name == "nt":
+        return FileLock(str(lock_path), preserve_lock_file=True)
+    return FileLock(str(lock_path))
+
+
 def _identity(path: Path) -> tuple[int, int] | None:
     try:
         info = os.lstat(path)
@@ -79,6 +86,11 @@ class ResolutionStagingSession:
         self._staging_lock_path = self._staging_root.with_suffix(".lock")
         self._staging_lock: FileLock | None = None
         self._backups: dict[Path, Path | None] = {}
+        # An earlier install's journals still unsettled when this session opens (#6403):
+        # its replay may need any leftover backup, so none is reclaimed by content.
+        from apm_cli.core.scope import workspace_marked
+
+        self._replay_pending = workspace_marked(apm_modules_dir.parent)
         # Destinations a re-selection pass may replace once more (#6797, F1').
         self._reselected: set[Path] = set()
         self._replacement_by_destination: dict[Path, Path] = {}
@@ -313,10 +325,14 @@ class ResolutionStagingSession:
                 cleanup_issues.extend(self._release_staging_lock())
         return cleanup_issues
 
-    def remove_abandoned_roots(self) -> list[tuple[Path, str]]:
-        """Remove inactive backups created by lock-aware APM versions."""
+    def remove_abandoned_roots(self, *, reclaim_redeployed: bool = False) -> list[tuple[Path, str]]:
+        """Remove inactive backups created by lock-aware APM versions.
+
+        With *reclaim_redeployed* (only once this run committed), a dead run's obsolete
+        backups (:meth:`_backups_obsolete`) go with its root and lock (#6403).
+        """
         try:
-            return self._remove_abandoned_staging_roots()
+            return self._remove_abandoned_staging_roots(reclaim_redeployed)
         except Exception as exc:
             return [
                 (
@@ -519,9 +535,116 @@ class ResolutionStagingSession:
             return [(staging_parent, f"could not remove empty staging directory: {exc}")]
         return []
 
-    def _remove_abandoned_staging_roots(self) -> list[tuple[Path, str]]:
+    def _backups_obsolete(self, backups: Path, committed: list) -> bool:
+        """Whether every backup slot under *backups* is obsolete once this run committed.
+
+        A slot is the digest of its destination below ``apm_modules``
+        (:meth:`_isolated_staging_path`). When the committed lockfile records a package
+        at that exact destination, at any depth, the slot is obsolete only if the bytes
+        there match the row's ``content_hash``: validated redeployment, never a folder
+        that merely exists, such as the ancestor of a nested package (#7004 review).
+        A slot no lock row names (#6403, a since-removed package) is obsolete when no
+        earlier install's replay is pending and its content matches no committed
+        ``content_hash``: a pre-commit kill's slot still holds a locked package and
+        stays. Nothing is reclaimed when the lockfile cannot be read. *committed*
+        memoizes that read for one sweep.
+        """
+        try:
+            slots = {entry.name for entry in backups.iterdir()}
+        except OSError:
+            return False
+        if not slots:
+            return True  # killed between the folder and the first move: nothing to lose
+        if not committed:
+            committed.append(self._committed_packages())
+        if committed[0] is None:
+            return False
+        redeployed, held = committed[0]
+        leftover = slots - redeployed.keys()
+        if not all(redeployed[slot]() for slot in slots - leftover):
+            return False  # a locked destination whose bytes do not match: its backup stays
+        if not leftover:
+            return True
+        if self._replay_pending:
+            return False
+        return not any(held(backups / slot) for slot in leftover)
+
+    def _committed_packages(self):
+        """The committed lockfile as two probes, or ``None`` when it cannot be read.
+
+        ``redeployed`` maps the slot of each locked package's destination to a check that
+        the bytes there match the row's ``content_hash`` (a row without one never
+        matches); ``held`` asks whether a backup holds any locked package by content.
+        Cost: one lockfile read and one path digest per row, then one package digest per
+        leftover slot and hash stream, only when leftover backups exist (no
+        ``apm_modules`` walk).
+        """
+        from apm_cli.deps.carried_license import carried_license_paths
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.utils.content_hash import compute_package_hash
+
+        try:
+            lock = LockFile.read(get_lockfile_path(self._modules_dir.parent))
+        except Exception:
+            return None
+        if lock is None:
+            return None
+        rows = [dep for dep in lock.dependencies.values() if dep.content_hash]
+
+        def digest(dep, folder: Path) -> str:
+            exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+            framed = getattr(dep, "content_hash_framed", True)
+            return compute_package_hash(folder, exclude=exclude, framed=framed)
+
+        def matches(dep, destination: Path) -> bool:
+            if not dep.content_hash or destination.is_symlink() or not destination.is_dir():
+                return False
+            try:
+                return digest(dep, destination) == dep.content_hash
+            except Exception:
+                return False  # unreadable: never proven redeployed
+
+        def held(slot: Path) -> bool:
+            seen: dict[tuple, str] = {}
+            for dep in rows:
+                exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+                stream = (getattr(dep, "content_hash_framed", True), tuple(sorted(exclude)))
+                try:
+                    if stream not in seen:
+                        seen[stream] = digest(dep, slot)
+                except Exception:
+                    return True  # unreadable: never proven obsolete
+                if seen[stream] == dep.content_hash:
+                    return True
+            return False
+
+        modules = ensure_path_within(self._modules_dir, self._modules_dir)
+
+        def destination_of(dep) -> Path | None:
+            try:
+                destination = dep.to_dependency_ref().get_install_path(modules)
+                ensure_path_within(destination, modules)
+            except Exception:
+                return None  # no destination below apm_modules: nothing to vouch for
+            return destination
+
+        redeployed = {}
+        for dep in lock.dependencies.values():
+            destination = destination_of(dep)
+            if destination is not None:
+                relative = destination.relative_to(modules).as_posix().encode("utf-8")
+                slot = sha256(relative).hexdigest()[:16]
+                redeployed[slot] = lambda dep=dep, destination=destination: matches(
+                    dep, destination
+                )
+        return redeployed, held
+
+    def _remove_abandoned_staging_roots(
+        self, reclaim_redeployed: bool = False
+    ) -> list[tuple[Path, str]]:
         """Remove inactive, APM-named staging roots left by earlier runs."""
         issues: list[tuple[Path, str]] = []
+        committed: list = []  # the committed lockfile's probes, read once on need
         staging_parent = self._staging_root.parent
         if not staging_parent.is_dir() or staging_parent.is_symlink():
             return issues
@@ -539,7 +662,7 @@ class ResolutionStagingSession:
                 and not candidate.is_symlink()
                 and not candidate.with_suffix("").exists()
             ):
-                orphan_lock = FileLock(str(candidate))
+                orphan_lock = _activity_lock(candidate)
                 try:
                     orphan_lock.acquire(timeout=0)
                 except (OSError, Timeout):
@@ -576,12 +699,19 @@ class ResolutionStagingSession:
                 continue
             try:
                 ensure_path_within(lock_path, staging_parent)
-                candidate_lock = FileLock(str(lock_path))
+                candidate_lock = _activity_lock(lock_path)
                 candidate_lock.acquire(timeout=0)
             except (OSError, Timeout, ValueError):
                 continue
+            # A root that stays (its backups needed, or its delete failed) keeps its activity
+            # lock: without it every later install would name it a legacy backup that may
+            # belong to a running one.
+            kept = True
             try:
-                if (candidate / "backups").exists():
+                backups = candidate / "backups"
+                if backups.exists() and not (
+                    reclaim_redeployed and self._backups_obsolete(backups, committed)
+                ):
                     issues.append(
                         (
                             candidate,
@@ -590,6 +720,7 @@ class ResolutionStagingSession:
                     )
                     continue
                 safe_rmtree(candidate, staging_parent)
+                kept = False
             except (OSError, ValueError) as exc:
                 issues.append((candidate, f"could not remove backup: {exc}"))
                 continue
@@ -600,7 +731,8 @@ class ResolutionStagingSession:
                     issues.append((lock_path, f"could not release cleanup lock: {exc}"))
                 else:
                     try:
-                        lock_path.unlink(missing_ok=True)
+                        if not kept:
+                            lock_path.unlink(missing_ok=True)
                     except OSError as exc:
                         issues.append((lock_path, f"could not remove cleanup lock: {exc}"))
         with contextlib.suppress(OSError):

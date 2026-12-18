@@ -1983,13 +1983,12 @@ def run_policy_checks(
 
     # -- Disk-level checks that only apply to full-project audits --
 
-    # Compilation checks (11-13). Audit judges the targets the manifest
-    # declares, through the same projection the install gate uses.
-    from ..core.target_detection import EffectiveTargetDecision
-    from ..models.apm_package import package_target_selection
+    # Compilation checks (11-13). Audit judges the team set install judges, through
+    # the same projection the install gate uses (#6655, #6968).
+    from ..core.target_detection import audited_team_decision
     from .compilation_target import _check_compilation_target
 
-    manifest_decision = EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
+    manifest_decision = audited_team_decision(project_root, manifest)
     if (
         _run(
             _check_compilation_target(

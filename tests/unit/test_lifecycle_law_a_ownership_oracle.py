@@ -345,6 +345,29 @@ def _block(*lines: str) -> bytes:
             ("uninstall", "a"),
             "A4 apm.yml was removed",
         ),
+        # Negative control for the A3 boundary: APM's block taken out AND one user
+        # byte changed outside it still fires A3.
+        (
+            _state({"CLAUDE.local.md": _LOCAL_BLOCK + b"\nmy own line\n"}),
+            _state({"CLAUDE.local.md": b"\nmy own line!\n"}),
+            ("targets", "remove", "claude", "--local"),
+            "A3 CLAUDE.local.md: bytes outside the managed section changed",
+        ),
+        # A user blank line removed between two user lines still fires (QL (4)).
+        (
+            _state({"CLAUDE.local.md": _LOCAL_BLOCK + b"one\n\ntwo\n"}),
+            _state({"CLAUDE.local.md": b"one\ntwo\n"}),
+            ("targets", "remove", "claude", "--local"),
+            "A3 CLAUDE.local.md: bytes outside the managed section changed",
+        ),
+        # The user's extra blank line right after the block is the user's: a changed
+        # count fires (QL (5)).
+        (
+            _state({"CLAUDE.local.md": _LOCAL_BLOCK + b"\n\nmine\n"}),
+            _state({"CLAUDE.local.md": b"\nmine\n"}),
+            ("targets", "remove", "claude", "--local"),
+            "A3 CLAUDE.local.md: bytes outside the managed section changed",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -388,6 +411,9 @@ def _block(*lines: str) -> bytes:
         "manifest-uninstall-drops-targets",
         "uninstall-drops-another-packages-approval",
         "manifest-removed",
+        "block-taken-out-user-byte-changed",
+        "block-taken-out-user-blank-line-removed",
+        "block-taken-out-user-blank-after-block-dropped",
         "sidecar-lookalike",
     ],
 )
@@ -505,6 +531,18 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}),
             (),
         ),
+        # targets remove --local takes APM's block (and the blank line around it) out
+        # of a CLAUDE.local.md the user also wrote in; the user's lines stay.
+        (
+            _state({"CLAUDE.local.md": _LOCAL_BLOCK + b"\nmy own line\n"}),
+            _state({"CLAUDE.local.md": b"\nmy own line\n"}),
+            ("targets", "remove", "claude", "--local"),
+        ),
+        (
+            _state({"CLAUDE.local.md": _LOCAL_BLOCK + b"my private notes\n"}),
+            _state({"CLAUDE.local.md": b"my private notes\n"}),
+            ("targets", "remove", "claude", "--local"),
+        ),
         # #6761: promoting claude to the team takes out a CLAUDE.local.md that holds
         # only APM's managed block (APM's whole file).
         (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
@@ -589,6 +627,8 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "generated-gitattributes",
         "merged-lsp-config",
         "crlf-copy-raw-record",
+        "local-block-taken-out-user-lines-kept",
+        "local-block-taken-out-notes-kept",
         "local-block-only-removed",
         "manifest-uninstall-executables",
         "manifest-targets-remove",

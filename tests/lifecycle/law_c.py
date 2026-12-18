@@ -142,6 +142,8 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
         return True
     if _verdict_store(root_id, path):
         return change == "removed"
+    if root_id == "git-info" and path != "exclude":  # git's own files beside APM's block
+        return True
     if (path == ".git" or path.startswith(".git/")) and not any(
         _within(path, keep) or _within(keep, path) for keep in _GIT_APM_STATE
     ):
@@ -378,11 +380,14 @@ def _inside(path: Path, other: Path) -> bool:
 
 
 def world_roots(world) -> dict[str, Path]:
-    """The roots Law C watches for a driver world: project, HOME, APM_HOME."""
+    """The roots Law C watches for a driver world: project, HOME, APM_HOME, and for a
+    project below its git worktree root, that worktree's .git/apm and .git/info (APM's
+    state there; the rest of .git stays git's)."""
     roots: dict[str, Path] = {}
     project = getattr(world, "project", None)
     if project is not None:
         roots["project"] = Path(project)
+        roots.update(_worktree_state_roots(Path(project)))
     env = getattr(world, "env", {}) or {}
     home = getattr(world, "home", None) or env.get("HOME")
     if home and not any(_inside(Path(home), root) for root in roots.values()):
@@ -391,6 +396,98 @@ def world_roots(world) -> dict[str, Path]:
     if apm_home and not any(_inside(Path(apm_home), root) for root in roots.values()):
         roots["apm_home"] = Path(apm_home)
     return roots
+
+
+def _worktree_state_roots(project: Path) -> dict[str, Path]:
+    """``git-apm`` and ``git-info`` when *project* is a subfolder of a git worktree: its
+    own snapshot never sees that worktree's .git (#7032's subproject refusals)."""
+    if (project / ".git").exists():
+        return {}
+    for parent in project.parents:
+        marker = parent / ".git"
+        if marker.is_dir():
+            return {"git-apm": marker / "apm", "git-info": marker / "info"}
+        if marker.is_file():
+            text = marker.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir:"):
+                git_dir = (parent / text[len("gitdir:") :].strip()).resolve()
+                return {"git-apm": git_dir / "apm", "git-info": git_dir / "info"}
+            return {}
+    return {}
+
+
+_EXCLUDE_BLOCK = (
+    "# >>> APM-managed personal harness files",
+    "# <<< APM-managed personal harness files",
+)
+
+
+def exclude_text(roots: Mapping[str, Path]) -> str | None:
+    """The worktree's .git/info/exclude when Law C watches it (a subproject), else None."""
+    info = roots.get("git-info")
+    try:
+        return None if info is None else (info / "exclude").read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _exclude_split(text: str) -> tuple[list[str], list[str]]:
+    """``(lines outside APM's blocks, markers included; lines inside them)``."""
+    outside: list[str] = []
+    inside: list[str] = []
+    within = False
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if bare.startswith(_EXCLUDE_BLOCK[0]) or bare.startswith(_EXCLUDE_BLOCK[1]):
+            within = bare.startswith(_EXCLUDE_BLOCK[0])
+            outside.append(line)
+        else:
+            (inside if within else outside).append(line)
+    return outside, inside
+
+
+def _recorded_personal_names(git_apm: Path | None) -> set[str]:
+    """File names of every personal file APM's overlay record tracks (its personal
+    instruction files and receipt rows): only those may be re-covered."""
+    import json
+
+    try:
+        state = json.loads((git_apm / "harness-overlay.json").read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return set()
+    names: set[str] = set()
+    for section in ("instructions", "receipt"):
+        files = (state.get(section) or {}).get("files") if isinstance(state, dict) else None
+        names |= {str(key).rsplit("/", 1)[-1] for key in files or {}}
+    return names
+
+
+def without_cover_repair(
+    found: list[str], roots: Mapping[str, Path], before: str | None, after: str | None
+) -> list[str]:
+    """*found* less a sanctioned exclude repair (QL, #7040): after a subproject moved, its
+    personal file is already exposed to git; a refusal may re-cover it. Only lines added
+    inside APM's own block, each an anchored path to an existing file whose name the
+    overlay record tracks as personal; every other byte of the exclude file identical.
+    Anything else stays a Law C write."""
+    info = roots.get("git-info")
+    if "git-info:exclude" not in found or info is None or info.parent.name != ".git":
+        return found
+    if before is None or after is None:
+        return found
+    was_out, was_in = _exclude_split(before)
+    now_out, now_in = _exclude_split(after)
+    added = [line.rstrip("\r\n") for line in now_in if line not in was_in]
+    kept = was_out == now_out and all(line in now_in for line in was_in)
+    worktree = info.parent.parent
+    personal = _recorded_personal_names(roots.get("git-apm"))
+    covers = all(
+        p.startswith("/") and p.rsplit("/", 1)[-1] in personal and (worktree / p[1:]).is_file()
+        for p in added
+    )
+    if not (kept and added and covers):
+        return found
+    return [path for path in found if path != "git-info:exclude"]
 
 
 def capture(roots: Mapping[str, Path]) -> dict[str, ArtifactSnapshot]:

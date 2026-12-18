@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 34 consumer, producer and enterprise journeys, their
+The index names all 40 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -31,7 +31,9 @@ _ROOT = Path(__file__).parents[2]
 INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
-_ID = re.compile(r"^(J0[1-9]|J1[0-5]|J2[6-9]|J3[0-3]|P0[1-4]|E0[1-7])$")
+_ID = re.compile(
+    r"^(E01|E02|E03|E04|E05|E06|E07|E08|J01|J02|J03|J04|J05|J06|J07|J08|J09|J10|J11|J12|J13|J14|J15|J26|J27|J28|J29|J30|J31|J32|J33|J34|J35|J36|J37|J38|P01|P02|P03|P04)$"
+)
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")
 GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "J26", "J27", "P01", "E01"})
@@ -65,8 +67,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 34 or len(set(ids)) != 34:
-        problems.append(f"expected 34 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 40 or len(set(ids)) != 40:
+        problems.append(f"expected 40 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:
@@ -139,7 +141,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "34 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "40 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),
@@ -382,3 +384,72 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
         assert oracles.operation_for(tuple(argv[1:])).mutating is (writes or global_) or (
             argv[0] != "apm"
         )
+
+
+@pytest.mark.parametrize(
+    ("path", "line", "announced"),
+    [
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
+        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
+        (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
+    ],
+    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
+)
+def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
+    path: str, line: str, announced: bool
+) -> None:
+    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
+    label, so it announces that harness's MCP config file and nothing else."""
+    from tests.lifecycle.journeys.test_journeys import _announced
+
+    assert _announced(path, line) is announced
+
+
+def test_a_step_outcome_is_checked_under_key(tmp_path: Path) -> None:
+    """A step's ``outcome`` (has, lacks, absent) fails KEY on a user-scope file (J37, E08)."""
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".claude.json").write_text('{"fetch": 1}', encoding="utf-8")
+    world = SimpleNamespace(project=tmp_path / "project", home=home, apm_home=home / ".apm")
+    stub = SimpleNamespace(world=world)
+    step = {
+        "n": 5,
+        "outcome": {
+            "has": {"$HOME/.claude/.claude.json": ['"my-srv"']},
+            "lacks": {"$HOME/.claude/.claude.json": ['"fetch"']},
+            "absent": ["$HOME/.claude"],
+        },
+    }
+    facts = SimpleNamespace(step=step, text="", record=lambda *_a: None)
+
+    problems = _journey_runner().JourneyRun._key(stub, facts)
+
+    assert len(problems) == 3, problems
+    assert any("lacks '\"my-srv\"'" in p for p in problems), problems
+    assert any("$HOME/.claude still exists" in p for p in problems), problems
+    step["outcome"] = {"has": {"$HOME/.claude/.claude.json": ['"fetch"']}}
+    assert _journey_runner().JourneyRun._key(stub, facts) == []
+
+
+def test_a_step_env_value_names_a_world_path(tmp_path: Path) -> None:
+    """``$HOME/`` and ``$APM_HOME/`` env values resolve to the world's paths (E08 admin seam)."""
+    from types import SimpleNamespace
+
+    world = SimpleNamespace(project=tmp_path / "p", home=tmp_path / "h", apm_home=tmp_path / "a")
+    step = {"env": {"A": "$HOME/admin/policy.yml", "B": "$APM_HOME/x", "C": "plain", "D": 1}}
+    assert _journey_runner()._step_env(world, step) == {
+        "A": str(tmp_path / "h" / "admin" / "policy.yml"),
+        "B": str(tmp_path / "a" / "x"),
+        "C": "plain",
+        "D": "1",
+    }
+
+
+def _journey_runner():
+    """The journey runner module (step keys: outcome, $HOME env values; J37, E08)."""
+    from tests.lifecycle.journeys import test_journeys
+
+    return test_journeys

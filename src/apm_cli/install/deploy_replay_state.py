@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,8 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_undo import drop_undo as drop_undo  # re-exported
+from apm_cli.install.deploy_undo import run_undo as run_undo  # re-exported
 from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
@@ -169,11 +172,7 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     parent below the root, and remain one ``-g`` writes through (the user owns
     it, its hops and its target, and it reaches no APM or package tree).
     """
-    from apm_cli.utils.path_security import (
-        PathTraversalError,
-        has_symlink_component,
-        owned_link_target,
-    )
+    from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
 
     link = link_inside(inside)(line.get("path"), root)
     recorded = line.get("link")
@@ -185,12 +184,70 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
         or os.readlink(link) != recorded
     ):
         raise PathTraversalError("a journaled link changed since the interrupted install")
-    target = owned_link_target(link)
+    target = _journaled_link_target(link)
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
     if str(target) != line.get("resolved"):  # a hop swapped since: never followed
         raise LinkRepointed(_REPOINTED)
     return target
+
+
+def _journaled_link_target(link: Path) -> Path | None:
+    """The file *link* reaches as owned_link_target judges it, bound to its directory
+    where the platform can hold one; ``None`` when it is no longer followed."""
+    from apm_cli.utils.path_security import owned_link_target, publish_sites_supported
+
+    if not publish_sites_supported():
+        return owned_link_target(link)
+    from apm_cli.utils.atomic_io import borrowed_link_site
+
+    try:
+        with borrowed_link_site(link, followed=False) as site:
+            return site.target
+    except OSError:
+        return None
+
+
+def journaled_link(
+    line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]
+) -> Path | None:
+    """The link a ``base: link`` unit was written through, else ``None``."""
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if line.get("base") != "link" or not publish_sites_supported():
+        return None
+    return link_inside(inside)(line.get("path"), root)
+
+
+def apply_through_link(unit: Any, data: bytes) -> None:
+    """Put a ``base: link`` unit's journaled bytes back through its link (#5578).
+
+    The link is judged again and the bytes are published in the directory that
+    verdict judged, only while it is still the target the journal resolved;
+    the bytes must re-hash as journaled. Anything else raises ``OSError``.
+    """
+    from apm_cli.install.journal_modes import for_destination
+    from apm_cli.utils.atomic_io import borrowed_link_site, publish_bytes_at_site
+    from apm_cli.utils.content_hash import content_hash_of_bytes
+
+    if unit.kind != "file" or not isinstance(unit.mode, int):
+        raise OSError("a journaled link restores only a regular file")
+    if {"": content_hash_of_bytes(data)} != unit.expected:
+        raise OSError("restored bytes do not re-hash to the recorded hash")
+    with borrowed_link_site(unit.link, followed=False) as site:
+        if site.target != unit.path:
+            raise OSError(_REPOINTED)
+        publish_bytes_at_site(site, data, for_destination(unit.path, unit.mode, unit.copy))
+
+
+def read_no_follow(path: Path) -> bytes:
+    """The bytes of regular file *path*, refusing a symbolic link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return handle.read()
 
 
 def link_inside(inside: Callable[[Any, Path], Path]) -> Callable[[Any, Path], Path]:
@@ -466,12 +523,11 @@ def aborted_commit(header: Mapping[str, Any], abort: Mapping[str, Any], store: P
     The lockfile must be the one the failed commit wrote, or the one it replaced
     (already put back); anything else raises :class:`LockUnknown`.
     """
-    from apm_cli.install.deploy_snapshot import _read_no_follow
 
     recorded, prior = abort.get("prior"), None
     if recorded is not None:
         try:
-            prior = _read_no_follow(store / PRIOR_LOCK)
+            prior = read_no_follow(store / PRIOR_LOCK)
         except OSError as exc:
             raise LockUnknown(f"the journal copy of the lockfile is unreadable: {exc}") from None
         if hashlib.sha256(prior).hexdigest() != recorded:

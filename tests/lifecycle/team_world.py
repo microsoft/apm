@@ -64,7 +64,8 @@ def _harnesses(harness: str | Iterable[str] | None) -> tuple[str, ...]:
 
 
 def _git_config(path: Path, name: str, base_config: str | None) -> None:
-    """A developer's global git config: the base world's rewrites plus an identity."""
+    """A developer's global git config: the base world's (or the isolated
+    environment's) config plus an identity."""
     inherited = Path(base_config).read_text(encoding="utf-8") if base_config else ""
     path.write_text(
         f"{inherited}\n[user]\n\tname = {name}\n\temail = {name}@team.invalid\n"
@@ -232,7 +233,7 @@ class TeamWorld:
             isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
             env = dict(isolated.subprocess_env())
             base_home = str(isolated.home)
-            base_git_config = None
+            base_git_config = env.get("GIT_CONFIG_GLOBAL")  # create's quiet git (#7035)
         else:
             env = dict(self.base.env)
             base_home = str(self.base.home)

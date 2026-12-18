@@ -629,9 +629,20 @@ def _section_finding(path: str, data: bytes, later: bytes | None) -> tuple[bool,
         if _only_sections(data):
             return True, None
         return True, f"A3 {path}: removed bytes outside the managed section"
-    if _outside_sections(data) != _outside_sections(later):
+    if _user_text(data) != _user_text(later):
         return True, f"A3 {path}: bytes outside the managed section changed"
     return True, None
+
+
+# A managed block as its writer emits it, through the end marker's own newline
+# (personal_instructions._write: f"{MARK_START}\n{section}{MARK_END}\n").
+_BLOCK = re.compile(rb"(?:" + _SECTION.pattern + rb")(?:\r?\n)?", re.S)
+
+
+def _user_text(data: bytes) -> bytes:
+    """The user's bytes: everything but APM's managed blocks, compared EXACTLY (QL).
+    A removed block leaves nothing behind; a user blank line is the user's."""
+    return _BLOCK.sub(b"", data)
 
 
 def _outside_sections(data: bytes) -> bytes:

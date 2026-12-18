@@ -215,6 +215,23 @@ class TestCommandExecutor:
         assert "pre-compile command script exited with code 2; continuing" in message
         assert "scripts.log" in message
 
+    def test_two_failing_scripts_of_one_event_print_two_distinct_lines(self, capsys) -> None:
+        """I9 (#6997, P04): each failure line names its script by position, never by
+        its command text, so two failing scripts never print one line twice."""
+        from apm_cli.core.command_logger import CommandLogger
+
+        logger = CommandLogger("install")
+        for position, command in ((1, "secret-token-a"), (2, "secret-token-b")):
+            script = ScriptEntry(script_type="command", event="post-install", bash=command)
+            patcher, _ = _patch_popen(returncode=1)
+            with patcher, _spy_capture():
+                _execute_command(script, _make_event(), logger=logger, ordinal=(position, 2))
+        out = capsys.readouterr()
+        text = " ".join((out.out + out.err).split())
+        assert "exited with code 1; continuing (script 1 of 2)" in text, text
+        assert "exited with code 1; continuing (script 2 of 2)" in text, text
+        assert "secret-token" not in text, text
+
     def test_capped_output_warns_once_not_also_for_exit_code(self) -> None:
         script = ScriptEntry(script_type="command", event="pre-compile", bash="noisy")
         logger = MagicMock()

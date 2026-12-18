@@ -19,9 +19,7 @@ from apm_cli.install.manifest_journal import manifest_link_identity, register_ma
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
-from apm_cli.install.manifest_journal import (
-    rollback_manifest as _maybe_rollback_manifest,
-)
+from apm_cli.install.manifest_journal import rollback_manifest as _maybe_rollback_manifest
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
@@ -503,8 +501,12 @@ class InstallTransaction:
                     # A trust "yes" is saved once the lockfile write lands (#6825 review).
                     after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
-                    cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)
+                    after_lockfile_commit(  # a dead run's backups are recovery data until then
+                        lambda: self._report_resolution_cleanup_issues(
+                            self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
+                        )
+                    )
                     self._publish_deploy_evidence()
                     self._settle_manifest_journal()
                 if (
@@ -756,8 +758,7 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # The journal names the exact lockfile bytes just before they are
-        # written, and marks the commit once they are on disk (#6383).
+        # The journal names the lockfile bytes before their write, marks the commit after (#6383).
         authority.before_lockfile_write(journal._note_intent)
         # Settle at the durable commit, before any fallible post-commit action.
         self._manifest_waits = True
@@ -895,11 +896,7 @@ class InstallTransaction:
     def fail(self, error: BaseException) -> InstallResult:
         """Rollback and return a structured failed install result."""
         self.rollback()
-        return InstallResult(
-            disposition=InstallDisposition.FAILED,
-            exit_code=1,
-            error=error,
-        )
+        return InstallResult(disposition=InstallDisposition.FAILED, exit_code=1, error=error)
 
     def __enter__(self) -> InstallTransaction:
         """Enter this install attempt."""

@@ -333,12 +333,10 @@ _ALWAYS_ON = "Always-on marker for the Claude AGENTS.md route."
 
 
 def test_claude_routes_an_always_on_instruction_to_agents_md(lifecycle_world) -> None:
-    """#4005: with no compiled AGENTS.md carrying it, install keeps an always-on ('**')
-    instruction as its 0.37 Claude rule. A declared team's compile writes it to AGENTS.md
-    too, because AGENTS.md stays complete for every reader, including a teammate's
-    personal harness (#5393, #6981). The rule stays, so Claude reads the same bytes twice
-    until it dedupes at the reader (1.0.x). The package's skill and its path-scoped
-    instruction stay deployed across compile."""
+    """#4005: install keeps an always-on ('**') instruction as its 0.37 Claude rule.
+    A declared Claude-only team's compile leaves it out of AGENTS.md, because the
+    committed lock records that rule, so Claude reads it exactly once (#7014). The
+    package's skill and its path-scoped instruction stay deployed across compile."""
     use_policy(lifecycle_world, "allow")
     root = skill_package(LocalPackageFactory(lifecycle_world.root / "route-always"), "f-all")
     instruction = root / ".apm" / "instructions" / "f-all.instructions.md"
@@ -365,7 +363,7 @@ def test_claude_routes_an_always_on_instruction_to_agents_md(lifecycle_world) ->
     compiled = scenario.run("compile", credit=_assignments("compile", _SINGLE, "deployed"))
     agents = project / "AGENTS.md"
     compiled_text = agents.read_text(encoding="utf-8") if agents.is_file() else ""
-    assert _ALWAYS_ON in compiled_text, compiled.output
+    assert _ALWAYS_ON not in compiled_text, compiled.output
     assert (project / ".claude" / "rules" / "f-all.md").is_file(), compiled.output
     scenario.assert_deployed()
     _assert_route(scenario, "deployed", compiled=True, targets=("claude",))

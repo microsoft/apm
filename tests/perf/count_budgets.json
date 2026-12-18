@@ -255,10 +255,10 @@
         "pr": "#5345"
       },
       "fs.hashed_bytes": {
-        "budget": 429,
-        "measured": 408,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 971,
+        "measured": 924,
+        "reason": "measured with world git maintenance off, deterministic: every hashed byte of apm outdated is the world's GIT_CONFIG_GLOBAL file, read whole by git_config_memo._file_id (12 sha256 per run: the memo-hit check plus the miss's before/after fingerprints); #7036's create() adds [maintenance] auto = false and [gc] auto = 0, so the file is 77 B, not 34 B (12 x 34 = 408 -> 12 x 77 = 924); with gc.auto and maintenance.auto back on the run measures 408 again. cost: +43 B per fingerprint, +516 B per run, fixture bytes only, no new open, stat, hash or spawn; no product change",
+        "pr": "#7036"
       },
       "fs.lockfile_reads": {
         "budget": 2,
