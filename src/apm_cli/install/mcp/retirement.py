@@ -36,22 +36,25 @@ def retire_mcp_claims(
     from apm_cli.integration.mcp_integrator import keeping_edited_mcp_entries
 
     stale_servers, cleanup_owners, exclude = stale
-    retirements: list[Retirement] = [(target, names, None) for target, names in deselected.items()]
-    retirements += [
-        (owner, stale_servers & owned, exclude)
-        for owner, owned in sorted(cleanup_owners.items(), key=lambda item: item[0] or "")
+    # Each run carries its kind: only a stale one (no longer declared) may release an edit.
+    runs: list[tuple[Retirement, bool]] = [
+        ((target, set(names), None), False) for target, names in deselected.items() if names
     ]
-    planned = [(runtime, set(names), exclude) for runtime, names, exclude in retirements if names]
+    runs += [
+        ((owner, stale_servers & owned, exclude), True)
+        for owner, owned in sorted(cleanup_owners.items(), key=lambda item: item[0] or "")
+        if stale_servers & owned
+    ]
+    planned = [run for run, _stale in runs]
     removed: dict[str | None, builtins.set] = {}
-    stale_runs = len(planned) - sum(1 for _target, names in deselected.items() if names)
     released: builtins.set = set()
     try:
-        for index, (runtime, names, exclude) in enumerate(planned):
-            if index < len(planned) - stale_runs:  # a still-declared server: never released
-                remove(names, runtime, exclude)
+        for (runtime, names, run_exclude), releases_edits in runs:
+            if not releases_edits:  # a still-declared server: never released
+                remove(names, runtime, run_exclude)
             else:
                 with keeping_edited_mcp_entries() as edited:
-                    remove(names, runtime, exclude)
+                    remove(names, runtime, run_exclude)
                 released |= edited
             removed.setdefault(runtime, set()).update(names)
     except RequiredIntegrationError:
