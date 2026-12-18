@@ -10,13 +10,17 @@
   "properties": [
     "transaction.committed_command_finishes"
   ],
-  "why_missed": "crash cells judged the deployed files and the lockfile at mark_commit, not the personal overlay receipt the run publishes after its commit; no command kill point covered update with a personal overlay until #7000",
+  "why_missed": "crash cells judged the deployed files and the lockfile at mark_commit, not the personal overlay receipt the run publishes after its commit; no command kill point covered update with a personal overlay until #7000; the kill matrix never killed between the journal delete and the marker persist; no cell ran a pre-script that forgets invocation memos",
   "regression_tests": [
     "tests/lifecycle/crash/test_command_kill_points.py::test_a_kill_in_a_command_without_kill_points_leaves_pre_or_converged_state",
     "tests/lifecycle/crash/test_command_kill_points.py::test_a_plain_install_after_a_killed_overlay_update_commit_finishes_it",
     "tests/lifecycle/crash/test_command_kill_points.py::test_a_recovery_killed_before_it_publishes_still_leaves_the_run_to_finish",
     "tests/lifecycle/crash/test_command_kill_points.py::test_an_update_dropping_the_last_dependency_killed_at_its_commit_converges_on_one_rerun",
-    "tests/unit/install/test_deploy_snapshot.py::test_a_settled_commit_is_reported_so_the_rerun_finishes_it"
+    "tests/unit/install/test_deploy_snapshot.py::test_a_settled_commit_is_reported_so_the_rerun_finishes_it",
+    "tests/lifecycle/crash/test_command_kill_points.py::test_a_recovery_killed_right_after_its_journal_is_settled_still_finishes_the_run",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_kill_right_after_the_settled_journal_goes_still_leaves_its_marker",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_settled_journal_stays_when_its_marker_cannot_be_written",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_script_that_forgets_memos_cannot_strand_the_settled_marker"
   ],
   "negative_control": "mutation: src/apm_cli/install/deploy_snapshot.py _replay_store settle branch `return ReplayOutcome(settled=1)` -> `return ReplayOutcome()` -> tests/unit/install/test_deploy_snapshot.py::test_a_settled_commit_is_reported_so_the_rerun_finishes_it[lock-committed] red, and the update-with-overlay/DeployJournal.mark_commit:before|after kill cells red (one rerun does not converge: project/.git/apm/harness-overlay.json differs); the [not-committed] param is the control: an uncommitted journal restores and reports nothing settled; double fault: removing the settled marker at settle (unlink right after note_settled_commit's write, the in-process-memo-only behaviour of 68cb98c9) -> test_a_recovery_killed_before_it_publishes_still_leaves_the_run_to_finish[before|after] red (harness-overlay.json differs after run 3), also red with 68cb98c9's src; clear_settled_commit leaving the marker -> the owner cell red (a finished run must leave no settled-* marker and the next command recalls nothing); last dependency dropped (Copilot review): without the fix the rerun of update-dropping-last-with-overlay killed at DeployJournal.mark_commit:before|after leaves its settled marker (update's service-only gate said nothing to update; with that gate alone, is_no_work_install still skipped the pipeline); the control update prints no 'Finishing an interrupted update' line, and a dependency-free update with nothing settled still reports nothing to update (test_commands_config_coverage no-deps cells)"
 }

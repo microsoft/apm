@@ -669,6 +669,22 @@ def note_settled_commit(apm_dir: Path) -> None:
     _remember(True)
 
 
+def settle_commit_marker(header: Mapping) -> bool:
+    """Persist a committed journal's settled marker BEFORE the journal goes (#7007), so a
+    kill between the two still leaves a recovery record. A marker that cannot be written
+    keeps the journal (False): the next command settles it again, and this command still
+    finishes the run. cost: one small synced write per settle."""
+    workspace = header.get("workspace")
+    if not isinstance(workspace, str):
+        return True
+    try:
+        note_settled_commit(Path(workspace))
+    except OSError:
+        _remember(True)
+        return False
+    return True
+
+
 def recall_settled_commit(apm_dir: Path) -> None:
     """At a recovery entry: a marker left by an earlier settle means this command
     finishes that run too. cost: one lstat per command."""
@@ -683,10 +699,19 @@ def clear_settled_commit(apm_dir: Path) -> None:
     settled run is finished: drop the marker. It runs after the lockfile committed, so a
     refused unlink (EACCES) keeps the marker rather than failing the command: the next
     command runs its install pass again, which converges. cost: one unlink when present."""
-    if settled_interrupted_commit():
+    if settled_commit_pending(apm_dir):
         with contextlib.suppress(OSError):
             unlink_in(None, _settled_marker(apm_dir))
         _remember(False)
+
+
+def settled_commit_pending(apm_dir: Path) -> bool:
+    """Whether a settled run for *apm_dir* is still owed its publish: the memo, or the
+    durable marker itself when user code (a lifecycle script) forgot this command's memos
+    (#7007). cost: one lstat when the memo says no."""
+    from apm_cli.utils.path_security import present
+
+    return settled_interrupted_commit() or present(_settled_marker(apm_dir))
 
 
 def settled_interrupted_commit() -> bool:

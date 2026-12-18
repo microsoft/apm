@@ -195,3 +195,30 @@ def test_an_update_dropping_the_last_dependency_killed_at_its_commit_converges_o
     assert not markers, f"the rerun left a settled marker: {markers}"
     problems = law_problems(cell)
     assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_recovery_killed_right_after_its_journal_is_settled_still_finishes_the_run(
+    tmp_path: Path, side: str
+) -> None:
+    """#7007 review: update with a personal overlay killed at its deploy commit, then its
+    recovery run killed right after replay deleted the settled journal. The settled marker
+    was persisted before that delete, so the next update still finishes the run."""
+    (key,) = [
+        k
+        for k in COMMAND_KILL_POINTS
+        if k.startswith("update-with-overlay/") and "mark_commit" in k
+    ]
+    markers: list[str] = []
+    cell = run_kill_cell(
+        tmp_path,
+        COMMAND_KILL_POINTS[key],
+        side,
+        second_kill="apm_cli.install.journal_modes:remove_store:after",
+        before_next=_settled_markers(markers),
+    )
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    assert not markers, f"run 3 left a settled marker: {markers}"
+    problems = law_problems(cell)
+    assert not problems, "\n".join(problems)

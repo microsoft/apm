@@ -513,9 +513,9 @@ def publish_established(ctx) -> None:
 
         _after_commit(ctx, note_revisions)
     publish_personal(ctx)
-    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_interrupted_commit
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
 
-    if settled_interrupted_commit():  # last: a settled run (#7007) is finished once published
+    if settled_commit_pending(ctx.apm_dir):  # last: a settled run (#7007) finishes on publish
         from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
 
         apm_dir = ctx.apm_dir

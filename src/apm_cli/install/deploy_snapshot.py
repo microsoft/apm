@@ -837,8 +837,8 @@ def _replay_store(
             put_back, prior = _links.aborted_commit(header, abort, store)
             vouched = ledger(prior)
         elif _links.settles(header, marks, committed):
-            # The killed install's lockfile reached disk: its deployment is committed.
-            _modes.remove_store(store)
+            if _links.settle_commit_marker(header):  # committed: its marker persists first
+                _modes.remove_store(store)
             return ReplayOutcome(settled=1)
         else:
             vouched = ledger()
