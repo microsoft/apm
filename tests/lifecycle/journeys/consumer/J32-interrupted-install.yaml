@@ -81,24 +81,16 @@ steps:
     files: [apm_modules/]
     key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
   # Step 9 (G8, R9): removing the last team harness is killed before its deploy journal
-  # records a write: nothing durable may change until it commits.
+  # records a write. The R9 crash promise (QL ruling) allows the command's own write
+  # (apm.yml) at the kill; no user byte may change, and the rerun must converge.
   - n: 9
     seam: killed-before-deploy-record
     run: [apm targets remove claude]
     exit: 137
-    files: []
-  # Step 10 runs it again uninterrupted: the removal converges. While #6966 stands the
-  # killed step 9 already wrote apm.yml; its fix moves apm.yml into this step's files.
+    files: [apm.yml]
+  # Step 10 runs it again uninterrupted: the removal converges.
   - n: 10
     run: [apm targets remove claude]
     exit: 0
     files: [apm.lock.yaml, .claude/skills/s1/SKILL.md]
     key_lines: ["Team targets in apm.yml: none (the team commits no harness files)"]
-known_cells:
-  # G8 group C: targets remove publishes apm.yml before its deploy and lockfile commit,
-  # so the killed removal already changed apm.yml (QL triage deputy, 2026-12-17).
-  - id: targets-remove-publishes-apm-yml-before-commit
-    law: O9
-    tracking: "#6966"
-    step: 9
-    match: "unexpected change apm\\.yml"

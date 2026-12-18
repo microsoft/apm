@@ -138,8 +138,8 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 # A update+overlay leaves only empty directories (#6403); B the rerun of an update
 # killed at its deploy commit never records the personal overlay receipt (#7007,
 # G-OVERLAY-CRASH-REPLAY);
-# C targets remove and D uninstall publish apm.yml before their lockfile commit, and
-# D's rerun refuses (#6966). Strict, never credited; the ceiling only shrinks.
+# C a killed targets remove leaves an empty .claude/rules after the rerun (#6403);
+# D the uninstall rerun refuses as ruled but leaves the lock naming the package (#6998). Strict, never credited; the ceiling only shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
 _B_SIGNATURE = (
     rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
@@ -171,10 +171,10 @@ _RECEIPT_B = KnownFailure(
     "#7007", "a crash-replayed update never writes the personal overlay receipt", _B_SIGNATURE
 )
 _REMOVE_C = KnownFailure(
-    "#6966", "targets remove publishes apm.yml before its lockfile commit", _C_SIGNATURE
+    "#6403", "the rerun leaves an empty .claude/rules after a killed targets remove", _C_SIGNATURE
 )
 _UNINSTALL_D = KnownFailure(
-    "#6966", "uninstall publishes apm.yml before its lockfile commit", _D_SIGNATURE
+    "#6998", "the refused rerun leaves the lock naming the removed package", _D_SIGNATURE
 )
 COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
     **{
