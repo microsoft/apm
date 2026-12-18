@@ -574,6 +574,51 @@ def test_a_reselection_lists_tags_once_and_records_a_final_chain(tmp_path: Path)
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
 
 
+def test_a_range_restart_keeps_the_update_scope_the_download_callback_holds(
+    tmp_path: Path,
+) -> None:
+    """RC4 B (#6901): a targeted update shares one update-key set between the resolver
+    and the install's download callback, which captured it before resolution. A range
+    re-pick restarts the pass and resets the scope to the requested keys; it must reset
+    that same set in place, so the callback never checks an abandoned pass's scope (a
+    transitive moving-ref dep reused stale)."""
+    _project(tmp_path, "^1.0.0", "<1.5", transitive=True)
+    parent = tmp_path / "apm_modules" / "org" / "parent"
+    _manifest(parent, "parent", ["org/mid"])
+    _manifest(tmp_path / "apm_modules" / "org" / "mid", "mid", ["org/shared#<1.5"])
+    refs = Mock()
+    refs.list_remote_refs = lambda dep: [
+        RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=sha * 40)
+        for tag, sha in (("v1.4.0", "c"), ("v1.6.0", "d"))
+    ]
+    captured = {"org/parent"}  # the set resolve.py's download callback closes over
+    seen: list[bool] = []
+    resolver = None
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        seen.append(resolver._update_keys is captured)
+        if dep_ref.ref_kind == "semver":
+            dep_ref.reference = f"v{getattr(dep_ref, 'range_pick', None) or '1.6.0'}"
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    resolver = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+        update_refs=True,
+        update_keys=captured,
+    )
+    graph = resolver.resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    # A restart happened: the re-selection pass took the lower release.
+    assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "v1.4.0"
+    assert resolver._update_keys is captured
+    assert seen and all(seen), seen
+    assert "org/parent" in captured
+
+
 @pytest.mark.parametrize("prefix", ["v", ""], ids=["v-tags", "bare-tags"])
 def test_a_root_entry_with_several_root_edges_records_the_first_root_range(
     tmp_path: Path, prefix: str
