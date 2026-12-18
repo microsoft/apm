@@ -211,7 +211,7 @@ See also: [Install failures](../install-failures/)
 Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.39.2, newer than this APM 0.39.1. An older APM can drop or misread what a newer one recorded. Nothing was changed.
 ```
 
-Cause and fix: APM 0.37.0 to 0.39.1 refuse a lockfile written by any newer APM. Upgrade to 0.39.2 or later, which only warns when the lockfile format is supported. See [Lockfile written by a newer APM](../install-failures/#lockfile-written-by-a-newer-apm).
+Cause and fix: APM 0.37.0 to 0.39.1 refuse a lockfile written by any newer APM; upgrade as [Upgrade order](../../reference/compatibility/#upgrade-order) describes.
 
 ### `Unsupported lockfile version '<N>'`
 
