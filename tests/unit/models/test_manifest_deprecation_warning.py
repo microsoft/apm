@@ -203,3 +203,33 @@ def test_prospective_parse_can_opt_out_explicitly(tmp_path, capsys):
     _parse(tmp_path / "apm.yml", "target: claude\n", warn_deprecated=False)
 
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("body", "warning"),
+    [
+        pytest.param("target: claude\n", _TARGET_WARNING, id="target-key"),
+        pytest.param(
+            "targets: [claude, x-acme-tool]\n",
+            "[!] apm.yml declares vendor target 'x-acme-tool', which has no registered "
+            "handler in this APM version; nothing is deployed for it.",
+            id="vendor-target",
+        ),
+    ],
+)
+def test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_parse(
+    tmp_path, capsys, body, warning
+):
+    """S79 class (#6660 x #6633): the <VAR> probe parses apm.yml muted before the command
+    does; the command's own parse still prints each once-only manifest warning, once."""
+    from apm_cli.install.removed_placeholders import _authored_mcp_servers
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(f"name: demo\nversion: 1.0.0\n{body}", encoding="utf-8")
+    _authored_mcp_servers(manifest)
+    assert capsys.readouterr().err == ""
+
+    _parse(manifest, body)
+    _parse(manifest, body)
+
+    assert _flat(capsys.readouterr().err).count(_flat(warning)) == 1
