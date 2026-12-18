@@ -152,7 +152,7 @@ it; `required: true` refuses every bypass.
 NOT an org policy. The org policy comes from discovery or a
 [policy source](#policy-source); the machine policy comes from the machine.
 
-See: [Set a machine policy](../../enterprise/apm-policy/#set-a-machine-policy-as-an-administrator).
+See: [Set a machine policy](../../enterprise/govern-every-machine/#set-a-machine-policy-as-an-administrator).
 Source: `src/apm_cli/policy/admin_source.py`.
 
 ### manifest
@@ -249,7 +249,7 @@ NOT project discovery. A project finds its org policy from its git remote;
 `-g` commands discover nothing, so without a policy source they enforce no
 org policy.
 
-See: [Govern user-scope installs](../../enterprise/apm-policy/#govern-user-scope-installs).
+See: [Govern user-scope installs](../../enterprise/govern-every-machine/#govern-user-scope-installs).
 Source: `src/apm_cli/policy/selected_source.py`.
 
 ### primitive

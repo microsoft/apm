@@ -53,7 +53,7 @@ apm policy status [OPTIONS]
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |
 | `--check` | Exit `1` when no usable policy is resolved (any `outcome` other than `found`). Default exit is always `0`. |
-| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: without the `policy-source` key, `outcome` is `no_git_remote` and `source` is `none`; with it set, status reports that source. See [Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs). |
+| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: without the `policy-source` key, `outcome` is `no_git_remote` and `source` is `none`; with it set, status reports that source. See [Govern user-scope installs](../../../enterprise/govern-every-machine/#govern-user-scope-installs). |
 
 Direct policy URLs should not embed credentials. Cache metadata and command
 output omit URL userinfo, query strings, and fragments.
