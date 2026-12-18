@@ -292,11 +292,15 @@ def detected_choice(
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
-def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
-    """Remember each dropped harness its lock records name (T13): never a personal signal."""
+def _left_team(project_root: Path, team: Iterable[str]) -> set[str]:
+    """Each dropped harness its lock records name (T13): never a personal signal."""
     owners, legacy = lock_owners(project_root)
     gone = {*_known_harnesses(), *owners} - set(team)
-    gone = {name for name in gone if name in owners or _project_dir(name) in legacy}
+    return {name for name in gone if name in owners or _project_dir(name) in legacy}
+
+
+def _remember_left_team(project_root: Path, gone: set[str]) -> None:
+    """Record *gone* (:func:`_left_team`); queued until the install commits (E08)."""
     known = set(_read_state(project_root).get("left_team") or ())
     if gone - known:
         _write_state(project_root, "left_team", sorted(known | gone))
@@ -596,11 +600,16 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     # Retired only once the install commits: a refused run keeps the receipt and the
     # personal instruction section (#6761 review).
     _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
-    _remember_left_team(ctx.project_root, split.team)
+    # Recorded once the install commits, so a refused run changes no overlay state (E08);
+    # a --target run narrows itself, never the team, so left is judged on the declared set.
+    left = _left_team(ctx.project_root, split.team if split.declared is None else split.declared)
+    _after_commit(ctx, lambda: _remember_left_team(ctx.project_root, left))
     saved = read_saved_choice(ctx.project_root)
     from apm_cli.core.target_detection import eligible_personal_targets, excluded_personal_defaults
 
     choice = personal_choice(ctx.project_root)
+    if choice.source == SOURCE_UNTRACKED and left:  # this run already treats them as left
+        choice = PersonalChoice(tuple(n for n in choice.harnesses if n not in left), choice.source)
     personal = personal_targets(split, choice)
     outside = [n for n in choice.harnesses if n not in {*split.team, *(split.declared or ())}]
     for name, why in excluded_personal_defaults(outside, flag_gate=True) if ctx.logger else ():
@@ -923,8 +932,9 @@ def publish_personal(ctx) -> None:
     Called once the run's lockfile is staged."""
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+    from apm_cli.install.post_commit_state import guarded
 
-    for action in getattr(ctx, "personal_publish", None) or ():
+    for action in map(lambda a: guarded(ctx, a), getattr(ctx, "personal_publish", None) or ()):
         if not after_frozen_verdict(action):  # --frozen stages nothing: its verdict (I7)
             after_lockfile_commit(action)
     ctx.personal_publish = []
