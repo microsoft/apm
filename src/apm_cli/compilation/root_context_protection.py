@@ -260,6 +260,9 @@ def dedup_rule_instructions(
     if config.no_dedup:
         info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
         return primitives, False, dedup_coverage
+    names = team_target_names(base_dir) if team_known else None
+    if names is not None and len(names) == 1 and get_dedup_rules_dir(names[0]) is not None:
+        shape = names[0]  # one harness with its own rules dir: antigravity shares "agents"
     dedup_rules = get_dedup_rules_dir(shape)
     if dedup_rules is None:
         return primitives, False, dedup_coverage
