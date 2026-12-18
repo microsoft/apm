@@ -397,9 +397,11 @@ closed. APM never applies the weaker subset that happened to resolve.
 
 A child can add restrictions but never remove a parent's. A child `[]` on a
 `deny` or `require` list adds nothing and does not clear the inherited
-entries. One field widens instead: `unmanaged_files.exclude` entries are
-unioned, so a child can exclude more paths from the parent's
-unmanaged-files check.
+entries. `unmanaged_files.exclude` entries are unioned into the merged rule,
+but each policy in the chain is still checked with its own exclusions: a
+child's exclusion never hides a file the parent's check flags. A file is
+reported with the strictest action among the policies that flag it. Put an
+exclusion the whole chain needs in the parent policy.
 
 | Field family                | Merge rule                                                                       |
 |-----------------------------|----------------------------------------------------------------------------------|
@@ -418,7 +420,7 @@ unmanaged-files check.
 | `mcp.require_pinned_version` | Logical OR -- once a parent enables it, child cannot relax.                     |
 | `manifest.scripts`          | Stricter wins (`deny` > `allow`).                                                |
 | `unmanaged_files.action`    | Stricter wins (`deny` > `warn` > `ignore`).                                      |
-| `unmanaged_files.exclude`   | Union, deduplicated; additive-only. `null` and `[]` both preserve the parent list; a child cannot clear an inherited `exclude`. |
+| `unmanaged_files.exclude`   | Union, deduplicated; `null` and `[]` both preserve the parent list. A child's entries never suppress a file the parent's own check flags. |
 | `security.audit.on_install` | Stricter wins (`block` > `warn` > `off`). `null` is transparent.                 |
 | `security.audit.external`   | Union, deduplicated. `null` is transparent.                                      |
 | `security.audit.scanners`   | Union of scanner names; per scanner `allow_args` is AND-merged (any ancestor `false` wins -- tightening). `null` is transparent.                  |

@@ -536,8 +536,9 @@ pre-release highest tag reports `up-to-date`).
 Inheritance is tighten-only: a child policy can add restrictions but never
 remove ones its parent set. On `deny` and `require` lists a child `[]` adds
 nothing and the parent's entries still apply; on allow lists a child `[]`
-narrows to nothing (no package is allowed). One exception widens:
-`unmanaged_files.exclude` is unioned. Fields merge as follows:
+narrows to nothing (no package is allowed). `unmanaged_files.exclude` is
+unioned, but each policy is still checked with its own exclusions, so a child's
+exclusion never hides a file the parent flags. Fields merge as follows:
 
 | Field | Merge rule |
 |-------|-----------|
