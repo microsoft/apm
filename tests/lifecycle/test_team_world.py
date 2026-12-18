@@ -395,15 +395,31 @@ def test_every_isolated_environment_quiets_git_maintenance(tmp_path: Path) -> No
     """#7035: IsolatedApmEnvironment.create is the one owner of the world's git
     maintenance keys, so every world built on it (builder, TeamWorld, GateWorld,
     scenarios) runs git with auto-maintenance off.
-    Control: the same git without the environment's config reports both unset."""
+    Control: the same git without the environment's config reports both unset.
+    The probes run outside any repository (cwd=tmp_path): a CI checkout's local
+    gc.auto=0 (actions/checkout writes it) would answer them otherwise, as the
+    CI-shaped control shows."""
     env = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ)).subprocess_env()
-    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+    bare = {**env, "GIT_CONFIG_GLOBAL": os.devnull}
+    checkout = tmp_path / "checkout"
+    subprocess.run(("git", "init", "-q", str(checkout)), env=env, check=True)
+    with (checkout / ".git" / "config").open("a", encoding="utf-8") as local:
+        local.write("[gc]\n\tauto = 0\n")
+
+    def probe(key: str, probe_env: dict[str, str], cwd: Path) -> tuple[int, str]:
         read = subprocess.run(
-            ("git", "config", "--get", key), env=env, capture_output=True, text=True, check=False
+            ("git", "config", "--get", key),
+            cwd=cwd,
+            env=probe_env,
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        assert (read.returncode, read.stdout.strip()) == (0, wanted), key
-        bare = {**env, "GIT_CONFIG_GLOBAL": os.devnull}
-        unset = subprocess.run(
-            ("git", "config", "--get", key), env=bare, capture_output=True, text=True, check=False
-        )
-        assert (unset.returncode, unset.stdout) == (1, ""), key
+        return read.returncode, read.stdout.strip()
+
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        assert probe(key, env, tmp_path) == (0, wanted), key
+        assert probe(key, bare, tmp_path) == (1, ""), key
+    # CI-shaped control: inside a checkout with a local gc.auto=0, the /dev/null
+    # control no longer reads unset, so it could not prove create's keys there.
+    assert probe("gc.auto", bare, checkout) == (0, "0")
