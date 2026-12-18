@@ -425,3 +425,55 @@ def test_install_g_then_audit_accepts_a_dependency_context_link(scene: HarnessSc
     )
 
     assert audit.returncode == 0, describe(audit)
+
+
+_NO_FROZEN = re.compile(r"run '([^']*--no-frozen[^']*)'")
+
+
+def _drifted_local_package_audit(scene: HarnessScene, cwd: Path, *scope: str) -> CommandResult:
+    """Install a local package at the scope, change its source, then ``audit --ci``."""
+    factory = LocalPackageFactory(scene.isolated.package_root)
+    package = factory.create("drift-pack")
+    factory.add_agent(package, "drifter", _agent("First."))
+    install = ("install", *scope, str(package.root), "--target", "copilot", "--no-policy")
+    result = scene.runner.run(install, cwd=cwd, env=scene.env)
+    assert result.returncode == 0, describe(result)
+    agent = next(package.root.rglob("drifter.agent.md"))
+    agent.write_text(_agent("Second."), encoding="utf-8")
+    return scene.runner.run(("audit", "--ci", "--no-fail-fast"), cwd=cwd, env=scene.env)
+
+
+@pytest.mark.parametrize("user_scope", [True, False], ids=["user-scope", "project-control"])
+def test_a_local_content_drift_remedy_runs_verbatim_and_converges_in_its_scope(
+    scene: HarnessScene, user_scope: bool
+) -> None:
+    """I3/I8 (false remedy): content-integrity names local content drift with a remedy
+    for the audited scope. At user scope it is ``apm install -g --no-frozen`` (never a
+    project command, which would write a project lock); run verbatim, the next audit
+    passes. The project control keeps ``apm install --no-frozen``."""
+    if user_scope:
+        cwd, scope = scene.isolated.config_root, ("-g",)
+    else:
+        cwd, scope = scene.isolated.work_root / "drift-project", ()
+        cwd.mkdir()
+        (cwd / "apm.yml").write_text(
+            "name: project\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
+        )
+    audit = _drifted_local_package_audit(scene, cwd, *scope)
+    text = flat((audit.stdout + audit.stderr).replace("|", " "))  # the table wraps cells
+    assert audit.returncode == 1, describe(audit)
+    printed = _NO_FROZEN.findall(text)
+    assert len(set(printed)) == 1, describe(audit)
+    expected = "apm install -g --no-frozen" if user_scope else "apm install --no-frozen"
+    assert printed[0] == expected, describe(audit)
+
+    fixed = scene.runner.run(tuple(printed[0].split()[1:]), cwd=cwd, env=scene.env)
+
+    assert fixed.returncode == 0, describe(fixed)
+    again = scene.runner.run(("audit", "--ci", "--no-fail-fast"), cwd=cwd, env=scene.env)
+    assert again.returncode == 0, describe(again)
+    assert (
+        not (scene.isolated.config_root / "apm.lock.yaml").is_file()
+        or user_scope
+        or ("drift-pack" not in (scene.isolated.config_root / "apm.lock.yaml").read_text("utf-8"))
+    ), "a project remedy wrote the user lockfile"

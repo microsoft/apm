@@ -85,10 +85,11 @@ def edited_file_remediations(
     from apm_cli.core import remediation
 
     if bundle:
-        return (remediation.RESTORE_BUNDLE_EDITED.bind(subject="the edited bundle files"),)
+        restore = remediation.RESTORE_BUNDLE_EDITED.bind(subject="the edited bundle files")
+        return (restore.for_scope(user_scope=user_scope),)
     restore = remediation.RESTORE_EDITED.bind(subject="the edited files")
     if user_scope:
-        return (restore.with_command("apm install -g"),)
+        return (restore.for_scope(user_scope=True),)
     return (restore, remediation.LOCAL_EDITS_EXPORT) if exportable else (restore,)
 
 

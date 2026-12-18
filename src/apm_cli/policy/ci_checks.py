@@ -25,7 +25,7 @@ from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
 from ..security.trust_fingerprint import read_only_plugin_pass
-from .kept_mcp_audit import audit_claims
+from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
@@ -696,6 +696,7 @@ def audit_mcp_view(
     return view, admission
 
 
+@pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -749,8 +750,10 @@ def _check_config_consistency(
         else None
     )
 
-    # No MCP deps at all -- nothing to check
-    if not view.configs and not stored_configs and not view.problems:
+    # No MCP deps at all -- nothing to check, unless a claim or a pending row's config
+    # is stale or unreadable (#4864: never read as absence).
+    claim_notes = claims.notes() if claims is not None else []
+    if not view.configs and not stored_configs and not view.problems and not claim_notes:
         if changed_notice is not None:
             return changed_notice
         return CheckResult(
@@ -776,7 +779,7 @@ def _check_config_consistency(
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
-    details.extend(claims.notes() if claims is not None else ())
+    details.extend(claim_notes)
 
     if not details:
         if changed_notice is not None:
@@ -1205,17 +1208,21 @@ def _check_content_integrity(
         parts.extend(local_drift)
         remedies.append(
             "restore the locked local content, or "
-            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()
+            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
         )
     if staged_drift:
         parts.append(f"{len(staged_drift)} staged file(s) with hash drift")
-        remedies.append(remediation.STAGED_BUNDLE_DRIFT.clause())
+        remedies.append(remediation.STAGED_BUNDLE_DRIFT.for_scope(user_scope=user_scope).clause())
     if missing_ownership:
         parts.append(f"{len(missing_ownership)} file(s) without deployment ownership")
-        remedies.append(remediation.DEPLOYMENT_OWNERSHIP_MISSING.clause())
+        remedies.append(
+            remediation.DEPLOYMENT_OWNERSHIP_MISSING.for_scope(user_scope=user_scope).clause()
+        )
     if unresolved_hash_paths:
         parts.append(f"{len(unresolved_hash_paths)} unsafe or unresolved deployed path(s)")
-        remedies.append(remediation.MANAGED_PATHS_UNRESOLVED.clause())
+        remedies.append(
+            remediation.MANAGED_PATHS_UNRESOLVED.for_scope(user_scope=user_scope).clause()
+        )
     summary = "; ".join(parts)
     remedy = "; ".join(remedies)
     return CheckResult(
@@ -1919,6 +1926,8 @@ def run_baseline_checks(
     ):
         return result
 
+    from ..install.mcp.mcp_destinations import mcp_runtime_selection
+
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
     # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
     claims = (
@@ -1931,6 +1940,10 @@ def run_baseline_checks(
             user_scope=user_scope,
             prepared_replay=prepared_replay,
             no_policy=no_policy,
+            # The runtimes install selects, from the one source both read (#6655).
+            selected_runtimes=mcp_runtime_selection(
+                deployment_root, user_scope=user_scope, manifest=manifest
+            ),
         )
     )
     if (
@@ -1945,6 +1958,7 @@ def run_baseline_checks(
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
                     claims=claims,
+                    user_scope=user_scope,
                 )
             )
         )
