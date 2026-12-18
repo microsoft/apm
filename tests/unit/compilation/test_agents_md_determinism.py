@@ -230,3 +230,30 @@ def test_a_declared_claude_team_omits_what_its_lock_records_as_claude_rules(
     for line in ("Type every function.", "Be kind in reviews.", "Prefer interfaces."):
         assert (line not in text) == (line in omitted), text
     assert "Cite the spec." in text, text
+
+
+@pytest.mark.parametrize(
+    "lock",
+    [
+        pytest.param("lockfile_version: '4'\ndependencies: [\n", id="garbage-yaml"),
+        pytest.param("- .claude/rules/py.md\n- .claude/rules/kind.md\n", id="non-mapping"),
+        pytest.param("", id="empty"),
+        pytest.param(None, id="absent"),
+    ],
+)
+def test_an_unreadable_lock_omits_nothing_from_a_claude_only_agents_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock: str | None
+) -> None:
+    """#7014 fail-safe: under exactly [claude], a lock compile cannot read as a mapping
+    (garbage YAML, a list, an empty file) or no lock at all records no Claude rule, so
+    AGENTS.md keeps every instruction, whatever rule files sit on disk (never zero)."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = _project(tmp_path / "p", "[claude]", _LOCKED_SOURCES)
+    _installed(root, "claude")
+    if lock is not None:
+        (root / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+
+    text = b"".join(_compiled(root, "claude").values()).decode("utf-8")
+
+    for line in ("Type every function.", "Be kind in reviews.", "Prefer interfaces."):
+        assert line in text, text
