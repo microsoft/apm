@@ -700,3 +700,66 @@ def test_without_descriptor_writes_a_user_scope_hook_config_link_is_read_as_befo
     assert target == world.judged / "x.json"
     assert read == json.loads(_JUDGED)
     assert world.link.is_symlink()
+
+
+def _without_descriptor_sites(monkeypatch: pytest.MonkeyPatch) -> None:
+    without_rename = frozenset(f for f in os.supports_dir_fd if f.__name__ != "rename")
+    monkeypatch.setattr(os, "supports_dir_fd", without_rename)
+
+
+def _rejected_route(world: _World, rejected: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make the link's route one user scope does not follow; return the file it names."""
+    if rejected == "package-source":
+        _point(world.route, world.other)
+        return world.other / "x.json"
+    if rejected == "apm-home":
+        apm_home = world.home / ".apm"
+        apm_home.mkdir(exist_ok=True)
+        (apm_home / "x.json").write_bytes(_OTHER)
+        _point(world.route, apm_home)
+        monkeypatch.setenv("APM_HOME", str(apm_home))
+        return apm_home / "x.json"
+    monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(world.judged))
+    return world.judged / "x.json"
+
+
+@pytest.mark.parametrize("rejected", ["package-source", "apm-home", "foreign"])
+def test_without_descriptor_writes_a_rejected_hook_config_link_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected: str
+) -> None:
+    from apm_cli.utils.path_security import PathTraversalError
+
+    world = _world(tmp_path)
+    monkeypatch.setenv("HOME", str(world.home))
+    monkeypatch.delenv("APM_HOME", raising=False)
+    named = _rejected_route(world, rejected, monkeypatch)
+    before = named.read_bytes()
+    _without_descriptor_sites(monkeypatch)
+
+    with pytest.raises(PathTraversalError) as refused:
+        read_merged_hook_config(world.link, world.home, user_scope=True)
+
+    assert "link you do not own" in str(refused.value)
+    assert named.read_bytes() == before
+    assert world.link.is_symlink()
+
+
+@pytest.mark.parametrize("rejected", ["package-source", "foreign"])
+def test_without_descriptor_writes_a_rejected_journaled_link_is_never_replayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected: str
+) -> None:
+    world = _world(tmp_path)
+    monkeypatch.setenv("HOME", str(world.home))
+    monkeypatch.delenv("APM_HOME", raising=False)
+    _killed_write_through_the_link(world)
+    named = _rejected_route(world, rejected, monkeypatch)
+    before = named.read_bytes()
+    _without_descriptor_sites(monkeypatch)
+
+    outcome = _replayed(world)
+
+    assert not hasattr(outcome, "restored")
+    assert "x.json" in {path for path, _ in outcome.issues}  # keyed below the .claude root
+    assert named.read_bytes() == before
+    assert (world.other / "x.json").read_bytes() == _OTHER
+    assert world.link.is_symlink()
