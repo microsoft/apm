@@ -128,6 +128,8 @@ class DependencyReference(ProviderCoordinateMixin):
 
     # SKILL_BUNDLE subset selection (persisted in apm.yml `skills:` field)
     skill_subset: list[str] | None = None  # Sorted skill names, or None = all
+    # ``skills: {exclude: [...]}`` (#3203): sorted excluded names; [] excludes nothing.
+    skill_exclude: list[str] | None = None
     target_subset: list[str] | None = None  # Sorted lowercase target names, or None = all
 
     # SSH username for SCP-shorthand or ``ssh://`` dependencies. ``None`` for
@@ -1856,6 +1858,12 @@ class DependencyReference(ProviderCoordinateMixin):
             _support.screen_ref(dep.reference, source.raw)
         return dep
 
+    def _write_skills(self, entry: dict[str, object]) -> None:
+        if self.skill_exclude is not None:
+            entry["skills"] = {"exclude": sorted(self.skill_exclude)}
+        elif self.skill_subset:
+            entry["skills"] = sorted(self.skill_subset)
+
     def to_apm_yml_entry(self):
         """Return the entry to store in apm.yml.
 
@@ -1888,18 +1896,23 @@ class DependencyReference(ProviderCoordinateMixin):
             entry["version"] = self.reference
             if self.alias:
                 entry["alias"] = self.alias
-            if self.skill_subset:
-                entry["skills"] = sorted(self.skill_subset)
+            self._write_skills(entry)
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
         if self.is_local and self.local_path:
-            if self.skill_subset or self.target_subset or self.alias:
+            if (
+                self.skill_subset
+                or self.skill_exclude is not None
+                or self.target_subset
+                or self.alias
+            ):
                 return local_path_apm_yml_entry(
                     self.local_path,
                     self.alias,
                     self.skill_subset,
                     self.target_subset,
+                    self.skill_exclude,
                 )
             return self.to_display_reference()
         if self.is_insecure:
@@ -1913,19 +1926,17 @@ class DependencyReference(ProviderCoordinateMixin):
             if self.alias:
                 entry["alias"] = self.alias
             entry["allow_insecure"] = self.allow_insecure
-            if self.skill_subset:
-                entry["skills"] = sorted(self.skill_subset)
+            self._write_skills(entry)
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
-        if self.skill_subset or self.target_subset:
+        if self.skill_subset or self.skill_exclude is not None or self.target_subset:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:
                 entry["alias"] = self.alias
-            if self.skill_subset:
-                entry["skills"] = sorted(self.skill_subset)
+            self._write_skills(entry)
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
