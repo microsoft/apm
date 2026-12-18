@@ -136,15 +136,6 @@ def retire_dead_at(project_root: Path, logger) -> None:
         logger.warning(note)
 
 
-def retirement_owed(manifest, receipt) -> bool:
-    """Whether a replay must decline because a full run owes a retirement: no
-    dependency is declared while the receipt holds a package's personal file (J35 S5,
-    the last dependency dropped). cost: none; the manifest and receipt are in hand."""
-    if manifest.get_all_apm_dependencies():
-        return False
-    return any(entry.owner not in ("", ".") for entry in receipt.values())
-
-
 def name_kept_personal(ctx, kept: Iterable[str]) -> None:
     """Name once each edited personal file an install's retirement left in place (#6608).
 

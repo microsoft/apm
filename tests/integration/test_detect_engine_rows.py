@@ -4,9 +4,9 @@ Each lifecycle law in tests/fixtures/lifecycle_bug_ledger/property_catalog/team.
 has a cell here that runs the real detection owner (``install.harness_overlay``)
 in a hermetic git world with its own HOME, and observes what detection leaves
 on disk. Each row's ``negative_control`` names a source mutation of the owner
-that turns its cell red; the red output is recorded in the PR that adds it. Two halves the base does not deliver yet are strict known
-cells (forward laws on #5955): a refusal that names the weak signals it found,
-and several root harness markers selecting their union (lands with #6607).
+that turns its cell red; the red output is recorded in the PR that adds it. One half the base does not deliver yet is a strict known
+cell (a forward law on #5955): a refusal that names the weak signals it found.
+Several root harness markers selecting their union landed with #6607.
 """
 
 from __future__ import annotations
@@ -215,10 +215,6 @@ def test_detect_several_personal_harnesses_are_all_selected(world: World) -> Non
     assert not _state(world).exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#5955: two root harness markers still raise AmbiguousHarnessError (union is #6607)",
-)
 def test_detect_several_root_markers_select_their_union(world: World) -> None:
     world.file("CLAUDE.md", tracked=True)
     world.file(".github/copilot-instructions.md", tracked=True)
