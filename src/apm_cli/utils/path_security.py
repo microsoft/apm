@@ -197,8 +197,9 @@ def _link_identity(text: str) -> tuple | None:
     """The per-command memo key of a link verdict, or ``None`` when it cannot be read.
 
     The link's own identity and readlink target, and the final target's
-    identity (one ``stat``): a link replaced or re-pointed mid-command, or any
-    hop of its chain moved to another target, is judged afresh. One lstat, one
+    identity and owner (one ``stat``): a link replaced or re-pointed
+    mid-command, any hop of its chain moved to another target, or a final
+    target whose inode now belongs to another owner, is judged afresh. One lstat, one
     readlink and one stat, instead of a realpath walk of the target per ask.
     """
     try:
@@ -209,7 +210,7 @@ def _link_identity(text: str) -> tuple | None:
     except OSError:
         return None
     identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
-    return (text, identity, (final.st_dev, final.st_ino, final.st_mode), hops)
+    return (text, identity, (final.st_dev, final.st_ino, final.st_mode, final.st_uid), hops)
 
 
 def _hop_identities(text: str, pointed: str | None) -> tuple:
@@ -315,7 +316,9 @@ def _walk_matches(key: tuple, walked: list, final: os.stat_result | None) -> boo
     )
     if final is None:
         return seen == hops[: len(seen)]
-    return seen == hops and (final.st_dev, final.st_ino, final.st_mode) == judged_final
+    return (
+        seen == hops and (final.st_dev, final.st_ino, final.st_mode, final.st_uid) == judged_final
+    )
 
 
 def _on_root_path(text: str, roots: Iterable[str], home: str | None = None) -> bool:
@@ -413,7 +416,7 @@ def _apm_or_package_source(link: str, key: tuple | None = None) -> bool:
             final = os.stat(real)
         except OSError:
             final = None
-        if final is None or (final.st_dev, final.st_ino, final.st_mode) != key[2]:
+        if final is None or (final.st_dev, final.st_ino, final.st_mode, final.st_uid) != key[2]:
             _judged_another_link()
             return True
     guarded = [os.path.realpath(get_apm_home())]

@@ -571,3 +571,44 @@ def test_a_link_seen_changed_only_by_the_nested_checks_is_refused_and_not_kept(
         answers = [path_security.followed_user_link(link) for _ in range(2)]
         assert _link_memo("path-security-followed-user-link") == {}
     assert answers == [False, False]
+
+
+class _OwnedBy:
+    """A stat result that answers another owner, every other field unchanged."""
+
+    def __init__(self, info: os.stat_result, uid: int) -> None:
+        self._info, self.st_uid = info, uid
+
+    def __getattr__(self, name: str):
+        return getattr(self._info, name)
+
+
+def test_a_final_target_with_the_same_inode_but_another_owner_is_judged_afresh(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    """The final target's owner is part of a link verdict's key: the same device, inode
+    and mode under another uid (a reused inode) misses the memo and is judged again."""
+    link, target, _ = user_links
+    real_stat, real_realpath = os.stat, os.path.realpath
+    judged = []
+    reused = threading.Event()
+
+    def stat(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if reused.is_set() and os.fspath(path) in (str(link), str(target)):
+            return _OwnedBy(info, info.st_uid + 1)
+        return info
+
+    def realpath(path, *args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "_user_owned_link":
+            judged.append(path)
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    with invocation_scope():
+        first = path_security.user_owned_link(link)
+        reused.set()  # same dev, ino and mode; another owner
+        second = path_security.user_owned_link(link)
+    assert (first, second) == (True, False)
+    assert len(judged) == 2
