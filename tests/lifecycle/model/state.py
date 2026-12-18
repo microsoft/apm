@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 UNGATED_KINDS = frozenset({"skill", "other-file"})
-GATED_KINDS = frozenset({"hook", "mcp", "lsp", "bin", "canvas", "native"})
+GATED_KINDS = frozenset({"hook", "mcp", "lsp", "bin", "skill-bin", "canvas", "native"})
 KINDS = UNGATED_KINDS | GATED_KINDS
 SCOPES = ("project", "user")
 LOCK_STATES = ("absent", "consistent", "stale", "newer-generator")
@@ -57,6 +57,9 @@ class ModelState:
     converged: bool = False
     # False when no layer opts into the executables gate: every executable deploys.
     exec_gate: bool = True
+    # True once an install ran with --trust-bin: a skill's bin/ deploys with its skill
+    # (compose_trust_bin) and later installs keep it.
+    trust_bin: bool = False
 
     def __post_init__(self) -> None:
         assert self.scope in SCOPES, self.scope
@@ -119,6 +122,10 @@ class ModelState:
 
     def edit(self, *paths: str) -> ModelState:
         return self._moved(edited=self.edited | set(paths))
+
+    def trusting_bin(self) -> ModelState:
+        """The state after the user passed --trust-bin to an install."""
+        return self if self.trust_bin else self._moved(trust_bin=True)
 
     def installed(self) -> ModelState:
         """The state after a successful install: lock consistent, cache warm, converged."""

@@ -150,6 +150,7 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
+from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys import twins as twin_layouts
@@ -1110,12 +1111,19 @@ class JourneyRun:
         managed -= _personal_copies(project)
         user_bytes = _seam_user_bytes(step, self.world.root / "seam-writes.json")
         cache = Path(self.world.env["APM_CACHE_DIR"])
-        deployed, self._allowed = gate.observe(
+        consent = ConsentRoots(
             project,
             self.world.apm_home,
             cache,
             policy_source=self.world.env.get("APM_POLICY_SOURCE"),
             registry=self.world.services.registry_documents(),
+        )
+        deployed, self._allowed = gate.observe(
+            project,
+            self.world.apm_home,
+            cache,
+            policy_source=consent.policy_source,
+            registry=consent.registry,
         )
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -1129,6 +1137,7 @@ class JourneyRun:
             managed_paths=frozenset(managed),
             user_bytes=user_bytes,
             apm_home=apm_home_snapshot(self.world.apm_home),
+            consent=consent,
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:
