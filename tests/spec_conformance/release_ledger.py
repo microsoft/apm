@@ -9,7 +9,8 @@ against (Section 9.6), so a schema member must carry the same digest in both.
 
 Three checks hold it:
 
-* every listed member exists and still has its recorded bytes;
+* every listed member exists and still has its recorded bytes, and
+  ``.gitattributes`` keeps it LF on every checkout (raw bytes are hashed);
 * a cut's members are exactly the files its own prose names: the Appendix A
   schema resources, the Section 12.6 requirements manifest and the Section
   12.4 seed fixture tree;
@@ -132,6 +133,8 @@ def membership_violations(root: Path, releases: list[Release]) -> list[str]:
         if len(prose) != 1:
             violations.append(f"{version}: a cut lists exactly one prose file, found {prose}.")
             continue
+        if not (root / prose[0]).is_file():
+            continue  # file_violations names the missing member and its remedy
         named = named_members((root / prose[0]).read_text(encoding="utf-8"))
         for role, expected in named.items():
             listed = {m["path"] for m in members if m["role"] == role}
@@ -144,6 +147,20 @@ def membership_violations(root: Path, releases: list[Release]) -> list[str]:
                     f"{version}: {path} ({role}) is listed but its prose does not name it."
                 )
     return violations
+
+
+def eol_violations(root: Path, releases: list[Release]) -> list[str]:
+    """Members a checkout may rewrite: each must resolve to ``eol=lf`` in .gitattributes."""
+    paths = sorted({m["path"] for release in releases for m in _files(release)})
+    listed = _git(root, "check-attr", "eol", "--", *paths)
+    if listed.returncode != 0:
+        return [f"git check-attr failed: {listed.stderr.strip()}"]
+    return [
+        f"{path}: resolves to eol={value} in .gitattributes; a published member is hashed "
+        "byte for byte, so add a 'text eol=lf' rule that covers it."
+        for path, _attribute, value in (line.split(": ", 2) for line in listed.stdout.splitlines())
+        if value != "lf"
+    ]
 
 
 def ledger_regressions(base: list[Release], head: list[Release]) -> list[str]:
@@ -175,6 +192,7 @@ def check(root: Path, base_ref: str | None) -> list[str]:
     head = load_ledger(root)
     violations = file_violations(root, head, load_schema_ledger(root))
     violations += membership_violations(root, head)
+    violations += eol_violations(root, head)
     if base_ref is not None:
         base = base_ledger(root, base_ref)
         if base is not None:

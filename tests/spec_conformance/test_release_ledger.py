@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from tests.spec_conformance.release_ledger import (
     LEDGER_NAME,
     REPO_ROOT,
     check,
+    eol_violations,
     file_violations,
     ledger_regressions,
     membership_violations,
@@ -115,6 +118,46 @@ def test_a_missing_member_is_named(tmp_path: Path) -> None:
 
     assert len(violations) == 1
     assert violations[0].startswith("9.0.0: docs/spec.md: published member is missing.")
+
+
+def test_a_missing_prose_file_is_named_once_without_a_traceback(tmp_path: Path) -> None:
+    releases, schemas = _world(tmp_path)
+    (tmp_path / "docs/spec.md").unlink()
+
+    violations = file_violations(tmp_path, releases, schemas) + membership_violations(
+        tmp_path, releases
+    )
+
+    assert violations == [
+        "9.0.0: docs/spec.md: published member is missing. A published version never changes: "
+        f"publish the corrected file set as a new version and append its entry to {LEDGER_NAME}."
+    ]
+
+
+def _git_world(tmp_path: Path, attributes: str) -> list[dict]:
+    releases, _ = _world(tmp_path)
+    (tmp_path / ".gitattributes").write_text(attributes, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=env)
+    return releases
+
+
+def test_a_member_without_an_lf_rule_is_named(tmp_path: Path) -> None:
+    releases = _git_world(
+        tmp_path, "docs/spec.md text eol=lf\n*.json text eol=lf\n*.yml text eol=lf\n"
+    )
+
+    assert eol_violations(tmp_path, releases) == [
+        "tests/fixtures/spec-conformance/README.md: resolves to eol=unspecified in .gitattributes; "
+        "a published member is hashed byte for byte, so add a 'text eol=lf' rule that covers it."
+    ]
+
+
+def test_members_with_lf_rules_have_no_eol_violation(tmp_path: Path) -> None:
+    releases = _git_world(tmp_path, "* text eol=lf\n")
+
+    assert eol_violations(tmp_path, releases) == []
 
 
 def test_a_schema_digest_must_match_the_schema_ledger(tmp_path: Path) -> None:
