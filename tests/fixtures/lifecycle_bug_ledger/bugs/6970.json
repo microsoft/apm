@@ -2,17 +2,21 @@
   "issue": 6970,
   "pr": 6970,
   "fixed_in": "Unreleased",
-  "summary": "apm uninstall wrote apm.yml without dropping the parsed-manifest memo, so every later read in the same command (the retired-hook survivor gate, the integration sync, the skill winner order) still saw the removed package. Its apm.yml write now goes through the manifest owner, which drops the memo.",
+  "summary": "apm uninstall wrote apm.yml without dropping the parsed-manifest memo, so every later read in the same command (the retired-hook survivor gate, the integration sync, the skill winner order) still saw the removed package. Its apm.yml write now goes through the manifest owner, which drops the memo. Also: The journey runner's designed-remedy check (I7 designed partial progress) ran a later step's hint advice without its values, so a remedy such as J32 step 4's 'apm install <packages>' ran as 'apm install <packages>' literally; twelve hinted steps (J09, J10, J12, J28, J32, P03) carried a placeholder. The runner now fills the hint's values through the same owner the step's own hint uses, and refuses any remedy argv with a '<' token.",
   "failure_modes": [
     "observation"
   ],
   "properties": [
-    "outcome.status_matches_state"
+    "outcome.status_matches_state",
+    "transaction.failed_command_progress_converges"
   ],
   "regression_tests": [
     "tests/unit/test_uninstall_post_write_reads.py::test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest",
-    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_uninstalling_one_gated_package_keeps_the_gated_survivor"
+    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_uninstalling_one_gated_package_keeps_the_gated_survivor",
+    "tests/unit/test_journey_designed_advice.py::test_j32_step_4_runs_its_remedy_with_the_hint_values",
+    "tests/unit/test_journey_designed_advice.py::test_no_designed_remedy_runs_a_placeholder",
+    "tests/unit/test_journey_designed_advice.py::test_a_designed_remedy_never_runs_an_unfilled_placeholder"
   ],
-  "why_missed": "no oracle compared in-process reads after APM's own manifest write.",
-  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py write_manifest without _forget_manifest_reads() -> tests/unit/test_uninstall_post_write_reads.py::test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest fails (['../pkg-a', '../pkg-b'] == ['../pkg-b'])."
+  "why_missed": "no oracle compared in-process reads after APM's own manifest write; and the designed-remedy runner executed hint['advice'] without hint['values'], and no oracle checked the argv",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py write_manifest without _forget_manifest_reads() -> tests/unit/test_uninstall_post_write_reads.py::test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest fails (['../pkg-a', '../pkg-b'] == ['../pkg-b']). Also: tests/unit/test_journey_designed_advice.py::test_control_a_filled_designed_remedy_runs_its_values; mutation: drop the '<' assert in designed_remedy_argv -> test_a_designed_remedy_never_runs_an_unfilled_placeholder fails, and drop the _hint_filled call in designed_advice -> test_j32_step_4_runs_its_remedy_with_the_hint_values fails ('apm install <packages>')"
 }
