@@ -134,3 +134,24 @@ def test_a_committed_team_change_changes_agents_md_the_same_way_on_every_clone(
         name: {path: len(body) for path, body in files.items()} for name, files in outputs.items()
     }
     assert outputs["codex-user"] != without, sorted(without)
+
+
+def test_an_inferred_claude_team_keeps_agents_md_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7014 omits rule-delivered instructions only for a DECLARED [claude] team. An
+    undeclared project whose inferred team is Claude (a tracked .claude/ and a
+    committed lock recording the rule) keeps every instruction in AGENTS.md."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    lock = (
+        "lockfile_version: '4'\napm_version: 0.42.0\ndependencies: []\n"
+        "local_deployed_files:\n- .claude/rules/py.md\n- .claude/rules/srcdir.md\n"
+    )
+    clones = _clones(tmp_path, {".claude/settings.json": "{}\n", "apm.lock.yaml": lock})
+
+    outputs = {name: _agents_md(root, None) for name, root in clones.items()}
+
+    assert outputs["claude-user"] == outputs["codex-user"]
+    text = b"".join(outputs["claude-user"].values()).decode("utf-8")
+    for line in ("Src rule.", "Type every function."):
+        assert line in text, text

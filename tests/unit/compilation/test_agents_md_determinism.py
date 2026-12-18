@@ -160,3 +160,73 @@ def test_an_undeclared_project_keeps_instructions_install_never_delivered(
     text = b"".join(_compiled(root, "copilot").values()).decode("utf-8")
 
     assert "Type every function." in text, text
+
+
+_TS = '---\ndescription: ts\napplyTo: "**/*.ts"\n---\nPrefer interfaces.\n'
+_LOCKED_SOURCES = {
+    ".apm/instructions/py.instructions.md": _PY,
+    ".apm/instructions/kind.instructions.md": _ALWAYS,
+    ".apm/instructions/ts.instructions.md": _TS,
+    "docs/spec.instructions.md": _COMPILE_ONLY,
+}
+
+
+def _lock(root: Path, rules: tuple[str, ...]) -> None:
+    """The committed lock: install recorded these team Claude rules for the project."""
+    lines = "".join(f"- .claude/rules/{name}.md\n" for name in rules)
+    (root / "apm.lock.yaml").write_text(
+        "lockfile_version: '4'\napm_version: 0.42.0\nmanifest_targets:\n- claude\n"
+        f"dependencies: []\nlocal_deployed_files:\n{lines}",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("targets", "omitted"),
+    [
+        pytest.param("[claude]", ("Type every function.", "Be kind in reviews."), id="claude-only"),
+        pytest.param("[claude, codex]", (), id="mixed-team"),
+    ],
+)
+def test_a_declared_claude_team_omits_what_its_lock_records_as_claude_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    targets: str,
+    omitted: tuple[str, ...],
+) -> None:
+    """#7014: under exactly [claude], AGENTS.md leaves out the instructions the
+    committed lock records as team .claude/rules files, so Claude reads each once.
+    It keeps an instruction with no recorded rule (ts) and a compile-only one (docs).
+    The verdict reads the declaration and the lock, never the rule files on disk or
+    --target: a fresh clone, the author after install and a clone with foreign rules,
+    compiled for claude or for a personal codex, write the same bytes. Any other
+    team keeps AGENTS.md complete (negative control)."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    fresh = _project(tmp_path / "fresh", targets, _LOCKED_SOURCES)
+    _lock(fresh, ("py", "kind"))
+    installed = tmp_path / "installed"
+    shutil.copytree(fresh, installed)
+    _installed(installed, "claude")
+    (installed / ".claude" / "rules" / "ts.md").unlink()
+    foreign = tmp_path / "foreign"
+    shutil.copytree(installed, foreign)
+    _foreign(foreign)
+
+    outputs = {
+        (name, target): {
+            path: body
+            for path, body in _compiled(tmp_path / name, target).items()
+            if path.endswith("AGENTS.md")
+        }
+        for name in ("fresh", "installed", "foreign")
+        for target in ("claude", "codex")
+    }
+
+    first = outputs["fresh", "claude"]
+    assert all(files == first for files in outputs.values()), {
+        key: sorted(files) for key, files in outputs.items()
+    }
+    text = b"".join(first.values()).decode("utf-8")
+    for line in ("Type every function.", "Be kind in reviews.", "Prefer interfaces."):
+        assert (line not in text) == (line in omitted), text
+    assert "Cite the spec." in text, text
