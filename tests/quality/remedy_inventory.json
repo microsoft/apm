@@ -6315,7 +6315,7 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
-      "id": "src/apm_cli/policy/compilation_target.py::user_scope_enforce_failure | apm install -g --target <harness>",
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",
       "command": "apm install -g --target <harness>",
       "placeholders": [
         "<harness>"
@@ -6327,10 +6327,11 @@
       "outcome": "claude deploys at user scope ($HOME/.claude/skills/p-skill/SKILL.md)"
     },
     {
-      "id": "src/apm_cli/policy/compilation_target.py::user_scope_enforce_failure | apm install -g --target {names}",
-      "command": "apm install -g --target {names}",
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install{scope} --target {names}",
+      "command": "apm install{scope} --target {names}",
       "placeholders": [
-        "{names}"
+        "{names}",
+        "{scope}"
       ],
       "step": "J10:26",
       "outcome": "claude deploys at user scope ($HOME/.claude/skills/p-skill/SKILL.md)"

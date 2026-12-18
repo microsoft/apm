@@ -148,10 +148,11 @@ def _enforce_failure(
     )
 
 
-def user_scope_enforce_failure(check: CheckResult, selected) -> CheckResult:
-    """*check* with a user-scope remedy where ``enforce`` names ``apm targets add``: user
-    scope has no team to declare, so the remedy is this run's selection plus the missing
-    targets, run at user scope (QL T2)."""
+def run_selection_enforce_failure(check: CheckResult, selected, *, user_scope) -> CheckResult:
+    """*check* with a run-selection remedy where ``enforce`` names ``apm targets add``:
+    at user scope, or outside a git checkout, ``enforce`` judges the run's own selection,
+    so the remedy is that selection plus the missing targets, never a team edit the run
+    would override (QL T2, T3)."""
     from ..core.remediation import USER_TARGETS_SELECT
 
     declare = [r for r in check.remediations if r.id == _DECLARE_ID]
@@ -159,7 +160,8 @@ def user_scope_enforce_failure(check: CheckResult, selected) -> CheckResult:
         return check
     missing = shlex.split(declare[0].command)[3:]
     names = ",".join([*selected, *(name for name in missing if name not in selected)])
-    remedy = USER_TARGETS_SELECT.with_command(f"apm install -g --target {names}")
+    scope = " -g" if user_scope else ""
+    remedy = USER_TARGETS_SELECT.with_command(f"apm install{scope} --target {names}")
     kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
     return replace(check, remediations=(remedy, *kept), next_step=remedy.sentence())
 
