@@ -1823,13 +1823,14 @@ def _install_apm_packages(ctx, outcome):
 
     from apm_cli.install.helpers.no_work import local_rows_need_reconciling
 
-    def _local_cleanup_pending(lockfile: "LockFile | None") -> bool:
+    def _local_cleanup_pending(lockfile: "LockFile | None", *, changes_only: bool = False) -> bool:
         return should_install_apm and local_rows_need_reconciling(
             lockfile,
             ctx.project_root,
             apm_package,
             target=ctx.target or ctx.runtime,
             scope=ctx.scope,
+            changes_only=changes_only,
         )
 
     pipeline_options = install_pipeline_options(
@@ -1889,7 +1890,8 @@ def _install_apm_packages(ctx, outcome):
             plan=prospective_plan,
             update=ctx.update,
             apm_dir=ctx.apm_dir,
-            local_cleanup_pending=_local_cleanup_pending,
+            # The preview names only what would change, never a kept edit (Copilot on #6923).
+            local_cleanup_pending=lambda lock: _local_cleanup_pending(lock, changes_only=True),
             project_root=None if ctx.scope is _InstallScope.USER else ctx.project_root,
             no_policy=ctx.no_policy,
             scope=ctx.scope,
