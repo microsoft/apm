@@ -311,8 +311,9 @@ def test_a_legacy_azure_devops_path_naming_another_organization_is_refused(decla
         f"https://{_LEGACY}/zz/P/R",
         f"https://{_LEGACY}/zz/P/R.git",
         {"git": f"https://{_LEGACY}/zz/P/R", "path": "skills/lint"},
+        f"https://{_LEGACY}/zz/P/_git/R/skills/lint",
     ],
-    ids=["https", "https-dot-git", "object-git-path"],
+    ids=["https", "https-dot-git", "object-git-path", "https-git-subpath"],
 )
 def test_a_legacy_azure_devops_url_naming_another_organization_is_refused(declared) -> None:
     parse = (
@@ -343,6 +344,49 @@ def test_the_legacy_default_collection_segment_names_the_hosts_organization(
     assert reference.get_canonical_dependency_string() == identity
     allowed, _ = check_dependency_allowed(reference, DependencyPolicy(deny=("contoso/P/R",)))
     assert not allowed
+
+
+@pytest.mark.parametrize(
+    ("declared", "virtual_path"),
+    [
+        (f"{_LEGACY}/DefaultCollection/P/_git/R", None),
+        (f"{_LEGACY}/DefaultCollection/P/_git/R/skills/lint", "skills/lint"),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R", None),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R/skills/lint", "skills/lint"),
+        (f"https://{_LEGACY}/contoso/P/_git/R/skills/lint", "skills/lint"),
+    ],
+    ids=["shorthand", "shorthand-subpath", "url", "url-subpath", "url-organization-subpath"],
+)
+def test_a_default_collection_path_names_the_repository_after_git(
+    declared: str, virtual_path: str | None
+) -> None:
+    reference = DependencyReference.parse(declared)
+
+    assert reference.repo_url == "contoso/P/R"
+    assert reference.virtual_path == virtual_path
+    assert reference.to_clone_url() == f"https://{_LEGACY}/P/_git/R"
+    allowed, _ = check_dependency_allowed(reference, DependencyPolicy(deny=("contoso/P/R",)))
+    assert not allowed
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"{_LEGACY}/DefaultCollection/_git/R",
+        f"{_LEGACY}/DefaultCollection/_git/R/skills/lint",
+        f"https://{_LEGACY}/DefaultCollection/_git/R",
+        f"https://{_LEGACY}/DefaultCollection/_git/R/skills/lint",
+        f"{_LEGACY}/DefaultCollection/P/X/_git/R/skills/lint",
+    ],
+    ids=["shorthand", "shorthand-subpath", "url", "url-subpath", "two-project-segments"],
+)
+def test_a_legacy_path_without_one_project_before_git_is_refused(declared: str) -> None:
+    """The repository is the segment after ``_git``: a path naming no project (or two)
+    before it is refused, never re-read as project R and repository ``skills``."""
+    with pytest.raises(ValueError, match=r"one Azure DevOps project before '_git'") as raised:
+        DependencyReference.parse(declared)
+
+    assert f"'{_LEGACY}/<project>/_git/<repo>[/<path>]'" in str(raised.value)
 
 
 @pytest.mark.parametrize(
