@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -790,6 +791,29 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     return _write_state(project_root, "receipt", payload)
 
 
+@contextmanager
+def exclude_kept_on_failure(project_root: Path):
+    """Restore .git/info/exclude byte for byte when the state write in the block fails.
+
+    Law C (#6982): a retirement whose receipt cannot be saved leaves the exclude block
+    as it was. Only a shrinking receipt uses this: its old lines name files already
+    retired, so restoring them never exposes a personal file to git.
+    """
+    located = exclude_target(project_root)
+    before = exclude_bytes(located[0]) if located is not None and located[0].is_file() else None
+    try:
+        yield
+    except (OSError, OverlayStateUnreadable):
+        if located is not None and before is not None and exclude_bytes(located[0]) != before:
+            from apm_cli.utils.atomic_io import atomic_write_text
+
+            text = before.decode("utf-8", "surrogateescape")
+            atomic_write_text(
+                located[0], text, normalize_line_endings=False, errors="surrogateescape"
+            )
+        raise
+
+
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
@@ -846,8 +870,6 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    from apm_cli.install.post_commit_state import exclude_kept_on_failure
-
     with exclude_kept_on_failure(project_root):  # Law C: a failed save keeps the block
         save_receipt(project_root, remaining)
     return RetireResult(
