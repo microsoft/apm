@@ -86,7 +86,7 @@ def test_a_changed_request_or_a_failed_fetch_fetches_again(
 
 def _resolved(version: str) -> SimpleNamespace:
     """The resolution record the download callback writes for the release it fetched."""
-    return SimpleNamespace(resolved_version=version, resolved_sha=None)
+    return SimpleNamespace(resolved_version=version, resolved_sha=None, resolved_tag=f"v{version}")
 
 
 def _repick(tmp_path: Path):
