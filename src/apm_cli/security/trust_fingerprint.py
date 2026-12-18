@@ -13,6 +13,7 @@ one affordable. Prefixes are display-only and never matched.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -304,6 +305,58 @@ def native_seal_members(plugin_root: Path) -> tuple[str, ...] | None:
     snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
     sealed = None if snapshots is None else snapshots.get(_snapshot_key(plugin_root))
     return None if sealed is None else tuple(sorted(sealed))
+
+
+_EXEC_TYPE_WALKS = "native-plugin-exec-type-walks"
+# The open read-only pass of this context only: a worker thread, or another
+# thread's install, never reuses a walk taken in it.
+_READ_ONLY_PASS: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "apm_read_only_plugin_pass", default=None
+)
+
+
+@contextlib.contextmanager
+def read_only_plugin_pass() -> Iterator[None]:
+    """A pass that only reads plugin trees (the baseline audit checks): within it,
+    one exec-type walk per plugin is shared by every consumer (PERF-EXEC-TYPE-MEMO).
+
+    Each pass has its own token, so a walk from an earlier pass never answers in
+    a later one. Usable as a decorator.
+    """
+    token = _READ_ONLY_PASS.set(object())
+    try:
+        yield
+    finally:
+        _READ_ONLY_PASS.reset(token)
+
+
+def exec_type_walk_memo(plugin_root: Path) -> tuple[dict | None, Any]:
+    """This pass's exec-type walk memo and *plugin_root*'s key in it, or
+    ``(None, None)`` when the walk may not be reused (PERF-EXEC-TYPE-MEMO).
+
+    Only a read-only pass reuses a walk: outside one, install may rewrite the
+    tree, so every consumer walks it as before. The key binds the pass, the
+    root's sealed content (every member's digest: a changed seal re-walks) and
+    the root folder's identity (a root replaced by another folder re-walks). A
+    root that cannot be stat'ed is walked every time.
+
+    cost: one stat of the root, plus one resolve when some plugin is sealed.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    window = _READ_ONLY_PASS.get()
+    memo = None if window is None else invocation_memo(_EXEC_TYPE_WALKS)
+    if memo is None:
+        return None, None
+    try:
+        stamp = os.stat(plugin_root)
+    except OSError:
+        return None, None
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    sealed = snapshots.get(_snapshot_key(plugin_root)) if snapshots else None
+    seal = None if sealed is None else frozenset(sealed.items())
+    root = os.path.normcase(os.path.abspath(os.fspath(plugin_root)))
+    return memo, (root, stamp.st_dev, stamp.st_ino, seal, window)
 
 
 @contextlib.contextmanager

@@ -81,6 +81,28 @@ def after_frozen_verdict(action: Callable[[], None]) -> bool:
     return True
 
 
+@contextmanager
+def held_until_released() -> Iterator[None]:
+    """Hold the verdict-queued actions (personal publish) of the block until it ends
+    without raising, then queue them on: the frozen verdict, else the lockfile commit.
+
+    With an unchanged lockfile nothing is staged, so "once the lockfile commits" runs
+    at once; the ``unmanaged_files`` release gate refuses later (#6980). A refused
+    install, which raises out of the block, never runs them (Law C).
+    """
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    held: list[Callable[[], None]] = []
+    token = _VERDICT.set(held)
+    try:
+        yield
+    finally:
+        _VERDICT.reset(token)
+    for action in held:
+        if not after_frozen_verdict(action):
+            after_lockfile_commit(action)
+
+
 def _receipts(deploy_root: Path, lockfile_dir: Path, *, user_scope: bool) -> dict[str, str]:
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.utils.diagnostics import DiagnosticCollector

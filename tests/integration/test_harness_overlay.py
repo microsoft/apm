@@ -1208,6 +1208,46 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
 
 
+def test_a_stated_target_mixing_team_and_personal_keeps_only_the_team_services(
+    tmp_path: Path,
+) -> None:
+    """[mixed] (QL 07:20): `--target claude,cursor` with claude the team's and cursor this
+    run's personal harness gives the services claude only; the personal cursor never
+    reaches a shared MCP file."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(
+            ("claude",), ("claude",), ("cursor",), INFERRED_FROM_LOCK, "inferred"
+        ),
+        inferred_team=InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision(["claude", "cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.canonical_targets == ("claude",)
+    assert not (repo / ".cursor" / "mcp.json").exists()
+
+
 @pytest.mark.parametrize(
     ("team", "decided"),
     [((), None), (("claude", "gemini"), "claude")],
@@ -1253,12 +1293,17 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
 
 
 @pytest.mark.parametrize(
-    ("signal", "locked"),
-    [(True, True), (False, True), (True, False)],
-    ids=["untracked-cursor", "no-signal", "new-project"],
+    ("signal", "locked", "ci"),
+    [
+        (True, True, False),
+        (False, True, False),
+        (True, False, False),
+        (True, False, True),
+    ],
+    ids=["untracked-cursor", "no-signal", "new-project", "new-project-ci"],
 )
 def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
-    tmp_path: Path, signal: bool, locked: bool
+    tmp_path: Path, signal: bool, locked: bool, ci: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
     empty team and no personal harness (CI, or a saved empty choice) resolves to an
@@ -1271,8 +1316,13 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
     from apm_cli.core.target_detection import TargetSplit
     from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
     from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
     from apm_cli.models.apm_package import APMPackage
 
+    for name in CI_ENV_VARS:  # [dev] a developer's box; [ci] D3 (QL)
+        monkeypatch.delenv(name, raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
     repo = _repo(tmp_path / "repo")
     (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
     if signal:
@@ -1290,7 +1340,8 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
 
     resolved = untracked_only_resolution(ctx)
 
-    if signal and locked:
+    if signal and (locked or ci):
+        # D3: in CI a new project's untracked folder is never detection's either.
         assert resolved is not None and resolved.targets == []
     else:
         assert resolved is None
@@ -3095,3 +3146,95 @@ def test_compile_routes_personal_outputs_from_installs_team_decision(
     assert written == ["CLAUDE.local.md"], written
     assert b"Team rule." in (project / "CLAUDE.local.md").read_bytes()
     assert personal.instruction_paths(project) == ["CLAUDE.local.md"]
+
+
+def _narrowed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A team that declares copilot (its lock records .github), and an install run with
+    ``--target cursor``: the target phase only, before the policy gate and the commit."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [copilot]\n", "utf-8")
+    _lock_claiming(project, ".github/copilot-instructions.md")
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override="cursor",
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+    overlay.select_personal_targets(ctx, user_scope=False)
+    return project, ctx
+
+
+def test_a_dropped_lock_harness_is_recorded_as_left_only_once_the_install_commits(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 step 5 (Copilot review): the manifest genuinely drops a harness the lock
+    records (copilot), so the run has a left harness to remember. Before the commit
+    actions run (a refused install never runs them) the overlay state keeps its bytes;
+    once the install commits, copilot is recorded as left."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    _lock_claiming(project, ".github/copilot-instructions.md")
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes() if state.exists() else None
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)
+
+    assert (state.read_bytes() if state.exists() else None) == before
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits
+    recorded = json.loads(state.read_text(encoding="utf-8"))
+    assert "copilot" in recorded.get("left_team", ()), recorded
+
+
+def test_a_refused_narrowed_install_never_records_the_team_as_left(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 step 5 (QL): a policy-refused `apm install --target cursor` changes nothing,
+    and that includes this clone's overlay state: the left-team record is written only
+    once the install commits (the refused run never runs its commit actions)."""
+    project, _ctx = _narrowed_install(tmp_path, monkeypatch)
+
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "left_team" not in recorded, recorded
+
+
+def test_a_narrowed_install_never_records_the_declared_team_as_left(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 (b) (QL): `--target cursor` narrows one run, not the team; even once that
+    install commits, the declared copilot is never recorded as a harness the team left."""
+    project, ctx = _narrowed_install(tmp_path, monkeypatch)
+
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits
+
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "copilot" not in (recorded.get("left_team") or ()), recorded

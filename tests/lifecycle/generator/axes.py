@@ -385,3 +385,37 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# Family CI (consent identity, R4): how a consent that already exists spells its
+# package, crossed with the actor that changes it while the install question is
+# open. Admission matches consent per version-blind identity, a content-bound key
+# (a local bundle digest) only itself, so a change under any spelling must reach
+# the answer's commit (#6940 review). Kept outside AXES_FACTORS: the cells run on
+# a terminal (tests/lifecycle/security/test_consent_while_question_open.py), not
+# on a covering row, so the AX array and its row ids never move.
+CONSENT_IDENTITY = ("plain", "versioned-alias", "content-bound")
+# The actor "consent changes while the question is open": it revokes the stored
+# consent, denies under its spelling, or (control) changes nothing.
+CONSENT_ACTOR_CHANGES = ("revoke", "deny", "none")
+
+
+# A named exclusion per identity no terminal question can reach; a pin cell proves
+# each one still holds (test_consent_while_question_open.py).
+CONSENT_EXCLUDED: Mapping[str, str] = {
+    "content-bound": (
+        "CIC1-no-question-for-content-bound-consent: only a local bundle carries "
+        "content-bound consent, and a local bundle install asks no trust question (it "
+        "skips the executables and prints the exact apm approve command), so no actor "
+        "can change it while a question is open"
+    ),
+}
+
+
+def consent_identity_cells() -> tuple[tuple[str, str], ...]:
+    """Every reachable (CONSENT_IDENTITY, actor change) cell, in a fixed order."""
+    return tuple(
+        (identity, change)
+        for identity, change in product(CONSENT_IDENTITY, CONSENT_ACTOR_CHANGES)
+        if identity not in CONSENT_EXCLUDED
+    )

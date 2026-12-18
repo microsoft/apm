@@ -731,7 +731,24 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
 
     The single source for every native path: install admission, lockfile
     status, ``apm approve`` and ``apm policy explain`` all read this set.
+
+    cost: one walk per plugin root and seal in a read-only pass (the baseline
+    audit checks), which every locked-decision consumer in it reuses
+    (PERF-EXEC-TYPE-MEMO; :func:`~apm_cli.security.trust_fingerprint.exec_type_walk_memo`
+    owns the key); one walk per call elsewhere.
     """
+    from .trust_fingerprint import exec_type_walk_memo
+
+    memo, key = exec_type_walk_memo(Path(plugin_root))
+    if memo is None:
+        return _walk_native_plugin_exec_types(plugin_root)
+    found = memo.get(key)
+    if found is None:
+        found = memo[key] = _walk_native_plugin_exec_types(plugin_root)
+    return found
+
+
+def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     import json
 
     from .executables import scan_package_executables

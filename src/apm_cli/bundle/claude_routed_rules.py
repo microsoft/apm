@@ -49,6 +49,8 @@ def _producer_deploys_claude(project_root: Path) -> bool:
         if manifest.is_file()
         else None
     )
+    if declared == []:
+        return False  # a declared empty team deploys no harness (#6968)
     try:
         return "claude" in resolve_targets(project_root, yaml_targets=declared).targets
     except NoHarnessError:

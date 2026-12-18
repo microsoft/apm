@@ -44,6 +44,10 @@ def new_harness_hints(
     known = {*saved, *team, *hinted}
     fresh = replace(detected, harnesses=tuple(n for n in detected.harnesses if n not in known))
     new = list((fresh if ctx is None else unrefused(ctx, fresh)).harnesses)
-    if new:
+    if new and ctx is not None:  # an install records them once it commits (Law C)
+        from apm_cli.install.harness_overlay import _after_commit
+
+        _after_commit(ctx, lambda: _write_hinted(project_root, hinted | set(new)))
+    elif new:
         _write_hinted(project_root, hinted | set(new))
     return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]

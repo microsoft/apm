@@ -184,6 +184,9 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
         stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        from apm_cli.install.deploy_replay_state import recall_settled_commit, settle_commit_marker
+
+        recall_settled_commit(apm_dir)  # a recovery killed before it published (#7007)
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
         aborted = any(present(store / PRIOR_LOCK) for store in stores)
@@ -206,6 +209,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
             raise InstallFailureAlreadyRendered(str(exc)) from None
         if aborted:
             replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if outcome.settled:
+            settle_commit_marker({"workspace": str(apm_dir)})  # a kept journal settles again
         if logger is None:
             return
         from apm_cli.core.remediation import kept_note

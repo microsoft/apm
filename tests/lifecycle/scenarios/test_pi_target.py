@@ -38,8 +38,10 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.oracles import Evidence, check_obligation
-from tests.lifecycle.scenarios._kit import changed_paths
+from tests.lifecycle.scenarios._kit import approved_window, changed_paths
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -795,8 +797,12 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     _seed(config, MALFORMED[kind])
     before = config.read_bytes()
 
-    pre = ArtifactSnapshotSet.capture(roots)
-    result = _approved(scene, "install", scene.spec)
+    pre, result = approved_window(
+        lambda argv: driver.run(scene.world, argv, scope=scene.scope),
+        lambda spec: scene.apm("approve", spec),
+        lambda: ArtifactSnapshotSet.capture(roots),
+        scene.spec,
+    )
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert "Unknown target" not in output, output
@@ -1013,6 +1019,17 @@ def test_pi_mcp_existing_entry_in_written_form_is_not_a_conflict(lifecycle_world
     assert config.read_bytes() == written, config.read_text(encoding="utf-8")
 
 
+# Triage (G-SURVIVOR-OWNERSHIP): the uninstall keeps the user's edited server but its
+# lock ownership too, so every later install refuses until the user deletes the edit.
+_KEPT_SURVIVOR_STAYS_OWNED = KnownFailure(
+    "#4864",
+    "an uninstall that keeps an edited MCP server exits 1 and keeps it owned",
+    r"Law C: refused uninstall \(exit 1\) wrote",
+    raises=LawCViolation,
+)
+
+
+@_KEPT_SURVIVOR_STAYS_OWNED.mark()
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     lifecycle_world: World, scope: str
