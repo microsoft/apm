@@ -98,6 +98,7 @@ ENV_ALLOWLIST = (
     "ARTIFACTORY_ONLY",
     "CI",
     "COLUMNS",
+    "DOCKER_CONFIG",
     "FORCE_COLOR",
     "GH_HOST",
     "GH_TOKEN",
