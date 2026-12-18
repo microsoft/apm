@@ -90,21 +90,63 @@ def test_check_refuses_a_flag_that_selects_other_outputs(
     assert not (project / "AGENTS.md").exists() and not (project / "out").exists()
 
 
-def test_an_unreadable_team_is_named_before_compile_falls_back(
+def test_an_unknown_team_gets_the_neutral_agents_md_after_one_warning(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """No targets: in a checkout git cannot read: the team is unknown, so compile says
-    so once, as install does (targets.md), then compiles from this checkout's
-    folders. The fallback is never silent."""
+    so once, as install does (targets.md), then writes only the harness-neutral AGENTS.md
+    from the sources. It never guesses the team from this checkout's folders: a local
+    .claude/ (with a rule copy of the instruction) neither drops the instruction from
+    AGENTS.md nor gets a CLAUDE.md (INT record 7831882433)."""
     scenario = Scenario.create(tmp_path, apm_binary_path)
     project = scenario.isolated.work_root / "solo"
     write(project / "apm.yml", "name: solo\nversion: 1.0.0\n")
     write(project / ".apm/instructions/tests.instructions.md", _RULE)
+    write(
+        project / ".claude/rules/tests.md", '---\npaths:\n  - "**"\n---\n\nUse pytest for tests.\n'
+    )
     write(project / ".git", f"gitdir: {tmp_path / 'missing-git-dir'}\n")
 
     compiled = output(scenario.run("compile", cwd=project))
 
-    warning = "The team's harnesses could not be inferred (git could not run in this checkout)"
+    warning = (
+        "The team's harnesses could not be inferred (git could not run in this checkout), "
+        "so compile writes only the harness-neutral AGENTS.md from your sources."
+    )
     assert compiled.count(warning) == 1, compiled
     assert compiled.index(warning) < compiled.index("Targets:"), compiled
     assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (project / "CLAUDE.md").exists(), compiled
+
+
+def test_a_readable_team_shapes_compile_without_a_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: the same project in a checkout git can read, with .claude/ tracked, has
+    Claude in its inferred team: no warning, and compile writes Claude's CLAUDE.md."""
+    import subprocess
+
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = scenario.isolated.work_root / "team"
+    write(project / "apm.yml", "name: team\nversion: 1.0.0\n")
+    write(project / ".apm/instructions/tests.instructions.md", _RULE)
+    write(project / ".claude/settings.json", "{}\n")
+    git = [
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "team")):
+        subprocess.run(
+            [*git, *args], cwd=project, env=scenario.env, check=True, capture_output=True
+        )
+
+    compiled = output(scenario.run("compile", cwd=project))
+
+    assert "could not be inferred" not in compiled, compiled
+    assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert (project / "CLAUDE.md").is_file(), compiled

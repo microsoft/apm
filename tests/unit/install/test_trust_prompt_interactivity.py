@@ -20,8 +20,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("req-sc-014")]
 def _session(monkeypatch: pytest.MonkeyPatch, *, stdout_tty: bool, env: dict[str, str]) -> None:
     """A terminal stdin; stdout a terminal or a pipe; *env* set over a clean CI state."""
     monkeypatch.setattr("apm_cli.install.helpers.gitattributes._FROZEN_RUN", [])
-    for name in ("CI", "APM_NON_INTERACTIVE"):
+    for name in ("CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
@@ -35,8 +36,23 @@ def _session(monkeypatch: pytest.MonkeyPatch, *, stdout_tty: bool, env: dict[str
         (False, {}, False),
         (True, {"CI": "1"}, False),
         (True, {"APM_NON_INTERACTIVE": "1"}, False),
+        (True, {"GITHUB_ACTIONS": "true"}, False),
+        (True, {"TRAVIS": "true"}, False),
+        (True, {"JENKINS_URL": "https://ci.example/"}, False),
+        (True, {"BUILDKITE": "true"}, False),
+        (True, {"APM_E2E_TESTS": "1"}, True),
     ],
-    ids=["terminal-control", "stdout-piped", "ci-on-a-terminal", "non-interactive"],
+    ids=[
+        "terminal-control",
+        "stdout-piped",
+        "ci-on-a-terminal",
+        "non-interactive",
+        "github-actions-on-a-terminal",
+        "travis-on-a-terminal",
+        "jenkins-on-a-terminal",
+        "buildkite-on-a-terminal",
+        "e2e-switch-still-asks",
+    ],
 )
 def test_the_trust_question_asks_only_when_both_ends_are_a_terminal(
     monkeypatch: pytest.MonkeyPatch, stdout_tty: bool, env: dict[str, str], asked: bool

@@ -110,9 +110,11 @@ _READ_BY = "lockfile_read_by."
 
 class FlatCounts(dict):
     """The budgeted counters (its keys, nothing else) and, apart from them, ``readers``:
-    who read apm.lock.yaml, as (count, ``module:function``) pairs, most first."""
+    who read apm.lock.yaml, as (count, ``module:function``) pairs, most first, and
+    ``self_record_bytes``: apm's own dist-info RECORD bytes the build identity hashed."""
 
     readers: tuple[tuple[int, str], ...] = ()
+    self_record_bytes: int = 0
 
 
 def readers(counts: Mapping[str, object]) -> tuple[tuple[int, str], ...]:
@@ -165,6 +167,8 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> FlatCou
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
     observed = FlatCounts(sorted(flat.items()))
     observed.readers = readers(counts)
+    # apm's own dist-info RECORD bytes the build identity hashes: reported, not budgeted.
+    observed.self_record_bytes = int((counts.get("self") or {}).get("self_record_bytes", 0))
     return observed
 
 

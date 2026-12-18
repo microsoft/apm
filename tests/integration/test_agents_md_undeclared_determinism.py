@@ -2,7 +2,7 @@
 
 A project without ``targets:`` decides its AGENTS.md by the team set git shares
 (the committed lock plus git-tracked harness markers, ``core/team_inference``;
-INT record 7821613202). Two clones of one commit with different untracked
+INT record 7831882433). Two clones of one commit with different untracked
 personal harness folders, or a personal ``--target``, compile byte-equal
 AGENTS.md; a committed harness marker changes it the same way on every clone.
 """
@@ -40,7 +40,12 @@ def _git(root: Path, *args: str) -> None:
 
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
-    subprocess.run(["git", *identity, *args], cwd=root, env=env, check=True, capture_output=True)
+    # No detached `git maintenance run --auto` after a commit: the clones copy origin's
+    # .git, and a background maintenance writing it mid-copy tore a clone (N6, xdist).
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+    subprocess.run(
+        ["git", *identity, *quiet, *args], cwd=root, env=env, check=True, capture_output=True
+    )
 
 
 def _committed_project(root: Path, tracked: dict[str, str]) -> Path:
@@ -116,12 +121,20 @@ def _clones(tmp_path: Path, tracked: dict[str, str]) -> dict[str, Path]:
 def test_undeclared_clones_compile_the_same_agents_md_whatever_their_personal_harness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Same commit, no targets:, different untracked personal harness folders and a
-    personal --target: every compile writes byte-equal AGENTS.md files, all instructions
-    kept (the inferred team is empty: no lock, no tracked harness marker)."""
+    """Same commit, no targets:, different untracked personal harness folders, a personal
+    --target, and a clone git cannot read: every compile writes byte-equal AGENTS.md files,
+    all instructions kept (the inferred team is empty: no lock, no tracked harness marker;
+    the unreadable clone's team is unknown, which compiles the same neutral content)."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     clones = _clones(tmp_path, {})
 
+    # A clone git cannot read (INT 7831882433): its team is unknown, so after one warning it
+    # compiles the same sources-only AGENTS.md, never one shaped by its own .claude/.
+    unreadable = tmp_path / "unreadable-claude-user"
+    shutil.copytree(clones["claude-user"], unreadable)
+    shutil.rmtree(unreadable / ".git")
+    (unreadable / ".git").write_text(f"gitdir: {tmp_path / 'missing-git-dir'}\n", encoding="utf-8")
+    clones["unreadable-claude-user"] = unreadable
     compiled = {name: _compile(root, None) for name, root in clones.items()}
     retargeted = tmp_path / "codex-user-target"
     shutil.copytree(clones["codex-user"], retargeted)

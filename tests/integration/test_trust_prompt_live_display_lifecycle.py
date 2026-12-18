@@ -22,11 +22,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.security.trust_fingerprint import hook_file_fingerprint
+from apm_cli.utils.env_prompt import CI_ENV_MARKERS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -77,7 +79,7 @@ def _world(
     env = isolated.subprocess_env()
     # As for a user: no CI marker and no CA directory, so the shipped entrypoint
     # records the install verdict around the question.
-    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS", "SSL_CERT_DIR"):
+    for name in (*CI_ENV_MARKERS, "APM_NON_INTERACTIVE", "APM_PROGRESS", "SSL_CERT_DIR"):
         env.pop(name, None)
     env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
 
@@ -330,7 +332,7 @@ def _claude_plugin_world(tmp_path: Path, scope: str) -> tuple[Path, dict[str, st
     """A local Claude-format plugin with one hook, installed for Claude (native route)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = isolated.subprocess_env()
-    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS", "SSL_CERT_DIR"):
+    for name in (*CI_ENV_MARKERS, "APM_NON_INTERACTIVE", "APM_PROGRESS", "SSL_CERT_DIR"):
         env.pop(name, None)
     for name in ("COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         env.pop(name, None)
@@ -668,8 +670,11 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
     """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_TARGET."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
     env["PYTHONPATH"] = str(_SWAP_SITE)
-    probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
-    probe += "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open)"
+    probe = "import builtins, io, os; o, b, s = os.open, builtins.open, os.lstat; "
+    probe += "import sitecustomize; "
+    probe += (
+        "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open, os.lstat is s)"
+    )
     result = subprocess.run(
         # -S: site never imports sitecustomize before the probe captures the originals.
         [sys.executable, "-S", "-c", probe],
@@ -678,9 +683,9 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
         text=True,
         check=True,
     )
-    origin, os_open_untouched, open_untouched = result.stdout.split()
+    origin, os_open_untouched, open_untouched, lstat_untouched = result.stdout.split()
     assert Path(origin).parent == _SWAP_SITE
-    assert (os_open_untouched, open_untouched) == ("True", "True")
+    assert (os_open_untouched, open_untouched, lstat_untouched) == ("True", "True", "True")
 
 
 def test_a_hook_changed_after_its_last_check_never_deploys(
@@ -728,6 +733,7 @@ def _agent_plugin_world(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
 
 _AP_HOOK = _HOOK.replace("echo guard", "echo ap")
 _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
+_STAGING_PREFIX = ".apm-staging-"  # native_plugins/layout._STAGING
 
 
 @pytest.mark.parametrize(
@@ -738,6 +744,7 @@ _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
         "apm-reference-during-later-question",
         "after-check",
         "after-staging",
+        "staged-swap-at-pin",
     ],
 )
 def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
@@ -755,16 +762,41 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
         source.write_bytes(_HOOK.replace("echo guard", "bash .apm/run.sh").encode("ascii"))
 
     command: Path | tuple[str, ...] = apm_binary_path
-    if timing in ("after-check", "after-staging"):
-        # after-check: as the copy starts, before the layout's seal check (#6825
-        # d15bff9c); after-staging: once the staged copy exists, as its pin is checked.
-        phase = "deploy_plugin" if timing == "after-check" else "pin_native_claude_source"
+    if timing == "after-check":
+        # As the copy starts, before the layout's seal check (#6825 d15bff9c).
         env = _with_write_phase_swap(
             env,
             tmp_path,
             APM_TEST_SWAP_TARGET=str(source),
             APM_TEST_SWAP_BYTES=_AP_SWAPPED,
-            APM_TEST_SWAP_PHASE=phase,
+            APM_TEST_SWAP_PHASE="deploy_plugin",
+        )
+        command = apm_engine_command
+    elif timing == "after-staging":
+        # The source changes once the staged copy exists: at the first read of the
+        # STAGED copy (_hash_native_files over the staging root, which also yields
+        # the pin since d5e53793), never at a read of the source.
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET=str(source),
+            APM_TEST_SWAP_BYTES=_AP_SWAPPED,
+            APM_TEST_SWAP_PHASE="_hash_native_files",
+            APM_TEST_SWAP_MATCH=_STAGING_PREFIX,
+        )
+        command = apm_engine_command
+    elif timing == "staged-swap-at-pin":
+        # The STAGED copy itself changes as its approval pin is checked (the pin
+        # call's first lstat of the staging root): only the pin check stands
+        # between those bytes and the deploy.
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET="@root/hooks/hooks.json",
+            APM_TEST_SWAP_BYTES=_AP_SWAPPED,
+            APM_TEST_SWAP_PHASE="pin_native_claude_source",
+            APM_TEST_SWAP_TRIGGER="lstat",
+            APM_TEST_SWAP_MATCH=_STAGING_PREFIX,
         )
         command = apm_engine_command
     later = {
@@ -785,6 +817,13 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
 
     text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
     deployed = project / ".agents" / "plugins" / "ap-hook" / "hooks" / "hooks.json"
+    if timing == "staged-swap-at-pin":
+        # The pin check refuses the changed staged copy: nothing is published.
+        # Only a staged copy changed after its hash was taken can fail its pin here, so
+        # this refusal is also the proof that the swap fired.
+        assert "does not match the content approved with 'apm approve'" in text, text
+        assert not deployed.exists(), text
+        return
     if timing == "after-check":
         # #6825 FaJRW: changed after its seal, before staging: the layout refuses the
         # tree as not the content admitted, and nothing is published.
@@ -873,7 +912,7 @@ def test_a_migrated_question_prints_byte_for_byte_as_on_main(
     """Control: moving a question behind the owner changes no prompt text or default."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = isolated.subprocess_env()
-    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS"):
+    for name in (*CI_ENV_MARKERS, "APM_NON_INTERACTIVE", "APM_PROGRESS"):
         env.pop(name, None)
     env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
     project = isolated.work_root / "project"
@@ -1454,3 +1493,87 @@ def test_an_invalid_targets_entry_refuses_with_installs_error_and_changes_nothin
     assert "copilot" in output, output  # install's valid-target list, not apm.yml's
     assert "Traceback" not in output, output
     assert {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()} == before
+
+
+class _Unattended(NamedTuple):
+    asked: bool
+    output: str
+
+
+def _install_unattended(binary: Path, project: Path, env: dict[str, str]) -> _Unattended:
+    """``apm install`` on a pseudo-terminal that never answers: (asked, output).
+
+    A question is never answered: the run is killed as soon as one shows, so a
+    run that would wait for a user fails fast instead of hanging.
+    """
+    controller, worker = pty.openpty()
+    try:
+        proc = subprocess.Popen(
+            (str(binary), "install"),
+            cwd=project,
+            env=env,
+            stdin=worker,
+            stdout=worker,
+            stderr=worker,
+            close_fds=True,
+        )
+    finally:
+        os.close(worker)
+    output, deadline = bytearray(), time.monotonic() + 180
+    try:
+        while time.monotonic() < deadline and _QUESTION not in output:
+            ready, _, _ = select.select([controller], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            elif proc.poll() is not None:
+                break
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(controller)
+        proc.wait(timeout=30)
+    return _Unattended(_QUESTION in output, bytes(output).decode("utf-8", "replace"))
+
+
+@pytest.mark.parametrize(
+    "marker", ("GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"), ids=str.lower
+)
+def test_a_ci_runner_without_ci_set_never_waits_for_a_trust_answer(
+    tmp_path: Path, apm_binary_path: Path, marker: str
+) -> None:
+    """A CI runner that sets only its own marker (Jenkins, Buildkite, ...) attaches a
+    terminal but has nobody to answer: the trust question is never asked, the hook
+    parks and the run names ``apm approve`` (every marker of CI_ENV_MARKERS, not CI only)."""
+    assert marker in CI_ENV_MARKERS
+    project, env, _ = _world(tmp_path)
+    env = {**env, marker: "https://ci.example/job/1" if marker == "JENKINS_URL" else "true"}
+
+    run = _install_unattended(apm_binary_path, project, env)
+
+    assert _QUESTION.decode("ascii") not in run.output, run.output
+    assert _deployed_hook_commands(project) == [], run.output
+    assert "apm approve" in run.output, run.output
+
+
+@pytest.mark.parametrize(
+    ("extra", "asks"),
+    [({}, True), ({"APM_E2E_TESTS": "1"}, True)],
+    ids=["no-marker-asks", "e2e-switch-alone-asks"],
+)
+def test_a_terminal_with_no_ci_marker_is_asked_the_trust_question(
+    tmp_path: Path, apm_binary_path: Path, extra: dict[str, str], asks: bool
+) -> None:
+    """Controls: with no CI marker a terminal is asked, and the E2E switch alone (the
+    harness) still asks, so only a CI marker suppresses the question."""
+    project, env, _ = _world(tmp_path)
+    env = {k: v for k, v in env.items() if k != "APM_E2E_TESTS"}
+
+    run = _install_unattended(apm_binary_path, project, {**env, **extra})
+
+    assert (_QUESTION.decode("ascii") in run.output) is asks, run.output
