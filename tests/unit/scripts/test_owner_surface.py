@@ -228,11 +228,11 @@ def test_check_is_required_everywhere_and_run_by_every_full_train() -> None:
 
 
 def test_slice_shard_count_follows_the_matrix() -> None:
-    """6 shards, a 45-minute timeout, and a --shard count that follows the matrix (#4746, #7026)."""
+    """8 shards, a 60-minute timeout, and a --shard count that follows the matrix (#4746, #7026)."""
     slice_job = workflow_job(load_workflow(WORKFLOW), "slice")
     shards = slice_job["strategy"]["matrix"]["shard"]
     assert shards == list(range(1, len(shards) + 1))
-    assert len(shards) == 6 and slice_job["timeout-minutes"] == 45
+    assert len(shards) == 8 and slice_job["timeout-minutes"] == 60
     assert "${{ strategy.job-total }}" in slice_job["name"]
     step = workflow_step(slice_job, "Run the owner-surface slice")
     assert step["env"]["SHARD_COUNT"] == "${{ strategy.job-total }}"
