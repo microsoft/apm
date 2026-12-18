@@ -1079,9 +1079,9 @@ class SkillIntegrator(BaseIntegrator):
                         _rich_warning(detail)
         return promoted, deployed
 
-    def _primary_adopted_count(self) -> int:
+    def _primary_adopted_count(self, *, written: set[str]) -> int:
         """Count promoted skills adopted, not written, in the primary skills root."""
-        return len(self._skill_adopted.get(self._skill_primary_root, set()) - self._team_written)
+        return len(self._skill_adopted.get(self._skill_primary_root, set()) - written)
 
     _build_ownership_maps = staticmethod(build_skill_ownership_maps)
 
@@ -1576,7 +1576,7 @@ class SkillIntegrator(BaseIntegrator):
             links_resolved=0,
             sub_skills_promoted=total_promoted,
             skills_changed=self._team_skills_changed(all_deployed, project_root, targets),
-            sub_skills_adopted=self._primary_adopted_count(),
+            sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
             target_paths=all_deployed,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
@@ -1741,7 +1741,7 @@ class SkillIntegrator(BaseIntegrator):
                     links_resolved=0,
                     sub_skills_promoted=sub_skills_count,
                     skills_changed=self._team_skills_changed(sub_deployed, project_root, targets),
-                    sub_skills_adopted=self._primary_adopted_count(),
+                    sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
                     target_paths=sub_deployed,
                     deployed_files=tuple(self._skill_files),
                     complete=self._skill_materialization_complete(project_root),
