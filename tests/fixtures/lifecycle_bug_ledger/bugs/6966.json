@@ -1,6 +1,9 @@
 {
   "issue": 6966,
-  "pr": 6970,
+  "pr": [
+    6970,
+    6998
+  ],
   "fixed_in": "Unreleased",
   "summary": "An apm uninstall whose lockfile commit failed exited 1 yet printed '[*] Uninstall complete', had already written its apm.yml edit, and named no command that reconciles them. The success line now prints only once the lockfile commit lands; the apm.yml edit is staged under the manifest journal install uses and written with the lockfile, so a failed commit leaves apm.yml and apm.lock.yaml byte for byte as they were; and the lockfile-failure warning names 'apm install', which redeploys what the failed run deleted in one run.",
   "failure_modes": [
