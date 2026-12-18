@@ -292,6 +292,13 @@
       "guards": ["contracts-tests-journal-kill-points"]
     },
     {
+      "id": "edit-seam-writers",
+      "decision": "Which edit seam exercises a user's concurrent save against each apm.yml or consent writer under src/apm_cli/ (Law B), and which writers are declared gaps with a reason",
+      "owner": "tests/lifecycle/crash/edit_points.py (WRITER_SEAMS, WRITER_GAPS)",
+      "selectors": ["tests/lifecycle/crash/edit_points.py"],
+      "guards": ["contracts-tests-edit-seam-writers"]
+    },
+    {
       "id": "test-harness-launch",
       "decision": "How test and benchmark harnesses start APM: only through the shipped apm command (console script apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli (#6295)",
       "owner": "tests/utils/apm_launcher.py (apm_command resolves the shipped command; guarded_env adds the in-child entry guard in tests/utils/entry_guard)",
