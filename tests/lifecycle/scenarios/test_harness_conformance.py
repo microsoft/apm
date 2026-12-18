@@ -45,6 +45,7 @@ from tests.lifecycle.harness_contract import PROJECT, USER
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
+from tests.lifecycle.scenarios._kit import approved_window
 from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -1172,18 +1173,6 @@ def _install_approved(scene: Scene) -> CommandResult:
     return result
 
 
-def _install_approved_window(scene: Scene):
-    """``_install_approved``, plus the snapshot right before the command whose result it
-    returns: a Parked install and its approve are earlier steps (Law C's one window)."""
-    before = scene.snapshot()
-    result = scene.apm("install", scene.spec, expect=None)
-    if "Parked" in _flat(result):
-        scene.apm("approve", scene.spec)
-        before = scene.snapshot()
-        result = scene.apm("install", expect=None)
-    return before, result
-
-
 def _mcp_files(scene: Scene, target: str) -> list[str]:
     root = scene.deploy_root / _profile(target).root_dir if target in KNOWN_TARGETS else None
     if root is None or not root.is_dir():
@@ -1206,7 +1195,12 @@ def test_hc_mcp_02(lifecycle_world: World, target, scope, beside) -> None:
     if beside:
         scene.set_targets(anchor, target)
 
-    before, result = _install_approved_window(scene)
+    before, result = approved_window(
+        lambda argv: scene.apm(*argv, expect=None),
+        lambda spec: scene.apm("approve", spec),
+        scene.snapshot,
+        scene.spec,
+    )
 
     output = _flat(result)
     assert "Unknown target" not in output and "Parked" not in output, output
