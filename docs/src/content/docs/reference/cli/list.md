@@ -102,6 +102,7 @@ right-aligned at column 80, or on the next line when the row is too long.
 | `orphaned` | Recorded by APM, no longer declared. |
 | `edits not tracked` | From an APM package, but APM did not record its files, so it cannot tell if they changed. A Claude plugin APM enabled in `.claude/settings.json` shows this with its package, and so does a skill `apm init --discover --apply` recorded in place, until `apm install` records its files. |
 | `untracked` | No APM package for this path; who put it there is unknown. A plugin you enabled yourself stays `untracked`. |
+| `kept` | A personal file you edited, kept when its package was removed. It is yours now: the PACKAGE column shows `- (was NAME)`, it is not counted as an APM copy, and it stays excluded from git until you delete it. |
 
 `runs:` says what an MCP server or hook runs (a remote host, or a local
 program) without printing commands, arguments or values.
@@ -179,7 +180,10 @@ effect on JSON.
   for it, or `null`) and `origin` (`apm-lock-record` or `unknown`).
 - `summary.copies` counts copies and equals the text footer numbers. Its
   `personal` key counts personal-harness copies (`0` without a personal
-  harness); it is an additive key, so `schema_version` stays `1`.
+  harness); it is an additive key, so `schema_version` stays `1`. Its `kept`
+  key counts edited personal copies kept from a removed package (status
+  `kept`); they are counted in `summary.not_apm`, never as APM's. Also
+  additive.
 - MCP entries carry only key names and counts (`transport`, `arg_count`,
   `env_keys`, `url_origin`, `header_keys`), never values.
 - Errors keep the envelope with `"ok": false` and an `errors` list.
