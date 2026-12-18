@@ -50,9 +50,11 @@ steps:
     key_lines:
       - "[i] Removed acme/live-kit"
       - "[i] Cleaned 4 stale deployed paths for acme/live-kit:"
-      - "[i] Instructions removed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md."
       - "[*] Pruned 1 orphaned package(s)"
-    forbidden_lines: [Reconciled merged hook ownership]
+    forbidden_lines: [Reconciled merged hook ownership, Instructions removed for claude]
+    note: >-
+      no compiled AGENTS.md carries live-kit's instruction, so prune names no compile
+      remedy: it would change nothing (G4/G9 S3, #6976)
   - n: 4
     run: [apm deps clean --yes]
     exit: 0

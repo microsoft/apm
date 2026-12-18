@@ -1,0 +1,18 @@
+{
+  "issue": 6403,
+  "pr": 7012,
+  "fixed_in": "Unreleased",
+  "summary": "A refused user-scope install (pi target, an Agent Plugins dependency skipped, exit 1) left an empty ~/.pi: the target-root creators recorded only the leaf root they made (~/.pi/agent), so the refusal cleanup removed it and kept the parent made with it, which later detection read as a pi harness. integration/targets.make_target_root is now the one creator of target roots and records every ancestor it creates, so a refused or failed run removes each one left empty and never a directory that existed before.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "Law C did not judge user-scope roots, and kill cells bound them as residue: the refusal witnesses compared files only, so an empty directory APM created above the recorded root was never seen, and the crash grid filed the same empty roots as #6403 residue instead of a failing cell",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_refused_user_install_creates_no_target_root"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_refused_user_install_creates_no_target_root was red on RC2 478f611d (refused install left ['.pi']); test_a_refused_user_install_keeps_a_root_the_user_already_has keeps a pre-existing empty ~/.pi/agent, and test_an_allowed_user_install_still_creates_its_target_root keeps an allowed root with its files",
+  "notes": "Fallback fix (refusal and failure paths). Residual, strict on #6403: a successful run still creates a signal root before anything deploys (test_a_personal_install_that_deploys_nothing_to_github_creates_no_github), and SIGKILL paths keep eager roots; lazy creation at the first write flips both. #7004 owns #6403's resolution staging folder."
+}

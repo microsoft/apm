@@ -1041,7 +1041,7 @@ _POLICY_EXIT = {
     "fields-warn": 0,
     "max-depth-1": 0,
     "max-depth-2": 0,
-    "deny-marketplaces": 0,  # p-exec installs from git, not from a marketplace
+    "deny-marketplaces": 0,  # p-exec installs directly, from no marketplace
 }
 _POLICY_ANNOUNCE = {
     "deny-pkg": "denied by pattern",

@@ -102,20 +102,82 @@ def _blocking_policy(ctx):
     return policy if policy.enforcement == "block" else None
 
 
-def _team_names(ctx) -> list[str]:
-    """The team's targets this run decided (none for an empty inferred team)."""
+def team_selection(ctx) -> list[str] | None:
+    """The team selection ``enforce`` judges (#6968), through the canonical team split.
+
+    Team mode judges the whole team: the manifest's declared ``targets:`` (``[]``
+    included), else the team inferred for this run, so a ``--target`` outside the team
+    names a personal harness, which ``allow`` alone judges. User scope and legacy runs
+    have no team: the effective run decision is judged, never an unused manifest
+    selection. An undeclared project with an empty inferred team keeps the run decision.
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.models.apm_package import package_target_selection
+
     decision = getattr(ctx, "target_decision", None)
-    value = decision.value if decision is not None else None
-    return [] if value is None else ([value] if isinstance(value, str) else list(value))
+    run = decision.value if decision is not None else None
+    package = getattr(ctx, "apm_package", None)
+    if getattr(ctx, "scope", None) is InstallScope.USER:
+        selected = run
+    else:
+        selected = package_target_selection(package) if package is not None else None
+        if selected is None:
+            team = _inferred_team(ctx)
+            selected = run if team is None else team
+    if selected is None:
+        return None
+    return [selected] if isinstance(selected, str) else list(selected)
+
+
+def _inferred_team(ctx) -> list[str] | None:
+    """This run's inferred team (team mode, undeclared), else ``None``. An empty inferred
+    team with a personal harness deploying is judged as the one set that deploys, empty
+    plus personal (QL): ``enforce`` by inclusion, never skipped for what deploys."""
+    if _empty_inferred(ctx):
+        return list(ctx.personal_targets)
+    from apm_cli.install.team_split import team_split
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred" or not split.declared:
+        return None
+    return list(split.declared)
+
+
+def _empty_inferred(ctx) -> bool:
+    """Whether this run's team is an empty inferred one beside a deploying personal
+    harness (a declared ``targets: []`` is the team's own selection, never this)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return False
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.team_split import team_split
+    from apm_cli.models.apm_package import package_target_selection
+
+    package = getattr(ctx, "apm_package", None)
+    if getattr(ctx, "scope", None) is InstallScope.USER or (
+        package is not None and package_target_selection(package) is not None
+    ):
+        return False
+    split = team_split(ctx)
+    return split is not None and split.mode == "inferred" and not split.declared
+
+
+def _team_names(ctx) -> list[str]:
+    """The team's targets this run judges (none for an empty or absent team)."""
+    return [] if _empty_inferred(ctx) else team_selection(ctx) or []
 
 
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     """Of *names*, those *policy* refuses next to the team's targets; none when the team
-    set itself is refused (the team check blocks that run)."""
-    team = [name for name in _team_names(ctx) if name not in names]
-    if not names or _refused(team, policy) or not _refused([*team, *names], policy):
+    set itself is refused (the team check blocks that run). Beside an empty inferred
+    team, ``allow`` judges each member and the run's check judges ``enforce`` on the
+    one set that deploys."""
+    if _empty_inferred(ctx):
+        return tuple(name for name in names if _refused(None, [name], policy))
+    named = team_selection(ctx)
+    team = None if named is None else [name for name in named if name not in names]
+    if not names or _refused(team, (), policy) or not _refused(team, names, policy):
         return ()  # a selection that passes as a whole refuses no member alone (#6915)
-    return tuple(name for name in names if _refused([*team, name], policy))
+    return tuple(name for name in names if _refused(team, [name], policy))
 
 
 def cleanup_withheld(ctx) -> tuple[str, ...]:
@@ -160,12 +222,16 @@ def _drop_created_roots(ctx, profiles) -> None:
     ctx.created_target_roots[:] = [root for root in created if root not in mine]
 
 
-def _refused(names: list[str], policy) -> bool:
+def _refused(team: list[str] | None, personal, policy) -> bool:
+    """Whether *policy* refuses *personal* beside *team*: ``enforce`` judges the team
+    selection (``None`` when undeclared), ``allow`` the personal harnesses too (#6968)."""
     from apm_cli.core.target_detection import EffectiveTargetDecision
-    from apm_cli.policy.policy_checks import _check_compilation_target
+    from apm_cli.policy.compilation_target import _check_compilation_target
 
-    decision = EffectiveTargetDecision(names, "personal")  # no names: () either way
-    return not _check_compilation_target(decision.canonical_targets, policy.compilation).passed
+    judged = EffectiveTargetDecision(team, "apm.yml")  # None stays undeclared
+    mine = EffectiveTargetDecision(list(personal), "personal").canonical_targets or ()
+    check = _check_compilation_target(judged.canonical_targets, policy.compilation, personal=mine)
+    return not check.passed
 
 
 def _rule(policy) -> str:
@@ -175,7 +241,7 @@ def _rule(policy) -> str:
     )
 
     target = policy.compilation.target
-    enforce = canonical_policy_target_name(target.enforce)
-    if enforce:
-        return f"enforces {enforce}"
-    return f"allows only {', '.join(canonical_policy_target_names(target.allow) or ())}"
+    allow = canonical_policy_target_names(target.allow)
+    if allow is not None:  # a personal harness is refused by allow only (#6968)
+        return f"allows only {', '.join(allow)}"
+    return f"enforces {canonical_policy_target_name(target.enforce)}"

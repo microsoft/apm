@@ -361,14 +361,14 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
-    line before its bytes are written. A missing file is created; an existing one is
-    never replaced (FSN0B). Why it cannot be established, else ``None``."""
+    line before its bytes are written. A missing file is only probed for (a refused run
+    writes nothing, Law C): the first cover creates it; an existing one is never
+    replaced (FSN0B). Why it cannot be established, else ``None``."""
     from apm_cli.install.overlay_state import (
         EXCLUDE_DISPLAY,
         exclude_target,
         recognized_checkout,
     )
-    from apm_cli.utils.atomic_io import atomic_write_text
 
     located = exclude_target(root)
     if located is None:
@@ -384,10 +384,9 @@ def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
             return linked
         try:
             text = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
-        except FileNotFoundError:
+        except FileNotFoundError:  # created by the first cover, after the policy gate (Law C)
             text = ""
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(exclude, text, normalize_line_endings=False)
+            _probe_writable(next(p for p in exclude.parents if p.is_dir()))
         else:  # unchanged bytes are never replaced (FSN0B): probe the folder instead
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
@@ -468,6 +467,10 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
         return None
     state["paths"] |= new
     try:
+        if "undone" not in state:  # a failed command drops only its own lines (S-H2-3)
+            from apm_cli.install.overlay_exclude import arm_cover_undo
+
+            state["undone"] = arm_cover_undo(root, state)
         sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
@@ -484,14 +487,18 @@ def personal_writes_withheld(ctx) -> bool:
 
 
 def _probe_writable(folder: Path) -> None:
-    """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
+    """Raise ``OSError`` unless the publish's staged write can land in *folder*. The
+    probe is created exclusively under a random name (never a user file) and is always
+    removed, so a run that stops after it leaves no state behind (Law C)."""
     import tempfile
 
     from apm_cli.utils.atomic_io import STAGING_PREFIX
 
     handle, staged = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=folder)
-    os.close(handle)
-    os.unlink(staged)
+    try:
+        os.close(handle)
+    finally:
+        os.unlink(staged)
 
 
 def publish_established(ctx) -> None:
@@ -501,8 +508,11 @@ def publish_established(ctx) -> None:
     if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
+    from apm_cli.compilation.personal_instructions import rehome_record
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    # A moved project's personal instruction record follows it once this run commits.
+    _after_commit(ctx, lambda: rehome_record(ctx.project_root))
     if served := tuple(getattr(ctx, "personal_targets", None) or ()):
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
         from apm_cli.install.overlay_revisions import note_committed_revisions
@@ -512,6 +522,26 @@ def publish_established(ctx) -> None:
             note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
 
         _after_commit(ctx, note_revisions)
+    if getattr(ctx, "overlay_state_seen", False) and not getattr(ctx, "personal_routed", False):
+        from apm_cli.install.overlay_retire import retire_dead
+
+        ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
+        _after_commit(ctx, lambda: retire_dead(ctx))
+    publish_personal(ctx)
+
+
+def finish_settled_run(ctx) -> None:
+    """After this run's LAST personal publish: a settled run (#7007) is finished once
+    every personal action queued before it ran, so its marker clear is queued last,
+    through the same frozen-aware path (a frozen verdict, else the lockfile commit)."""
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
+
+    if not settled_commit_pending(ctx.apm_dir) or personal_writes_withheld(ctx):
+        return
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
+
+    apm_dir = ctx.apm_dir
+    _after_commit(ctx, lambda: clear_settled_commit(apm_dir))
     publish_personal(ctx)
 
 
@@ -597,30 +627,6 @@ def _name_import_withholds(ctx) -> None:
         )
 
 
-def name_kept_personal(ctx, kept: Iterable[str]) -> None:
-    """Name once each edited personal file an install's retirement left in place (#6608).
-
-    Uninstall and ``apm targets remove --local`` name theirs; an install that
-    stops deploying a file the developer changed says so the same way.
-    """
-    if not getattr(ctx, "logger", None):
-        return
-    if hasattr(kept, "unknown_lines"):  # a RetireResult: name what unknown tracking kept
-        for line in kept.unknown_lines():
-            ctx.logger.warning(line)
-        kept = kept.kept_edited
-    from apm_cli.core.remediation import kept_note
-
-    for path in kept:
-        ctx.logger.warning(
-            kept_note(
-                f"your edited personal file {path}",
-                "APM did not write its bytes",
-                "Delete it yourself if you no longer need it.",
-            )
-        )
-
-
 def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
@@ -688,6 +694,8 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
             "no --target names it now and it is not saved for this clone.",
         )
+    from apm_cli.install.overlay_retire import name_kept_personal
+
     name_kept_personal(ctx, retired)
 
 

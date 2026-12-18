@@ -599,6 +599,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
+contracts-tests-edit-seam-writers
 contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner

@@ -71,8 +71,8 @@ def cross_read_denial(ctx, package_info, readers: frozenset[str]) -> CrossReadRe
     if enforcement not in ("block", "warn"):
         return None
     from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.policy.compilation_target import _check_compilation_target
     from apm_cli.policy.policy_checks import (
-        _check_compilation_target,
         _check_dependency_allowlist,
         _check_dependency_denylist,
     )
