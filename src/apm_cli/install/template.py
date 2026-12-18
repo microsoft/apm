@@ -318,7 +318,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     denied = unmanaged_deny_refuses(policy)
     kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
     refused: set[str] = set()
-    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    ctx.personal_claimed |= adopt_personal_receipts(
+        session, claims, ctx.targets, kept, refused, promoted=frozenset(promoted)
+    )
     refuse_personal_edits(session, refused)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)

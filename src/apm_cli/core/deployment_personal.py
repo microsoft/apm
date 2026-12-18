@@ -27,6 +27,8 @@ def adopt_personal_receipts(
     targets: Sequence[Any],
     kept: set[str] | None = None,
     refused: set[str] | None = None,
+    *,
+    promoted: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
     """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
     verified_at)); return the lock values claimed, with their skill folders. They
@@ -95,7 +97,8 @@ def adopt_personal_receipts(
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
-    _adopt_unrecorded(session, claims, targets, recorded, adopted, folders)
+    # A promoted harness's files are the team install's to adopt (#6608 F4), never here.
+    _adopt_unrecorded(session, claims, targets, recorded | promoted, adopted, folders)
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
 
 

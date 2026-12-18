@@ -319,3 +319,22 @@ def test_an_unrecorded_receipt_row_outside_the_project_is_never_adopted(tmp_path
 
     assert adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]]) == frozenset()
     assert session._claims == {} and session._records == {}
+
+
+def test_a_promoted_claim_without_a_ledger_record_is_left_to_the_team_install(
+    tmp_path: Path,
+) -> None:
+    # J15 step 6: `apm targets add` promotes a harness whose personal copy has no ledger
+    # record; the team install adopts it itself (#6608 F4) and names the adoption, so
+    # the unrecorded-receipt path never claims it first.
+    root, path, _record, digest = _world(tmp_path)
+    session = _unrecorded_session(root)
+
+    adopted = adopt_personal_receipts(
+        session,
+        _claim(path, digest, _LATER),
+        [KNOWN_TARGETS["claude"]],
+        promoted=frozenset({_RULE}),
+    )
+
+    assert adopted == frozenset() and session._claims == {}
