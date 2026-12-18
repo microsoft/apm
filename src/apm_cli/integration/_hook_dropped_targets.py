@@ -353,7 +353,9 @@ def _linked_kept_scripts(project_root: Path, resolved_targets, markers, scripts)
         project_root, resolved_targets, frozenset(markers)
     ):
         try:
-            hooks = read_hook_object(referent, regular_only=True).get(config.event_container_key)
+            hooks = read_hook_object(referent, regular_only=True, jsonc=config.jsonc).get(
+                config.event_container_key
+            )
         except (OSError, ValueError, TypeError, AttributeError):
             continue
         for event, entries in (hooks if isinstance(hooks, dict) else {}).items():

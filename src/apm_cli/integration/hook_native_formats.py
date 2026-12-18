@@ -189,22 +189,29 @@ _DEVIN_TOOL_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse", "Pe
 DEVIN_HOOKS_DOC = "https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks#using-the-matcher"
 
 
+_DEVIN_BARE_TOOL_LIST_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
 def _devin_matcher(matcher: object) -> str | None:
     """Translate portable Claude tool names to Devin names while preserving native regexes.
 
-    Raises ``HookContractError`` when a foreign PascalCase tool name has no
-    documented Devin equivalent; the renderer skips only that entry.
+    Only bare tool names or simple ``|``-alternations of bare tool names are
+    translated or refused. Regexes containing grouping, anchors, character
+    classes, escapes, or quantifiers (such as ``(?i:read|EXEC)`` or
+    ``^mcp__github__.*``) are preserved verbatim.
     """
     if matcher is not None and not isinstance(matcher, str):
         raise HookContractError("Devin matcher must be a string")
     if matcher in (None, "", "*", ".*"):
+        return matcher
+    if not _DEVIN_BARE_TOOL_LIST_RE.fullmatch(matcher):
         return matcher
     parts = matcher.split("|")
     translated: list[str] = []
     for part in parts:
         if part in _DEVIN_CLAUDE_TOOLS:
             translated.extend(_DEVIN_CLAUDE_TOOLS[part])
-        elif part in DEVIN_TOOL_NAMES or part.startswith("mcp__") or not part[:1].isupper():
+        elif part in DEVIN_TOOL_NAMES or part.startswith("mcp__"):
             translated.append(part)
         else:
             raise HookContractError(f"no documented Devin tool for {part!r}")

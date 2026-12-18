@@ -2091,10 +2091,16 @@ class HookIntegrator(BaseIntegrator):
             stats["errors"] += 1
             stats.setdefault("failed_paths", []).append(json_path.as_posix())
             return
+        use_jsonc = user_config._is_jsonc_hook_config_path(json_path)
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
-                json_path, sidecar_path, root, user_scope=user_scope, container=container
+                json_path,
+                sidecar_path,
+                root,
+                user_scope=user_scope,
+                container=container,
+                jsonc=use_jsonc,
             )
 
             if container not in data:

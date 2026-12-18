@@ -385,6 +385,10 @@ class TestDevinHookIntegration:
                         "hooks": [{"type": "command", "command": "echo mcp"}],
                     },
                     {
+                        "matcher": "(?i:read|EXEC)",
+                        "hooks": [{"type": "command", "command": "echo grouped"}],
+                    },
+                    {
                         "matcher": "WebSearch",
                         "hooks": [{"type": "command", "command": "echo unsupported"}],
                     },
@@ -409,7 +413,7 @@ class TestDevinHookIntegration:
 
         data = json.loads((tmp_path / ".devin" / "config.json").read_text(encoding="utf-8"))
         matchers = [entry["matcher"] for entry in data["hooks"]["PreToolUse"]]
-        assert matchers == ["exec", "edit|write", "^mcp__github__.*"]
+        assert matchers == ["exec", "edit|write", "^mcp__github__.*", "(?i:read|EXEC)"]
 
         # Ownership comparison renders the exact same matchers
         rendered = hook_shared_scope._rendered(
@@ -419,4 +423,170 @@ class TestDevinHookIntegration:
             "exec",
             "edit|write",
             "^mcp__github__.*",
+            "(?i:read|EXEC)",
         ]
+
+    def test_jsonc_preserves_comments_inside_hooks_and_comment_only_root_and_removal(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. Comment-only root preserves its comment on first hook install.
+        proj_comment_only = tmp_path / "comment_only"
+        (proj_comment_only / ".devin").mkdir(parents=True)
+        cfg_only = proj_comment_only / ".devin" / "config.json"
+        cfg_only.write_text("{\n  // User Devin settings\n}\n", encoding="utf-8")
+
+        pkg_dir = tmp_path / "pkg"
+        hooks_dir = pkg_dir / ".apm" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        (hooks_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [{"type": "command", "command": "echo start"}],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        pkg_info = PackageInfo(
+            package=APMPackage(name="devin-comments", version="1.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        integrator = HookIntegrator()
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_info, proj_comment_only
+            ).files_integrated
+            == 1
+        )
+        raw_only = cfg_only.read_text(encoding="utf-8")
+        assert "// User Devin settings" in raw_only
+        assert '"SessionStart"' in raw_only
+
+        # 2. Untouched user hook with comment inside 'hooks' stays intact,
+        # and removing the last managed hook preserves user comments.
+        proj_nested = tmp_path / "nested_hooks"
+        (proj_nested / ".devin").mkdir(parents=True)
+        cfg_nested = proj_nested / ".devin" / "config.json"
+        cfg_nested.write_text(
+            "{\n"
+            "  // Top-level agent comment\n"
+            '  "agent": {"model": "devin"},\n'
+            '  "hooks": {\n'
+            "    // Local safety check for shell commands\n"
+            '    "PreToolUse": [\n'
+            '      {"matcher": "exec", "hooks": [{"type": "command", "command": "echo local"}]}\n'
+            "    ]\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_info, proj_nested
+            ).files_integrated
+            == 1
+        )
+        raw_nested = cfg_nested.read_text(encoding="utf-8")
+        assert "// Top-level agent comment" in raw_nested
+        assert "// Local safety check for shell commands" in raw_nested
+        assert '"SessionStart"' in raw_nested
+
+        # Uninstall managed hooks: SessionStart removed, both comments & local PreToolUse kept
+        stats = integrator.sync_integration(
+            APMPackage(name="project", version="1.0.0"),
+            proj_nested,
+            targets=[KNOWN_TARGETS["devin"]],
+        )
+        assert stats["errors"] == 0
+        raw_after_remove = cfg_nested.read_text(encoding="utf-8")
+        assert "// Top-level agent comment" in raw_after_remove
+        assert "// Local safety check for shell commands" in raw_after_remove
+        assert '"PreToolUse"' in raw_after_remove
+        assert '"SessionStart"' not in raw_after_remove
+
+        # Removing the last managed hook from comment-only root removes 'hooks' and keeps comment
+        stats_only = integrator.sync_integration(
+            APMPackage(name="project", version="1.0.0"),
+            proj_comment_only,
+            targets=[KNOWN_TARGETS["devin"]],
+        )
+        assert stats_only["errors"] == 0
+        raw_only_after = cfg_only.read_text(encoding="utf-8")
+        assert "// User Devin settings" in raw_only_after
+        assert '"hooks"' not in raw_only_after
+
+    def test_global_symlinked_devin_config_install_and_uninstall(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.integration.hook_ownership import refused_uninstall_hook_configs
+        from apm_cli.utils.path_security import following_user_links
+
+        home = tmp_path / "home"
+        dotfiles = home / "dotfiles"
+        dotfiles.mkdir(parents=True)
+        real_cfg = dotfiles / "devin-settings.json"
+        real_cfg.write_text(
+            '{\n  // Dotfiles Devin settings\n  "agent": {"model": "devin"}\n}\n',
+            encoding="utf-8",
+        )
+        devin_user_dir = home / ".config" / "devin"
+        devin_user_dir.mkdir(parents=True)
+        link_cfg = devin_user_dir / "config.json"
+        link_cfg.symlink_to(real_cfg)
+
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+        pkg_dir = tmp_path / "pkg_global"
+        hooks_dir = pkg_dir / ".apm" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        (hooks_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [{"type": "command", "command": "echo global"}],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        pkg_info = PackageInfo(
+            package=APMPackage(name="devin-global-symlink", version="1.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        user_target = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+        assert user_target is not None
+
+        integrator = HookIntegrator()
+        with following_user_links([devin_user_dir]):
+            result = integrator.integrate_hooks_for_target(
+                user_target, pkg_info, home, user_scope=True
+            )
+            assert result.files_integrated == 1
+            assert link_cfg.is_symlink()
+            assert "// Dotfiles Devin settings" in real_cfg.read_text(encoding="utf-8")
+            assert '"SessionStart"' in real_cfg.read_text(encoding="utf-8")
+
+            # Preflight must NOT refuse the commented symlinked config
+            unparseable: list[str] = []
+            refused = refused_uninstall_hook_configs(home, [user_target], unparseable=unparseable)
+            assert refused == []
+            assert unparseable == []
+
+            # Global uninstall must succeed, keep the symlink, and keep the comment
+            stats = integrator.sync_integration(
+                APMPackage(name="project", version="1.0.0"),
+                home,
+                targets=[user_target],
+            )
+            assert stats["errors"] == 0
+            assert link_cfg.is_symlink()
+            after = real_cfg.read_text(encoding="utf-8")
+            assert "// Dotfiles Devin settings" in after
+            assert '"agent"' in after
+            assert '"hooks"' not in after

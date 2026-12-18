@@ -104,10 +104,16 @@ def clean_source_entries(
 
     if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
+    use_jsonc = user_config._is_jsonc_hook_config_path(json_path)
     json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
     try:
         data, sidecar_data = read_cleanup_hook_configs(
-            json_path, sidecar_path, root, user_scope=user_scope, container=container
+            json_path,
+            sidecar_path,
+            root,
+            user_scope=user_scope,
+            container=container,
+            jsonc=use_jsonc,
         )
 
         hooks = data.get(container)
