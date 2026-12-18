@@ -28,7 +28,7 @@ re-key the constants and builders in the CONTRACT block below, nowhere else):
   ``outcome``, ``pilot_code``, ``decision``, ``status: {result, problem}``,
   ``override: {code, digest, reason, who, when} | null`` and ``detail``; the kit
   clears it before each run;
-- override receipts are lines of ``<project>/.apm-local/oci-receipts.jsonl``
+- override receipts are lines of ``<project>/.apm-local/audit-receipts.jsonl``
   (``kind``, ``code``, ``digest``, ``who``, ``when``, ``why``), fsync'd before
   the payload is materialized;
 - exit 0 allow, 1 block, 2 invalid input or configuration
@@ -103,7 +103,7 @@ OCI_SETTINGS_FILE = "oci.yml"
 TRUST_MATERIAL = "oci-trust"
 LOCAL_STATE = ".apm-local"
 OUTCOMES_FILE = f"{LOCAL_STATE}/oci-outcomes.json"
-RECEIPTS_FILE = f"{LOCAL_STATE}/oci-receipts.jsonl"
+RECEIPTS_FILE = f"{LOCAL_STATE}/audit-receipts.jsonl"
 STATUS_RECORDS_DIR = "status-records"
 # How the CLI reads status: "url" (status.sources, step5b) or "records_dir" (file mirror).
 STATUS_VIA = "url"

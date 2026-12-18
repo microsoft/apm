@@ -525,4 +525,14 @@ def test_plain_http_is_refused_except_to_loopback(cell: kit.OciCell, hop: str) -
 
     run = cell.install()
 
+    if hop == "mirror-endpoint":
+        # A plain-http mirror is invalid configuration: refused before any dependency
+        # is processed (exit 2), so no per-dependency outcome exists (#6989 step 5c).
+        assert run.result.returncode == 2, run.evidence()
+        assert "insecure-transport" in run.evidence(), run.evidence()
+        after = cell.snapshot()
+        assert kit.project_changes(before, after) == [], run.evidence()
+        assert kit.home_harness_changes(before, after) == [], run.evidence()
+        assert not any(server.requests for server in cell.servers), run.evidence()
+        return
     kit.assert_nothing_written(cell, run, before, expected, problem=hop == "status-url")
