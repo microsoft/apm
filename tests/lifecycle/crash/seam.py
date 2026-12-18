@@ -648,39 +648,97 @@ def run_kill_cell(
     )
 
 
+# QL ruling (R9 crash promise): the rerun of a command meets that command's RULED
+# exit contract. Rerunning ``uninstall <pkg>`` after a kill that already removed the
+# package from apm.yml refuses (UNINSTALL-ABSENT-NOOP): exit 1, this line, no false
+# advice, and the state already converged.
+RULED_RERUN_REFUSALS: dict[str, tuple[int, str]] = {
+    "uninstall": (1, "was not found in apm.yml"),
+}
+
+
+def _key(difference: str) -> str:
+    return difference.split(": ", 1)[1]
+
+
+def _kill_problems(cell: Cell) -> list[str]:
+    """(a) At the kill, no user-owned or non-owned byte is lost or changed: every
+    entry that differs from the pre-state lies in the command's own write set (what
+    the uninterrupted control changes). APM-owned files missing or half-written at
+    the kill are allowed; a directory APM created is not a byte."""
+    own, control = cell.roots
+    to_pre = differences(cell.pre, own, cell.after, own)
+    write_set = {_key(d) for d in differences(cell.pre, own, cell.converged, control)}
+    added = set(to_pre)
+    outside = [
+        d
+        for d in to_pre
+        if _key(d) not in write_set
+        and not (
+            d.startswith("extra: ")
+            and (d.endswith(_DIR) or (d.endswith(_MODE) and d.removesuffix(_MODE) + _DIR in added))
+        )
+    ]
+    if not outside:
+        return []
+    return [
+        "the kill changed bytes outside the command's write set "
+        f"({len(outside)} entries): {outside[:6]}"
+    ]
+
+
+def _ruled_refusal(cell: Cell) -> tuple[int, str] | None:
+    args = tuple(getattr(cell.rerun, "command", ()) or ())
+    for command, contract in RULED_RERUN_REFUSALS.items():
+        if command in args:
+            return contract
+    return None
+
+
+def _rerun_problems(cell: Cell) -> list[str]:
+    """(b) The rerun meets its ruled exit contract and converges to the control."""
+    own, control = cell.roots
+    problems: list[str] = []
+    output = f"{cell.rerun.stdout}\n{cell.rerun.stderr}"
+    ruled = _ruled_refusal(cell)
+    if cell.rerun.returncode != 0:
+        if ruled is None or cell.rerun.returncode != ruled[0] or ruled[1] not in output:
+            problems.append(f"the rerun exits {cell.rerun.returncode}: {cell.rerun.stderr[-600:]}")
+        else:
+            problems += _false_advice(cell, output)
+    after_rerun = differences(cell.converged, control, cell.converged_after_rerun, own)
+    if after_rerun:
+        problems.append(f"one rerun does not converge: {after_rerun[:6]}")
+    return problems
+
+
+def _false_advice(cell: Cell, output: str) -> list[str]:
+    """A ruled refusal advises nothing false: it never asks to rerun the refused
+    command, and its "no changes were made" holds on disk."""
+    own = cell.roots[0]
+    problems = []
+    refused = " ".join(str(arg) for arg in tuple(getattr(cell.rerun, "command", ()))[-2:])
+    if f"Run 'apm {refused}" in output or f"run 'apm {refused}" in output:
+        problems.append(f"the refused rerun advises running itself again: {refused!r}")
+    if "no changes were made" in output and differences(
+        cell.after, own, cell.converged_after_rerun, own
+    ):
+        problems.append("the refused rerun says no changes were made, but it changed the state")
+    return problems
+
+
 def law_problems(cell: Cell) -> list[str]:
-    """The strict law: pre or converged after the kill, converged after one rerun."""
+    """The R9 crash promise (QL ruling): (a) at the kill no user-owned or non-owned
+    byte is lost or changed; (b) the rerun meets its ruled exit contract and
+    converges; the next install then matches the control's. Kill-instant atomicity
+    (pre-or-converged at the kill) is not required."""
     problems: list[str] = []
     if not cell.reached or cell.killed.returncode not in KILLED:
         problems.append(
             f"kill point not reached (exit {cell.killed.returncode}): {cell.killed.stderr[-600:]}"
         )
-    own, control = cell.roots
-    to_pre = differences(cell.pre, own, cell.after, own)
-    to_converged = differences(cell.converged, control, cell.after, own)
-    if to_pre and to_converged:
-        # Classify the full difference before the diagnostics are truncated, so a
-        # signature never reads a list that hides a file behind six directories.
-        # Only directories that appeared: a missing directory is a deletion, and a
-        # mode entry counts only beside its added directory (snapshot keys it
-        # ``<path>@mode``, so a file's mode never passes as a directory's).
-        added = set(to_pre)
-        extra_dirs = all(
-            d.startswith("extra: ")
-            and (d.endswith(_DIR) or (d.endswith(_MODE) and d.removesuffix(_MODE) + _DIR in added))
-            for d in to_pre
-        )
-        kind = "extra directories only" if extra_dirs else "files or removals"
-        problems.append(
-            "after the kill the state is neither the pre-state nor the converged state "
-            f"(vs pre: {kind}, {len(to_pre)} entries): "
-            f"vs pre {to_pre[:6]}, vs converged {to_converged[:6]}"
-        )
-    if cell.rerun.returncode != 0:
-        problems.append(f"the rerun exits {cell.rerun.returncode}: {cell.rerun.stderr[-600:]}")
-    after_rerun = differences(cell.converged, control, cell.converged_after_rerun, own)
-    if after_rerun:
-        problems.append(f"one rerun does not converge: {after_rerun[:6]}")
+    problems += _kill_problems(cell)
+    problems += _rerun_problems(cell)
     problems += _next_install_problems(cell)
     return problems
 

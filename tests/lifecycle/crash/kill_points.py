@@ -113,33 +113,8 @@ _EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra di
 _REVIEW_BY = "2027-03-31"
 
 
-KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
-    (f"{_DEPLOY}:DeployJournal.restore", "before"): (
-        KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.after_write", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.restore", "after"): (
-        KnownFailure("#6403", "empty target directories left after the rollback", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-}
-KNOWN_RED_CEILING = 6
+KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {}
+KNOWN_RED_CEILING = 0
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -151,20 +126,21 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
     ),
     (9, "#6398 closes the four mark_commit windows of #6383"),
     (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
+    (
+        0,
+        "QL R9 crash-promise ruling: the law judges no user byte lost at the kill and "
+        "the rerun converging, not kill-instant atomicity; the six #6403 cells hold it",
+    ),
 )
 
 
 # G8 cells that break the law on a triaged bug (QL triage deputy, 2026-12-17):
 # A update+overlay leaves only empty directories (#6403); B the rerun of an update
-# killed at its deploy commit never records the personal overlay receipt (#6982);
+# killed at its deploy commit never records the personal overlay receipt (#7007,
+# unbound there: its two cells are that PR's red-first cells);
 # C targets remove and D uninstall publish apm.yml before their lockfile commit, and
 # D's rerun refuses (#6966). Strict, never credited; the ceiling only shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
-_B_SIGNATURE = (
-    rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
-    r"|the next install's stdout differs from the control's: .*1 personal file -> "
-    r"\.cursor/rules/rules\.mdc"
-)
 _C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
 _D_SIGNATURE = (
     rf"{_NEITHER}|the rerun exits 1: \[x\] fixture-org/pkg was not found in apm\.yml"
@@ -186,9 +162,6 @@ _UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
 _EMPTY_A = KnownFailure(
     "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
 )
-_RECEIPT_B = KnownFailure(
-    "#6982", "a rerun never records the personal overlay receipt", _B_SIGNATURE
-)
 _REMOVE_C = KnownFailure(
     "#6966", "targets remove publishes apm.yml before its lockfile commit", _C_SIGNATURE
 )
@@ -201,11 +174,9 @@ COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         for phase in ("after_write", "record")
         for side in SIDES
     },
-    **{
-        (f"{_REMOVE}.{phase}", side): (_REMOVE_C, _REVIEW_BY)
-        for phase in ("after_write", "record")
-        for side in SIDES
-    },
+    # Under the R9 ruling the record cells hold (apm.yml is the command's own write,
+    # the rerun converges); after_write still leaves an empty .claude/rules.
+    **{(f"{_REMOVE}.after_write", side): (_REMOVE_C, _REVIEW_BY) for side in SIDES},
     **{(_UNINSTALL, side): (_UNINSTALL_D, _REVIEW_BY) for side in SIDES},
 }
-COMMAND_KNOWN_RED_CEILING = 12
+COMMAND_KNOWN_RED_CEILING = 8
