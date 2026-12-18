@@ -1172,6 +1172,18 @@ def _install_approved(scene: Scene) -> CommandResult:
     return result
 
 
+def _install_approved_window(scene: Scene):
+    """``_install_approved``, plus the snapshot right before the command whose result it
+    returns: a Parked install and its approve are earlier steps (Law C's one window)."""
+    before = scene.snapshot()
+    result = scene.apm("install", scene.spec, expect=None)
+    if "Parked" in _flat(result):
+        scene.apm("approve", scene.spec)
+        before = scene.snapshot()
+        result = scene.apm("install", expect=None)
+    return before, result
+
+
 def _mcp_files(scene: Scene, target: str) -> list[str]:
     root = scene.deploy_root / _profile(target).root_dir if target in KNOWN_TARGETS else None
     if root is None or not root.is_dir():
@@ -1193,9 +1205,8 @@ def test_hc_mcp_02(lifecycle_world: World, target, scope, beside) -> None:
     mcp_json = f"{root}/mcp.json"
     if beside:
         scene.set_targets(anchor, target)
-    before = scene.snapshot()
 
-    result = _install_approved(scene)
+    before, result = _install_approved_window(scene)
 
     output = _flat(result)
     assert "Unknown target" not in output and "Parked" not in output, output

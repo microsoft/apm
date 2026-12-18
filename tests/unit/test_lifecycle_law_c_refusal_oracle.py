@@ -474,3 +474,10 @@ def test_a_marketplace_index_is_judged_by_its_own_source(
     found = _unexempt_after(tmp_path, _market_index, output)
 
     assert ("home:.apm/cache/marketplace/lifecycle-market.json" in found) is red, found
+
+
+def test_only_the_named_fault_switches_mark_an_injected_failure() -> None:
+    """QL F: a product fault-injection switch armed makes the failure the test's own."""
+    assert law_c.injected_fault({"APM_TEST_PERSONAL_APPLY": "kill"})
+    assert not law_c.injected_fault({"APM_TEST_PERSONAL_APPLY": ""})
+    assert not law_c.injected_fault({"APM_TEST_ADMIN_POLICY_FILE": "/p.yml", "CI": "1"})
