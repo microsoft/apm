@@ -26,6 +26,10 @@ list = builtins.list
 dict = builtins.dict
 
 
+# A compile-lookup probe that refuses the link: it stays as written (#7162).
+_REFUSED = object()
+
+
 @dataclass
 class LinkResolutionContext:
     """Context for resolving links during different APM operations."""
@@ -354,8 +358,10 @@ class UnifiedLinkResolver:
             if self._is_external_url(link_path):
                 return match.group(0)  # Return unchanged
 
-            # Context / memory files: existing behaviour
-            if self._is_context_file(link_path):
+            # Context / memory files. Compile classifies by the path part and keeps
+            # the #fragment or ?query (#7162); install classifies the whole link.
+            classified = self._split_link_target(link_path)[0] if ctx.compile_lookup else link_path
+            if classified and self._is_context_file(classified):
                 resolved_path = self._resolve_context_link(link_path, ctx)
                 if resolved_path:
                     return f"[{link_text}]({resolved_path})"
@@ -417,7 +423,9 @@ class UnifiedLinkResolver:
         Returns:
             Resolved relative path to actual source file, or None if can't resolve
         """
-        path_part, suffix = self._split_link_target(link_path)
+        path_part, suffix = (
+            self._split_link_target(link_path) if ctx.compile_lookup else (link_path, "")
+        )
         if not path_part:
             return None
 
@@ -442,7 +450,9 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        return f"{portable_link_relpath(source, self._live_target_location(ctx))}{suffix}"
+        relative = portable_link_relpath(source, self._live_target_location(ctx))
+        # None across incompatible drives: the link stays as written.
+        return None if relative is None else f"{relative}{suffix}"
 
     @staticmethod
     def _live_context_source(actual_file: Path, ctx: LinkResolutionContext) -> Path:
@@ -518,36 +528,14 @@ class UnifiedLinkResolver:
             else (source_dir, self.base_dir)
         )
         for root in roots:
-            # Containment is decided on the lexical path first, so a ../ link out of
-            # the package never touches the filesystem outside it (#7162).
-            try:
-                lexical = Path(os.path.normpath(root.resolve() / path_part))
-            except (OSError, ValueError):
-                continue
-            if not lexical.is_relative_to(package_root):
-                if root != source_dir:
-                    # The project-root reading of a ../ link: not there, not an escape.
-                    continue
-                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+            found = self._probe_compile_root(
+                root, path_part, package_root, source_file, primary=root == source_dir
+            )
+            if found is _REFUSED:
                 return None
-            try:
-                potential_path = (root / path_part).resolve()
-            except (OSError, ValueError):
-                continue
-            if not potential_path.is_relative_to(package_root):
-                # A symlink out of the package: never read outside it.
-                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
-                return None
-            try:
-                is_file = potential_path.is_file()
-            except (OSError, ValueError):
-                continue
-            if is_file:
+            if found is not None:
                 # Keep the discovered spelling of a registered file (stable output bytes).
-                return next(
-                    (path for path in candidates if path.resolve() == potential_path),
-                    potential_path,
-                )
+                return next((path for path in candidates if path.resolve() == found), found)
         if path_part != filename:
             own = [c for c in candidates if self._package_root_of(c.parent) == package_root]
             return own[0] if len(own) == 1 else None
@@ -556,6 +544,30 @@ class UnifiedLinkResolver:
         if len(candidates) > 1:
             self.ambiguous_links[filename] = tuple(candidates)
         return None
+
+    def _probe_compile_root(
+        self, root: Path, path_part: str, package_root: Path, source_file: Path, *, primary: bool
+    ) -> object:
+        """*path_part* read from *root*: the file, ``None`` when it is not there, or
+        ``_REFUSED`` when the link must stay as written (it leaves the package, or the
+        filesystem cannot answer for it), with no fallback by name (#7162)."""
+        try:
+            # Containment is decided on the lexical path first, so a ../ link out of
+            # the package never touches the filesystem outside it.
+            lexical = Path(os.path.normpath(root.resolve() / path_part))
+            if not lexical.is_relative_to(package_root):
+                if not primary:
+                    return None  # the project-root reading of a ../ link: not there
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+                return _REFUSED
+            potential_path = (root / path_part).resolve()
+            if not potential_path.is_relative_to(package_root):
+                # A symlink out of the package: never read outside it.
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+                return _REFUSED
+            return potential_path if potential_path.is_file() else None
+        except (OSError, ValueError):
+            return _REFUSED
 
     def _package_root_of(self, source_dir: Path) -> Path:
         """The realpath of the package holding *source_dir* (#6035).
@@ -625,10 +637,7 @@ class UnifiedLinkResolver:
         Returns:
             True if context/memory file
         """
-        path_part, _suffix = self._split_link_target(path)
-        if not path_part:
-            return False
-        path_lower = path_part.lower()
+        path_lower = path.lower()
         return any(path_lower.endswith(ext) for ext in self.CONTEXT_EXTENSIONS)
 
     # ------------------------------------------------------------------
@@ -880,6 +889,7 @@ def validate_link_targets(
     *,
     resolver: UnifiedLinkResolver | None = None,
     source_file: Path | None = None,
+    single_file: bool = False,
 ) -> builtins.list[str]:
     """Validate that all referenced files exist.
 
@@ -889,6 +899,8 @@ def validate_link_targets(
         resolver: The compile resolver with the run's contexts registered; a context link
             its compile lookup resolves (a unique bare name across packages) is found (#7157).
         source_file: The file *content* comes from, which that lookup resolves against.
+        single_file: A single-file compile, which keeps a link with a #fragment or ?query
+            as written (#7162), so such a link never takes the compile lookup either.
 
     Returns:
         List[str]: List of error messages for missing or invalid links.
@@ -909,17 +921,19 @@ def validate_link_targets(
         # Those address part of the target; they are not part of the filename.
         # Reuse the resolver's existing split so validation agrees with the
         # rewriting path instead of looking for ``file.md#fragment``.
-        path_part, _suffix = UnifiedLinkResolver._split_link_target(path)
+        path_part, suffix = UnifiedLinkResolver._split_link_target(path)
         if not path_part:
             continue
 
         # Resolve and check path
         full_path = _resolve_path(path_part, base_path)
         # Only a link the rewriter would resolve takes the compile lookup: its path
-        # component is a context file without a NUL (#7157, #7162).
+        # component is a context file without a NUL (#7157, #7162), and single-file
+        # compile resolves no link with a #fragment or ?query.
         context = (
             resolver is not None
             and "\x00" not in path_part
+            and not (single_file and suffix)
             and resolver._is_context_file(path_part)
         )
         try:

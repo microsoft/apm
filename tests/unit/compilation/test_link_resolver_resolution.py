@@ -263,6 +263,36 @@ class TestCompileLookupContainment:
         assert resolver.escaped_links
 
 
+class TestCompileLookupFaults:
+    """#7162: a destination the filesystem cannot answer for, or cannot express, leaves
+    the link as written; it never falls back to another file of the same name."""
+
+    def test_a_filesystem_error_never_falls_back_to_a_registered_name(self, tmp_path: Path) -> None:
+        resolver = _registered(tmp_path, _shipped(tmp_path, "pkg"))
+        link = "d" * 300 + "/arch.context.md#section"
+
+        found = resolver._resolve_compile_link(link, _instruction(tmp_path, "pkg"))
+
+        assert found is None
+
+    def test_a_cross_drive_context_link_stays_as_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.compilation import link_resolver
+
+        shipped = _shipped(tmp_path, "pkg")
+        resolver = _registered(tmp_path, shipped)
+        content = "[a](../context/arch.context.md#intro)"
+        # What portable_link_relpath returns across Windows drives.
+        monkeypatch.setattr(link_resolver, "portable_link_relpath", lambda *_a, **_k: None)
+
+        rendered = resolver.resolve_links_for_compilation(
+            content, _instruction(tmp_path, "pkg"), tmp_path / "AGENTS.md"
+        )
+
+        assert rendered == content
+
+
 class TestDeployedLinkTargets:
     """A sibling the same install deploys is linked at its deployed copy (#5523, #5782)."""
 

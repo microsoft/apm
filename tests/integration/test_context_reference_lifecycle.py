@@ -222,7 +222,13 @@ def test_a_project_without_context_files_compiles_its_links_as_written(
 
 
 def _bare_name_world(
-    tmp_path: Path, binary: Path, link: str, shippers: tuple[str, ...], *, local: bool = False
+    tmp_path: Path,
+    binary: Path,
+    link: str,
+    shippers: tuple[str, ...],
+    *,
+    local: bool = False,
+    install: bool = True,
 ):
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
@@ -236,8 +242,9 @@ def _bare_name_world(
         dependency = packages.create(name)
         _context(dependency, "arch", f"# {name} architecture\n")
         packages.add_relative_dependency(project, dependency)
-    installed = runner.run(("install",), cwd=project.root, env=env)
-    assert installed.returncode == 0, installed.stdout + installed.stderr
+    if install:
+        installed = runner.run(("install",), cwd=project.root, env=env)
+        assert installed.returncode == 0, installed.stdout + installed.stderr
     result = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     return project.root, result
@@ -535,8 +542,11 @@ def test_a_link_compile_resolves_is_never_reported_missing(
         project, result = _non_context_world(tmp_path, apm_binary_path)
     else:
         local = world == "fragment-names-a-shipped-file"
+        # No dependency to install: compile alone (install's own link handling is
+        # unchanged by #7162).
+        install = world != "overlong-fragment"
         project, result = _bare_name_world(
-            tmp_path, apm_binary_path, written, shippers, local=local
+            tmp_path, apm_binary_path, written, shippers, local=local, install=install
         )
 
     raw = result.stdout + result.stderr
@@ -597,3 +607,103 @@ def test_single_agents_keeps_a_link_with_a_fragment_or_query_as_written(
     text = re.sub(r"Build ID: [0-9a-f]+", "Build ID: ID", text)
     text = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", text)
     assert text == _SUFFIXED_GOLDEN, repr(text)
+
+
+_KIT_LINKS = (
+    "Kit: [style](../../standards/style.context.md#naming) and "
+    "[plain](../../standards/style.context.md).\n"
+)
+# Captured from main e9848120: what install deploys for both links.
+_KIT_DEPLOYED = (
+    "---\napplyTo: '**'\n---\n"
+    "Kit: [style](../../apm_modules/_local/kit/standards/style.context.md#naming) and "
+    "[plain](../../apm_modules/_local/kit/.apm/context/style.context.md).\n"
+)
+
+
+def test_install_keeps_its_link_choice_for_a_suffixed_context_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7162 changes compile only: ``apm install`` rewrites a dependency's context link,
+    with or without a #fragment, exactly as before, even where the explicit path and a
+    registered context file of the same name both exist."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    kit = packages.create("kit")
+    (kit.root / "standards").mkdir()
+    (kit.root / "standards" / "style.context.md").write_text("# Standards\n", encoding="ascii")
+    _context(kit, "style", "# Registered style\n")
+    packages.add_instruction(kit, "kit-rules", "---\napplyTo: '**'\n---\n" + _KIT_LINKS)
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_relative_dependency(project, kit)
+
+    installed = runner.run(("install",), cwd=project.root, env=env)
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    deployed = project.root / ".github" / "instructions" / "kit-rules.instructions.md"
+    assert deployed.read_text(encoding="utf-8") == _KIT_DEPLOYED, deployed.read_text("utf-8")
+
+
+_BARE_SUFFIXED = "Local rules: [b](arch.context.md#intro) and [bq](arch.context.md?view=full).\n"
+# Captured from main e9848120: --single-agents output and AGENTS.md for bare suffixed links.
+_BARE_SUFFIXED_SUMMARY = (
+    "[*] Starting context compilation...\n"
+    "[i] Targets: codex  (source: apm.yml)\n"
+    "Using single-file compilation (legacy mode)\n"
+    "[*] Context compiled successfully to AGENTS.md\n"
+    "\n"
+    "                    Compilation Summary                     \n"
+    "+----------------------------------------------------------+\n"
+    "| Component             | Count     | Details              |\n"
+    "|-----------------------+-----------+----------------------|\n"
+    "| Spec-kit Constitution | MISSING   | Hash: -              |\n"
+    "| Instructions          | 1         | [+] All validated    |\n"
+    "| Contexts              | 1         | [+] All validated    |\n"
+    "| Agents                | 0         | [+] All validated    |\n"
+    "| Output                | * SUCCESS | AGENTS.md (N.NKB)    |\n"
+    "+----------------------------------------------------------+\n"
+)
+_BARE_SUFFIXED_WARNINGS = (
+    "[!] Compilation completed with 3 warning(s):\n"
+    "[!]   .apm/instructions/local-rules.instructions.md: Missing 'description' in frontmatter\n"
+    "[!]   .apm/instructions/local-rules.instructions.md: Referenced file not found: "
+    "arch.context.md (in link 'b')\n"
+    "[!]   .apm/instructions/local-rules.instructions.md: Referenced file not found: "
+    "arch.context.md (in link 'bq')\n"
+)
+_BARE_SUFFIXED_AGENTS = (
+    "# AGENTS.md\n<!-- Generated by APM CLI from .apm/ primitives -->\n"
+    "<!-- Build ID: ID -->\n<!-- APM Version: VERSION -->\n\n## Files matching `**`\n\n"
+    "<!-- Source: .apm/instructions/local-rules.instructions.md -->\n"
+    + _BARE_SUFFIXED
+    + "<!-- End source: .apm/instructions/local-rules.instructions.md -->\n\n---\n"
+    "*This file was generated by APM CLI. Do not edit manually.*\n"
+    "*To regenerate: `apm compile`*\n"
+)
+
+
+def test_single_agents_warns_for_a_bare_suffixed_link_it_leaves_as_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7162: ``--single-agents`` leaves a bare link with a #fragment or ?query as written,
+    and validation decides the same way: it still names the target missing, as before.
+    Output and AGENTS.md are byte-identical to main's."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("codex",))
+    packages.add_instruction(project, "local-rules", "---\napplyTo: '**'\n---\n" + _BARE_SUFFIXED)
+    _context(project, "arch", "# Local architecture\n")
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = runner.run(("compile", "--single-agents"), cwd=project.root, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = re.sub(r"\(\d+\.\d+KB\)", "(N.NKB)", result.stdout + result.stderr)
+    # The summary, then the next-steps box (sized by the terminal), then the warnings.
+    assert said.startswith(_BARE_SUFFIXED_SUMMARY), repr(said)
+    assert said.endswith(_BARE_SUFFIXED_WARNINGS), repr(said)
+    text = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+    text = re.sub(r"Build ID: [0-9a-f]+", "Build ID: ID", text)
+    text = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", text)
+    assert text == _BARE_SUFFIXED_AGENTS, repr(text)
