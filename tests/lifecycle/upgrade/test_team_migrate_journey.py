@@ -4,8 +4,8 @@ Release-proof journey T13 of the team model (epic #6609): "Upgrading is
 seamless: current users are asked nothing, the lockfile stays byte-identical,
 and at most one information line is printed once per clone."
 
-Alice (Claude Code) set the project up with the LATEST released APM (the newest
-wheel pinned in the upgrade lane's ``producers.json``) and committed it. She and
+Alice (Claude Code) set the project up with a released APM (each producer the
+upgrade lane tests this candidate against) and committed it. She and
 Ben then run this branch's build (the driver's entry point). Nothing the team
 committed changes, ``git status`` stays clean, no command waits on a prompt
 (stdin is a terminal nobody types into), and against the release's own
@@ -21,10 +21,11 @@ The negative control deletes the lock-recorded harness's folder in Ben's clone:
 the lockfile alone keeps Claude in the team set, so an untracked folder is the
 only thing that makes a harness Ben's.
 
-Alice declares Claude the way the release documents for a team (``apm targets
-add claude``). A harness folder nobody declared is a personal harness, kept out
-of git and not shared by design (targets.md "Personal harnesses"), so it is not
-a team journey.
+Alice follows each release's documented team route. Before 1.0 the committed
+harness folder made Claude the team's harness; from 1.0.0 a team declares it
+(``apm targets add claude``). On 1.0.0 a harness folder nobody declared is a
+personal harness, kept out of git and not shared by design (targets.md
+"Personal harnesses"), so it is not a team journey.
 """
 
 from __future__ import annotations
@@ -49,8 +50,10 @@ pytestmark = [
     pytest.mark.promise("P-LAW-team.upgrade_is_seamless", "P-INV-I2", "P-INV-I5"),
 ]
 
-# The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.
-PRODUCER = max(producers.pins(), key=producers.version_key)
+# N-1 and the last patch of the previous minor; re-pinning producers.json moves them.
+PRODUCERS = producers.producers(producers.candidate_version())
+# From this release on, a team declares its harness (``apm targets add``).
+_DECLARED_TEAM = (1, 0, 0)
 TEAM = "claude"
 SKILLS = ("review", "ship")
 AGENT = "triage"  # a package with an agent: a harness's own folder shows its deployment
@@ -120,9 +123,9 @@ def _undocumented_summary(lines: list[str]) -> list[str]:
     return [line for line in plus if not any(form.fullmatch(line) for form in _SUMMARY_FORMS)]
 
 
-def _released_team_project(world: TeamWorld):
-    """Alice's project as the latest release installed it, committed, and that
-    release's own converged-install output (the baseline for new lines)."""
+def _released_team_project(world: TeamWorld, producer: str):
+    """Alice's project as *producer* installed it, committed, and that release's
+    own converged-install output (the baseline for new lines)."""
     alice = world.dev("alice", harness=TEAM)
     alice.write(".gitignore", "apm_modules/\n")
     (alice.project / KNOWN_TARGETS[TEAM].root_dir).mkdir()
@@ -138,15 +141,16 @@ def _released_team_project(world: TeamWorld):
         f"packages/{AGENT}/.apm/agents/{AGENT}.agent.md",
         f"---\nname: {AGENT}\ndescription: Triage incoming issues\n---\nTriage the issue.\n",
     )
-    release = producer_engine(PRODUCER).command
-    declared = driver.run(alice, ["targets", "add", TEAM], entry_point=release)
-    assert declared.returncode == 0, (PRODUCER, declared.stdout, declared.stderr)
+    release = producer_engine(producer).command
+    if producers.version_key(producer) >= _DECLARED_TEAM:
+        declared = driver.run(alice, ["targets", "add", TEAM], entry_point=release)
+        assert declared.returncode == 0, (producer, declared.stdout, declared.stderr)
     released = driver.run(alice, ["install"], entry_point=release)
-    assert released.returncode == 0, (PRODUCER, released.stdout, released.stderr)
-    alice.commit_push(f"team setup with apm {PRODUCER}")
+    assert released.returncode == 0, (producer, released.stdout, released.stderr)
+    alice.commit_push(f"team setup with apm {producer}")
     converged = driver.run(alice, ["install"], entry_point=release)
-    assert converged.returncode == 0, (PRODUCER, converged.stdout, converged.stderr)
-    assert alice.status() == [], (PRODUCER, alice.status())
+    assert converged.returncode == 0, (producer, converged.stdout, converged.stderr)
+    assert alice.status() == [], (producer, alice.status())
     return alice, _lines(converged.stdout)
 
 
@@ -156,9 +160,12 @@ def _committed(dev) -> dict[str, bytes]:
     }
 
 
-def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -> None:
+@pytest.mark.parametrize("producer", PRODUCERS)
+def test_j_migrate_a_released_team_project_upgrades_seamlessly(
+    tmp_path: Path, producer: str
+) -> None:
     world = TeamWorld(tmp_path)
-    alice, baseline = _released_team_project(world)
+    alice, baseline = _released_team_project(world, producer)
     team = _committed(alice)
     deployed = [f"{_skill_dir(TEAM)}/{name}/SKILL.md" for name in SKILLS]
     assert {"apm.yml", LOCKFILE, *deployed} <= set(team), sorted(team)
@@ -232,10 +239,13 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     assert ben.status() == [], f"ben's {LATER} shows in git status: {ben.status()}"
 
 
-def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path: Path) -> None:
+@pytest.mark.parametrize("producer", PRODUCERS)
+def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(
+    tmp_path: Path, producer: str
+) -> None:
     """Negative control: with its folder gone, the lock-recorded harness is still the team's."""
     world = TeamWorld(tmp_path)
-    alice, _ = _released_team_project(world)
+    alice, _ = _released_team_project(world, producer)
     team = _committed(alice)
     ben = world.dev("ben")
     shutil.rmtree(ben.project / KNOWN_TARGETS[TEAM].root_dir)
