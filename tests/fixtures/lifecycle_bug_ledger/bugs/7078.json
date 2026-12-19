@@ -1,6 +1,6 @@
 {
   "issue": 7078,
-  "pr": 7178,
+  "pr": 7180,
   "fixed_in": "Unreleased",
   "summary": "An archive install that selected a subdirectory (path:) kept link members outside it only so selected links could resolve through them (#3110, #6944), and those left-out links never went through the archive's duplicate-path claims: an archive whose left-out link shared a path with another member, exactly or case-folded, or whose two left-out links differed only by case, was accepted, against OpenAPM req-sc-004 (d). Every link member, left out or selected, is now claimed as a leaf in its own input claim set and checked against the regular members before any expansion or write, separately from the claims on the expanded output; the archive is refused with the existing duplicate or conflicting entry error and nothing is written. Containment and the supported links are unchanged.",
   "failure_modes": [
