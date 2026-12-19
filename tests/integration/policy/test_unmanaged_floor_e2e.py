@@ -208,3 +208,33 @@ def test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end(
     assert result.returncode == _REFUSAL_CHAINS[chain], output
     expected = ".claude/rules/rogue.md" if chain == "d2" else "links outside the project"
     assert expected in output, output
+
+
+@pytest.mark.parametrize("narrowing", ["directories", "exclude"])
+def test_install_explains_why_the_parent_still_checks_a_file(
+    tmp_path: Path, apm_binary_path: Path, narrowing: str
+) -> None:
+    """#7100: the same refusal needs different advice for each child rule."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    env = {**isolated.subprocess_env(), "CI": "true"}
+    project, repo = _refusal_world(tmp_path, env, "d2")
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text().replace("[copilot]", "[claude]"))
+    (project / "docs/rogue.md").write_text("rogue\n", encoding="utf-8")
+    if narrowing == "exclude":
+        repo.write_text(repo.read_text().replace("directories: [docs]", "exclude: ['.claude/**']"))
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    result = runner.run(("install", "--policy", str(repo)), cwd=project, env=env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert ".claude/rules/rogue.md" in output, output
+    if narrowing == "directories":
+        assert "2 unmanaged file(s)" in output, output
+        assert "docs/rogue.md" in output, output
+        assert "unmanaged_files.directories" in output, output
+        assert "unmanaged_files.exclude" not in output, output
+    else:
+        assert "1 unmanaged file(s)" in output, output
+        assert "an exclusion only narrows its own policy" in output, output
+        assert "unmanaged_files.directories" not in output, output

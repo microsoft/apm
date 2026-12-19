@@ -1109,9 +1109,9 @@ def _check_scripts_policy(
 
 # Appended once to a non-empty unmanaged-files report so a flagged file is
 # self-resolving: the reader learns how to track it or how to suppress it.
+_TRACK_UNMANAGED = f"Next: {UNMANAGED_FILE_TRACK.clause()}"
 _UNMANAGED_NEXT_ACTION = (
-    f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
-    "or add a glob to unmanaged_files.exclude to suppress it."
+    f"{_TRACK_UNMANAGED}, or add a glob to unmanaged_files.exclude to suppress it."
 )
 
 
@@ -1148,7 +1148,11 @@ def _classify_primitive_type(rel_path: str) -> str | None:
     return None
 
 
-_FLOOR_NOTE = (
+_DIRECTORIES_FLOOR_NOTE = (
+    "A parent policy also checks directories outside the child policy's "
+    "unmanaged_files.directories."
+)
+_EXCLUDE_FLOOR_NOTE = (
     "A parent policy still checks files a child policy's unmanaged_files.exclude lists: "
     "an exclusion only narrows its own policy. Move it into the parent policy to apply it."
 )
@@ -1224,6 +1228,8 @@ def _check_unmanaged_files(
 
     details: list[str] = []
     flagged: set[str] = set(scan.exempt)
+    # Only a path the child actually skipped can explain an exclusion note.
+    excluded: set[str] = set()
     from .unmanaged_scan import absolute_claims
 
     absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
@@ -1236,13 +1242,21 @@ def _check_unmanaged_files(
         if _claimed(rel, file_path):
             continue
         if first_matching_pattern(rel, exclude) is not None:
+            if policy.floors:
+                excluded.add(rel)
             continue
         flagged.add(rel)
         primitive_type = _classify_primitive_type(rel)
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, primitive_type, deny_hit))
     planned = _unclaimed_projected_writes(
-        projected_writes, scan.roots, exclude, deployed, dir_prefix_tuple, flagged
+        projected_writes,
+        scan.roots,
+        exclude,
+        deployed,
+        dir_prefix_tuple,
+        flagged,
+        excluded=excluded if policy.floors else None,
     )
     for rel in planned:
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
@@ -1262,7 +1276,14 @@ def _check_unmanaged_files(
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     unmanaged_count = len(details)
-    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only or floors.refused else ())
+    notes = tuple(scan.notes)
+    # Directory refusals happen before exclusion matching. A chain can also
+    # have both excluded files and files outside the child's scan.
+    narrowed_dirs = bool(floors.refused) or any(rel not in excluded for rel in floor_only)
+    if narrowed_dirs:
+        notes += (_DIRECTORIES_FLOOR_NOTE,)
+    if not excluded.isdisjoint(floor_only):
+        notes += (_EXCLUDE_FLOOR_NOTE,)
 
     if not details and not refused:
         return CheckResult(
@@ -1275,7 +1296,7 @@ def _check_unmanaged_files(
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
     if details:
-        details.append(_UNMANAGED_NEXT_ACTION)
+        details.append(f"{_TRACK_UNMANAGED}." if narrowed_dirs else _UNMANAGED_NEXT_ACTION)
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
