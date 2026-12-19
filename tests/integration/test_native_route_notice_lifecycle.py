@@ -140,3 +140,67 @@ def test_global_install_notice_omits_the_project_only_loose_hint(
     lines = [" ".join(line.split()) for line in output.splitlines()]
     notices = [line for line in lines if "installed as a native plugin" in line]
     assert notices == [f"[!] [fixture/native-kit] {_NOTICE}"], _evidence(result)
+
+
+@pytest.mark.promise("P-LAW-outcome.status_matches_state")
+@pytest.mark.parametrize(
+    ("agent_plugin", "targets", "claude", "copilot"),
+    [
+        (True, ["claude", "copilot"], False, True),
+        (False, ["claude"], True, False),
+        (False, ["claude", "copilot"], True, True),
+    ],
+)
+def test_reload_hint_matches_native_declarations(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    agent_plugin: bool,
+    targets: list[str],
+    claude: bool,
+    copilot: bool,
+) -> None:
+    """#7166: the plugin format can exclude a selected target."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    project = isolated.work_root / "consumer"
+    kit = project / "vendor" / "kit"
+    manifest = kit / ("plugin.json" if agent_plugin else ".claude-plugin/plugin.json")
+    manifest.parent.mkdir(parents=True)
+    data = {"name": "kit", "version": "1.0.0"}
+    if agent_plugin:
+        data["$schema"] = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+    manifest.write_text(json.dumps(data), encoding="ascii")
+    skill = kit / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha\n", encoding="ascii")
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": targets,
+                "dependencies": {"apm": ["./vendor/kit"]},
+            }
+        ),
+        encoding="ascii",
+    )
+    result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120).run(
+        ("install",), cwd=project, env=isolated.subprocess_env()
+    )
+    assert result.returncode == 0, _evidence(result)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "1 native plugin(s) deployed" in output, _evidence(result)
+    summary = next(
+        line for line in result.stdout.splitlines() if "native plugin(s) deployed" in line
+    )
+    for path, label, expected in (
+        (project / ".claude/settings.json", "Claude Code", claude),
+        (project / ".github/copilot/settings.json", "GitHub Copilot", copilot),
+    ):
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        assert any(settings.get("enabledPlugins", {}).values()) == expected, _evidence(result)
+        # Every settings file the install wrote is named, enabled or not (O6).
+        assert (f"({label})" in summary) == path.exists(), _evidence(result)
+    assert ("/reload-plugins" in output) == claude, _evidence(result)
+    assert ("Start a new session in GitHub Copilot" in summary) == copilot, _evidence(result)
+    if claude and not copilot:
+        assert "Start a new session, or run /reload-plugins in Claude, to load them." in summary
