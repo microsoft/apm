@@ -508,7 +508,7 @@ def _mcp_configs(scope: _Scope) -> list[Path]:
 def _naming(scope: _Scope, needle: str) -> list[str]:
     """JSON files under the scope root, outside APM's stores and the bundle source,
     whose text names *needle*."""
-    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    skip = _apm_and_source_roots(scope)
     found = []
     for path in sorted(scope.root.rglob("*.json")):
         rel = path.relative_to(scope.root).as_posix()
@@ -557,6 +557,16 @@ def test_uninstalling_a_native_bundle_leaves_no_trace_of_its_mcp_server(
         assert config.read_bytes() == data, config
 
 
+def _apm_and_source_roots(scope: _Scope) -> tuple[Path, ...]:
+    """APM_HOME and the bundle sources beside the project: never the project itself,
+    which lives in the same work folder."""
+    project = scope.root.resolve()
+    sources = tuple(
+        child.resolve() for child in scope.world.work.iterdir() if child.resolve() != project
+    )
+    return (*sources, Path(scope.world.env["APM_HOME"]).resolve())
+
+
 _APPROVE = re.compile(r"(apm approve (?:-g )?\S+)")
 
 
@@ -564,10 +574,15 @@ def _hook_references(scope: _Scope) -> list[str]:
     """Paths under *scope*'s root that Claude or Copilot read and that name the hook:
     APM's own stores (apm_modules, .apm-local, APM_HOME) and the bundle's source aside."""
     found = []
-    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    skip = _apm_and_source_roots(scope)
     for path in sorted(scope.root.rglob("*")):
         rel = path.relative_to(scope.root).as_posix()
         if not path.is_file() or rel.startswith((".git/", "apm_modules/", ".apm-local/")):
+            continue
+        if path.name in ("apm.yml", "apm.lock.yaml") and path.parent.resolve() in (
+            scope.root.resolve(),
+            scope.manifest.parent.resolve(),
+        ):
             continue
         if any(path.resolve().is_relative_to(root) for root in skip):
             continue
@@ -624,7 +639,7 @@ def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
 def _unapproved_scripts(scope: _Scope) -> list[str]:
     """The hooked skill's script anywhere under the scope root outside APM's stores
     and the bundle source: none may exist while the plugin waits for approval."""
-    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    skip = _apm_and_source_roots(scope)
     return [
         path.relative_to(scope.root).as_posix()
         for path in sorted(scope.root.rglob("run.sh"))
