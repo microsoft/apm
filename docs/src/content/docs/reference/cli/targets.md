@@ -103,9 +103,11 @@ apm targets remove cursor --local   # removes its deployed files
 ```
 
 - The next `apm install` deploys the team set plus your personal harnesses
-  and names each source on one `Targets:` line. Personal files are kept out
-  of git by an APM-managed block in `.git/info/exclude` and are never
-  recorded in `apm.lock.yaml`.
+  and names each source on one `Targets:` line. When saved personal harnesses
+  are re-applied (including alongside `--target <harness>`), one `[i]` line
+  names the re-applied harnesses and the `apm targets remove <harness> --local`
+  remedy. Personal files are kept out of git by an APM-managed block in
+  `.git/info/exclude` and are never recorded in `apm.lock.yaml`.
 - With no saved choice, install picks a personal harness from your
   `apm config` target, the harness you run in, a harness installed in your
   home folder, or an untracked harness folder in the project. A harness it

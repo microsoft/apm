@@ -116,6 +116,7 @@ class CommandLogger:
         self.dry_run = dry_run
         self._diagnostics = None  # Lazy init
         self._targets_announced = False
+        self._saved_personal_announced = False
         self._warned_once: set[str] = set()
 
     @property
@@ -142,6 +143,13 @@ class CommandLogger:
         if self._targets_announced:
             return
         self._targets_announced = True
+        _rich_info(line, symbol="info")
+
+    def announce_saved_personal(self, line: str) -> None:
+        """Print the re-applied saved personal harnesses notice once per command (#7072)."""
+        if self._saved_personal_announced:
+            return
+        self._saved_personal_announced = True
         _rich_info(line, symbol="info")
 
     def mcp_lookup_heartbeat(self, count: int, registry: str | None = None):

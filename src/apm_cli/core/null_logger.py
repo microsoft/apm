@@ -62,6 +62,12 @@ class NullCommandLogger:
             return
         _rich_info(line, symbol="info")
 
+    def announce_saved_personal(self, line: str) -> None:
+        if self._targets_owner is not None:
+            self._targets_owner.announce_saved_personal(line)
+            return
+        _rich_info(line, symbol="info")
+
     def info(self, message: str, symbol: str = "info", *, soft_wrap: bool = False):
         # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
         if soft_wrap:
