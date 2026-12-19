@@ -160,6 +160,8 @@ apm install
 
 - **Replaces discovery.** Unset, discovery works as before. Same-host `extends:` parents
   of the selected policy still apply; `extends: org` is refused, because it needs discovery.
+  In a local policy file, a relative parent such as `extends: ./org.yml` resolves next to
+  that file, not the current directory.
 - **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
   mismatch, stops install, update and audit before anything is written, whatever
   `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
@@ -267,7 +269,8 @@ prints its path.
 A policy can `extends:` a parent, such as an enterprise baseline that several
 organizations share. A child can tighten, never loosen: allow lists intersect, deny lists
 union, `enforcement` and `fetch_failure` take the stricter value. Cross-host `extends:`
-is rejected, and an unreachable parent fails closed.
+is rejected, and an unreachable parent fails closed. A `./` or `../` parent of a local
+policy file resolves against the folder of the file that declares it.
 
 ```mermaid
 graph LR

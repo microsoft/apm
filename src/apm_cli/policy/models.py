@@ -165,6 +165,9 @@ class CheckResult:
     # The rule behind each violation, for ``apm audit --ci`` JSON
     # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
     rule_hits: tuple[RuleHit, ...] = ()
+    # The policy a refusal names when it is not the selected source: the parent
+    # floor that denies (#7091). Not serialized.
+    rule_source: str | None = None
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -176,6 +179,13 @@ class CheckResult:
         apm.yml edit suggested.
         """
         field_fix = POLICY_FIELD_FIXES.get(self.name)
+        if (
+            self.name == "unmanaged-files"
+            and self.passed
+            and field_fix is not None
+            and any(h.entry == "warn" for h in self.rule_hits)
+        ):
+            field_fix = ("unmanaged_files.action: warn", field_fix[1])
         if self.subjects:
             if field_fix is None:
                 return self.subjects

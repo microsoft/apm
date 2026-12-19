@@ -180,7 +180,7 @@ from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
 # MCP --mcp helpers (module-level re-exports for test patches); must stay at
 # import time per comments in the original mid-file block.
-from ..install.mcp.command import refuse_out_of_team_target as _refuse_out_of_team_mcp_target
+from ..install.mcp.command import refuse_mcp_entry_manifest as _refuse_mcp_entry_manifest
 from ..install.mcp.command import run_mcp_install as _run_mcp_install
 from ..install.mcp.command import (
     run_mcp_policy_preflight as _run_mcp_policy_preflight,
@@ -713,7 +713,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         create_config=not logger.dry_run,
     )
     mcp_manifest_path, mcp_apm_dir = get_manifest_path(scope), get_apm_dir(scope)
-    _refuse_out_of_team_mcp_target(mcp_manifest_path, target or runtime, scope)
+    _refuse_mcp_entry_manifest(mcp_manifest_path, target or runtime, scope)
     from ..core.target_detection import resolve_manifest_target_decision
 
     target_decision = resolve_manifest_target_decision(

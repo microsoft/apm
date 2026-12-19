@@ -247,6 +247,72 @@ def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any 
     )
 
 
+def _skill_members(package_path: Path, skill_file: Path) -> list[tuple[str, Path]]:
+    """Every file a hooked skill's folder deploys, as ``(relative key, file to read)``.
+
+    The set a materialized install deploys: version-control metadata (a ``.git``
+    folder or a worktree's ``.git`` file) and the cache pin marker never deploy;
+    a root skill (the package root) also skips APM's ``.apm/`` and
+    ``apm_modules/``. A link to a file inside the package deploys as its
+    target's bytes; a link that leaves the package, or to a folder, never deploys.
+    """
+    from apm_cli.install.cache_pin import MARKER_FILENAME
+    from apm_cli.security.gate import is_vcs_metadata_name
+
+    package_path = package_path.resolve()
+    skill_dir = skill_file.resolve().parent
+    root_skill = skill_dir == package_path
+    members: list[tuple[str, Path]] = []
+    for parent, directories, files in os.walk(skill_dir):
+        directories[:] = sorted(
+            name
+            for name in directories
+            if not is_vcs_metadata_name(name)
+            and not os.path.islink(os.path.join(parent, name))
+            and not (root_skill and parent == str(skill_dir) and name in (".apm", "apm_modules"))
+        )
+        for name in sorted(files):
+            if is_vcs_metadata_name(name) or name == MARKER_FILENAME:
+                continue
+            path = Path(parent) / name
+            target = path.resolve() if path.is_symlink() else path
+            if not target.is_file() or not target.is_relative_to(package_path):
+                continue
+            members.append((path.relative_to(skill_dir).as_posix(), target))
+    return members
+
+
+def skill_hook_fingerprint(package_path: Path, skill_file: Path) -> str:
+    """Fingerprint a ``SKILL.md`` whose frontmatter declares hooks, with its folder.
+
+    The hooks run with the skill's own files (its scripts), so the pin binds
+    the bytes of every file the skill folder deploys (:func:`_skill_members`):
+    approval and install read the same set, and a changed byte re-gates it.
+    """
+    members = [
+        [key, hashlib.sha256(_pinned_bytes(path)).hexdigest()]
+        for key, path in _skill_members(package_path, skill_file)
+    ]
+    return definition_fingerprint(
+        KIND_HOOK, hook_item_key(package_path.resolve(), skill_file), {"skill": members}
+    )
+
+
+def seal_skill_bundle(package_path: Path, skill_file: Path) -> None:
+    """Read once every file a hooked skill's pin binds and serve those bytes for the run.
+
+    The pin is then checked on, and the skill copied from, the same bytes (#6802).
+    """
+    from apm_cli.utils.sealed_files import bind_files
+
+    files: dict[str, bytes] = {}
+    skill_dir = skill_file.resolve().parent
+    for key, target in _skill_members(package_path, skill_file):
+        data = target.read_bytes()
+        files.update({str(skill_dir / key): data, str(target): data})
+    bind_files(files)
+
+
 def seal_native_plugin(plugin_root: Path) -> None:
     """Read a native plugin's file set once and serve those bytes for the run (#6802).
 

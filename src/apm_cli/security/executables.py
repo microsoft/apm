@@ -720,12 +720,14 @@ def scan_package_executables(
     is_transitive: bool = False,
     parent_name: str | None = None,
     original_identity: str | None = None,
+    skill_hooks: bool = False,
 ) -> ExecutableDeclaration:
     """Scan a materialised package directory for executable primitives.
 
     Checks for:
     - ``.apm/hooks/*.json`` and ``hooks/*.json`` -- hook definitions
-      (mirrors :meth:`HookIntegrator.find_hook_files`)
+      (mirrors :meth:`HookIntegrator.find_hook_files`); with *skill_hooks*,
+      each ``SKILL.md`` whose frontmatter declares hooks
     - ``bin/`` directory -- bin executables
     - MCP and LSP are declared in the package's ``apm.yml`` under
       ``dependencies.mcp`` and ``dependencies.lsp`` -- so we parse those.
@@ -746,6 +748,13 @@ def scan_package_executables(
                 sorted(f for f in hook_dir.glob("*.json") if f.is_file() and not f.is_symlink())
             )
     hook_details = [f.name for f in hook_files]
+    if skill_hooks:  # the gate is on: a SKILL.md declaring hooks is a hook item
+        from .frontmatter_hooks import hooked_skill_files
+        from .trust_fingerprint import hook_item_key
+
+        hooked_skills = hooked_skill_files(install_path)
+        hook_files.extend(hooked_skills)
+        hook_details.extend(hook_item_key(install_path, skill) for skill in hooked_skills)
 
     # 2. Bin executables: top-level bin/ AND each deployable skill's bin/
     bin_files: list[Path] = []

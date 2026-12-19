@@ -763,6 +763,69 @@ def test_unmanaged_files_deny_blocks_an_install_that_would_leave_drift(lifecycle
     assert not (project / ".agents" / "skills" / "p-skill").exists(), _text(result)
 
 
+@pytest.mark.parametrize(
+    ("org_action", "via_env", "expected_rc", "expected_label"),
+    [
+        ("warn", True, 0, "unmanaged_files.action: warn"),
+        ("warn", False, 0, "unmanaged_files.action: warn"),
+        ("deny", False, 1, "unmanaged_files.action: deny"),
+    ],
+    ids=["warn-env", "warn-flag", "deny-flag"],
+)
+def test_unmanaged_files_warn_chain_labels_warning_as_warn(
+    lifecycle_world,
+    tmp_path,
+    monkeypatch,
+    org_action: str,
+    via_env: bool,
+    expected_rc: int,
+    expected_label: str,
+) -> None:
+    """unmanaged_files.action: warn -- an all-warn policy chain whose child omits action
+    reports a warning labeled warn (rc 0), while a deny chain keeps deny (rc 1) (#7105)."""
+    project = lifecycle_world.project
+    enterprise = tmp_path / "enterprise.yml"
+    org = tmp_path / "org.yml"
+    child = tmp_path / "child.yml"
+    enterprise.write_text(
+        "name: enterprise\nversion: '1'\nenforcement: block\nunmanaged_files:\n  action: warn\n",
+        encoding="utf-8",
+    )
+    org.write_text(
+        f"name: org\nversion: '1'\nextends: {enterprise}\nenforcement: block\n"
+        f"unmanaged_files:\n  action: {org_action}\n",
+        encoding="utf-8",
+    )
+    child.write_text(
+        f"name: child\nversion: '1'\nextends: {org}\nunmanaged_files:\n  directories: [docs]\n",
+        encoding="utf-8",
+    )
+    (project / "docs").mkdir(exist_ok=True)
+    instr = project / ".apm" / "instructions" / "team.instructions.md"
+    instr.parent.mkdir(parents=True, exist_ok=True)
+    instr.write_text('---\napplyTo: "**"\n---\n\nTeam note.\n', encoding="utf-8")
+    outside = tmp_path / "outside-claude"
+    outside.mkdir()
+    claude_link = project / ".claude"
+    if not claude_link.exists() and not claude_link.is_symlink():
+        claude_link.symlink_to(outside)
+
+    if via_env:
+        monkeypatch.setitem(lifecycle_world.env, "APM_POLICY_SOURCE", str(child))
+        result = driver.run(lifecycle_world, ["install"])
+    else:
+        result = driver.run(lifecycle_world, ["install", "--policy", str(child)])
+    text = _text(result)
+    assert result.returncode == expected_rc, text
+    assert expected_label in text, text
+    other_label = (
+        "unmanaged_files.action: deny"
+        if expected_label.endswith("warn")
+        else "unmanaged_files.action: warn"
+    )
+    assert other_label not in text, text
+
+
 _LOCAL_SETTINGS = ".claude/settings.local.json"
 _LOCAL_SETTINGS_NOTE = (
     "[i] Skipped .claude/settings.local.json: Claude Code's per-user local settings "
