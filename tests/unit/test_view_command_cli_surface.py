@@ -153,7 +153,7 @@ class TestResolvePackagePath:
 
 
 class TestDisplayPackageInfo:
-    def test_rich_rendering_with_locked_ref_and_commit(self, tmp_path):
+    def test_rich_rendering_with_locked_ref_and_commit(self, tmp_path, capsys):
         """Rich path with locked_ref and locked_commit populated."""
         from apm_cli.commands.view import display_package_info
 
@@ -171,6 +171,10 @@ class TestDisplayPackageInfo:
             ),
         ):
             display_package_info("org/repo", tmp_path, logger, project_root=tmp_path)
+
+        out = capsys.readouterr().out
+        assert "Ref: v1.0.0" in out
+        assert "Commit: abc123456789" in out
 
     def test_rich_rendering_no_context_files(self, tmp_path, capsys):
         """Covers 'No context files found' branch."""
@@ -192,7 +196,7 @@ class TestDisplayPackageInfo:
         assert "No context" in out
         assert "No agent" in out
 
-    def test_rich_rendering_with_hooks(self, tmp_path):
+    def test_rich_rendering_with_hooks(self, tmp_path, capsys):
         """Covers hooks > 0 branch."""
         from apm_cli.commands.view import display_package_info
 
@@ -207,6 +211,8 @@ class TestDisplayPackageInfo:
             patch("apm_cli.commands.view._lookup_lockfile_ref", return_value=("", "", "")),
         ):
             display_package_info("org/repo", tmp_path, logger, project_root=tmp_path)
+
+        assert "3 hook file(s)" in capsys.readouterr().out
 
     def test_exception_calls_sys_exit(self, tmp_path):
         from apm_cli.commands.view import display_package_info
@@ -341,10 +347,14 @@ class TestDisplayMarketplacePlugin:
             patch("apm_cli.marketplace.client.fetch_or_cache", return_value=mock_manifest),
             patch(
                 "apm_cli.marketplace.resolver.resolve_marketplace_plugin",
-                return_value=("org/repo#v2.0", MagicMock()),
+                return_value=MagicMock(canonical="org/repo#v2.0", cross_repo_misconfig_risk=None),
             ),
         ):
             _display_marketplace_plugin("my-plugin", "mymarket", logger)
+
+        out = capsys.readouterr().out
+        assert "github / org/repo @ v2.0" in out
+        assert "Resolved:    org/repo#v2.0" in out
 
     def test_string_source_rendered(self, capsys):
         from apm_cli.commands.view import _display_marketplace_plugin
@@ -364,6 +374,10 @@ class TestDisplayMarketplacePlugin:
         ):
             _display_marketplace_plugin("my-plugin", "mymarket", logger)
 
+        out = capsys.readouterr().out
+        assert "Source:      github/org/repo" in out
+        assert "Resolved:" not in out
+
     def test_no_version_no_description_no_tags(self, capsys):
         from apm_cli.commands.view import _display_marketplace_plugin
 
@@ -381,7 +395,13 @@ class TestDisplayMarketplacePlugin:
         ):
             _display_marketplace_plugin("my-plugin", "mymarket", logger)
 
-    def test_import_error_fallback_text_output(self):
+        out = capsys.readouterr().out
+        assert "Name:        my-plugin" in out
+        assert "Version:" not in out
+        assert "Description:" not in out
+        assert "Tags:" not in out
+
+    def test_import_error_fallback_text_output(self, capsys):
         """Covers Rich ImportError fallback in _display_marketplace_plugin."""
         from apm_cli.commands.view import _display_marketplace_plugin
 
@@ -399,6 +419,12 @@ class TestDisplayMarketplacePlugin:
             patch.dict(sys.modules, {"rich.console": None, "rich.panel": None}),
         ):
             _display_marketplace_plugin("my-plugin", "mymarket", logger)
+
+        out = capsys.readouterr().out
+        assert "Plugin: my-plugin (marketplace: mymarket)" in out
+        assert "  Source:      github / org/repo\n" in out
+        assert "  Tags:        tag1" in out
+        assert "Install: apm install my-plugin@mymarket" in out
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +495,7 @@ class TestDisplayVersions:
             display_versions("org/repo", logger)
         logger.warning.assert_called()
 
-    def test_rich_table_rendered_with_refs(self):
+    def test_rich_table_rendered_with_refs(self, capsys):
         from apm_cli.commands.view import display_versions
 
         logger = _make_logger()
@@ -485,6 +511,13 @@ class TestDisplayVersions:
             ),
         ):
             display_versions("org/repo", logger)
+
+        out = capsys.readouterr().out
+        assert "Available versions: org/repo" in out
+        assert "v1.0.0" in out
+        assert "tag" in out
+        assert "abc12345" in out
+        assert "abc123456" not in out  # commit is cut to 8 characters
 
     def test_import_error_plain_text_fallback(self, capsys):
         from apm_cli.commands.view import display_versions
@@ -503,6 +536,10 @@ class TestDisplayVersions:
             patch.dict(sys.modules, {"rich.console": None, "rich.table": None}),
         ):
             display_versions("org/repo", logger)
+
+        out = capsys.readouterr().out
+        assert "Available versions: org/repo" in out
+        assert f"{'v2.0.0':<30} {'tag':<10} {'deadbeef':<10}" in out
 
 
 # ---------------------------------------------------------------------------
@@ -562,10 +599,15 @@ class TestViewCommand:
 
         with (
             patch("apm_cli.marketplace.resolver.parse_marketplace_ref", return_value=None),
-            patch("apm_cli.core.scope.get_apm_dir", return_value=tmp_path),
+            patch("apm_cli.core.scope.get_apm_dir", return_value=tmp_path) as get_apm_dir,
         ):
-            self.runner.invoke(cli, ["view", "--global", "org/repo"])
-        # Either succeeds or exits -- just check it ran
+            result = self.runner.invoke(cli, ["view", "--global", "org/repo"])
+
+        get_apm_dir.assert_called_once()
+        assert get_apm_dir.call_args.args[0].value == "user"  # InstallScope.USER
+        # tmp_path (the user scope) has no apm_modules/, so the command stops there
+        assert result.exit_code == 1
+        assert "No apm_modules/ directory found" in result.output
 
     def test_package_path_none_exits(self, tmp_path):
         import os
