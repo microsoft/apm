@@ -315,32 +315,6 @@ def _deploy_relative_candidate(
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
 
 
-def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
-    """Whether a packed file's frontmatter declares ``hooks``.
-
-    Every packed file is checked, whatever its suffix: a primitive may deploy
-    as Markdown from another packed name. A file without a frontmatter fence
-    declares none. Frontmatter that cannot be read or decoded always counts as
-    declaring hooks. Frontmatter that is not valid YAML returns *unreadable*:
-    by default it counts as declaring hooks too, so it never deploys without
-    the bundle hook approval; a converter that judges YAML itself passes
-    ``False``.
-    """
-    import yaml
-
-    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
-
-    try:
-        text = read_frontmatter_block(path)
-    except (OSError, UnicodeError):
-        return True
-    try:
-        metadata = loads_frontmatter(text).metadata
-    except (ValueError, yaml.YAMLError):
-        return unreadable
-    return not isinstance(metadata, dict) or "hooks" in metadata
-
-
 def _declares_unapproved_hooks(
     rel_path: str,
     allowed_prefixes: frozenset[str],
@@ -353,6 +327,8 @@ def _declares_unapproved_hooks(
     """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
     if hooks_approved or source is None:
         return False
+    from ..security.frontmatter_hooks import markdown_declares_hooks
+
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
         or bundle_render_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
@@ -558,6 +534,7 @@ def declared_bundle_exec_types(
     """Executable types the bundle ships, before trust filters them."""
     from ..core.experimental import is_enabled
     from ..integration.canvas_integrator import is_canvas_bundle_path
+    from ..security.frontmatter_hooks import markdown_declares_hooks
 
     root = Path(bundle_info.source_dir) if bundle_info.source_dir is not None else None
     files = list(bundle_pack_files(bundle_info))
