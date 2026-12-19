@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -226,6 +227,11 @@ def test_session_parses_each_file_content_at_most_once_over_full_matrix(
     assert session.inventory_hits == len(runs) - 1
 
 
+@pytest.mark.skipif(
+    not hasattr(signal, "setitimer"),
+    reason="the watchdog needs SIGALRM; elsewhere the budget is checked on return "
+    "(tests/unit/scripts/test_measured_budget.py)",
+)
 def test_a_parse_once_slice_fails_at_its_budget_and_the_worker_lives_on(tmp_path) -> None:
     """#7139: a slice runs inside its measured budget. One that outlasts it (here a 60 s
     hang under a 2 s budget) fails at the budget, naming it and the issue, and the worker

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import faulthandler
+import signal
 import sys
+import threading
+import time
 
 import pytest
 
@@ -63,3 +66,46 @@ def test_the_emergency_deadline_needs_pytest_faulthandler_stream(
 
     assert ran == [pytest_shape]
     assert armed == ([(900 + EMERGENCY_MARGIN_S, 2)] if pytest_shape == "stream-key" else [])
+
+
+def test_without_an_alarm_the_budget_is_checked_when_the_step_returns() -> None:
+    """Where no SIGALRM watchdog can run (Windows, a non-main thread), a step that
+    returns past its budget still fails naming the budget (#7139)."""
+    caught: list[BaseException] = []
+
+    def _step() -> None:
+        try:
+            with measured_budget(_Config({}), 1, "The thread step", issue="#7139", work="it"):
+                time.sleep(1.2)
+        except BaseException as error:
+            caught.append(error)
+
+    worker = threading.Thread(target=_step)
+    worker.start()
+    worker.join(30)
+
+    assert len(caught) == 1, caught
+    assert "The thread step took 1 s, over its 1 s budget (#7139)" in str(caught[0])
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a real-time timer")
+def test_an_enclosing_real_time_timer_keeps_its_handler_and_remaining_time() -> None:
+    """A budget nested in a running ITIMER_REAL timer restores that timer's handler and
+    remaining deadline on exit, not a disarmed timer (#7139 review)."""
+
+    def _outer(_signum, _frame) -> None:
+        return None
+
+    before = signal.signal(signal.SIGALRM, _outer)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 30)
+        with measured_budget(_Config({}), 5, "The inner step", issue="#7139", work="it"):
+            pass
+        remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+        handler = signal.getsignal(signal.SIGALRM)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+    assert handler is _outer
+    assert 25 < remaining <= 30, remaining

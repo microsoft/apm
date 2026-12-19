@@ -67,18 +67,20 @@ def measured_budget(
     """Run one step within *budget*: a watchdog fails it, naming the budget and *issue*,
     once the budget is spent (the worker lives on), and faulthandler only dumps past
     budget + margin. Where no alarm signal exists (Windows, a non-main thread) the
-    budget is checked when the step returns."""
+    budget is checked when the step returns. A real-time timer already running (an
+    enclosing budget) gets its handler and its remaining time back on exit."""
     _arm_emergency_deadline(config, budget + EMERGENCY_MARGIN_S)
     started = time.monotonic()
     alarm = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
     previous = None
+    outer = (0.0, 0.0)
     if alarm:
 
         def _expired(_signum, _frame):
             raise _OverBudget
 
         previous = signal.signal(signal.SIGALRM, _expired)
-        signal.setitimer(signal.ITIMER_REAL, budget)
+        outer = signal.setitimer(signal.ITIMER_REAL, budget)
     try:
         yield
     except _OverBudget:
@@ -87,6 +89,10 @@ def measured_budget(
         if alarm:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
+            if outer[0] > 0:
+                # A deadline that passed meanwhile fires at once, never silently.
+                remaining = max(outer[0] - (time.monotonic() - started), 1e-3)
+                signal.setitimer(signal.ITIMER_REAL, remaining, outer[1])
     spent = time.monotonic() - started
     if spent > budget:
         _over_budget_failure(what, spent, budget, issue, work)
