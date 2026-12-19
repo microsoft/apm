@@ -1714,6 +1714,15 @@ def _run_dep_update_locked(
 
     plan = plan_state.plan
     if plan is None or not isinstance(plan, UpdatePlan):
+        _fire_post_update_hooks(
+            plan_state,
+            result=result,
+            apm_package=staged_apm_package,
+            scope=scope,
+            logger=logger,
+            verbose=verbose,
+            enabled=bool(all_declared_deps) and not dry_run,
+        )
         return
 
     target_decision = getattr(result, "target_decision", None)
@@ -1774,10 +1783,6 @@ def _run_dep_update_locked(
                 logger.info("Run with --verbose for detailed diagnostics.")
             sys.exit(1)
 
-    post_install = getattr(result, "post_install", None)
-    if post_install is not None:
-        post_install()
-
     if plan_state.proceeded:
         # Name files cleanup kept (#3701) and other install warnings once.
         update_diagnostics = getattr(result, "diagnostics", None)
@@ -1802,13 +1807,51 @@ def _run_dep_update_locked(
             logger=logger,
         )
 
+    _fire_post_update_hooks(
+        plan_state,
+        result=result,
+        apm_package=staged_apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        enabled=bool(all_declared_deps) and not dry_run,
+    )
+
+
+def _fire_post_update_hooks(
+    state: _UpdateRunState,
+    *,
+    result: Any,
+    apm_package: Any,
+    scope: Any,
+    logger: CommandLogger | None,
+    verbose: bool,
+    enabled: bool,
+) -> None:
+    """Pair ``post-install`` and ``post-update`` with an update that ran pre-hooks (#7043)."""
+    if not enabled:
+        return
+    post_install = getattr(result, "post_install", None)
+    if post_install is not None:
+        post_install()
+    elif state.pre_update_fired:
         _fire_update_scripts(
-            "post-update",
-            apm_package=staged_apm_package,
+            "post-install",
+            apm_package=apm_package,
             scope=scope,
             logger=logger,
             verbose=verbose,
-            enabled=bool(all_declared_deps),
+            enabled=enabled,
+        )
+
+    if state.proceeded or state.pre_update_fired:
+        _fire_update_scripts(
+            "post-update",
+            apm_package=apm_package,
+            scope=scope,
+            logger=logger,
+            verbose=verbose,
+            enabled=enabled,
         )
 
 
@@ -1826,7 +1869,11 @@ def _fire_pre_update_once(
     (#6410, #6425). ``pre_install`` is the update's ``DeferredPreInstall``.
     ``unplanned_only`` fires only when the plan gate was never reached.
     """
-    if state.pre_update_fired or (unplanned_only and state.plan is not None):
+    if (
+        not script_options.get("enabled", True)
+        or state.pre_update_fired
+        or (unplanned_only and state.plan is not None)
+    ):
         return
     state.pre_update_fired = True
     _fire_update_scripts("pre-update", **script_options)
