@@ -186,7 +186,73 @@ def test_a_failed_post_commit_state_write_never_fails_the_command(
     assert "Traceback" not in out, args
     named = [line for line in out.splitlines() if "[!]" in line and ".git/apm" in line]
     assert len(named) == 1, args
-    assert _state(ana) == (state_before, exclude_before), args
+    if op == "install":
+        assert _state(ana) == (state_before, exclude_before), args
+        return
+    # #7029 (QL ruling (A)): a committed uninstall or prune is not a refusal, so Law C's
+    # byte-identical block does not bind it. The block keeps every surviving personal
+    # file's line and drops only the lines of files this run deleted.
+    state_after, exclude_after = _state(ana)
+    assert state_after == state_before, args
+    lines = (exclude_before or b"").decode("utf-8").splitlines(keepends=True)
+    entries = [line.strip() for line in lines if line.startswith("/")]
+    gone = [entry for entry in entries if not (ana.project / entry.lstrip("/")).exists()]
+    kept = [entry for entry in entries if entry not in gone]
+    assert gone and kept, (entries, args)  # the dropped package's copy went, one stayed
+    after = (exclude_after or b"").decode("utf-8").splitlines()
+    assert all(entry in after for entry in kept), (after, args)
+    assert not any(entry in after for entry in gone), (after, args)
+    expected = "".join(line for line in lines if line.strip() not in gone)
+    assert exclude_after == expected.encode("utf-8"), args
+
+
+def _checkout(dev: Dev) -> dict[str, bytes]:
+    """The checkout's files (no .git, no apm_modules) plus .git/info/exclude."""
+    files = {
+        p.relative_to(dev.project).as_posix(): p.read_bytes()
+        for p in sorted(dev.project.rglob("*"))
+        if p.is_file() and not {".git", "apm_modules"} & set(p.relative_to(dev.project).parts)
+    }
+    exclude = dev.project / ".git" / "info" / "exclude"
+    files[".git/info/exclude"] = exclude.read_bytes() if exclude.is_file() else b""
+    return files
+
+
+@pytest.mark.parametrize("team", sorted(TEAMS))
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_a_committed_removal_converges_in_one_run_when_its_state_cannot_be_saved(
+    tmp_path: Path, op: str, team: str
+) -> None:
+    """#7029 (QL ruling (A), I2): the uninstall or prune whose .git/apm writes are refused
+    still retires the dropped package's personal copy; the next unfaulted command
+    (install after uninstall, prune after prune) changes nothing in the checkout or in
+    .git/info/exclude. Before the fix the retirement waited for that rerun."""
+    ana = _given(tmp_path, team)
+    if op == "uninstall":
+        argv: tuple[str, ...] = ("uninstall", f"./packages/{DROPPED}")
+        rerun: tuple[str, ...] = ("install",)
+    else:
+        ana.write("apm.yml", _manifest(team, [n for n in PACKAGES if n != DROPPED]))
+        argv = rerun = ("prune",)
+    exclude = (ana.project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    personal = [  # the dropped package's personal copies (every harness, without a team)
+        ana.project / e.lstrip("/")
+        for e in exclude.splitlines()
+        if e.endswith(f"/skills/{DROPPED}/SKILL.md")
+    ]
+    assert personal and all(path.is_file() for path in personal), exclude
+
+    result = driver.run(ana, argv, preload=STATE_WRITE_FAULT)
+    settled = _checkout(ana)
+    again = ana.apm(*rerun)
+
+    args = (op, team, result.returncode, (result.stdout + result.stderr)[-2000:])
+    assert result.returncode == 0, args
+    assert not any(path.exists() for path in personal), args
+    assert again.returncode == 0, (again.stdout[-1500:], again.stderr[-1500:])
+    now = _checkout(ana)
+    changed = sorted(path for path in {*settled, *now} if settled.get(path) != now.get(path))
+    assert changed == [], (changed, again.stdout[-1500:])
 
 
 @pytest.mark.parametrize("team", sorted(TEAMS))
@@ -315,3 +381,38 @@ def test_a_failed_install_keeps_every_exclude_line_another_writer_added_meanwhil
     exclude, out = _failed_install(ana, edit=edit)
 
     assert exclude.read_text(encoding="utf-8") == edit.replace("{text}", before), out[-2500:]
+
+
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_an_edited_personal_copy_is_named_even_when_the_state_cannot_be_saved(
+    tmp_path: Path, op: str
+) -> None:
+    """#7029 review (overlay_retire:193): the dropped package's personal copy was edited, so
+    its retirement keeps it; .git/apm refuses the state save. The run still names that
+    kept file once and the record failure once, and no other personal-layer [!] (prune's
+    own orphan report keeps its lines)."""
+    ana = _given(tmp_path, "explicit")
+    exclude = (ana.project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    (entry,) = [e for e in exclude.splitlines() if e.endswith(f"/skills/{DROPPED}/SKILL.md")]
+    edited = ana.project / entry.lstrip("/")
+    edited.write_text(edited.read_text(encoding="utf-8") + "my own note\n", encoding="utf-8")
+    before = edited.read_bytes()
+    if op == "uninstall":
+        argv: tuple[str, ...] = ("uninstall", f"./packages/{DROPPED}")
+    else:
+        ana.write("apm.yml", _manifest("explicit", [n for n in PACKAGES if n != DROPPED]))
+        argv = ("prune",)
+
+    result = driver.run(ana, argv, preload=STATE_WRITE_FAULT)
+
+    out = result.stdout + result.stderr
+    args = (op, result.returncode, out[-2500:])
+    assert result.returncode == 0, args
+    assert edited.read_bytes() == before, args  # kept, as the edit asks
+    warned = [line for line in out.splitlines() if "[!]" in line]
+    record = [line for line in warned if ".git/apm" in line]
+    kept = [line for line in warned if entry.lstrip("/") in line]
+    assert len(record) == 1, args
+    assert len(kept) == 1 and "edited" in kept[0], args
+    personal = [line for line in warned if "personal" in line or ".git/" in line]
+    assert sorted(record + kept) == sorted(personal), args  # no other personal-layer [!]

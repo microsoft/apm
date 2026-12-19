@@ -6281,31 +6281,6 @@ def test_an_uninstall_whose_lock_save_fails_retires_no_personal_file(
     assert _personal_state(bob, rel) == before, args
 
 
-# The abort exits 1 after the team cleanup committed, so the driver's Law C check
-# reports it first: exactly these writes (the receipt is named by its root's digest).
-_7029_WROTE = (
-    "^"
-    + re.escape(
-        "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
-        "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
-        "'project:.gitattributes', 'project:apm_modules/_local', "
-        "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
-        "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
-        "'project:apm.yml', 'home:.apm/deployment-receipts/"
-    )
-    + "[0-9a-f]{64}"
-    + re.escape(".json']")
-    + "$"
-)
-_RELEASE_NONFATAL = KnownFailure(
-    "#7029",
-    "a personal-record write failure while releasing a tracked personal claim aborts "
-    "the team's uninstall cleanup",
-    _7029_WROTE,
-)
-
-
-@_RELEASE_NONFATAL.mark()
 def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
     """C3i: personal failures never abort. Bob's personal claim on a path the team now
     tracks is released on uninstall; when his personal record cannot be written (its
@@ -6330,8 +6305,15 @@ def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path:
         (info / "exclude").chmod(0o644)
 
     args = _args(bob, result)
-    # The personal failure may be named ([!]); it never aborts the team's cleanup.
+    # The personal failure is named once ([!]); it never aborts the team's cleanup.
     assert not _said(result, "cleanup did not finish"), _said(result, "[!]")
+    warned = _said(result, "[!]")
+    named = [line for line in warned if "personal file records" in line]
+    kept = [line for line in warned if line.startswith("[!] Kept ") and "exclude" in line]
+    kept_files = [line.split(":", 1)[0].removeprefix("[!] Kept ") for line in kept]
+    assert len(named) == 1, warned  # the record-save failure, reported once
+    assert sorted(named + kept) == sorted(warned), warned  # else only FXQej kept-file notes
+    assert len(kept_files) == len(set(kept_files)), warned  # no file named twice
     assert result.returncode == 0, args
     assert _said(result, "Uninstall complete"), args
     assert not team_copy.exists(), args
