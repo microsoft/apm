@@ -16,5 +16,5 @@
     "tests/unit/test_perf_count_budgets.py::test_import_modules_is_budgeted_only_where_a_journey_carries_its_row",
     "tests/integration/test_perf_count_budgets.py::test_journey_stays_within_its_count_budget[install-noop-replay]"
   ],
-  "negative_control": "on main 70c58c85 both import probes fail (the admin key loads discovery_support, policy.schema, frontmatter, toml and yaml; the personal check loads the overlay owners). Mutation: put back the eager `from .discovery_support import PolicyFetchResult` in policy/admin_source.py -> the admin-key probe fails again, and install-noop-replay import.modules rises 290 -> 320 (macOS), past its 5% budget once the train-measured row lands."
+  "negative_control": "on main 70c58c85 both import probes fail (the admin key loads discovery_support, policy.schema, frontmatter, toml and yaml; the personal check loads the overlay owners). Mutation: put back the eager `from .discovery_support import PolicyFetchResult` in policy/admin_source.py -> the admin-key probe fails again, and install-noop-replay import.modules rises 290 -> 320 (macOS harness), past its committed budget of 308 (measured 293 on Linux, CI run 50459060123)."
 }
