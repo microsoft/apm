@@ -234,6 +234,18 @@ steps:
     files: []
     key_lines: []
     forbidden_lines: ["[x]", Kept stale skill copy, "Kept ~/.claude/skills/live"]
+  # Step 16: the next ordinary install (no --target) is silent too, and keeps the
+  # restored claude copy: the one-off --target restore left no state that retires it.
+  - n: 16
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: []
+    forbidden_lines: ["[x]", Kept stale skill copy, "Kept ~/.claude/skills/live"]
+    outcome:
+      has: {$HOME/.claude/skills/live/SKILL.md: [live], $HOME/live-note-2.md: [My own note.]}
+      lacks: {$HOME/.claude/skills/live/SKILL.md: [My own note.]}
 known_cells:
   # Fix group G-SKILL-COUNT (#6973; #6979).
   # A harness added to the targets gets its own skill copy, but the package line

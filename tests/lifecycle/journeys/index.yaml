@@ -6768,6 +6768,19 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 16
+    cmd: apm install -g (no --target) stays silent and keeps the restored claude copy
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: E08
   persona: enterprise
   title: Policy refusals on target changes write nothing

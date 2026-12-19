@@ -186,9 +186,9 @@ def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_conve
     assert first.returncode == 0, _args(ana, first)
     printed, restores = _remedies(first), _restores(first)
     if shape == "omitted":
-        # Without targets: the run is a narrowed one, so the edited copy is named with
-        # a remedy; an unparsed remedy must fail here, never pass the loop vacuously.
-        assert printed or restores, ("no remedy parsed", _args(ana, first))
+        # Without targets: the run is a narrowed one, so the edited copy must be named
+        # with its restore; an unparsed one must fail here, never skip the follow loop.
+        assert restores, ("no restore remedy parsed", _args(ana, first))
     for remedy in printed:
         followed = ana.apm(*remedy.split())
         assert followed.returncode == 0, _args(ana, followed)
