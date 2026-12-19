@@ -1,5 +1,6 @@
 {
   "issue": 7091,
+  "pr": 7202,
   "fixed_in": "Unreleased",
   "summary": "Since #7084 a child policy's unmanaged_files.exclude only narrows its own check, and a parent policy still flags the files it lists. For a file only a parent floor flagged, apm install's refusal named the child (the selected source) as the policy at fault, and install and audit told the user to add a glob to unmanaged_files.exclude, which in the child no longer suppresses anything. Each floor now records the layer that set its action (resolve_policy_chain tags each layer with its redacted source; the floor cache keeps it), a refusal only floors deny names that policy, and a floor finding's next-action points at the exclude of the parent policy that checks it. Verdicts, exit codes and flagged files are unchanged; a single-layer policy prints today's lines.",
   "failure_modes": [
