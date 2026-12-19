@@ -270,10 +270,13 @@ class UnifiedLinkResolver:
             text, path = match.group(1), match.group(2)
             if path.startswith(("http://", "https://", "ftp://", "mailto:", "#")):
                 return match.group(0)
-            if "\x00" not in path and path.endswith(tuple(self.CONTEXT_EXTENSIONS)):
-                full_path = self._resolve_compile_link(path, instruction_file)
+            path_part, _suffix = self._split_link_target(path)
+            if not path_part:
+                return match.group(0)
+            if "\x00" not in path_part and self._is_context_file(path_part):
+                full_path = self._resolve_compile_link(path_part, instruction_file)
             else:
-                full_path = _resolve_path(path, legacy_base or self.base_dir)
+                full_path = _resolve_path(path_part, legacy_base or self.base_dir)
             return _inline_link(match.group(0), text, full_path)
 
         return self.LINK_PATTERN.sub(replace_link, content)
@@ -412,11 +415,15 @@ class UnifiedLinkResolver:
         Returns:
             Resolved relative path to actual source file, or None if can't resolve
         """
+        path_part, suffix = self._split_link_target(link_path)
+        if not path_part:
+            return None
+
         # Find the actual source file
         actual_file = (
-            self._resolve_compile_link(link_path, ctx.source_file)
+            self._resolve_compile_link(path_part, ctx.source_file)
             if ctx.compile_lookup
-            else self._resolve_to_actual_file(link_path, ctx.source_file)
+            else self._resolve_to_actual_file(path_part, ctx.source_file)
         )
 
         if not actual_file or not actual_file.exists():
@@ -433,7 +440,7 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        return portable_link_relpath(source, self._live_target_location(ctx))
+        return f"{portable_link_relpath(source, self._live_target_location(ctx))}{suffix}"
 
     @staticmethod
     def _live_context_source(actual_file: Path, ctx: LinkResolutionContext) -> Path:
@@ -493,34 +500,42 @@ class UnifiedLinkResolver:
         ambiguous and the link stays as written. An explicit path that names no
         file falls back only to its own package's copy, never another package's.
         """
+        path_part, _suffix = self._split_link_target(link_path)
+        if not path_part or "\x00" in path_part:
+            return None
+
         source_dir = source_file if source_file.is_dir() else source_file.parent
-        filename = Path(link_path).name
+        filename = Path(path_part).name
         candidates = self.context_candidates.get(filename, [])
         package_root = self._package_root_of(source_dir)
         # A bare name never takes the project-root shortcut: only the file beside the
         # instruction, else the registry (unique, or named as ambiguous).
         roots = (
             (source_dir,)
-            if package_root != self.base_dir.resolve() or link_path == filename
+            if package_root != self.base_dir.resolve() or path_part == filename
             else (source_dir, self.base_dir)
         )
         for root in roots:
-            lexical = Path(os.path.normpath(root / link_path))
-            potential_path = (root / link_path).resolve()
+            try:
+                lexical = Path(os.path.normpath(root / path_part))
+                potential_path = (root / path_part).resolve()
+                is_file = potential_path.is_file()
+            except (OSError, ValueError):
+                continue
             if not potential_path.is_relative_to(package_root):
                 if root != source_dir and not lexical.is_relative_to(self.base_dir):
                     # The project-root reading of a ../ link: not there, not an escape.
                     continue
                 # A ../ escape or a symlink out of the package: never read outside it.
-                self.escaped_links.add((portable_relpath(source_file, self.base_dir), link_path))
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
                 return None
-            if potential_path.is_file():
+            if is_file:
                 # Keep the discovered spelling of a registered file (stable output bytes).
                 return next(
                     (path for path in candidates if path.resolve() == potential_path),
                     potential_path,
                 )
-        if link_path != filename:
+        if path_part != filename:
             own = [c for c in candidates if self._package_root_of(c.parent) == package_root]
             return own[0] if len(own) == 1 else None
         if len(candidates) == 1:
@@ -597,7 +612,10 @@ class UnifiedLinkResolver:
         Returns:
             True if context/memory file
         """
-        path_lower = path.lower()
+        path_part, _suffix = self._split_link_target(path)
+        if not path_part:
+            return False
+        path_lower = path_part.lower()
         return any(path_lower.endswith(ext) for ext in self.CONTEXT_EXTENSIONS)
 
     # ------------------------------------------------------------------
@@ -884,17 +902,36 @@ def validate_link_targets(
 
         # Resolve and check path
         full_path = _resolve_path(path_part, base_path)
-        # Only a link the rewriter would resolve takes the compile lookup: its whole
-        # destination is a context file (no #fragment or ?query) without a NUL (#7157).
-        context = resolver is not None and "\x00" not in path and resolver._is_context_file(path)
-        if (not full_path or not full_path.exists()) and source_file and context:
-            full_path = resolver._resolve_compile_link(path, source_file) or full_path
-        if not full_path or not full_path.exists():
+        # Only a link the rewriter would resolve takes the compile lookup: its path
+        # component is a context file without a NUL (#7157, #7162).
+        context = (
+            resolver is not None
+            and "\x00" not in path_part
+            and resolver._is_context_file(path_part)
+        )
+        try:
+            exists = bool(full_path and full_path.exists())
+        except (OSError, ValueError):
+            exists = False
+        if not exists and source_file and context:
+            resolved_compile = resolver._resolve_compile_link(path_part, source_file)
+            if resolved_compile is not None:
+                full_path = resolved_compile
+                try:
+                    exists = full_path.exists()
+                except (OSError, ValueError):
+                    exists = False
+        if not exists:
             errors.append(f"Referenced file not found: {path_part} (in link '{text}')")
-        elif not full_path.is_file() and not full_path.is_dir():
-            errors.append(
-                f"Referenced path is neither a file nor directory: {path_part} (in link '{text}')"
-            )
+        else:
+            try:
+                valid_target = full_path is not None and (full_path.is_file() or full_path.is_dir())
+            except (OSError, ValueError):
+                valid_target = False
+            if not valid_target:
+                errors.append(
+                    f"Referenced path is neither a file nor directory: {path_part} (in link '{text}')"
+                )
 
     return errors
 
