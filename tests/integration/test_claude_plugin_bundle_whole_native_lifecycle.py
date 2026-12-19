@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import load_yaml, load_yaml_str
 from tests.integration._claude_plugin_bundle_kit import (
     _PLUGIN,
     _SERVER,
@@ -377,39 +377,68 @@ def _as_plugin_folder(bundle: Path, into: Path) -> Path:
     return into
 
 
-def _install_then_uninstall(scope: _Scope, target: Path) -> tuple[dict, dict]:
-    """Seed the user state, install *target* natively, uninstall it: (residue, before)."""
-    _seed_user_state(scope)
-    before = _tree(scope.root)
-    installed = scope.install(target)
+# Shapes 1.0.0 already loads natively at project scope (as a declared dependency): their
+# comparator is the same plugin as a local plugin folder. The others load loose on 1.0.0:
+# their comparator is the same bundle declared with skills: ["*"], the loose route.
+_NATIVE_ON_MAIN = frozenset({"hook-files"})
+_MCP_KEYS = ("mcp_servers", "mcp_target_servers")
+
+
+def _comparable(rel: str, value: bytes | str | None) -> object:
+    """A residue value as the comparison sees it: the lock without its MCP rows (judged
+    absolutely, never by comparison) and APM's random install id as a placeholder."""
+    if rel == ".apm-local/installation":
+        return "<install id>"
+    if rel == "apm.lock.yaml" and isinstance(value, bytes):
+        lock = load_yaml_str(value.decode("utf-8")) or {}
+        return {key: item for key, item in lock.items() if key not in _MCP_KEYS}
+    return value
+
+
+def _comparator_residue(tmp_path: Path, binary: Path, bundle: Path, shape: str) -> dict:
+    """What the 1.0.0 route for the same plugin leaves after install and uninstall."""
+    twin = _Scope(_World(tmp_path / "twin", binary), "project")
+    if shape in _NATIVE_ON_MAIN:
+        target = _as_plugin_folder(bundle, twin.world.work / "plugin")
+    else:
+        target = twin.world.work / "bundle"
+        shutil.copytree(bundle, target)
+        dependency = json.dumps({"path": str(target), "skills": ["*"]})
+        twin.manifest.write_text(
+            twin.manifest.read_text(encoding="utf-8")
+            + f"dependencies:\n  apm:\n    - {dependency}\n",
+            encoding="utf-8",
+        )
+    _seed_user_state(twin)
+    before = _tree(twin.root)
+    if shape in _NATIVE_ON_MAIN:
+        installed = twin.install(target)
+    else:
+        installed = twin.apm("install", "--no-policy", "--target", "claude")
     assert installed.returncode == 0, _evidence(installed)
-    assert _registered(scope.settings) is not None, _evidence(installed)
-    assert _ours(scope.root / _COPILOT) == _ours(scope.settings), _evidence(installed)
-    assert len(_ours(scope.settings)) == 1, _evidence(installed)
-    removed = driver.run(
-        _DriverWorld.of(scope), ["uninstall", str(target)], entry_point=(scope.world.binary,)
-    )
+    native = _registered(twin.settings) is not None
+    assert native == (shape in _NATIVE_ON_MAIN), _evidence(installed)
+    removed = twin.apm("uninstall", str(target))
     assert removed.returncode == 0, _evidence(removed)
-    return _residue(before, _tree(scope.root)), before
+    return _residue(before, _tree(twin.root))
 
 
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
-def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_leaves(
+def test_uninstalling_a_project_native_bundle_leaves_no_more_than_the_1_0_0_route(
     tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
     """D6=B (#7186): at project scope a packed bundle with a root plugin.json registers
     natively in Claude's and Copilot's settings, from APM's copy that carries the
     materialized .claude-plugin/plugin.json. `apm uninstall <bundle>` retires the unit
-    whole and leaves exactly what uninstalling the same plugin as a local plugin folder
-    (the 1.0.0 native route) leaves: no new residue. The plugin copy, its materialized
-    manifest, the catalog entry, both settings entries and the lock entry go; the user's
-    own settings entries in both files and their file stay byte-identical; HOME is untouched."""
+    whole and leaves no more than the route 1.0.0 takes for the same plugin leaves:
+    the same bundle declared loose, or the same plugin as a local plugin folder where
+    1.0.0 already loads it natively. The plugin copy, its materialized manifest, the
+    catalog entry, both settings entries and the lock entry go; the user's own settings
+    entries in both files and their file stay byte-identical; HOME is untouched."""
     scope = _Scope(_World(tmp_path / "bundle", apm_binary_path), "project")
     bundle = _SHAPES[shape](scope.world)
     home = _tree(scope.world.home)
-    control = _Scope(_World(tmp_path / "folder", apm_binary_path), "project")
-    folder = _as_plugin_folder(bundle, control.world.work / "plugin")
-    expected, _ = _install_then_uninstall(control, folder)
+    expected = _comparator_residue(tmp_path, apm_binary_path, bundle, shape)
 
     _seed_user_state(scope)
     before = _tree(scope.root)
@@ -427,7 +456,13 @@ def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_l
     after = _tree(scope.root)
 
     assert removed.returncode == 0, _evidence(removed)
-    assert _residue(before, after) == expected, _evidence(removed)
+    residue = _residue(before, after)
+    extra = sorted(set(residue) - set(expected))
+    assert extra == [], (extra, _evidence(removed))
+    differing = [
+        rel for rel in residue if _comparable(rel, residue[rel]) != _comparable(rel, expected[rel])
+    ]
+    assert differing == [], [(rel, residue[rel], expected[rel]) for rel in differing]
     for rel in _USER_FILES:
         assert after[rel] == before[rel], rel
     assert not [rel for rel in after if rel.startswith(".agents/plugins/")], sorted(after)
@@ -436,6 +471,66 @@ def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_l
     assert _PLUGIN not in json.dumps(lock.get("deployments") or []), lock
     assert str(bundle) not in after["apm.yml"].decode("utf-8"), _evidence(removed)
     assert _tree(scope.world.home) == home, _evidence(removed)
+
+
+_USER_SERVER = {"mcpServers": {"mine": {"command": "mine-server", "args": ["--stdio"]}}}
+
+
+def _mcp_configs(scope: _Scope) -> list[Path]:
+    """The MCP configs Claude reads for the scope: the project's or the user's."""
+    return [scope.world.home / ".claude.json"] if scope.user else [scope.root / ".mcp.json"]
+
+
+def _naming(scope: _Scope, needle: str) -> list[str]:
+    """JSON files under the scope root, outside APM's stores and the bundle source,
+    whose text names *needle*."""
+    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    found = []
+    for path in sorted(scope.root.rglob("*.json")):
+        rel = path.relative_to(scope.root).as_posix()
+        if rel.startswith((".git/", "apm_modules/")) or any(
+            path.resolve().is_relative_to(root) for root in skip
+        ):
+            continue
+        if needle in path.read_text(encoding="utf-8", errors="replace"):
+            found.append(rel)
+    return found
+
+
+@pytest.mark.parametrize("shape", ["hook-files", "hookless-mcp"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_uninstalling_a_native_bundle_leaves_no_trace_of_its_mcp_server(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, shape: str
+) -> None:
+    """#7186 D6=B: a native plugin's MCP server leaves with the plugin. After
+    `apm uninstall <bundle>` no lock row (mcp_servers, mcp_target_servers) and no MCP
+    config names it, and the user's own server entries keep their bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _SHAPES[shape](scope.world)
+    configs = _mcp_configs(scope)
+    for config in configs:
+        config.write_text(json.dumps(_USER_SERVER, indent=2) + "\n", encoding="utf-8")
+    before = {config: config.read_bytes() for config in configs}
+    installed = scope.install(bundle)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(installed)
+    servers = json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert list(servers) == [_SERVER], servers
+
+    removed = driver.run(
+        _DriverWorld.of(scope),
+        ["uninstall", *scope.flags, str(bundle)],
+        entry_point=(scope.world.binary,),
+    )
+
+    assert removed.returncode == 0, _evidence(removed)
+    lock_path = scope.manifest.parent / "apm.lock.yaml"
+    lock = load_yaml(lock_path) or {} if lock_path.is_file() else {}
+    rows = {key: lock.get(key) for key in _MCP_KEYS if lock.get(key)}
+    assert _SERVER not in json.dumps(rows), rows
+    assert _naming(scope, f'"{_SERVER}"') == [], _evidence(removed)
+    for config, data in before.items():
+        assert config.read_bytes() == data, config
 
 
 _APPROVE = re.compile(r"(apm approve (?:-g )?\S+)")
