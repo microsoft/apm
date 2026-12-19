@@ -700,3 +700,34 @@ def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
     _assert_parked(
         _plan(_manifest(info, totallyBogusField="x")), "ships totallyBogusField,", "drop them"
     )
+
+
+def _packed_hookless(root: Path, *, sealed: bytes | None = None) -> Path:
+    """An `apm pack --format claude-plugin` bundle with no hooks: root plugin.json only."""
+    import hashlib
+
+    from apm_cli.utils.yaml_io import dump_yaml
+
+    manifest = json.dumps({"name": "hl-pack", "version": "1.0.0"}).encode()
+    root.mkdir(parents=True)
+    (root / "plugin.json").write_bytes(manifest)
+    digest = hashlib.sha256(manifest if sealed is None else sealed).hexdigest()
+    lock = {"pack": {"format": "claude-plugin", "bundle_files": {"plugin.json": digest}}}
+    dump_yaml(lock, root / "apm.lock.yaml")
+    return root
+
+
+def test_a_packed_hookless_plugin_reads_its_sealed_root_manifest(tmp_path: Path) -> None:
+    """#7152: APM's hook-less Claude bundle is a whole plugin; its root plugin.json is the
+    manifest only while the bundle's own lock seals exactly those bytes."""
+    from apm_cli.claude_plugins.admission import claude_manifest_path
+
+    packed = _packed_hookless(tmp_path / "packed")
+    tampered = _packed_hookless(tmp_path / "tampered", sealed=b"{}")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "plugin.json").write_text('{"name": "x"}', encoding="utf-8")
+
+    assert claude_manifest_path(packed) == packed / "plugin.json"
+    assert claude_manifest_path(tampered) is None
+    assert claude_manifest_path(foreign) is None

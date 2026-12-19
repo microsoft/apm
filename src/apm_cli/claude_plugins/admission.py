@@ -292,11 +292,50 @@ def native_policy_violation(root: Path, policy: Any, *, transitive: bool = False
     return native_policy_finding(root, policy, transitive=transitive)
 
 
+_CLAUDE_MANIFEST = ".claude-plugin/plugin.json"
+
+
+def claude_manifest_path(root: Path) -> Path | None:
+    """The Claude plugin manifest under *root*, or ``None`` when it has none.
+
+    ``.claude-plugin/plugin.json`` is the manifest. ``apm pack --format
+    claude-plugin`` writes that file only when the plugin has hooks; a hook-less
+    bundle carries its manifest as the root ``plugin.json`` (#7152). That file
+    counts only when the bundle's own lock says APM packed it as a Claude plugin
+    and sealed exactly these bytes; Claude loads such a plugin from its standard
+    layout, since its manifest is optional.
+    """
+    root = Path(root)
+    canonical = root / _CLAUDE_MANIFEST
+    if canonical.is_file():
+        return canonical
+    packed = root / "plugin.json"
+    if not packed.is_file() or packed.is_symlink():
+        return None
+    import hashlib
+
+    from apm_cli.utils.yaml_io import load_yaml
+
+    try:
+        lock = load_yaml(root / "apm.lock.yaml") or {}
+    except (OSError, ValueError):
+        return None
+    pack = lock.get("pack") if isinstance(lock, dict) else None
+    if not isinstance(pack, dict) or pack.get("format") != "claude-plugin":
+        return None
+    sealed = (pack.get("bundle_files") or {}).get("plugin.json")
+    try:
+        digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return packed if isinstance(sealed, str) and sealed == digest else None
+
+
 def native_policy_finding(root: Path, policy: Any, *, transitive: bool = False) -> str | None:
     """The org MCP policy finding on a native Claude plugin under any enforcement but
     ``off``: ``block`` parks it, ``warn`` admits it with a warning; else ``None``."""
-    manifest_path = Path(root) / ".claude-plugin/plugin.json"
-    if not manifest_path.is_file():
+    manifest_path = claude_manifest_path(Path(root))
+    if manifest_path is None:
         return None
     try:
         manifest = parse_plugin_manifest(manifest_path)
@@ -418,7 +457,7 @@ def locked_transitive_native_refusals(lockfile: Any, modules_dir: Path, policy: 
             refused.extend([f"{key}: MCP cannot be checked ({unverified})"] if unverified else [])
             continue
         try:
-            manifest = parse_plugin_manifest(root / ".claude-plugin/plugin.json")
+            manifest = parse_plugin_manifest(claude_manifest_path(root) or root / _CLAUDE_MANIFEST)
         except (OSError, ValueError):
             refused.append(f"{key}: MCP cannot be checked (plugin.json cannot be read)")
             continue
@@ -464,8 +503,8 @@ def _intact_source(
     root: Path, skill_subset: tuple[str, ...] | None, *, portable: bool = False
 ) -> _Ineligible | tuple[dict[str, Any], str, str]:
     """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact."""
-    manifest_path = root / ".claude-plugin/plugin.json"
-    if not manifest_path.is_file():
+    manifest_path = claude_manifest_path(root)
+    if manifest_path is None:
         return _Ineligible(
             "it has no .claude-plugin/plugin.json, so Claude cannot load it intact",
             f"Ask the publisher to add .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
