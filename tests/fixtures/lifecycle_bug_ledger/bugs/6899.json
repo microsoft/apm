@@ -1,8 +1,8 @@
 {
   "issue": 6899,
-  "pr": 6899,
+  "pr": 7186,
   "fixed_in": "Unreleased",
-  "summary": "Follow-ups to #6826 on the loose apm install <bundle> route. (a) An approved packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT} was written, although that route sets no plugin root and never rewrites Markdown, so the hook could not run; the file is now skipped and named with the declared route, and the bundle's other files still deploy. (b) apm pack --format claude-plugin's share line now says to add only the entry line to an existing dependencies.apm list, since pasting the whole block into an apm init manifest adds a second dependencies: key. (c) A hook that needs only the plugin root to reach a folder the bundle ships keeps the native-route remedy.",
+  "summary": "Follow-ups to #6826 on the loose apm install <bundle> route. (a) An approved packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT} was written, although that route sets no plugin root and never rewrites Markdown, so the hook could not run; the file is now skipped and named with the declared route, and the bundle's other files still deploy. (b) apm pack --format claude-plugin keeps its documented share line, the one command apm install ./build/<bundle> (#7186): the dependencies.apm block an earlier lane printed, which pasted into an apm init manifest added a second dependencies: key, is retired with the local-bundle native registration. (c) A hook that needs only the plugin root to reach a folder the bundle ships keeps the native-route remedy.",
   "failure_modes": [
     "outcome",
     "observation"

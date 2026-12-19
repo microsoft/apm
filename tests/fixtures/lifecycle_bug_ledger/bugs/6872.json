@@ -1,6 +1,6 @@
 {
   "issue": 6872,
-  "pr": 6872,
+  "pr": 7186,
   "fixed_in": "Unreleased",
   "summary": "A local-bundle hook command that apm install <bundle> could not rewrite was skipped with a warning that printed the raw command, so a credential in it (a literal token or the value of a credential env var) printed in clear; a credential value under 8 characters (API_PASSWORD=letmein) also escaped the by-value masker. The skip line now names the hook by event and config, shows the command through display_hook_command, and masks every credential env value by value, a short one as a whole word only. The process-wide masker keeps the 8-character floor so structured output (apm list -f json) is never rewritten.",
   "failure_modes": [
