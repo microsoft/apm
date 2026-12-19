@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.real_harness import list_agreement, probe, strict_cells, upgrade_cells
+from scripts.real_harness import list_agreement, packed_cells, probe, strict_cells, upgrade_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -253,6 +253,58 @@ def test_committed_strict_apm_cells_pin_the_policy_report() -> None:
 def test_strict_claude_verdict(sig: dict, evidence: dict, verdict: str) -> None:
     """A strict cell reads DOES NOT LOAD only from a session that started (an init event)."""
     assert strict_cells.strict_verdict("claude", sig, evidence, hook=True)[0] == verdict
+
+
+_PACKED_BASE = dict.fromkeys(
+    ("hook_fired", "mcp_initialized", "mcp_tools_listed", "mcp_tool_called", "plugin_listed"),
+    False,
+)
+_PACKED_MCP = {"mcp_initialized": True, "mcp_tools_listed": True}
+
+
+@pytest.mark.parametrize(
+    ("artifact", "scope", "sig", "verdict"),
+    [
+        ("rh-probe-skills", "project", {"tui_skill": True, "details_listed": True}, "LOADS"),
+        ("rh-probe-skills", "project", {"tui_skill": True}, "PARTIAL"),
+        ("rh-probe-skills", "user", {"tui_skill": True}, "LOADS"),
+        ("rh-probe-fm", "user", {"tui_skill": True, **_PACKED_MCP}, "PARTIAL"),
+        (
+            "rh-probe-fm",
+            "user",
+            {"tui_skill": True, "frontmatter_hook_in_root": True, **_PACKED_MCP},
+            "LOADS",
+        ),
+        ("rh-probe-fm", "project", {"frontmatter_hook_in_root": True}, "PARTIAL"),
+    ],
+    ids=[
+        "skills-listed",
+        "skills-unlisted-project",
+        "skills-user",
+        "fm-hook-not-in-root",
+        "fm-loads",
+        "fm-skill-and-mcp-missing",
+    ],
+)
+def test_a_packed_artifact_loads_on_the_signals_it_can_produce(
+    tmp_path: Path, artifact: str, scope: str, sig: dict, verdict: str
+) -> None:
+    """#7186: an artifact without hook files or an MCP server is judged on what it
+    carries; the frontmatter hook counts only inside the plugin root Claude loads."""
+    cell = packed_cells.PackedCell(tmp_path, "claude", "packed", scope)
+    cell.artifact = artifact
+    assert cell.verdict({**_PACKED_BASE, **sig})[0] == verdict
+
+
+def test_an_artifact_without_the_cells_format_is_an_error_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rh-probe-fm has no agent-plugin form: that cell errors instead of crashing the run."""
+    monkeypatch.setenv("RH_PACKED_ARTIFACT", "rh-probe-fm")
+    cell = packed_cells.PackedCell(tmp_path, "copilot", "packed", "user")
+    cell.write_fixture()
+    assert cell.verdict(dict(_PACKED_BASE))[0] == "ERROR"
+    assert "agent-plugin" in cell.evidence["apm_error"]
 
 
 def test_strict_copilot_without_a_token_is_blocked_never_does_not_load() -> None:

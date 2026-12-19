@@ -3,7 +3,23 @@
   "artifacts": {
     "rh-probe": {
       "description": "The probe plugin (skill, SessionStart hook, stdio MCP server), packed with apm pack in the cell's format",
-      "formats": ["claude-plugin", "agent-plugin"]
+      "formats": [
+        "claude-plugin",
+        "agent-plugin"
+      ]
+    },
+    "rh-probe-fm": {
+      "description": "The probe plugin whose only hook is its skill's frontmatter hook, run from ${CLAUDE_PLUGIN_ROOT} (a root plugin.json bundle, no hook files), with the stdio MCP server (#7186)",
+      "formats": [
+        "claude-plugin"
+      ]
+    },
+    "rh-probe-skills": {
+      "description": "The probe skill alone: a root plugin.json bundle with no hook and no MCP server (#7186)",
+      "formats": [
+        "claude-plugin",
+        "agent-plugin"
+      ]
     }
   }
 }

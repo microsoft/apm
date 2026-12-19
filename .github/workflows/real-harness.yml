@@ -46,7 +46,7 @@ on:
         # and builds the bundle from this run's SHA (no submitted file is installed).
         description: Packed plugin to build with apm pack and load in every harness
         type: choice
-        options: [rh-probe]
+        options: [rh-probe, rh-probe-fm, rh-probe-skills]
         default: rh-probe
   pull_request:
     paths:

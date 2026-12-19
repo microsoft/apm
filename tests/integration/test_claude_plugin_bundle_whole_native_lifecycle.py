@@ -473,6 +473,30 @@ def test_uninstalling_a_project_native_bundle_leaves_no_more_than_the_1_0_0_rout
     assert _tree(scope.world.home) == home, _evidence(removed)
 
 
+def test_a_native_uninstall_keeps_the_users_own_agents_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """D6=B (#7186): uninstall prunes only what it emptied. With the user's own skill
+    under .agents/ before the install, `apm uninstall <bundle>` removes .agents/plugins
+    and keeps .agents/ and the user's skill with their bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle = _hookless(scope.world)
+    mine = scope.root / ".agents" / "skills" / "mine" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("---\nname: mine\ndescription: mine\n---\nMine.\n", encoding="utf-8")
+    before = _tree(scope.root / ".agents")
+    installed = scope.install(bundle)
+    assert _registered(scope.settings) is not None, _evidence(installed)
+
+    removed = driver.run(
+        _DriverWorld.of(scope), ["uninstall", str(bundle)], entry_point=(scope.world.binary,)
+    )
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert not (scope.root / ".agents" / "plugins").exists(), _evidence(removed)
+    assert _tree(scope.root / ".agents") == before, _evidence(removed)
+
+
 _USER_SERVER = {"mcpServers": {"mine": {"command": "mine-server", "args": ["--stdio"]}}}
 
 
