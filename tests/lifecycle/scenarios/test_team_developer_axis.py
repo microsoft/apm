@@ -281,6 +281,50 @@ def test_the_first_team_targets_add_names_each_inferred_harness_it_leaves_out(
 
 
 @pytest.mark.parametrize(
+    "hostile",
+    ["copilot; printf injected", "evil\x1b[2J\x1b]0;owned\x07"],
+    ids=["shell-metacharacters", "ansi-escape"],
+)
+def test_a_hostile_lock_target_never_reaches_the_left_out_warning(
+    tmp_path: Path, hostile: str
+) -> None:
+    """#7080 review: a committed lock can name any target string. Only a known harness is
+    named and remedied; any other string is no install target and is never printed."""
+    import yaml
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write(".github/copilot-instructions.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    lock_path = ana.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    row = next(row for row in lock["deployments"] if row["target"] == "copilot")
+    lock["deployments"].append({**row, "target": hostile})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    ana.commit_push("team setup with a hostile lock target")
+
+    added = ana.apm("targets", "add", "claude")
+    out = added.stdout + added.stderr
+    commands = [line for line in out.splitlines() if "apm targets add" in line]
+
+    args = (out[-2000:],)
+    assert added.returncode == 0, args
+    assert "\x1b" not in out and "\x07" not in out, args
+    assert "injected" not in out and "owned" not in out and "evil" not in out, args
+    assert commands and all(hostile not in line for line in commands), args
+    assert "'apmtargetsaddcopilot'" in "".join(out.split()), args
+    assert out.count("[!]") == 1, args
+
+
+@pytest.mark.parametrize(
     "lock",
     [
         "lockfile_version: '4'\ndependencies: []\ndeployments:\n- target: claude\n  value: x\n",

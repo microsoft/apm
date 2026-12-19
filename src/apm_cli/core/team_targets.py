@@ -213,15 +213,23 @@ def inferred_team_left_out(project_root: Path, named: Iterable[str]) -> list[str
     Install infers the team from git while apm.yml declares none; once the list is
     written, a left-out harness is no longer targeted. Empty outside git, or when
     the team's inputs cannot be read: no team is inferred then.
+
+    Only known harnesses are returned. The inferred team keeps any lock target
+    string, but install deploys to a name only through its KNOWN_TARGETS profile
+    (integration/targets.py active_targets), so any other string is no target
+    before or after this add, and is never printed into a command.
     """
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     try:
         inferred = infer_team_set(*gather_team_inputs(project_root))
     except TeamInputsUnknown:
         return []
-    return sorted(inferred.team - set(named)) if inferred is not None else []
+    if inferred is None:
+        return []
+    return sorted(name for name in inferred.team - set(named) if name in KNOWN_TARGETS)
 
 
 def add_team_target(
