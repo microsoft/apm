@@ -2,7 +2,7 @@
   "issue": 7048,
   "pr": 7151,
   "fixed_in": "Unreleased",
-  "summary": "apm prune removed the first local package that declared a transitive local dependency but kept that row's declaring_parent pointing at the removed package, so the written lock named a parent no row holds and the anchor was no longer recomputable from the lock (OpenAPM req-mf-016 (h)). Prune now re-points the field to the row resolved_by names, as install records it, and drops it when only the root manifest declares the row.",
+  "summary": "apm prune removed the first local package that declared a transitive local dependency but kept that row's declaring_parent pointing at the removed package, so the written lock named a parent no row holds and the anchor was no longer recomputable from the lock (OpenAPM req-mf-016 (h)). Prune now re-points the field to the row resolved_by names, as install records it, and drops it when only the root manifest declares the row. This row covers the prune writer only; the frozen reader duty of req-mf-016 (h) (recompute and fail closed) is not fixed here and stays open under #7048.",
   "failure_modes": [
     "reference"
   ],
