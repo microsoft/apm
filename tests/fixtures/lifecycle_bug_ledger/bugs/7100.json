@@ -1,5 +1,6 @@
 {
   "issue": 7100,
+  "pr": 7200,
   "fixed_in": "Unreleased",
   "summary": "The parent policy note blamed a child exclusion even when the child only narrowed the checked directories. The report now distinguishes the two causes without changing the findings.",
   "failure_modes": [
