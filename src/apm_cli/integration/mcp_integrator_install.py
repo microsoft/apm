@@ -2067,10 +2067,16 @@ def run_mcp_install(  # noqa: PLR0913
     return configured_count
 
 
+def refuses_without_mcp_runtime(target_decision) -> bool:
+    """Whether a run that declares MCP and resolves no MCP runtime refuses: every run but
+    the empty team, which configures nothing (D4). Install and audit read this one rule."""
+    return not (target_decision is not None and target_decision.value == [])
+
+
 def _no_mcp_runtime(target_decision, fail_on_write_error: bool) -> int:
     """No MCP runtime resolved: an empty team configures nothing (the run's [i] line says
     so, D4); otherwise a strict run refuses, as before."""
-    if target_decision is not None and target_decision.value == []:
+    if not refuses_without_mcp_runtime(target_decision):
         return 0
     if fail_on_write_error:
         raise RequiredIntegrationError(
