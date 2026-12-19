@@ -1369,3 +1369,124 @@ def test_a_blocked_rekey_leaves_an_unrelated_promotion_standing(
     assert "Run 'apm install --no-frozen'" in frozen, frozen
     world.apm("install", "--no-frozen")
     assert _rows(world)["_local/h"].get("resolved_by") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_blocked_chains_descendants_never_veto_an_unrelated_promotion(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): x's draw leaves c to h's blocked chain, and with it
+    everything only c reaches. c declares d through d-link while a surviving t -> z
+    branch records d under z: that spelling is h's chain to settle, never a veto of
+    x's promotion. h stays blocked (p kept); x and s are promoted, so y and r go."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("d", ()),
+        ("c", ("../d-link",)),
+        ("h", ("../c",)),
+        ("p", ("../h",)),
+        ("x", ("../c-link",)),
+        ("y", ("../x",)),
+        ("s", ()),
+        ("r", ("../s",)),
+        ("z", ("../d",)),
+        ("t", ("../z",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _link_dir(vendor / "d-link", vendor / "d")
+    _manifest(world, ["./vendor/p", "./vendor/y", "./vendor/r", "./vendor/t"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _rows(world)["_local/d"]["resolved_by"] == "_local/z"
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/s", "./vendor/t"])
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    rows = _rows(world)
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert "Retained _local/y" not in pruned and "Retained _local/r" not in pruned, pruned
+    assert "_local/y" not in rows and "_local/r" not in rows, sorted(rows)
+    assert rows["_local/x"].get("resolved_by") is None, rows["_local/x"]
+    assert rows["_local/s"].get("resolved_by") is None, rows["_local/s"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_row_an_already_direct_parent_wins_is_drawn_as_install_records_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): only a promotion or a blocked chain owns a row it
+    wins. d is recorded under z; prune drops q, apm.yml promotes m (p stays) and a,
+    already direct, now declares d too. a is d's nearest parent, as install ranks
+    it, so prune records d under a, where install --no-frozen then records it too."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("d", ()),
+        ("m", ("../d",)),
+        ("p", ("../m",)),
+        ("z", ("../d",)),
+        ("a", ()),
+        ("q", ()),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/a", "./vendor/p", "./vendor/z", "./vendor/q"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _rows(world)["_local/d"]["resolved_by"] == "_local/z"
+    _skill_package(vendor / "a", "a", ("../d",))
+    _manifest(world, ["./vendor/a", "./vendor/p", "./vendor/z", "./vendor/m"])
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    rows = _rows(world)
+    assert "_local/q" not in rows, (pruned, sorted(rows))
+    assert rows["_local/d"]["resolved_by"] == "_local/a", (pruned, rows["_local/d"])
+    recorded = (rows["_local/d"]["resolved_by"], rows["_local/d"]["depth"])
+    # a's own content changed (it now declares d), so only --no-frozen re-resolves.
+    world.apm("install", "--no-frozen")
+    after = _rows(world)["_local/d"]
+    assert (after["resolved_by"], after["depth"]) == recorded, after
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_nested_promotion_is_validated_as_its_own_draw(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): p -> h -> x -> c-link while t -> z -> c records c under
+    z. apm.yml replaces p with h and x, so both would be promoted, and x's draw meets c
+    through its c-link spelling, which prune cannot re-spell as install would (c-link
+    under x, depth 2). x's promotion is validated on its own even though its parent h is
+    re-keyed too, so the chain fails closed and is named; prune never records c under z
+    beside two promotions."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("c", ()),
+        ("x", ("../c-link",)),
+        ("h", ("../x",)),
+        ("p", ("../h",)),
+        ("z", ("../c",)),
+        ("t", ("../z",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _manifest(world, ["./vendor/p", "./vendor/t"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _row_named(world, "c")[1]["resolved_by"] == "_local/z", sorted(_rows(world))
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/t"])
+
+    before = (world.project / "apm.lock.yaml").read_bytes()
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert (world.project / "apm.lock.yaml").read_bytes() == before, pruned

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import random
-import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -31,7 +30,6 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,24 +50,6 @@ _FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835, 1423614
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
-# 946094771 (printed run seed): p2 and p3 both declare p6, p3 one level nearer the
-# root. Prune keeps p6 under its recorded p2; a fresh resolve records it under p3.
-# The whole verdict line: p6's one known move and nothing else, so a further drift
-# on this seed is a new failure, never hidden behind the known cell.
-_P6_MOVE = (
-    'seed 946094771: install --no-frozen after prune changed ["p6: '
-    "{'repo_url': '_local/p6', 'depth': 3, 'is_dev': None, 'resolved_by': '_local/p2', "
-    "'declaring_parent': 'local:vendor/p2', 'local_path': '../p6', "
-    "'anchored_local_path': 'vendor/p6'} -> "
-    "{'repo_url': '_local/p6', 'depth': 2, 'is_dev': None, 'resolved_by': '_local/p3', "
-    "'declaring_parent': './vendor/p3', 'local_path': '../../vendor/p6', "
-    "'anchored_local_path': 'vendor/p6'}\"]"
-)
-_NEAREST_PARENT = KnownFailure(
-    "#6875",
-    "prune keeps a deeper recorded parent where install records the nearer one",
-    rf"(?m)^{re.escape(_P6_MOVE)}$",
-)
 
 
 @dataclass
@@ -783,14 +763,15 @@ def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-@_NEAREST_PARENT.mark()
 def test_prune_records_the_nearest_parent_install_records_for_seed_946094771(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6875: p2 and p3 both survive and declare p6; p3 sits one level nearer the root.
+    """#6875: p2 and p3 both survive and declare p6, recorded under p2.
 
-    Prune keeps p6 under p2 at depth 3 (its recorded parent); install --no-frozen on
-    the pruned project records p6 under p3 at depth 2. One graph, one recorded parent.
+    Prune drops p0, p3's recorded parent, and apm.yml promotes p3 to depth 1, so p3
+    becomes p6's nearest parent. Prune draws p6 under it at depth 2, as install
+    --no-frozen records it, though p6's recorded parent p2 survives. One graph, one
+    recorded parent.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
@@ -799,6 +780,8 @@ def test_prune_records_the_nearest_parent_install_records_for_seed_946094771(
     verdict, _ = _check_seed(946094771, tmp_path, tally=tally)
     monkeypatch.chdir(tmp_path)
 
+    pruned = _graph_rows_of(yaml.safe_load(tally["prune_lock"][1]))
+    assert (pruned["p6"]["resolved_by"], pruned["p6"]["depth"]) == ("_local/p3", 2), pruned["p6"]
     assert verdict == "converged", verdict
     # A reinstall after prune leaves the lockfile byte-identical.
     assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
