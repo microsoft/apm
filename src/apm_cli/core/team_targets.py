@@ -107,7 +107,7 @@ class _Rendered:
         self.current = list(dict.fromkeys(_declared(declaration)))
         self.spelling = declaration.spelling
         self.targets, self.unchanged = update(self.current)
-        if not self.targets and self.undeclared:
+        if not self.targets and _declares_no_team(declaration):
             raise LastTeamTargetError(self.current)
         self.text: str | None = None
         # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
