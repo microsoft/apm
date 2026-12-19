@@ -321,12 +321,15 @@ def deploy_plugin(
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
     keep_only: str | None = None,
+    materialize_manifest: bool = False,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
     The staged copy must carry *fingerprint* and, when the plugin was admitted
     by a whole-plugin approval, that approval's *approved_pin* as computed by
-    *pin_of*; otherwise nothing at ``root/name`` changes.
+    *pin_of*; otherwise nothing at ``root/name`` changes. With
+    *materialize_manifest*, the checked copy then gets ``.claude-plugin/plugin.json``
+    written from its root ``plugin.json`` (D6 = B), which the fingerprint skips.
     """
     destination = _checked(root, root / name)
     if destination.is_dir() and fingerprint_of(destination) == fingerprint:
@@ -381,6 +384,8 @@ def deploy_plugin(
                 "'apm approve'. Nothing was deployed; review it with 'apm approve --pending' "
                 "and approve it again."
             )
+        if materialize_manifest:
+            _materialize_manifest(staging)
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")
             destination.rename(replaced)
@@ -389,6 +394,17 @@ def deploy_plugin(
         if staging.exists():
             safe_rmtree(staging, root)
     return Deployment(True, replaced)
+
+
+def _materialize_manifest(staging: Path) -> None:
+    """Write ``.claude-plugin/plugin.json`` as a byte copy of the staged root manifest."""
+    from apm_cli.utils.content_hash import MATERIALIZED_MANIFEST_MARKER
+
+    manifest = staging / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((staging / "plugin.json").read_bytes())
+    (staging / MATERIALIZED_MANIFEST_MARKER).write_bytes(b"")
+    _owner_only(staging)
 
 
 def restore_replaced(root: Path, name: str, replaced: Path) -> None:

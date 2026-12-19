@@ -646,9 +646,9 @@ def native_claude_harnesses(
         and reference.is_virtual
         and has_normalized_plugin_skill_sources_receipt(root)
     )
-    # At project scope only a complete Claude-format plugin goes native; any
-    # other plugin (an `apm pack` bundle with a root plugin.json) and a
-    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
+    # At project scope a Claude plugin with a manifest goes native (an `apm pack`
+    # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
+    # which a whole-plugin load cannot honor, deploys loose.
     if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
         not user_scope and (not loads_whole_at_project(root) or has_skill_selection(skill_subset))
     ):
@@ -657,8 +657,19 @@ def native_claude_harnesses(
 
 
 def loads_whole_at_project(root: Path) -> bool:
-    """Whether a project install loads *root* whole: a complete Claude-format plugin."""
-    return (root / ".claude-plugin/plugin.json").is_file()
+    """Whether a project install loads *root* whole: a Claude plugin with a manifest.
+
+    The manifest is ``.claude-plugin/plugin.json``, or the root ``plugin.json`` an
+    ``apm pack`` bundle seals (:func:`claude_manifest_path`); APM's copy of such a
+    plugin carries the materialized ``.claude-plugin/plugin.json`` (D6 = B).
+    """
+    return claude_manifest_path(root) is not None
+
+
+def materializes_manifest(root: Path) -> bool:
+    """Whether APM's native copy of *root* gets ``.claude-plugin/plugin.json`` written:
+    its manifest is the sealed root ``plugin.json`` of an ``apm pack`` bundle."""
+    return claude_manifest_path(root) == Path(root) / "plugin.json"
 
 
 def local_bundle_native_refusal(
