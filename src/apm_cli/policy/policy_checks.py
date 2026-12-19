@@ -1313,16 +1313,17 @@ def _check_unmanaged_files(
 
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
-    if details:
-        if narrowed_dirs:
-            details.append(f"{_TRACK_UNMANAGED}.")
-        else:
-            by_floor = [
-                floors.origins.get(key) for key in [*floor_only, *(r for r, _ in floors.refused)]
-            ]
-            details.append(
-                _unmanaged_chain_next_action(by_floor) if by_floor else _UNMANAGED_NEXT_ACTION
-            )
+    # A floor a child exclude skipped keeps the parent-exclude line (#7091); only a
+    # chain that merely narrowed its directories gets the track-only line (#7100).
+    if details and narrowed_dirs and excluded.isdisjoint(floor_only):
+        details.append(f"{_TRACK_UNMANAGED}.")
+    elif details:
+        by_floor = [
+            floors.origins.get(key) for key in [*floor_only, *(r for r, _ in floors.refused)]
+        ]
+        details.append(
+            _unmanaged_chain_next_action(by_floor) if by_floor else _UNMANAGED_NEXT_ACTION
+        )
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.

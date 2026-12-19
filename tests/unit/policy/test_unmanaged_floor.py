@@ -162,14 +162,34 @@ def test_an_unattributed_floor_names_no_policy(tmp_path: Path) -> None:
     # and the refusal names no policy rather than a guessed one.
     root = _world(tmp_path, ".cursor/rules/x.mdc")
     old_sidecar = [{"action": "deny", "directories": [], "exclude": None}]
+    reread = with_cached_floors(_layer("deny", ("docs",)), old_sidecar)
+
+    result = _check_unmanaged_files(root, None, reread.unmanaged_files)
+
+    assert result.passed is False, result
+    assert result.rule_source is None, result
+    # No guessed policy for an unknown origin; a pure directories narrowing gets the
+    # track-only line (#7100).
+    assert result.details[-1] == "Next: run 'apm install <ref>' to track a flagged file."
+    assert "(file:" not in result.details[-1], result.details
+
+
+def test_an_unattributed_floor_a_child_excludes_keeps_a_generic_remedy(tmp_path: Path) -> None:
+    # #7091: the floor's origin is unknown (old sidecar) and the child excludes the file
+    # it flags, so the remedy names the parent's exclude without guessing its file.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    old_sidecar = [{"action": "deny", "directories": [], "exclude": None}]
     reread = with_cached_floors(_layer("deny", exclude=(".cursor/**",)), old_sidecar)
 
     result = _check_unmanaged_files(root, None, reread.unmanaged_files)
 
     assert result.passed is False, result
     assert result.rule_source is None, result
-    # The remedy stays generic: no parenthesised file when the origin is unknown.
-    assert "that checks it to suppress it" in result.details[-1], result.details
+    assert result.details[-1] == (
+        "Next: run 'apm install <ref>' to track a flagged file, or add a glob to "
+        "unmanaged_files.exclude of the parent policy that checks it to suppress it; "
+        "a child policy's exclude only narrows its own check."
+    ), result.details
 
 
 @pytest.mark.parametrize("cached", [False, True], ids=["fresh", "cached-org-chain"])
@@ -307,3 +327,31 @@ def test_floor_notes_only_explain_rules_that_hid_a_finding(tmp_path: Path, match
     assert not result.passed
     assert any("unmanaged_files.directories" in note for note in result.notes)
     assert any("unmanaged_files.exclude" in note for note in result.notes) == matches
+
+
+@pytest.mark.parametrize("excludes", [True, False], ids=["mixed", "directories-only"])
+def test_a_child_excluded_floor_entry_keeps_the_parent_exclude_line(
+    tmp_path: Path, excludes: bool
+) -> None:
+    # #7091 x #7100: a repo that narrows its directories AND excludes a file the parent
+    # still flags keeps the line naming the parent's exclude; only a chain that merely
+    # narrowed its directories gets the track-only line.
+    root = _world(
+        tmp_path, ".claude/rules/r.md", "docs/d.md", ".github/instructions/g.instructions.md"
+    )
+    child = _layer(directories=("docs", ".github"), exclude=(".github/**",) if excludes else None)
+    policy = resolve_policy_chain([_layer("deny"), child], ["file:/p/org.yml", "file:/p/repo.yml"])
+
+    result = _check_unmanaged_files(root, None, policy.unmanaged_files)
+
+    assert result.passed is False, result
+    assert any(".claude/rules/r.md" in line for line in result.details), result.details
+    if excludes:
+        assert any(".github/instructions/g.instructions.md" in d for d in result.details)
+        assert result.details[-1] == (
+            "Next: run 'apm install <ref>' to track a flagged file, or add a glob to "
+            "unmanaged_files.exclude of the parent policy that checks it (file:/p/org.yml) "
+            "to suppress it; a child policy's exclude only narrows its own check."
+        ), result.details
+    else:
+        assert result.details[-1] == "Next: run 'apm install <ref>' to track a flagged file."
