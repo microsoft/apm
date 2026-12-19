@@ -37,9 +37,18 @@ def retire_superseded(
         return  # parked, refused or failed: the loose install stays
     lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     hooks = _retire_hooks(root, targets, slug, lock_dir, user_scope, logger)
-    removed, kept = _retire_files(bundle_info, root, lock_dir, user_scope)
+    removed, kept, shared = _retire_files(bundle_info, root, lock_dir, user_scope)
     from apm_cli.core.remediation import kept_note
 
+    if shared:
+        logger.warning(
+            kept_note(
+                f"{len(shared)} file(s) from the loose install of local bundle '{slug}'",
+                "another local bundle's files are installed in this scope, and the lock "
+                "does not record which bundle deployed each file",
+                "Remove them yourself if the native plugin replaces them.",
+            )
+        )
     for path in kept:
         logger.warning(
             kept_note(
@@ -81,12 +90,16 @@ def _retire_hooks(
 
 
 def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool):
-    """Retire the loose files proven to be *bundle_info*'s; ``(removed, kept)``.
+    """Retire the loose files proven to be *bundle_info*'s; ``(removed, kept, shared)``.
 
     A claim is the bundle's when its recorded hash is a sealed bundle file's at the
-    same bundle-relative path. The stale-file owner deletes it only on deployment
-    evidence (a receipt matching the bytes), never through a link and never outside
-    the root; an edited, linked or unproven file is kept, and so is its lock row.
+    same bundle-relative path; hook scripts are the hook owner's, never matched here.
+    The lock records no bundle per loose file, so while any other loose claim stands
+    (another bundle's, or an older version's) a path may be shared: nothing retires
+    and the proven files are returned as *shared*. The stale-file owner deletes a file
+    only on deployment evidence (a receipt matching the bytes), never through a link
+    and never outside the root; an edited, linked or unproven file is kept, and so is
+    its lock row.
     """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.integration.base_integrator import BaseIntegrator
@@ -100,20 +113,19 @@ def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool
     sealed = pack.get("bundle_files") if isinstance(pack, dict) else None
     lockfile = LockFile.read(get_lockfile_path(lock_dir))
     if not isinstance(sealed, dict) or lockfile is None:
-        return [], []
+        return [], [], []
     recorded = lockfile.local_deployed_file_hashes
-    proven = [
-        claim
-        for claim in lockfile.local_deployed_files
-        if _sealed_at(claim, str(recorded.get(claim) or ""), sealed)
-    ]
+    claims = [claim for claim in lockfile.local_deployed_files if not _hook_path(claim)]
+    proven = [c for c in claims if _sealed_at(c, str(recorded.get(c) or ""), sealed)]
+    if len(proven) != len(claims):
+        return [], [], proven  # another loose claim stands: any proven path may be shared
     if not user_scope:
         from apm_cli.install.overlay_pull_risk import cleanup_keeps
 
         keep = cleanup_keeps(root, proven)  # a personal overlay's file stays
         proven = [claim for claim in proven if claim not in keep]
     if not proven:
-        return [], []
+        return [], [], []
     diagnostics = DiagnosticCollector()
     evidence = DeploymentEvidence.collect(
         root,
@@ -138,7 +150,12 @@ def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool
     gone = set(cleanup.deleted) | {c for c in proven if not _present(root, c)}
     if gone:
         _drop_lock_rows(lock_dir, gone)
-    return sorted(gone), sorted(set(proven) - gone)
+    return sorted(gone), sorted(set(proven) - gone), []
+
+
+def _hook_path(claim: str) -> bool:
+    """A hook script a bundle deployed (``<root>/hooks/<slug>/...``): the hook owner's."""
+    return "hooks" in Path(claim).parts[:-1]
 
 
 def _sealed_at(claim: str, digest: str, sealed: dict) -> bool:

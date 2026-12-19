@@ -21,6 +21,7 @@ from tests.integration._claude_plugin_bundle_kit import (
     _VARIABLE,
     _evidence,
     _registered,
+    _rehash,
     _Scope,
     _unresolved,
     _World,
@@ -213,3 +214,36 @@ def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Pa
     assert skill.is_file(), _evidence(failed)
     assert _loose_rows(scope) == rows, _evidence(failed)
     assert not [ln for ln in _lines(failed) if "Retired the loose install" in ln]
+
+
+def test_a_file_another_loose_bundle_may_share_is_kept_when_the_plugin_replaces_one(
+    tmp_path: Path,
+) -> None:
+    """QL (3) cross-bundle: the lock records no bundle per loose file, so while another
+    bundle's loose files stand, a file the plugin's bundle also ships may be that
+    bundle's: it is kept with its row and named once; only the plugin's own hooks
+    retire, and the other bundle keeps everything."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle, _key = scope.world.pack()
+    other, _ = scope.world.pack(plugin="other-pack", server_name="other-mcp")
+    extra = other / "skills" / "t" / "SKILL.md"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("---\nname: t\ndescription: other\n---\nReply.\n", encoding="utf-8")
+    _rehash(other, "skills/t/SKILL.md")
+    for packed in (bundle, other):
+        assert _release(scope, packed).returncode == 0
+    shared = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert shared.is_file() and (scope.root / ".claude" / "skills" / "t" / "SKILL.md").is_file()
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert _registered(scope.settings) == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve()
+    assert shared.is_file(), _evidence(upgraded)
+    assert (scope.root / ".claude" / "skills" / "t" / "SKILL.md").is_file()
+    assert ".claude/skills/s/SKILL.md" in _loose_rows(scope), _loose_rows(scope)
+    kept = [ln for ln in _lines(upgraded) if "Kept" in ln and "local bundle 'rh-pack'" in ln]
+    assert len(kept) == 1 and "another local bundle" in kept[0], _evidence(upgraded)
+    hooks = _loose_hooks(scope)
+    assert len(hooks) == 1 and "other-pack" in hooks[0], hooks
