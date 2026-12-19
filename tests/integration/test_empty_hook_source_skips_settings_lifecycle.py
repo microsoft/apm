@@ -21,7 +21,11 @@ from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-INV-I7"),
+]
 
 _INSTALL = ("install", "--no-policy", "--parallel-downloads", "0")
 _SKIP_MESSAGE = "contributed no entries to claude settings; skipped."
@@ -62,9 +66,9 @@ def _tree(project: Path, world_root: Path) -> dict[str, bytes]:
             continue
         data = path.read_bytes()
         if path.name == "apm.yml":
-            data = data.replace(world + b"/empty/", b"<world>/<case>/").replace(
-                world + b"/plain/", b"<world>/<case>/"
-            )
+            sep = os.fsencode(os.sep)
+            for case in (b"empty", b"plain"):
+                data = data.replace(world + sep + case + sep, b"<world>" + sep + b"<case>" + sep)
         tree[path.relative_to(project).as_posix()] = data
     return tree
 

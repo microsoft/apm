@@ -5507,6 +5507,43 @@ def test_hook_write_helpers_distinguish_empty_ownership():
     log.debug.assert_not_called()
 
 
+def test_unsupported_hook_event_still_reports_copied_scripts(tmp_path):
+    """A suppressed settings write keeps the copied script results and paths (#7190, #7195)."""
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    pkg_dir = tmp_path / "unsupported-hooks"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks-handlers").mkdir(parents=True)
+    (pkg_dir / "hooks-handlers" / "run.sh").write_text("#!/bin/bash\nexit 0")
+    (pkg_dir / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UnsupportedEvent": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks-handlers/run.sh",
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+    )
+
+    result = HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"], _make_package_info(pkg_dir, "unsupported-hooks"), project
+    )
+
+    assert not (project / ".claude" / "settings.json").exists()
+    assert result.files_integrated == 0
+    assert result.scripts_copied == 1
+    assert result.target_paths
+
+
 def test_empty_hook_document_still_settles_antigravity_reserved_container(tmp_path):
     """An empty reserved container already on disk keeps the old settle-and-write path (#7190, #5551)."""
     project = tmp_path / "project"

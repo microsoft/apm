@@ -207,6 +207,22 @@ def empty_hook_write_suppressed(
     return True
 
 
+def suppressed_hook_result(
+    target_paths: list[Path], scripts_copied: int, files_adopted: int
+) -> Any:
+    """Result for a skipped settings write that still reports copied hook scripts."""
+    from apm_cli.integration.hook_integrator import HookIntegrationResult
+
+    return HookIntegrationResult(
+        files_integrated=0,
+        files_updated=0,
+        files_skipped=0,
+        target_paths=target_paths,
+        scripts_copied=scripts_copied,
+        files_adopted=files_adopted,
+    )
+
+
 def inject_defaults(
     json_config: dict[str, Any], config_filename: str, defaults: dict[str, Any], log: Any
 ) -> list[str]:

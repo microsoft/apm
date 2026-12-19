@@ -131,6 +131,7 @@ from apm_cli.integration.hook_source_cleanup import (
     owned_hooks,
     retired_since,
     still_owned,
+    suppressed_hook_result,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1563,7 +1564,7 @@ class HookIntegrator(BaseIntegrator):
         if empty_hook_write_suppressed(
             hooks_integrated, owned_before, disk_config, container, sidecar_path.exists()
         ):
-            return _empty
+            return suppressed_hook_result(target_paths, scripts_copied, scripts_adopted)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
