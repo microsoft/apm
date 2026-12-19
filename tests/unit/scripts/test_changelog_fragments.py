@@ -6,6 +6,7 @@ as a Windows editor would save them.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import subprocess
 import sys
@@ -344,3 +345,109 @@ def test_a_ledger_not_applicable_comment_never_reaches_the_changelog(tmp_path: P
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "ledger: n/a" not in changelog
     assert f"## [0.2.0] - 2026-02-02\n\n{EXPECTED_BLOCK}\n" in changelog
+
+
+@pytest.mark.parametrize(("version", "allowed"), [("1.0.1", False), ("0.41.1", True)])
+@pytest.mark.parametrize("name", ["12.changed.md", "12.deprecated.md"])
+def test_patch_from_the_release_bar_refuses_changed_and_deprecated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str, allowed: bool, name: str
+) -> None:
+    root = _project(
+        tmp_path, files={"4120.fixed.md": FIXTURE["4120.fixed.md"], name: "- X. (#12)\n"}
+    )
+
+    code = fragments.main(
+        ["--root", str(root), "render", "--version", version, "--date", "2026-02-02"]
+    )
+
+    out = capsys.readouterr().out
+    if allowed:
+        assert code == 0 and out.startswith(f"## [{version}] - 2026-02-02\n")
+    else:
+        assert code == 1
+        assert f"[x] {version} is a patch release but has" in out
+        assert "move a fix to Fixed (or Security)" in out
+        assert "Fixed or Changed" not in out
+
+
+# The shape of the 1.0.1 block whose tag was deleted: a Changed section, a
+# Known issues section and more than ten bullets.
+REFUSED_1_0_1 = (
+    "## [1.0.1] - 2026-12-19\n\n### Highlights\n\n- Known issues fixed. (#6655)\n\n"
+    "### Changed\n\n- Docs pages added. (#7073)\n\n### Fixed\n\n"
+    + "".join(f"- Fix {n}. (#{n})\n" for n in range(7100, 7108))
+    + "\n### Known issues\n\n- A bundle deploys file by file. (#6823)\n"
+)
+CLEAN_1_0_1 = (
+    "## [1.0.1] - 2026-12-19\n\n### Highlights\n\n- The 1.0.0 issues are fixed. (#6655)\n\n"
+    "### Fixed\n\n- `apm uninstall` removes MCP servers. (#7120)\n\n"
+    "### Security\n\n- The stricter policy action wins. (#7104)\n"
+)
+
+
+def _release_check(
+    root: Path, capsys: pytest.CaptureFixture[str], block: str, version: str, *extra: str
+) -> tuple[int, str]:
+    # Text mode: CRLF on Windows; the digest is of the LF-normalized block.
+    (root / "CHANGELOG.md").write_text(
+        f"{PREAMBLE}## [Unreleased]\n\n{block}\n\n{PREVIOUS}", encoding="utf-8"
+    )
+    code = fragments.main(["--root", str(root), "release-check", "--version", version, *extra])
+    return code, capsys.readouterr().out
+
+
+def test_release_check_refuses_the_deleted_1_0_1_block_with_every_problem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _release_check(tmp_path, capsys, REFUSED_1_0_1, "1.0.1")
+
+    assert code == 1
+    assert "[x] 1.0.1 lists known issues: known issues are fixed before the tag" in out
+    assert "[x] 1.0.1 is a patch but has Changed" in out
+    assert "[x] 1.0.1 has 11 bullets; a patch has at most 10" in out
+    assert "[+]" not in out
+    assert f"[i] sha256 {fragments.block_digest(REFUSED_1_0_1)}" in out
+
+
+def test_release_check_passes_a_clean_patch_and_binds_the_approved_digest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    digest = hashlib.sha256(CLEAN_1_0_1.encode("utf-8")).hexdigest()
+
+    code, out = _release_check(tmp_path, capsys, CLEAN_1_0_1, "1.0.1")
+    assert code == 0
+    assert "[+] 1.0.1: release bar met (3 bullets, sections: Highlights, Fixed, Security)" in out
+    assert f"[i] sha256 {digest}" in out
+    assert "[!] no --approved-sha256" in out
+
+    code, out = _release_check(
+        tmp_path, capsys, CLEAN_1_0_1, "1.0.1", "--approved-sha256", "0" * 64
+    )
+    assert code == 1
+    assert "differs from the approved" in out
+
+    code, out = _release_check(tmp_path, capsys, CLEAN_1_0_1, "1.0.1", "--approved-sha256", digest)
+    assert code == 0
+    assert "[!]" not in out
+
+
+@pytest.mark.parametrize("heading", ["### Known issues", "## Known Issues", "#### Known issue"])
+def test_release_check_refuses_known_issues_on_a_minor_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], heading: str
+) -> None:
+    block = (
+        "## [1.1.0] - 2026-12-20\n\n### Changed\n\n- `apm x` is faster. (#1)\n\n"
+        f"{heading}\n\n- Y is broken. (#2)\n"
+    )
+
+    code, out = _release_check(tmp_path, capsys, block, "1.1.0")
+
+    assert code == 1
+    assert out.splitlines()[0] == (
+        "[x] 1.1.0 lists known issues: known issues are fixed before the tag, never listed"
+    )
+    assert _release_check(tmp_path, capsys, block.split(heading)[0].rstrip(), "1.1.0")[0] == 0
+    assert (
+        "has no '## [9.9.9] - DATE' block"
+        in _release_check(tmp_path, capsys, CLEAN_1_0_1, "9.9.9")[1]
+    )

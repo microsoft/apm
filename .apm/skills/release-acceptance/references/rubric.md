@@ -10,8 +10,10 @@
 | blocker (pre-existing, security) | An approval, policy, integrity or credential defect that also reproduces on the previous release | a denied executable stays registered after reinstall on both N-1 and the candidate |
 
 A NON-SECURITY finding that already reproduces on the previous release
-is PRE-EXISTING. It is a known issue for the release notes, not a cut
-blocker, unless the release claims to fix it.
+is PRE-EXISTING. It is never listed in the release notes as a known
+issue. A pre-existing blocker is fixed before the tag: it blocks the
+cut. A pre-existing should-fix or nit goes to the backlog as an
+ordinary issue and is not mentioned in the notes.
 
 A trust, integrity or credential finding (lens L4, or any approval,
 policy, integrity or credential issue) is never a release-notes known
