@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -154,7 +153,10 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     alice, baseline = _released_team_project(world)
     team = _committed(alice)
     deployed = [f"{_skill_dir(TEAM)}/{name}/SKILL.md" for name in SKILLS]
-    assert {"apm.yml", LOCKFILE, *deployed} <= set(team), sorted(team)
+    # 1.0.0 deploys an undeclared, untracked harness as personal: its files stay on
+    # disk, kept out of git by the APM-managed .git/info/exclude block (targets.md).
+    assert {"apm.yml", LOCKFILE} <= set(team), sorted(team)
+    assert all((alice.project / path).is_file() for path in deployed), deployed
 
     first = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert first.returncode == 0, (first.stdout, first.stderr)
@@ -231,7 +233,8 @@ def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path
     alice, _ = _released_team_project(world)
     team = _committed(alice)
     ben = world.dev("ben")
-    shutil.rmtree(ben.project / KNOWN_TARGETS[TEAM].root_dir)
+    # The release never committed the harness folder, so Ben's clone has none.
+    assert not (ben.project / KNOWN_TARGETS[TEAM].root_dir).exists()
 
     result = driver.run(ben, ["install"], terminal_stdin=PTY)
 
