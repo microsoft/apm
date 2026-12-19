@@ -39,6 +39,7 @@ from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..install.errors import PolicyViolationError
+from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
@@ -339,6 +340,9 @@ def approve_cmd(
             sys.exit(1)
     except PolicyViolationError as exc:
         _report_policy_block(exc)
+        sys.exit(1)
+    except InvalidManifestError as exc:
+        logger.error(str(exc))  # the read owner's refusal, never a traceback (#7081)
         sys.exit(1)
     finally:
         logger.render_summary()
