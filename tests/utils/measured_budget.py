@@ -37,16 +37,20 @@ def exit_on_timeout(config: pytest.Config) -> bool:
 
 
 def _arm_emergency_deadline(config: pytest.Config, seconds: int) -> None:
-    """Move this test's faulthandler dump past *seconds* when the shard's is sooner."""
+    """Move this test's faulthandler dump past *seconds* when the shard's is sooner.
+
+    The dump's stream is pytest's private stash key; a pytest without it keeps the
+    shard's own deadline (the safe default) rather than erroring every budgeted step."""
     timeout = float(config.getini("faulthandler_timeout") or 0.0)
-    if 0 < timeout < seconds:
+    if not 0 < timeout < seconds:
+        return
+    try:
         from _pytest.faulthandler import fault_handler_stderr_fd_key
 
-        faulthandler.dump_traceback_later(
-            seconds,
-            file=config.stash[fault_handler_stderr_fd_key],
-            exit=exit_on_timeout(config),
-        )
+        stderr = config.stash[fault_handler_stderr_fd_key]
+    except (ImportError, KeyError):
+        return
+    faulthandler.dump_traceback_later(seconds, file=stderr, exit=exit_on_timeout(config))
 
 
 def _over_budget_failure(what: str, spent: float, budget: int, issue: str, work: str) -> None:
