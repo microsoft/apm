@@ -45,7 +45,6 @@ def refuse_unmanaged_files(
     )
     from .commit_gate import _report_install_policy_checks
 
-    source = check.rule_source or source  # a parent floor's deny names its policy (#7091)
     _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
     warn_unmanaged_files(logger, policy, check, source=source)
     return check

@@ -318,3 +318,32 @@ def test_audit_reports_a_selected_chain_as_before(
         assert all(row["basis"] == "direct" and row["sources"] == [0] for row in rows), rows
     else:
         assert all(row["basis"] == "unknown" and row["sources"] == [] for row in rows), rows
+
+
+def test_an_mcp_install_refusal_names_the_parent_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7091 (#7202 review): `apm install --mcp` judges unmanaged files through the
+    same reporter; a refusal only the org floor denies names org.yml there too."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=False)
+    argv = (
+        "install",
+        "--mcp",
+        "srv",
+        "--transport",
+        "http",
+        "--url",
+        "https://mcp.example.com/mcp",
+    )
+    runner = ApmLifecycleRunner(
+        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
+    )
+
+    result = runner.run(argv, scenario_id="7091-mcp", cwd=project, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    for rel in _ROGUE:
+        assert rel in output, (rel, output)
+    assert "org.yml (unmanaged-files)" in _blocked_line(output), output

@@ -989,7 +989,9 @@ def _report_install_policy_checks(
     severity = "block" if policy.enforcement == "block" else "warn"
     if logger is not None:
         for check in failed:
-            emit_check_violations(logger, check, severity=severity, source=source)
+            # A refusal only a parent floor denies names that policy (#7091).
+            named = getattr(check, "rule_source", None) or source
+            emit_check_violations(logger, check, severity=severity, source=named)
     if severity == "block":
         from apm_cli.install.errors import InstallFailureAlreadyRendered
 
