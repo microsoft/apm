@@ -103,6 +103,7 @@ class _Rendered:
             raise FileNotFoundError(f"{path} not found")
         declaration = ManifestTargetDeclaration.from_mapping(data, path)
         self.read = read
+        self.undeclared = _declares_no_team(declaration)
         self.current = list(dict.fromkeys(_declared(declaration)))
         self.spelling = declaration.spelling
         self.targets, self.unchanged = update(self.current)
@@ -177,15 +178,16 @@ def _stage(project_root: Path, update) -> tuple[list[str], list[str], TeamSetPub
 
 
 def _write(
-    project_root: Path, update, before_write: Callable[[], object] | None = None
+    project_root: Path, update, before_write: Callable[[bool], object] | None = None
 ) -> tuple[list[str], list[str]]:
     """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
 
     *before_write* runs once the edit is known to be valid and before apm.yml is
-    replaced: apm.yml is always the last write (#6608 FSN2O)."""
+    replaced: apm.yml is always the last write (#6608 FSN2O). It is told whether
+    this write declares the team set for the first time."""
     targets, unchanged, publish = _stage(project_root, update)
     if before_write is not None:
-        before_write()
+        before_write(publish is not None and publish.staged.undeclared)
     if publish is not None:
         publish()
     return targets, unchanged
@@ -205,8 +207,42 @@ def _remember_write(path: Path, read: bytes | None) -> None:
     _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)), read)
 
 
-def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
-    """Add *names* to apm.yml ``targets:``; return the team set and names already in it."""
+def inferred_team_left_out(project_root: Path, named: Iterable[str]) -> list[str]:
+    """The inferred team harnesses a first ``targets:`` of *named* leaves out (#7080).
+
+    Install infers the team from git while apm.yml declares none; once the list is
+    written, a left-out harness is no longer targeted. Empty outside git, or when
+    the team's inputs cannot be read: no team is inferred then.
+
+    Only known harnesses are returned. The inferred team keeps any lock target
+    string, but install deploys to a name only through its KNOWN_TARGETS profile
+    (integration/targets.py active_targets), so any other string is no target
+    before or after this add, and is never printed into a command.
+    """
+    from apm_cli.core.team_inference import infer_team_set
+    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(project_root))
+    except TeamInputsUnknown:
+        return []
+    if inferred is None:
+        return []
+    return sorted(name for name in inferred.team - set(named) if name in KNOWN_TARGETS)
+
+
+def add_team_target(
+    project_root: Path,
+    names: Iterable[str],
+    *,
+    left_out: Callable[[list[str]], object] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Add *names* to apm.yml ``targets:``; return the team set and names already in it.
+
+    When the write declares the team for the first time, *left_out* is called with
+    the inferred team harnesses it leaves out, before apm.yml is written.
+    """
     added = list(dict.fromkeys(_validated(names)))
 
     def update(current: list[str]) -> tuple[list[str], list[str]]:
@@ -217,6 +253,13 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
     from apm_cli.install.harness_overlay import promote_personal, retire_promoted_instructions
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
+    def before_write(first_declaration: bool) -> None:
+        if first_declaration and left_out is not None:
+            dropped = inferred_team_left_out(project_root, added)
+            if dropped:
+                left_out(dropped)
+        promote()
+
     def promote() -> None:  # R6: a promoted harness leaves the overlay
         try:
             promote_personal(project_root, added, stash=True, instructions=False)
@@ -226,7 +269,7 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
     from apm_cli.install.overlay_state import personal_state_restored
 
     with personal_state_restored(project_root):  # neither half lands alone (FSN2O)
-        result = _write(project_root, update, promote)
+        result = _write(project_root, update, before_write)
     # Only once apm.yml names the harness does its personal section go (#6761 review);
     # if this fails, the next install's promotion retires it.
     try:
