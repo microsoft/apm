@@ -1,8 +1,7 @@
 {
   "issue": 6823,
   "pr": [
-    6826,
-    6847
+    7186
   ],
   "fixed_in": "Unreleased",
   "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin, folder or archive, wrote the plugin's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started, and reported success. Such a bundle now installs exactly as declaring its path in apm.yml does: whole, as a native Claude plugin in the scope's .agents/plugins catalog, where Claude can load it, and loose with resolved paths where it cannot; a declared .zip or .tar.gz resolves to its root extracted through the archive guard; apm uninstall <bundle> retires it; a bundle whose plugin the declared route would park fails the command before any write. Every other bundle keeps the undeclared local-bundle route.",
