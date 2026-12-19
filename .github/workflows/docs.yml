@@ -34,9 +34,12 @@ permissions:
 
 # One queue for every Pages deploy, whatever ref started it: a release-tag run
 # and a manual main run must never deploy concurrently or out of order (S131).
+# queue: max keeps every pending run; the default queue would let a third
+# arrival (say a build-only prerelease) replace a waiting stable deploy.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || 'pages-deploy' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:

@@ -95,7 +95,8 @@ def test_release_docs_build_main_head_not_the_tag(case: str, expected: str) -> N
 
 def test_every_pages_deploy_shares_one_queue() -> None:
     """A tag deploy and a manual main deploy serialize; PR builds stay separate."""
-    group = _workflow()["concurrency"]["group"]
+    concurrency = _workflow()["concurrency"]
+    group = concurrency["group"]
     deploy_groups = {
         _evaluate(group, event=event, ref=ref, ref_type=ref_type)
         for case, (event, ref, ref_type) in _EVENTS.items()
@@ -105,3 +106,5 @@ def test_every_pages_deploy_shares_one_queue() -> None:
 
     assert len(deploy_groups) == 1
     assert pr_group not in deploy_groups
+    assert concurrency["cancel-in-progress"] is False
+    assert concurrency.get("queue") == "max"
