@@ -51,6 +51,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "unmanaged-files": "apm.yml",
     "manifest-parse": "apm.yml",
     "manifest-missing": "apm.yml",
+    "removed-mcp-placeholders": "apm.yml",
 }
 
 

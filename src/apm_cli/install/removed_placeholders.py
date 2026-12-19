@@ -26,19 +26,32 @@ def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
     A manifest that does not parse is left to the command's own parse error.
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
+
+    _fail_with(
+        removed_placeholder_refusals(
+            get_manifest_path(scope), user_scope=scope is InstallScope.USER
+        ),
+        logger=logger,
+    )
+
+
+def removed_placeholder_refusals(manifest: Path, *, user_scope: bool) -> list[str]:
+    """The refusal for each MCP server *manifest* authors with ``<VAR>``; none when clean.
+
+    The one rule: install refuses with these lines, and ``apm audit --ci`` fails its
+    ``removed-mcp-placeholders`` check with the same lines (#6297, #7082).
+    """
     from apm_cli.models.dependency.mcp import authored_removed_placeholder_refusal
 
-    manifest = get_manifest_path(scope)
     entries = _authored_mcp_entries(manifest)
     if not _declares_any(entries):
-        return
-    where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
-    refusals = [
+        return []
+    where = ascii(manifest.resolve().as_posix())[1:-1] if user_scope else "apm.yml"
+    return [
         message
         for entry in entries
         if (message := authored_removed_placeholder_refusal(entry, where)) is not None
     ]
-    _fail_with(refusals, logger=logger)
 
 
 def declares_removed_placeholders(project_root: Path) -> bool:
