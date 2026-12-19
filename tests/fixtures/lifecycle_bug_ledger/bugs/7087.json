@@ -15,5 +15,5 @@
     "tests/lifecycle/security/test_policy_source_selection.py::test_a_relative_extends_resolves_next_to_the_selected_file"
   ],
   "why_missed": "The #5547 selected-source cells covered an extends: parent on the source host (a URL) and extends: org, and the admin-file cells covered a relative local parent, but no cell gave a selected local file a relative parent while the working directory differed from the policy's folder.",
-  "negative_control": "On 46038ad6 [install-relative], [audit-relative], [install-missing] and [audit-missing] are red (the chain looks under the working directory and names the parent as written) while [install-absolute] and [audit-absolute] pass. Mutation: _segment keeps current.extends as written (no extends_from) -> the relative and missing cases are red again."
+  "negative_control": "On 46038ad6 [install-relative], [audit-relative], [install-missing], [audit-missing], [install-policy-flag] and [audit-policy-flag] (the same file passed as --policy <file>) are red (the chain looks under the working directory and names the parent as written) while [install-absolute] and [audit-absolute] pass. Mutation: _segment keeps current.extends as written (no extends_from) -> the relative and missing cases are red again."
 }

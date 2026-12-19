@@ -336,7 +336,9 @@ def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> N
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
 
 
-@pytest.mark.parametrize("parent", ["relative", "absolute", "missing", "two-level", "through-link"])
+@pytest.mark.parametrize(
+    "parent", ["relative", "absolute", "missing", "two-level", "through-link", "policy-flag"]
+)
 @pytest.mark.parametrize("op", ["install", "audit"])
 def test_a_relative_extends_resolves_next_to_the_selected_file(
     lifecycle_world: World, op: str, parent: str
@@ -348,7 +350,8 @@ def test_a_relative_extends_resolves_next_to_the_selected_file(
     [two-level]: the parent's own ``./`` parent resolves next to the parent, and only
     that grandparent denies. [through-link]: ``./alias/../org.yml`` climbs from the
     link's real target, as the OS does; a lexical collapse would read the allow-only
-    ``org.yml`` beside the child and drop the deny (#7179 review)."""
+    ``org.yml`` beside the child and drop the deny (#7179 review). [policy-flag]: the
+    same file passed as ``--policy <file>`` (not APM_POLICY_SOURCE) resolves the same."""
     if parent == "through-link" and os.name == "nt":
         pytest.skip("POSIX directory links; Windows resolves '..' lexically")
     world = lifecycle_world
@@ -374,14 +377,19 @@ def test_a_relative_extends_resolves_next_to_the_selected_file(
         "missing": "./no-such-org.yml",
         "two-level": "./org.yml",
         "through-link": "./alias/../org.yml",
+        "policy-flag": "./org.yml",
     }[parent]
     child = policies / "child.yml"
     child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": extends}))
-    _select(world, str(child))
+    argv = _argv(world, op)
+    if parent == "policy-flag":
+        argv = [*argv, "--policy", str(child)]
+    else:
+        _select(world, str(child))
     replay = _replay(world)
     before = replay.observe()
 
-    result = _run(world, _argv(world, op))
+    result = _run(world, argv)
 
     output = _output(result)
     assert result.returncode == 1, output
@@ -390,7 +398,10 @@ def test_a_relative_extends_resolves_next_to_the_selected_file(
     else:
         assert "Policy chain incomplete" not in output, output
         assert ("denied by pattern" if op == "install" else "dependency-denylist") in output
-    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    if parent != "policy-flag":
+        # APM_POLICY_SOURCE replaces discovery; --policy keeps the git-host requests it
+        # made before #7087 (same counts on 46038ad6 with an absolute parent).
+        assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert not oracles.durable_changes(before, replay.observe())
 
 
