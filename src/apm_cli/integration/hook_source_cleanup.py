@@ -180,3 +180,42 @@ def clean_source_entries(
             stats["files_removed"] += 1
     except (ValueError, OSError) as exc:  # a TypeError is a code defect: it must surface
         user_config.note_cleanup_failure(stats, exc)
+
+
+def empty_hook_write_suppressed(
+    hooks_integrated: int,
+    owned_before: OwnedHooks,
+    disk_config: dict[str, Any] | None,
+    container: str,
+    sidecar_present: bool,
+) -> bool:
+    """Whether a merge contributed and owned nothing, so its config write must be skipped (#7190).
+
+    A package whose hook files contribute zero entries for a target must leave that
+    target's settings file alone instead of materializing an empty hooks container.
+    Antigravity's reserved container that is already on disk in an empty shape, and a
+    stale ownership sidecar, keep the old settle/cleanup write path (#5551).
+    """
+    if hooks_integrated or owned_before[0] or sidecar_present:
+        return False
+    if disk_config is not None:
+        reserves = disk_config.get(container)
+        if isinstance(reserves, dict) and (
+            not reserves or any(entries == [] for entries in reserves.values())
+        ):
+            return False
+    return True
+
+
+def inject_defaults(
+    json_config: dict[str, Any], config_filename: str, defaults: dict[str, Any], log: Any
+) -> list[str]:
+    """Inject missing native defaults (for example Cursor's ``version``) without overwriting user fields."""
+    injected: list[str] = []
+    for key, value in defaults.items():
+        if key not in json_config:
+            json_config[key] = value
+            injected.append(key)
+    if injected:
+        log.debug("Injected top_level_defaults into %s: %s", config_filename, injected)
+    return injected

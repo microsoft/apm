@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -26,11 +27,18 @@ from apm_cli.integration.hook_file_routing import (
     legacy_hook_file_selection as _filter_hook_files_for_target,
 )
 from apm_cli.integration.hook_integrator import (
+    _APM_HOOKS_SIDECAR,
     HookIntegrationResult,  # noqa: F401
     HookIntegrator,
     _reinject_apm_source_from_sidecar,
+    native_hook_config,
 )
 from apm_cli.integration.hook_ownership import dependency_hook_sources
+from apm_cli.integration.hook_source_cleanup import (
+    empty_hook_write_suppressed,
+    inject_defaults,
+)
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from tests.utils.deployment_evidence import receipted_evidence
 
@@ -5392,3 +5400,144 @@ def test_dependency_named_local_bundle_stays_dependency_owned(spec: str) -> None
     hooks = {"PreToolUse": [{"_apm_source": marker}, {"_apm_source": bundle_marker}]}
     assert drop_dependency_owned_entries(hooks)
     assert hooks == {"PreToolUse": [{"_apm_source": bundle_marker}]}
+
+
+# ─── Empty hook source leaves the target config file alone (#7190) ───────────
+
+
+@pytest.mark.parametrize("target_name", ["claude", "cursor", "codex", "gemini", "antigravity"])
+def test_empty_hook_document_writes_no_target_config(tmp_path, target_name):
+    """A package whose hook file contributes zero entries creates no config file (#7190)."""
+    project = tmp_path / "project"
+    target = KNOWN_TARGETS[target_name]
+    (project / target.root_dir).mkdir(parents=True)
+    pkg_dir = tmp_path / "pkg"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+
+    result = HookIntegrator().integrate_hooks_for_target(
+        target, _make_package_info(pkg_dir, "empty-hooks"), project
+    )
+
+    config_path = project / target.root_dir / native_hook_config(target_name).config_filename
+    assert not config_path.exists()
+    assert result.files_integrated == 0
+    assert result.hooks_registered == 0
+    # No sidecar appears either: nothing was owned.
+    assert not (config_path.parent / _APM_HOOKS_SIDECAR).exists()
+
+
+@pytest.mark.parametrize("target_name", ["claude", "cursor", "antigravity"])
+def test_empty_hook_document_keeps_existing_config_bytes(tmp_path, target_name):
+    """An existing target config stays byte-identical when the package contributes no entries (#7190)."""
+    project = tmp_path / "project"
+    target = KNOWN_TARGETS[target_name]
+    (project / target.root_dir).mkdir(parents=True)
+    pkg_dir = tmp_path / "pkg"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+    config_path = project / target.root_dir / native_hook_config(target_name).config_filename
+    existing_by_target = {
+        "claude": {"permissions": {"allow": ["Bash"]}},
+        "cursor": {"version": 1, "hooks": {"stop": [{"command": "echo user"}]}},
+        "antigravity": {"mine": {"Stop": []}},
+    }
+    existing = existing_by_target[target_name]
+    config_path.write_text(json.dumps(existing, indent=3))
+    before = config_path.read_bytes()
+
+    HookIntegrator().integrate_hooks_for_target(
+        target, _make_package_info(pkg_dir, "empty-hooks"), project
+    )
+
+    assert config_path.read_bytes() == before
+
+
+def test_empty_hook_document_still_retires_previously_owned_entries(tmp_path):
+    """A package that owned entries before keeps the normal write path when its hook file is now empty (#7190)."""
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    settings = claude / "settings.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "_apm_source": "empty-hooks",
+                            "hooks": [{"type": "command", "command": "echo old"}],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    pkg_dir = tmp_path / "empty-hooks"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"], _make_package_info(pkg_dir, "empty-hooks"), project
+    )
+
+    assert json.loads(settings.read_text()) == {"hooks": {}}
+
+
+def test_hook_write_helpers_distinguish_empty_ownership():
+    """The suppression helper keys on the Counter element, not the always-truthy tuple (#7190)."""
+    empty = (Counter(), frozenset())
+    owned = (Counter({("Stop", ""): 1}), frozenset())
+
+    assert empty_hook_write_suppressed(0, empty, None, "hooks", False)
+    assert not empty_hook_write_suppressed(1, empty, None, "hooks", False)
+    assert not empty_hook_write_suppressed(0, owned, None, "hooks", False)
+    # A stale sidecar keeps the cleanup write path.
+    assert not empty_hook_write_suppressed(0, empty, None, "hooks", True)
+    # Antigravity's own empty reserved container on disk keeps the settle write path.
+    assert not empty_hook_write_suppressed(0, empty, {"apm": {}}, "apm", False)
+    assert not empty_hook_write_suppressed(0, empty, {"apm": {"Stop": []}}, "apm", False)
+    assert empty_hook_write_suppressed(0, empty, {"apm": {"Stop": [{"hooks": []}]}}, "apm", False)
+    log = MagicMock()
+    target: dict = {}
+    assert inject_defaults(target, "hooks.json", {"version": 1}, log) == ["version"]
+    assert target == {"version": 1}
+    log.debug.reset_mock()
+    assert inject_defaults({"version": 2}, "hooks.json", {"version": 1}, log) == []
+    log.debug.assert_not_called()
+
+
+def test_empty_hook_document_still_settles_antigravity_reserved_container(tmp_path):
+    """An empty reserved container already on disk keeps the old settle-and-write path (#7190, #5551)."""
+    project = tmp_path / "project"
+    agents = project / ".agents"
+    agents.mkdir(parents=True)
+    hooks_json = agents / "hooks.json"
+    hooks_json.write_text(json.dumps({"apm": {}}))
+    pkg_dir = tmp_path / "empty-hooks"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["antigravity"], _make_package_info(pkg_dir, "empty-hooks"), project
+    )
+
+    assert json.loads(hooks_json.read_text()) == {}
+
+
+def test_empty_hook_document_still_removes_a_stale_sidecar(tmp_path):
+    """A stale ownership sidecar is still cleaned when no entries were contributed (#7190)."""
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    sidecar = claude / _APM_HOOKS_SIDECAR
+    sidecar.write_text(json.dumps({"Stop": [{"_apm_source": "empty-hooks"}]}))
+    pkg_dir = tmp_path / "empty-hooks"
+    (pkg_dir / "hooks").mkdir(parents=True)
+    (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"], _make_package_info(pkg_dir, "empty-hooks"), project
+    )
+
+    assert not sidecar.exists()

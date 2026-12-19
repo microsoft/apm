@@ -125,7 +125,13 @@ from apm_cli.integration.hook_shared_scope import (
     unreadable_root,
     wipe_owner,
 )
-from apm_cli.integration.hook_source_cleanup import owned_hooks, retired_since, still_owned
+from apm_cli.integration.hook_source_cleanup import (
+    empty_hook_write_suppressed,
+    inject_defaults,
+    owned_hooks,
+    retired_since,
+    still_owned,
+)
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -1360,17 +1366,7 @@ class HookIntegrator(BaseIntegrator):
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
         # Defaults never overwrite existing user fields.
-        injected_keys: list[str] = []
-        for key, value in config.top_level_defaults.items():
-            if key not in json_config:
-                json_config[key] = value
-                injected_keys.append(key)
-        if injected_keys:
-            _log.debug(
-                "Injected top_level_defaults into %s: %s",
-                config.config_filename,
-                injected_keys,
-            )
+        inject_defaults(json_config, config.config_filename, config.top_level_defaults, _log)
 
         for hook_file in hook_files:
             data = self._parse_hook_json(hook_file)
@@ -1564,6 +1560,10 @@ class HookIntegrator(BaseIntegrator):
         )  # fmt: skip
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
+        if empty_hook_write_suppressed(
+            hooks_integrated, owned_before, disk_config, container, sidecar_path.exists()
+        ):
+            return _empty
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
