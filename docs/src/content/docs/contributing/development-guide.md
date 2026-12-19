@@ -669,8 +669,12 @@ The workflow distinguishes three modes:
   all. Add the anchor, manifest row, and marker, with the Appendix C row as
   above. For a true refactor, performance rewrite, or internal cleanup with
   no observable behavior change, add `apm-spec-waiver: <one-line rationale>`
-  to the PR body or a commit message. The rationale must be at least
-  16 characters; CI echoes the waiver verbatim for reviewer inspection.
+  at the start of a line (column 0, with no backticks or leading punctuation)
+  to a commit message (and optionally the PR body). Because `merge_group`
+  runs do not receive the pull request body, a waiver placed only in the PR
+  body passes PR checks but fails in the merge queue. The rationale must be
+  at least 16 characters; CI echoes the waiver verbatim for reviewer
+  inspection.
   The critical-path allowlist lives in
   `tests/spec_conformance/critical_paths.txt`; changes to that list are
   themselves critical-path edits.
