@@ -438,7 +438,7 @@ requirements:
     keyword: MUST
     section: "7.4.1"
     conformance_class: consumer
-    notes: "multi-edge skills x targets selections merge by exact per-edge pairing with all absorbing per axis, independent of order and depth; lock records unions plus canonical subset_pairings only when the flat product over-selects; inconsistent records and frozen selection changes fail"
+    notes: "multi-edge skills x targets selections merge by exact per-edge pairing with all absorbing per axis, independent of order and depth; lock records unions plus canonical subset_pairings only when the flat product over-selects; inconsistent records and frozen selection changes fail. Amendment 0.1.87 (proposed, #3203): skills may be {exclude: [...]} (exactly that key; unknown keys, malformed shapes and unknown names fail before any write; exclude: [] excludes nothing; excluding all selects none); declarations in different modes or with different exclusion lists fail instead of merging; the lock records skill_exclude beside the resolved skill_subset (<no-skills> when the exclusion left no skill, so an older consumer refuses it instead of widening)"
   - id: req-pr-001
     keyword: MUST
     section: "8.2"

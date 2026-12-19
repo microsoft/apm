@@ -9,7 +9,7 @@ import os
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from ..core.deployment_state import DeploymentLedger
 from ..models.dependency.subsets import (
@@ -28,8 +28,52 @@ def _copy_extension_map(value: object) -> dict[str, Any]:
     return {str(key): item for key, item in value.items()}
 
 
+def _replayed(skill_subset: list[str], skill_exclude: list[str] | None) -> list[str] | None:
+    """The resolved skills a replay deploys; an exclusion that left none is explicit zero."""
+    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+
+    if skill_subset:
+        return sorted(skill_subset)
+    return [SKILL_SELECT_NONE] if skill_exclude else None
+
+
+class _RecordedSkills(TypedDict):
+    skill_subset: list[str]
+    skill_exclude: list[str] | None
+
+
+def _recorded_skills(source: Any, *, from_reference: bool = False) -> _RecordedSkills:
+    """``skill_subset`` and ``skill_exclude`` of a lock row.
+
+    *source* is a parsed lock mapping, or with *from_reference* a ``DependencyReference``.
+    An exclusion that removed every skill keeps its ``<no-skills>`` name in
+    ``skill_subset``: an APM that predates ``skill_exclude`` cannot match it, so it
+    refuses the row instead of reading an absent subset as "every skill".
+    """
+    if not from_reference:
+        return {
+            "skill_subset": list(source.get("skill_subset") or []),
+            "skill_exclude": _exclude_list(source.get("skill_exclude")),
+        }
+    subset = getattr(source, "skill_subset", None)
+    return {
+        "skill_subset": sorted(subset) if isinstance(subset, list) else [],
+        "skill_exclude": _exclude_list(getattr(source, "skill_exclude", None), sort=True),
+    }
+
+
+def _exclude_list(value: Any, *, sort: bool = False) -> list[str] | None:
+    """A copy of a recorded or declared ``skills: {exclude}`` list; ``None`` when not an exclusion."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    return sorted(value) if sort else list(value)
+
+
 def _replay_pairing(
-    skill_subset: list[str], target_subset: list[str], records: Any
+    skill_subset: list[str],
+    target_subset: list[str],
+    records: Any,
+    skill_exclude: list[str] | None = None,
 ) -> SkillTargetSelection | None:
     """Return the exact pairing a lock entry replays, or ``None`` for a product.
 
@@ -37,7 +81,8 @@ def _replay_pairing(
     deployed); audit and frozen install reject them via ``selection()``.
     """
     try:
-        pairing = SkillTargetSelection.from_lock_fields(skill_subset, target_subset, records)
+        skills = _replayed(skill_subset, skill_exclude)
+        pairing = SkillTargetSelection.from_lock_fields(skills, target_subset, records)
     except ValueError:
         return None
     return None if pairing.is_product else pairing

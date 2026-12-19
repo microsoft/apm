@@ -225,3 +225,44 @@ def _audit_trust_provider(
         return resolved[0]
 
     return provide
+
+
+def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None:
+    """Why a locked ``skills: {exclude}`` row disagrees with the declaration (#3203).
+
+    The declared intent must equal the lock's ``skill_exclude``, and the locked
+    ``skill_subset`` must be exactly the package's skills minus that intent.
+    """
+    declared = selection.skill_exclude
+    recorded = locked_dep.skill_exclude
+    if declared is None or recorded is None:
+        return (
+            f"declared skills {'exclude ' + str(list(declared)) if declared is not None else 'selection'}"
+            f" != lockfile skill_exclude {recorded}"
+        )
+    if sorted(declared) != sorted(recorded):
+        return f"declared skills exclude {sorted(declared)} != lockfile skill_exclude {sorted(recorded)}"
+    from types import SimpleNamespace
+
+    from ..install.skill_exclusion import SkillExclusionError, kept_skills
+    from ..models.dependency.subsets import SKILL_SELECT_NONE
+    from ..models.validation import PackageType
+
+    dep_ref = locked_dep.to_dependency_ref()
+    try:
+        package_type = PackageType(locked_dep.package_type) if locked_dep.package_type else None
+        info = SimpleNamespace(
+            install_path=dep_ref.get_install_path(modules_root), package_type=package_type
+        )
+        expected = kept_skills(locked_dep.get_unique_key(), recorded, info)
+    except SkillExclusionError as exc:
+        return str(exc)
+    except (OSError, RuntimeError, ValueError):
+        return "skills exclusion unverified -- the package tree could not be read"
+    locked_skills = [n for n in sorted(locked_dep.skill_subset or ()) if n != SKILL_SELECT_NONE]
+    if expected != locked_skills:
+        return (
+            f"skills exclude {sorted(recorded)} keeps {expected} != lockfile skill_subset "
+            f"{locked_skills}"
+        )
+    return None

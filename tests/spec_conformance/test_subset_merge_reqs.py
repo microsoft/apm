@@ -206,3 +206,71 @@ def test_frozen_replay_reads_a_recorded_vscode_target_as_copilot() -> None:
     assert legacy.target_subset == ["claude", "copilot"]
     lock = LockFile(dependencies={legacy.get_unique_key(): legacy})
     assert frozen_selection_changes([ref], lock) == []
+
+
+@pytest.mark.req("req-rs-018")
+@pytest.mark.parametrize(
+    "skills",
+    [{}, {"include": ["a"]}, {"exclude": "a"}, {"exclude": ["a"], "x": 1}, {"exclude": [""]}],
+)
+def test_exclusion_object_takes_exactly_the_exclude_key(skills) -> None:
+    """Amendment 0.1.87: any other object shape is rejected, never reinterpreted."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    with pytest.raises(ValueError):
+        DependencyReference.parse_from_dict(
+            {"git": "https://github.com/acme/bundle.git", "skills": skills}
+        )
+
+
+@pytest.mark.req("req-rs-018")
+def test_exclusion_edges_of_different_modes_or_lists_never_merge() -> None:
+    """Amendment 0.1.87: no precedence between an exclusion and any other declaration."""
+    from apm_cli.models.dependency.subsets import (
+        EdgeSelection,
+        SelectionMergeError,
+        merge_edge_selections,
+    )
+
+    exclusion = EdgeSelection((), None, None, mode="exclude", skill_exclude=("lint",))
+    others = [
+        EdgeSelection(("a",), ("alpha",), None),
+        EdgeSelection(("a",), None, None),
+        EdgeSelection(("a",), None, None, mode="exclude", skill_exclude=("other",)),
+    ]
+    for other in others:
+        for edges in ([exclusion, other], [other, exclusion]):
+            with pytest.raises(SelectionMergeError):
+                merge_edge_selections(edges)
+    assert merge_edge_selections([exclusion, exclusion]).skill_exclude == ("lint",)
+
+
+@pytest.mark.req("req-rs-018")
+def test_lock_records_the_exclusion_beside_the_resolved_selection() -> None:
+    """Amendment 0.1.87: skill_exclude is additive; an entry without it reads as before."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    row = LockedDependency(
+        repo_url="acme/bundle", skill_exclude=["lint"], skill_subset=["build", "review"]
+    )
+    data = row.to_dict()
+    assert data["skill_exclude"] == ["lint"] and data["skill_subset"] == ["build", "review"]
+    assert LockedDependency.from_dict(data).skill_exclude == ["lint"]
+    old = LockedDependency.from_dict({"repo_url": "acme/bundle", "skill_subset": ["a"]})
+    assert old.skill_exclude is None and "skill_exclude" not in old.to_dict()
+
+
+@pytest.mark.req("req-rs-018")
+def test_an_exclusion_that_left_no_skill_is_recorded_so_an_older_reader_cannot_widen_it() -> None:
+    """Amendment 0.1.87: the lock keeps a name no consumer without skill_exclude can match."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+
+    ref = DependencyReference(
+        repo_url="acme/bundle", skill_exclude=["a", "b"], skill_subset=[SKILL_SELECT_NONE]
+    )
+    written = LockedDependency.from_dependency_ref(ref, 1, None, None).to_dict()
+    assert written["skill_exclude"] == ["a", "b"]
+    assert written["skill_subset"] == [SKILL_SELECT_NONE]
+    assert LockedDependency.from_dict(written).selection().skill_subset == (SKILL_SELECT_NONE,)

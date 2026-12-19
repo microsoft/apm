@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _exclusion_mismatch,
     _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
@@ -588,6 +589,17 @@ def _check_skill_subset_consistency(
                 f"{key}: selection unverified -- the manifests that declare it could "
                 "not all be read"
             )
+            continue
+        if selection.mode == "exclude" or locked_dep.skill_exclude is not None:
+            problem = _exclusion_mismatch(selection, locked_dep, modules_root)
+            if problem:
+                mismatches.append(f"{key}: {problem}")
+                continue
+            if lock_targets != expected_targets:
+                mismatches.append(
+                    f"{key}: declared targets {expected_targets} != lockfile target_subset "
+                    f"{lock_targets}"
+                )
             continue
         if lock_skills != expected_skills:
             mismatches.append(

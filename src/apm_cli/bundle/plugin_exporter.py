@@ -940,7 +940,17 @@ def _cache_would_contribute_primitives(install_path: Path, dep: LockedDependency
     # gap: install recorded it as withheld, and pack omits it (#4714).
     if _gate_parked_types(install_path, dep):
         probe = [item for item in probe if not item[1].startswith("extensions/")]
+    if _selects_no_skills(dep):
+        # An exclusion that removed every skill deployed none, on purpose (#3203).
+        probe = [item for item in probe if not item[1].startswith("skills/")]
     return bool(probe)
+
+
+def _selects_no_skills(dep: LockedDependency) -> bool:
+    """Whether the lock row records an exclusion that left no skill to deploy."""
+    from ..models.dependency.subsets import selects_no_skills
+
+    return dep.skill_exclude is not None and selects_no_skills(dep.skill_subset)
 
 
 def _whole_native_plugin_root(dep: LockedDependency) -> str | None:

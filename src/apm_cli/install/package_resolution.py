@@ -59,7 +59,9 @@ def dependency_reference_to_yaml_entry(dep_ref: Any) -> dict:
         entry["ref"] = dep_ref.reference
     if dep_ref.alias:
         entry["alias"] = dep_ref.alias
-    if getattr(dep_ref, "skill_subset", None):
+    if getattr(dep_ref, "skill_exclude", None) is not None:
+        entry["skills"] = {"exclude": sorted(dep_ref.skill_exclude)}
+    elif getattr(dep_ref, "skill_subset", None):
         entry["skills"] = sorted(dep_ref.skill_subset)
     if getattr(dep_ref, "target_subset", None):
         entry["targets"] = sorted(dep_ref.target_subset)
@@ -494,6 +496,7 @@ def effective_dependency_selection(
     ctx: Any | None = None,
     *,
     package_root: Any | None = None,
+    package_info: Any | None = None,
 ) -> EffectiveDependencySelection:
     """Return the effective deploy selection for one dependency (#3760).
 
@@ -511,6 +514,12 @@ def effective_dependency_selection(
         return EffectiveDependencySelection(None, None)
     if not receives_cli_skill_overlay(dep_ref, ctx):
         ctx = None  # the CLI --skill overlay targets the named packages only
+    if getattr(dep_ref, "skill_exclude", None) is not None:
+        from apm_cli.install.skill_exclusion import refuse_cli_overlay, resolve_skill_exclusion
+
+        refuse_cli_overlay(dep_ref, ctx)
+        if package_info is not None:
+            resolve_skill_exclusion(dep_ref, package_info)
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
         cli_subset=getattr(ctx, "skill_subset", None),
@@ -569,6 +578,12 @@ def apply_cli_skill_pin(
     so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
     """
     identity = dep_ref.get_identity()
+    if cli_subset or skill_subset_from_cli:
+        from apm_cli.install.skill_exclusion import reject_cli_skill_over_exclusion
+
+        reject_cli_skill_over_exclusion(
+            current_deps, identity, dependency_reference_cls=dependency_reference_cls
+        )
     if cli_subset:
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
             cli_subset,

@@ -20,10 +20,10 @@ from typing import Any, Literal
 from apm_cli.core.remediation import SUBSET_PAIRINGS_INCONSISTENT
 from apm_cli.utils.path_security import validate_path_segments
 
-# Typed hook for #3203: exclude-mode selections will join this vocabulary.
-# Merging any mode other than "include" must fail clearly rather than invent
-# a precedence between include and exclude lists.
-SelectionMode = Literal["include"]
+# ``include`` is the positive ``skills:`` list (or its absence: select all);
+# ``exclude`` is ``skills: {exclude: [...]}`` (#3203). Edges of different modes,
+# or exclude edges with different lists, never merge: no precedence is invented.
+SelectionMode = Literal["include", "exclude"]
 
 ROOT_MANIFEST_LABEL = "apm.yml"
 
@@ -48,10 +48,22 @@ class EdgeSelection:
     alias: str | None = None
     allow_insecure: bool = False
     mode: SelectionMode = "include"
+    skill_exclude: tuple[str, ...] | None = None
 
     @classmethod
     def from_dependency(cls, dep_ref: Any, parent_chain: Iterable[str] = ()) -> EdgeSelection:
         """Capture the per-edge intent declared on *dep_ref*."""
+        exclude = getattr(dep_ref, "skill_exclude", None)
+        if exclude is not None:
+            return cls(
+                parent_chain=tuple(parent_chain),
+                skill_subset=None,
+                target_subset=None,
+                alias=getattr(dep_ref, "alias", None),
+                allow_insecure=bool(getattr(dep_ref, "allow_insecure", False)),
+                mode="exclude",
+                skill_exclude=tuple(sorted(exclude)),
+            )
         return cls(
             parent_chain=tuple(parent_chain),
             skill_subset=_normalized(getattr(dep_ref, "skill_subset", None)),
@@ -60,6 +72,13 @@ class EdgeSelection:
             alias=getattr(dep_ref, "alias", None),
             allow_insecure=bool(getattr(dep_ref, "allow_insecure", False)),
         )
+
+    @classmethod
+    def from_request(cls, request: Any) -> EdgeSelection:
+        """Capture a recorded replacement request as an edge with no declaring chain."""
+        if request.exclude is not None:
+            return cls((), None, None, mode="exclude", skill_exclude=tuple(request.exclude))
+        return cls((), request.skills, request.targets)
 
     def declared_by(self) -> str:
         """Return a printable name for the manifest that declared this edge."""
@@ -80,6 +99,16 @@ class NodeSelection:
 
     pairing: SkillTargetSelection | None
     contributors: tuple[EdgeSelection, ...]
+
+    @property
+    def mode(self) -> SelectionMode:
+        """``exclude`` when every edge is an exclusion; merging rejects mixes."""
+        return self.contributors[0].mode if self.contributors else "include"
+
+    @property
+    def skill_exclude(self) -> tuple[str, ...] | None:
+        """The excluded names of an exclude-mode node, else ``None``."""
+        return self.contributors[0].skill_exclude if self.mode == "exclude" else None
 
     @property
     def skill_subset(self) -> tuple[str, ...] | None:
@@ -155,11 +184,9 @@ def merge_edge_selections(edges: Iterable[EdgeSelection]) -> NodeSelection:
     contributors = tuple(edges)
     if not contributors:
         raise SelectionMergeError("A dependency node needs at least one declaring edge")
-    unsupported = sorted({edge.mode for edge in contributors} - {"include"})
-    if unsupported:
-        raise SelectionMergeError(
-            f"Cannot merge {', '.join(unsupported)} selections with other declarations"
-        )
+    _reject_conflicting_modes(contributors)
+    if contributors[0].mode == "exclude":
+        return NodeSelection(pairing=None, contributors=contributors)
     # An explicitly empty axis (``()``) selects nothing: that edge pairs no
     # skill with any target, unlike ``None``, which selects all.
     selecting = [
@@ -170,6 +197,29 @@ def merge_edge_selections(edges: Iterable[EdgeSelection]) -> NodeSelection:
     return NodeSelection(
         pairing=merge_edge_pairings(selecting) if selecting else None,
         contributors=contributors,
+    )
+
+
+def _reject_conflicting_modes(edges: tuple[EdgeSelection, ...]) -> None:
+    modes = {edge.mode for edge in edges}
+    if modes == {"include"}:
+        return
+    excludes = {edge.skill_exclude for edge in edges if edge.mode == "exclude"}
+    if modes == {"exclude"} and len(excludes) == 1:
+        return
+    declared = "; ".join(
+        f"{edge.declared_by()}: "
+        + (
+            f"skills exclude {list(edge.skill_exclude or ())}"
+            if edge.mode == "exclude"
+            else f"skills {list(edge.skill_subset) if edge.skill_subset else 'all'}"
+        )
+        for edge in edges
+    )
+    raise SelectionMergeError(
+        "Conflicting skills selections for one package: an 'exclude' selection cannot be "
+        f"merged with a different selection ({declared}). Declare the same "
+        "skills: {exclude: [...]} everywhere, or use one positive list."
     )
 
 
@@ -211,6 +261,17 @@ def canonical_target_subset(names: Iterable[object] | None) -> list[str]:
 # token: it still routes the dependency through the loose skills route like any
 # other selection, but filters no names.
 SKILL_SELECT_ALL = "*"
+
+# An exclusion that removes every skill resolves to this one name: a selection
+# that is present (so the dependency keeps the skills route) yet matches no
+# skill, unlike ``()`` which every consumer reads as "all". Not a valid skill
+# folder name, so it can never collide with a real skill.
+SKILL_SELECT_NONE = "<no-skills>"
+
+
+def selects_no_skills(skill_subset: Iterable[object] | None) -> bool:
+    """Return whether *skill_subset* is the deliberate-zero selection."""
+    return _declared_skill_names(skill_subset) == {SKILL_SELECT_NONE}
 
 
 def _declared_skill_names(skill_subset: Iterable[object] | None) -> set[str]:
@@ -292,10 +353,54 @@ def paired_name_filter(
     return paired if name_filter is None else frozenset(name_filter) & paired
 
 
+def parse_skills_field(skills_raw: object) -> tuple[list[str] | None, list[str] | None]:
+    """Parse ``skills:`` into ``(include, exclude)``; exactly one side is set."""
+    if isinstance(skills_raw, dict):
+        return None, parse_skill_exclude(skills_raw)
+    return parse_skill_subset(skills_raw), None
+
+
+def parse_skill_exclude(skills_raw: dict) -> list[str]:
+    """Validate ``skills: {exclude: [...]}`` and return the sorted unique names."""
+    if set(skills_raw) != {"exclude"}:
+        raise ValueError(
+            "skills: object form takes exactly one key, 'exclude' "
+            f"(got {sorted(map(str, skills_raw)) or 'none'}); "
+            "use skills: {exclude: [name, ...]}."
+        )
+    names = skills_raw["exclude"]
+    if not isinstance(names, list):
+        raise ValueError("skills: 'exclude' must be a list of skill names")
+    validated: set[str] = set()
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Each entry in skills 'exclude' must be a non-empty string")
+        name = name.strip()
+        if name == SKILL_SELECT_ALL:
+            raise ValueError(
+                "skills: exclude cannot name '*'; to select nothing list every skill, "
+                "or remove the dependency."
+            )
+        validate_path_segments(name, context="skills/<name>")
+        validated.add(name)
+    return sorted(validated)
+
+
+def reject_exclude_with_targets(skill_exclude: object, targets_raw: object) -> None:
+    """Refuse ``skills: {exclude}`` combined with ``targets:`` (not yet supported)."""
+    if skill_exclude is not None and targets_raw is not None:
+        raise ValueError(
+            "skills: {exclude: [...]} cannot be combined with 'targets:' on one dependency yet; "
+            "remove 'targets:' or use a positive skills list."
+        )
+
+
 def parse_skill_subset(skills_raw: object) -> list[str]:
     """Validate and normalize object-form dependency ``skills:``."""
     if not isinstance(skills_raw, list):
-        raise ValueError("'skills' field must be a list of skill names")
+        raise ValueError(
+            "'skills' field must be a list of skill names or an object {exclude: [...]}"
+        )
     if not skills_raw:
         raise ValueError(
             "skills: must contain at least one name; "

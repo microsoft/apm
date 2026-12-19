@@ -56,6 +56,7 @@ from apm_cli.integration.skill_support import (
 from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.models.dependency.subsets import (
+    SKILL_SELECT_NONE,
     has_skill_selection,
     skill_subset_filter_tokens,
     skill_subset_selects_all,
@@ -847,6 +848,8 @@ class SkillIntegrator(BaseIntegrator):
         """
         if selects_all:
             return not available_names
+        if name_filter == {SKILL_SELECT_NONE}:
+            return False  # an exclusion left no skill on purpose
         return name_filter is not None and name_filter.isdisjoint(available_names)
 
     @staticmethod
