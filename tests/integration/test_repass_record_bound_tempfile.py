@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -40,33 +41,47 @@ def _bound_cleanup(cls, name, ignore_errors=False, repeated=False):
 _tempfile.TemporaryDirectory._rmtree = classmethod(_bound_cleanup)
 """
 _RECORDED = "[i] verdict record: recorded ("
-# Names APM derives from each world's own temp paths or picks at random: a deploy
-# record's two-hex shard directory, hex digests (deploy records, normalized images,
-# install snapshots, resolution staging) and mkdtemp suffixes. The same entry has
-# another name in another world, so those names are normalized.
+# Only these named families carry names APM derives from each world's own temp
+# paths or picks at random; each is normalized to a fixed name and still counted.
 _WORLD_NAMES = (
-    (re.compile(r"/deploy_v1/records/[0-9a-f]{2}(?=/|$)"), "/deploy_v1/records/<shard>"),
-    (re.compile(r"[0-9a-f]{8,}"), "<hex>"),
-    (re.compile(r"(/apm-[a-z]+-)[a-z0-9_]{8}(?=/|$)"), r"\1<tmp>"),
+    (
+        re.compile(r"(/env/cache/deploy_v1/records/)[0-9a-f]{2}/[0-9a-f]{64}\.json$"),
+        r"\1<shard>/<record>.json",
+    ),
+    (
+        re.compile(r"(/\.apm/deployment-receipts/(?:mcp/|released/)?)[0-9a-f]{64}(?=\.json)"),
+        r"\1<project>",
+    ),
+    (re.compile(r"(/env/cache/normalized-images/)[0-9a-f]{64}\.build$"), r"\1<image>.build"),
+    (re.compile(r"(/\.apm/install-snapshots/manifest-)[0-9a-f]{32}\.json$"), r"\1<id>.json"),
+    (re.compile(r"(/\.apm/install-snapshots/settled-)[0-9a-f]{16}$"), r"\1<id>"),
+    (re.compile(r"(/apm_modules/\.apm-resolution-staging/)[0-9a-f]{12}$"), r"\1<run>"),
+    (re.compile(r"(/env/tmp/apm-synth-)[a-z0-9_]{8}(?=/|$)"), r"\1<tmp>"),
 )
+# A deploy record's two-hex shard directory: how many there are depends on which
+# record names collide in a shard, so these rows are left out (their files count).
+_SHARD_DIR = re.compile(r"/env/cache/deploy_v1/records/[0-9a-f]{2}$")
 
 
-def _recorded_paths(config_root: Path, leg: Path) -> set[str]:
-    """The set of paths the re-pass record keys, relative to the leg, hash names normalized."""
+def _recorded_paths(config_root: Path, leg: Path) -> Counter[str]:
+    """The paths the re-pass record keys, as a multiset relative to the leg, the
+    world-derived names normalized (see _WORLD_NAMES)."""
     (record,) = config_root.glob("verdicts/repass-*.rec")
     body = json.loads(record.read_bytes().partition(b"\n")[2])
-    keyed = set()
+    keyed: Counter[str] = Counter()
     for path in body["reads"]["paths"]:
-        normalized = path.replace(str(leg), "<leg>", 1)
+        relative = path.replace(str(leg), "<leg>", 1)
+        if _SHARD_DIR.search(relative):
+            continue
         for pattern, name in _WORLD_NAMES:
-            normalized = pattern.sub(name, normalized)
-        keyed.add(normalized)
+            relative = pattern.sub(name, relative)
+        keyed[relative] += 1
     return keyed
 
 
 def _repass(
     root: Path, apm: tuple[str, ...], preamble: str | None
-) -> tuple[subprocess.CompletedProcess[str], set[str]]:
+) -> tuple[subprocess.CompletedProcess[str], Counter[str]]:
     """Install 9 plugins, add 14, then pass all 23 again; the re-pass and the paths its
     record keys."""
     with serve_offline((), root / "world") as world:
@@ -98,7 +113,7 @@ def _repass(
         )
         assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
         recorded = (
-            _recorded_paths(isolated.config_root, root) if _RECORDED in repass.stderr else set()
+            _recorded_paths(isolated.config_root, root) if _RECORDED in repass.stderr else Counter()
         )
         return repass, recorded
 

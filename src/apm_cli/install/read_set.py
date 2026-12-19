@@ -24,15 +24,14 @@ import contextlib
 import hashlib
 import io
 import os
-import shutil
 import stat
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Iterator
 from typing import Any
 
+from apm_cli.install import read_set_rmtree
 from apm_cli.install.static_notices import socket_probe
 
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
@@ -524,14 +523,7 @@ def start(
         for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
                 _install_os(name, _wrap(name))
-        if "rmtree" not in _REAL:
-            _REAL["rmtree"] = shutil.rmtree
-            shutil.rmtree = _rmtree
-            # A tempfile that bound shutil.rmtree at import (Debian's python3.12
-            # minimal patch) cleans a TemporaryDirectory through that reference.
-            if getattr(tempfile, "_rmtree", None) is _REAL["rmtree"]:
-                _REAL["tempfile._rmtree"] = tempfile._rmtree
-                tempfile._rmtree = _rmtree
+        read_set_rmtree.install(_REAL, _rmtree)
         if "io.open" not in _REAL:
             builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
         for name in ("open", "listdir", "scandir"):
@@ -561,10 +553,8 @@ def stop(reads: ReadSet | None) -> None:
                     builtins.open = io.open = real
                 elif name.startswith("os."):
                     _restore_os(name[3:], real)
-                elif name == "rmtree":
-                    shutil.rmtree = real
-                elif name == "tempfile._rmtree":
-                    tempfile._rmtree = real
+                elif name in read_set_rmtree.NAMES:
+                    read_set_rmtree.restore(name, real)
                 else:
                     _restore_os(name, real)
             _REAL.clear()
