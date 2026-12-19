@@ -589,13 +589,13 @@ def test_a_named_user_install_keeps_the_winner_under_a_symlinked_claude_folder(
     assert (home / ".apm" / "apm.lock.yaml").read_bytes() == lock, said
 
 
-def test_four_packages_shipping_one_agent_print_one_grouped_info_line(
+def test_four_packages_shipping_one_agent_print_one_grouped_warning_line(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#7075 (record 7854087338): four declared packages ship the same agent file. The
     first declared copy is deployed and the rest are skipped, as before; install tells
-    the user once for that path, as one [i] line with the count, the kept package and
-    the skipped ones. The per-package detail and the rename remedy appear only with
+    the user once for that path, as one [!] warning (the 1.0.0 level, D2) with the
+    count, the kept package and the skipped ones. The per-package detail and the rename remedy appear only with
     --verbose. Control: the deployed bytes and the lockfile are the same either way."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     names = ("a", "b", "c", "d")
@@ -618,14 +618,14 @@ def test_four_packages_shipping_one_agent_print_one_grouped_info_line(
     assert installed.returncode == 0, said
     about = [line for line in said.splitlines() if "reviewer.agent.md" in line]
     assert len(about) == 1, said
-    assert about[0].lstrip().startswith("[i] "), said
+    assert about[0].lstrip().startswith("[!] "), said
     assert "4 packages ship this file" in about[0], said
     kept = about[0].split("kept ", 1)[1].split("'s", 1)[0]
     skipped = about[0].split("skipped ", 1)[1].rstrip(".").split(", ")
     # A local package's label: its path, or in CI "[local-path] <folder> #<6 hex>".
     assert _local_label_folder(kept) == "a", said
     assert [_local_label_folder(label) for label in skipped] == ["b", "c", "d"], said
-    assert "[!]" not in said, said
+    assert [line for line in said.splitlines() if "[!]" in line] == about, said
     assert "Rename one of the files" not in said, said
     assert deployed.read_text(encoding="utf-8").endswith("SOURCE=a\n"), said
     lock = (world.project / "apm.lock.yaml").read_bytes()

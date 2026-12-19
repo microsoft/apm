@@ -2,7 +2,7 @@
   "issue": 7075,
   "pr": 7140,
   "fixed_in": "Unreleased",
-  "summary": "When several dependencies shipped a primitive deploying to one path, install kept one copy (the depth rule, req-pr-003) but printed one [!] block per skipped package, so one expected dedup event read as N-1 warnings; several same-name skill conflicts in one package printed one line each. Install now prints one [i] line per deployed path (count, kept, skipped) with the per-package detail under --verbose, and one counted [!] line for a package's skill conflicts.",
+  "summary": "When several dependencies shipped a primitive deploying to one path, install kept one copy (the depth rule, req-pr-003) but printed one [!] block per skipped package, so one expected dedup event read as N-1 warnings; several same-name skill conflicts in one package printed one line each. Install now prints one [!] warning per deployed path (count, kept, skipped), the 1.0.0 warning level (CEO decision D2 kept the grouping and restored [!] over #7140's [i]) with the per-package detail under --verbose, and one counted [!] line for a package's skill conflicts.",
   "failure_modes": [
     "outcome"
   ],
@@ -11,8 +11,8 @@
   ],
   "why_missed": "the same-name cells asserted one line per contested path for two packages only; no cell shipped one path from more than two packages or counted the [!] severity of an expected dedup.",
   "regression_tests": [
-    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_four_packages_shipping_one_agent_print_one_grouped_info_line",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_four_packages_shipping_one_agent_print_one_grouped_warning_line",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_several_same_name_skills_in_one_package_print_one_grouped_line"
   ],
-  "negative_control": "src at main 03fe83c2: both cells fail (three [!] pair blocks for one path; two 'appears more than once' lines); the deployed winner and lockfile bytes are the same with and without --verbose."
+  "negative_control": "src at main 03fe83c2: both cells fail (three [!] pair blocks for one path; two 'appears more than once' lines); the deployed winner and lockfile bytes are the same with and without --verbose. D2 level: src at main 13fe45d6 prints the grouped line as [i], so test_four_packages_shipping_one_agent_print_one_grouped_warning_line and the shadowed-skill cells in test_same_name_skill_winner_lifecycle.py fail on startswith('[!] ')."
 }

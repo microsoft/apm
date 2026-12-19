@@ -409,7 +409,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **Shared skill assets.** When dependencies at different depths ship a skill
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
-  deeper copy is not written (one `[i]` line per skill names the kept and
+  deeper copy is not written (one warning per skill names the kept and
   skipped packages; `--verbose` lists each skipped copy). When dependencies at the
   same depth ship a skill with the same name, the first declared one wins
   (manifest order, direct dependencies first, transitive ones in lockfile
@@ -418,7 +418,10 @@ still cleans up its managed files, subject to the usual user-edit protections.
   every file both ship, in every skill folder, and the others still deploy
   their own unique files. The first install that changes a
   project's winner prints one line naming the skill, the new winner and the
-  replaced package; a repeat install prints none. Reinstalling one package
+  replaced package; a repeat install prints none. Skills whose own names
+  differ but deploy under one name (`Review` and `review`) follow the same
+  rule; the install that brings them together prints one warning naming both
+  packages and both names, so you can rename one. Reinstalling one package
   preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
@@ -434,7 +437,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
   one that deploys to the same file, the same rule decides on every install:
   the shallower declaration wins, and at the same depth the first declared
   one wins. The other packages' copies are not written, and `apm.lock.yaml`
-  records the file under the winner only. Install prints one `[i]` line per
+  records the file under the winner only. Install prints one warning per
   deployed path with the number of packages, the kept one and the skipped ones;
   `--verbose` lists each skipped copy and the rename that would deploy both.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.

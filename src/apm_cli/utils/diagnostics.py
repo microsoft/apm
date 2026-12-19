@@ -218,11 +218,11 @@ class DiagnosticCollector:
     def same_name_grouped(
         self, key: str, item: str, render: Callable[[list[str]], tuple[str, str]]
     ) -> None:
-        """One ``[i]`` line per deployed path or skill name several packages ship (#7075).
+        """One ``[!]`` line per deployed path or skill name several packages ship (#7075).
 
-        Keeping one copy and skipping the others is the expected dedup, not a user
-        action, so it is informational; *render* returns ``(message, detail)`` and the
-        per-package detail shows only with ``--verbose``.
+        A copy the user declared is not deployed, so each is a warning naming the
+        packages, grouped once per path or name; *render* returns ``(message,
+        detail)`` and the per-package detail shows only with ``--verbose``.
         """
         self._record_grouped(key, item, render, category=CATEGORY_SAME_NAME)
 
@@ -658,8 +658,9 @@ class DiagnosticCollector:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 
     def _render_same_name_group(self, items: list[Diagnostic]) -> None:
+        # One warning per path or skill name, naming the packages (1.0.0 install.md).
         for d in items:
-            _rich_info(f"  [i] {_shown_detail(d.message)}")
+            _rich_warning(f"  [!] {_shown_detail(d.message)}")
             if d.detail and self.verbose:
                 self._render_detail_lines(d.detail)
         if not self.verbose and any(d.detail for d in items):
