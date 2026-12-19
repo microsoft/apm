@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.core.remediation import KEPT_FILE_RESTORE
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -41,6 +42,11 @@ _CLAUDE_SKILL = f".claude/skills/{_SKILL}/SKILL.md"
 _AGENTS_SKILL = f".agents/skills/{_SKILL}/SKILL.md"
 _KEPT_LINE = f"~/.claude/skills/{_SKILL}"
 _HINT = re.compile(r"Run '(apm install [^']+)' to refresh it\.")
+_RESTORE = re.compile(
+    rf"{re.escape(KEPT_FILE_RESTORE.before or '')}, then run '(apm install [^']+)' to "
+    rf"{re.escape(KEPT_FILE_RESTORE.fixes_promise)}",
+    re.IGNORECASE,
+)
 
 
 def _evidence(result: CommandResult) -> str:
@@ -86,6 +92,19 @@ def _kept_copy_hint(result: CommandResult, kept: str, target: str) -> list[str]:
     assert hint is not None, _evidence(result)
     argv = shlex.split(hint.group(1))
     assert argv[:2] == ["apm", "install"] and "-g" in argv, hint.group(1)
+    return argv
+
+
+def _kept_edit_restore(result: CommandResult, kept: str) -> list[str]:
+    """Assert *kept* is named once as a kept edit and return its printed restore command."""
+    shown = " ".join(_output(result).split())
+    assert shown.count(kept) == 1, _evidence(result)
+    assert f"Kept {kept}: it was modified since APM deployed it." in shown, _evidence(result)
+    assert "Kept stale skill copy" not in shown, _evidence(result)
+    restore = _RESTORE.search(shown)
+    assert restore is not None, _evidence(result)
+    argv = shlex.split(restore.group(1))
+    assert argv[:2] == ["apm", "install"] and "-g" in argv, restore.group(1)
     return argv
 
 
@@ -208,3 +227,63 @@ def test_narrowed_legacy_layout_install_names_the_stale_skill_copy_it_keeps(
     assert world.body(_CLAUDE_SKILL) == _V2, _evidence(refreshed)
     world.assert_lock_matches_disk(_CLAUDE_SKILL, cursor_skill)
     assert "Kept stale skill copy" not in _output(refreshed), _evidence(refreshed)
+
+
+@pytest.mark.parametrize(
+    ("kept_target", "first_flags", "narrowed_flags", "kept_rel"),
+    [
+        pytest.param(
+            "agent-skills",
+            ("--target", "claude,agent-skills"),
+            ("--target", "claude"),
+            _AGENTS_SKILL,
+            id="agent-skills",
+        ),
+        pytest.param(
+            "cursor",
+            ("--target", "claude,cursor", "--legacy-skill-paths"),
+            ("--target", "claude", "--legacy-skill-paths"),
+            f".cursor/skills/{_SKILL}/SKILL.md",
+            id="legacy-cursor",
+        ),
+    ],
+)
+def test_narrowed_install_restores_an_edited_kept_copy_into_its_own_root(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    kept_target: str,
+    first_flags: tuple[str, ...],
+    narrowed_flags: tuple[str, ...],
+    kept_rel: str,
+) -> None:
+    """An edited copy kept outside a narrowed run is named as a kept edit whose printed
+    restore carries the target and layout that redeploy it there (#6979): followed after
+    the move-aside, it converges."""
+    world = _World(tmp_path, apm_binary_path)
+    if kept_target == "cursor":
+        (world.home / ".cursor").mkdir()
+    first = world.apm("install", "-g", *first_flags)
+    assert world.body(kept_rel) == _V1, _evidence(first)
+    kept_copy = world.home / kept_rel
+    kept_copy.write_text(_V1 + "My local note.\n", encoding="utf-8")
+    edited = kept_copy.read_bytes()
+
+    narrowed = world.apm("install", "-g", *narrowed_flags)
+    assert kept_copy.read_bytes() == edited, _evidence(narrowed)
+    kept_dir = f"~/{Path(kept_rel).parent.as_posix()}"
+    argv = _kept_edit_restore(narrowed, kept_dir)
+    target = argv[argv.index("--target") + 1].split(",")
+    assert kept_target in target, argv
+    assert ("--legacy-skill-paths" in argv) == (kept_target == "cursor"), argv
+
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    kept_copy.parent.rename(aside / _SKILL)
+    restored = world.apm(*argv[1:])
+    assert world.body(kept_rel) == _V1, _evidence(restored)
+    assert (aside / _SKILL / "SKILL.md").read_bytes() == edited, _evidence(restored)
+    world.assert_lock_matches_disk(_CLAUDE_SKILL, kept_rel)
+
+    again = world.apm("install", "-g", *narrowed_flags)
+    assert kept_dir not in _output(again), _evidence(again)
+    assert world.body(kept_rel) == _V1, _evidence(again)

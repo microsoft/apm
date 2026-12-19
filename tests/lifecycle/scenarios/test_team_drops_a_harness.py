@@ -9,10 +9,13 @@ fresh CI clone's ``--frozen`` converges, including from a lock an earlier APM wr
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 import pytest
 
+from apm_cli.core.remediation import KEPT_FILE_RESTORE
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -139,12 +142,24 @@ _TEAM_SHAPES = {
     "omitted": ("targets: [claude]\n", ""),
 }
 _REMEDY = "Run 'apm "
+# The kept-edit restore advice, matched by KEPT_FILE_RESTORE's own fragments (#6979).
+_RESTORE = re.compile(
+    rf"Kept (\S+): [^.]*\. {re.escape(KEPT_FILE_RESTORE.before or '')}, then run "
+    rf"'(apm [^']+)' to {re.escape(KEPT_FILE_RESTORE.fixes_promise)}",
+    re.IGNORECASE,
+)
 
 
 def _remedies(result) -> list[str]:
     """The apm command lines *result* prints as a remedy ("Run 'apm ...'")."""
     out = result.stdout + result.stderr
     return [part.split("'", 1)[0] for part in out.split(_REMEDY)[1:]]
+
+
+def _restores(result) -> list[tuple[str, str]]:
+    """Each kept copy *result* names with the command that restores it once moved aside."""
+    out = " ".join((result.stdout + result.stderr).split())
+    return [(match.group(1), match.group(2)) for match in _RESTORE.finditer(out)]
 
 
 @pytest.mark.parametrize("shape", ["empty", "explicit", "omitted"])
@@ -160,6 +175,7 @@ def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_conve
     ana.write("apm.yml", f"name: team\nversion: 1.0.0\n{before}{deps}")
     assert ana.apm("install").returncode == 0
     skill = ana.project / _SKILL
+    deployed = skill.read_bytes()
     skill.write_text(skill.read_text(encoding="utf-8") + _TEAM_NOTE, encoding="utf-8")
     edited = skill.read_bytes()
     ana.commit_push("team: claude, edited skill")
@@ -168,9 +184,19 @@ def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_conve
 
     first = ana.apm("install", "--target", "copilot")
     assert first.returncode == 0, _args(ana, first)
-    printed = _remedies(first)
+    printed, restores = _remedies(first), _restores(first)
+    if shape == "omitted":
+        # Without targets: the run is a narrowed one, so the edited copy is named with
+        # a remedy; an unparsed remedy must fail here, never pass the loop vacuously.
+        assert printed or restores, ("no remedy parsed", _args(ana, first))
     for remedy in printed:
         followed = ana.apm(*remedy.split())
+        assert followed.returncode == 0, _args(ana, followed)
+    aside = tmp_path / "aside"
+    for kept, command in restores:
+        aside.mkdir(exist_ok=True)
+        (ana.project / kept).rename(aside / Path(kept).name)
+        followed = ana.apm(*shlex.split(command)[1:])
         assert followed.returncode == 0, _args(ana, followed)
     again = ana.apm("install", "--target", "copilot")
 
@@ -178,4 +204,10 @@ def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_conve
     assert again.returncode == 0, args
     recurring = sorted(set(printed) & set(_remedies(again)))
     assert not recurring, ("a followed remedy is printed again", recurring, args)
-    assert skill.read_bytes() == edited, args
+    named_again = sorted({kept for kept, _ in restores} & {kept for kept, _ in _restores(again)})
+    assert not named_again, ("a followed restore is printed again", named_again, args)
+    if restores:
+        assert skill.read_bytes() == deployed, ("the restore did not redeploy the copy", args)
+        assert (aside / "live" / "SKILL.md").read_bytes() == edited, args
+    else:
+        assert skill.read_bytes() == edited, args

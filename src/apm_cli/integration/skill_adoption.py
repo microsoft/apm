@@ -678,20 +678,24 @@ def report_stale_kept_copies(
             continue
         integrator._stale_kept_reported.add(kept)
         shown = f"{'~/' if user_scope else ''}{entry}"
-        if _holds_edits(project_root, values, integrator._skill_recorded_hashes):
-            # A refresh keeps an edited copy, so re-adding the harness never converges
-            # (#6979): name it as every kept edit is named, with the restore remedy.
-            from apm_cli.integration.base_integrator import kept_edit_message
-
-            diagnostics.warn(kept_edit_message(shown, user_scope=user_scope, proven_edit=True))
-            continue
         names = ",".join(
             dict.fromkeys([*(t.name for t in integrator._skill_targets), profile.name])
         )
-        flags = f"{' -g' if user_scope else ''} --target {names}"
-        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(
-            f"apm install{flags}{' --legacy-skill-paths' if legacy else ''}"
+        # The recorded entry's root fixes the target and layout that redeploy this copy.
+        command = (
+            f"apm install{' -g' if user_scope else ''} --target {names}"
+            f"{' --legacy-skill-paths' if legacy else ''}"
         )
+        if _holds_edits(project_root, values, integrator._skill_recorded_hashes):
+            # A refresh keeps an edited copy, so re-adding the harness never converges
+            # (#6979): name it as every kept edit is named, restoring into this root.
+            from apm_cli.integration.base_integrator import kept_edit_message
+
+            diagnostics.warn(
+                kept_edit_message(shown, user_scope=user_scope, proven_edit=True, command=command)
+            )
+            continue
+        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(command)
         diagnostics.warn(
             remediation.kept_file_message(
                 f"stale skill copy {shown}",

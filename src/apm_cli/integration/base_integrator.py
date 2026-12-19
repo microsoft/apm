@@ -212,24 +212,30 @@ def untrusted_baseline_message(
     )
 
 
-def kept_edit_message(entry: str, *, user_scope: bool, proven_edit: bool) -> str:
+def kept_edit_message(
+    entry: str, *, user_scope: bool, proven_edit: bool, command: str | None = None
+) -> str:
     """Name a managed file install kept, and the runnable way past it.
 
     *proven_edit* means the file differs from the bytes APM recorded deploying;
     otherwise no receipt or locked render proves APM wrote it (#4360).
+    *command* is the install that restores this file when a plain one would
+    not (a copy in a target or layout outside this run, #6979).
     """
     from apm_cli.core import remediation
 
     # Restore, or keep the edit by exporting it; never a --force overwrite,
     # which would also deploy despite critical security findings (RA-008).
+    restore = remediation.KEPT_FILE_RESTORE.with_command(
+        command or ("apm install -g" if user_scope else remediation.KEPT_FILE_RESTORE.command)
+    )
     if user_scope:
         # export-patch reads the project lock only; user scope can only restore.
-        restore = remediation.KEPT_FILE_RESTORE.with_command("apm install -g")
         return remediation.kept_file_message(entry, _kept_reason(proven_edit), restore)
     return remediation.kept_file_message(
         entry,
         _kept_reason(proven_edit),
-        remediation.KEPT_FILE_RESTORE,
+        restore,
         remediation.LOCAL_EDITS_EXPORT,
     )
 

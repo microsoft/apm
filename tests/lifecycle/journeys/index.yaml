@@ -6718,7 +6718,7 @@ journeys:
     oracles:
     - O3
   - n: 12
-    cmd: edit the claude skill; apm install -g --target codex names the edited copy with the restore remedy, never a --target that re-adds claude (#6979)
+    cmd: edit the claude skill; apm install -g --target codex names the edited copy with the restore remedy into claude, never a refresh (#6979)
     argv:
     - - apm
       - install
@@ -6741,7 +6741,7 @@ journeys:
     files: []
     oracles: []
   - n: 14
-    cmd: apm install -g (step 12's remedy, as printed)
+    cmd: apm install -g --target codex,claude (step 12's remedy, as printed)
     argv:
     - - apm
       - install
@@ -6754,7 +6754,7 @@ journeys:
     oracles:
     - O3
   - n: 15
-    cmd: apm install -g --target codex converges with no stale-copy line
+    cmd: apm install -g --target codex converges with no stale-copy or kept-edit line
     argv:
     - - apm
       - install

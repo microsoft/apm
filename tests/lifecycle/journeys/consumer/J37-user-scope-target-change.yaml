@@ -180,8 +180,8 @@ steps:
   # Steps 11-15 (#6979, 1.0.1): with no targets: in ~/.apm/apm.yml the user scope
   # deploys to every harness it detects. A --target run leaves the other harness's
   # edited skill copy alone; a refresh would keep the edit, so the remedy is the
-  # restore ('apm install -g' once the copy is moved aside), never a --target that
-  # re-adds claude, and it converges.
+  # restore once the copy is moved aside, never a refresh. The restore names the
+  # target the copy lives in (claude), and it converges.
   - n: 11
     edit:
       - {replace: $APM_HOME/apm.yml, old: "targets:\n  - codex\n", new: ""}
@@ -201,12 +201,12 @@ steps:
     exit: 0
     files: []
     key_lines:
-      - "[!] Kept ~/.claude/skills/live: it was modified since APM deployed it. Move it aside, then run 'apm install -g' to restore it."
-    forbidden_lines: ["[x]", "--target codex,claude"]
+      - "[!] Kept ~/.claude/skills/live: it was modified since APM deployed it. Move it aside, then run 'apm install -g --target codex,claude' to restore it."
+    forbidden_lines: ["[x]", "to refresh it", Kept stale skill copy]
     outcome:
       has: {$HOME/.claude/skills/live/SKILL.md: [My own note.]}
   # Steps 13-14 follow step 12's printed remedy: move the edited copy aside, then
-  # run 'apm install -g' as printed; the note survives aside and the copy is APM's again.
+  # run the printed restore; the note survives aside and the copy is APM's again.
   - n: 13
     run:
       - "python -c \"import pathlib, shutil; h = pathlib.Path.home(); shutil.move(str(h / '.claude/skills/live/SKILL.md'), str(h / 'live-note-2.md'))\""
@@ -216,11 +216,11 @@ steps:
   - n: 14
     hint:
       from: 12
-      advice: apm install -g
+      advice: apm install -g --target codex,claude
       outcome:
         has: {$HOME/.claude/skills/live/SKILL.md: [live], $HOME/live-note-2.md: [My own note.]}
         lacks: {$HOME/.claude/skills/live/SKILL.md: [My own note.]}
-    run: [apm install -g]
+    run: ["apm install -g --target codex,claude"]
     scope: user
     exit: 0
     files: []
@@ -233,7 +233,7 @@ steps:
     exit: 0
     files: []
     key_lines: []
-    forbidden_lines: ["[x]", Kept stale skill copy]
+    forbidden_lines: ["[x]", Kept stale skill copy, "Kept ~/.claude/skills/live"]
 known_cells:
   # Fix group G-SKILL-COUNT (#6973; #6979).
   # A harness added to the targets gets its own skill copy, but the package line
