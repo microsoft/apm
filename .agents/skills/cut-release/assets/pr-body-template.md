@@ -7,6 +7,8 @@ Cut release {version}.
 
 {bump_rationale}
 
+Approved changelog sha256: {approved_sha256}
+
 {breaking_summary_block}
 
 ## Validation
@@ -15,9 +17,10 @@ Lint mirror green locally (ruff check + format, pylint R0801, auth-signals). See
 
 ## Post-merge
 
-Tag `{tag}` to trigger the release workflow:
+Check the release bar on merged main, then tag `{tag}` to trigger the release workflow. The GitHub Release body is the approved `[{version}]` block verbatim.
 
 ```
+python .apm/skills/cut-release/scripts/changelog_fragments.py release-check --version {version} --approved-sha256 {approved_sha256}
 git tag {tag}
 git push origin {tag}
 ```

@@ -297,6 +297,33 @@ class TestLedger:
         ledger["findings"][0]["status"] = "false-positive"
         assert findings.gate_row(ledger, "abc1234")["verdict"] == "GO"
 
+    def test_a_blocker_cannot_become_a_known_issue(self) -> None:
+        # CEO release bar (19 Dec 2026): a blocker is fixed before the tag, never listed.
+        ledger = {"sha": None, "findings": []}
+        with pytest.raises(findings.LedgerError, match="fixed before the tag"):
+            findings.add(ledger, [_finding(severity="blocker", status="known-issue")])
+        findings.add(ledger, [_finding(severity="blocker", status="verified")])
+        with pytest.raises(findings.LedgerError, match="RA-001: a blocker cannot be a known"):
+            findings.set_field(ledger, "RA-001", ["pre_existing=true", "status=known-issue"])
+        assert ledger["findings"][0]["status"] == "verified"
+
+    def test_a_non_blocker_known_issue_stays_out_of_the_gate(self) -> None:
+        ledger = {"sha": None, "findings": []}
+        findings.add(ledger, [_finding(status="verified", lifecycle_test="t.py::t")])
+        findings.set_field(ledger, "RA-001", ["pre_existing=true", "status=known-issue"])
+        row = findings.gate_row(ledger, "abc1234")
+        assert (row["verdict"], row["known_issues"]) == ("GO", ["RA-001"])
+
+    def test_gate_blocks_on_a_known_issue_blocker_from_an_old_ledger(self) -> None:
+        old = {**_finding(severity="blocker"), "id": "RA-001", "status": "known-issue"}
+        ledger = {"sha": "abc1234", "findings": [old]}
+        row = findings.gate_row(ledger, "abc1234")
+        assert (row["verdict"], row["open_blockers"], row["open_counts"]["blocker"]) == (
+            "NO-GO",
+            ["RA-001"],
+            1,
+        )
+
     def test_gate_lists_verified_findings_without_a_lifecycle_test(self) -> None:
         ledger = {"sha": None, "findings": []}
         findings.add(ledger, [_finding(status="verified")])

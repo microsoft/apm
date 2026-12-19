@@ -7,7 +7,8 @@ Subcommands (all print JSON to stdout, diagnostics to stderr):
             text across journeys is one finding)
   verify    apply P4 verifier verdicts (CONFIRMED, FALSE-POSITIVE, CHANGED)
   set       set route, pre_existing, lifecycle_test, owner_file or status
-            on one finding (status known-issue removes it from the gate)
+            on one finding (status known-issue, for a non-blocker only, moves
+            it to the backlog; it is never listed in the release notes)
   coverage  summarize coverage.csv rows per journey and status
   gate-row  compute the release-gate row from the ledger
   recheck   apply re-verification verdicts to open findings at a new SHA
@@ -32,6 +33,9 @@ SETTABLE = ("route", "pre_existing", "lifecycle_test", "owner_file", "owner_fami
 VERDICTS = ("VERIFIED-FIXED", "STILL-OPEN", "CHANGED", "FALSE-POSITIVE")
 REQUIRED = ("title", "severity", "step", "observed", "expected", "repro", "sha")
 COVERAGE_STATUSES = ("pass", "fail", "not-covered", "unreachable")
+BLOCKER_NOT_KNOWN_ISSUE = (
+    "a blocker cannot be a known issue: it is fixed before the tag (CEO release bar, 19 Dec 2026)"
+)
 
 
 class LedgerError(ValueError):
@@ -59,6 +63,8 @@ def validate(finding: dict) -> dict:
     status = finding.setdefault("status", "open")
     if status not in STATUSES:
         raise LedgerError(f"status must be one of {STATUSES}")
+    if finding["severity"] == "blocker" and status == "known-issue":
+        raise LedgerError(f"finding {finding['title']!r}: {BLOCKER_NOT_KNOWN_ISSUE}")
     finding.setdefault("lifecycle_test", None)
     finding["fingerprint"] = fingerprint(finding)
     for key, value in finding.items():
@@ -132,7 +138,8 @@ def gate_row(ledger: dict, sha: str) -> dict:
 
     NO-GO: a blocker that a verifier confirmed is still open (verified,
     still-open or changed). PENDING-VERIFICATION: no confirmed open blocker,
-    but at least one blocker still awaits P4. Known issues never count.
+    but at least one blocker still awaits P4. A non-blocker known issue never
+    counts; a blocker in status known-issue (an old ledger) is an open blocker.
     A ledger bound to another SHA cannot vouch for this one: the verdict is
     PENDING-VERIFICATION until a recheck moves the ledger to the SHA. Neither
     can an unbound ledger (a missing file, or ``add`` never given the SHA): no
@@ -142,7 +149,7 @@ def gate_row(ledger: dict, sha: str) -> dict:
     blockers = [
         f["id"]
         for f in ledger["findings"]
-        if f["severity"] == "blocker" and f["status"] in confirmed_open
+        if f["severity"] == "blocker" and f["status"] in confirmed_open | {"known-issue"}
     ]
     unverified = [
         f["id"] for f in ledger["findings"] if f["severity"] == "blocker" and f["status"] == "open"
@@ -154,7 +161,7 @@ def gate_row(ledger: dict, sha: str) -> dict:
     ]
     counts = {sev: 0 for sev in SEVERITIES}
     for finding in ledger["findings"]:
-        if finding["status"] in confirmed_open | {"open"}:
+        if finding["status"] in confirmed_open | {"open"} or finding["id"] in blockers:
             counts[finding["severity"]] += 1
     unbound = ledger.get("sha") is None
     stale = not unbound and ledger["sha"] != sha
@@ -236,6 +243,8 @@ def set_field(ledger: dict, fid: str, assignments: list[str]) -> dict:
             raise LedgerError(f"set expects KEY=VALUE with KEY in {SETTABLE}")
         if key == "status" and value not in STATUSES:
             raise LedgerError(f"status must be one of {STATUSES}")
+        if key == "status" and value == "known-issue" and finding["severity"] == "blocker":
+            raise LedgerError(f"{fid}: {BLOCKER_NOT_KNOWN_ISSUE}")
         parsed: object = {"true": True, "false": False, "null": None}.get(value, value)
         if isinstance(parsed, str) and not parsed.isascii():
             raise LedgerError(f"value for {key!r} is not ASCII")
