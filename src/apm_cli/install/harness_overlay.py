@@ -405,18 +405,27 @@ def personal_profiles(ctx, profiles: list) -> list:
     ]
 
 
-def selection_line(resolved, ctx) -> str:
-    """The run's ONE selection line: team targets and this developer's, with sources.
-
-    Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
-    """
-    from apm_cli.core.target_detection import TargetSplit, format_provenance, provenance_line
+def _personal_only_targets(resolved, ctx) -> tuple[bool, list[str]]:
+    """Return ``(inferred, personal_targets_outside_team)`` for ``resolved`` and ``ctx``."""
+    from apm_cli.core.target_detection import TargetSplit
 
     split = getattr(ctx, "target_split", None)
     inferred = isinstance(split, TargetSplit) and split.mode == "inferred"
     # An inferred run names its team from the split, not from what was detected.
     team_set = split.team if inferred else resolved.targets
     personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
+    return inferred, personal
+
+
+def selection_line(resolved, ctx) -> str:
+    """The run's ONE selection line: team targets and this developer's, with sources.
+
+    Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
+    """
+    from apm_cli.core.target_detection import format_provenance, provenance_line
+
+    split = getattr(ctx, "target_split", None)
+    inferred, personal = _personal_only_targets(resolved, ctx)
     if not personal:
         return format_provenance(resolved)
     targets = [t for t in resolved.targets if t not in personal]
@@ -426,6 +435,20 @@ def selection_line(resolved, ctx) -> str:
         f"{', '.join(personal)} yours, {ctx.personal_source}, not in apm.lock.yaml"
     )
     return provenance_line([*targets, *personal], source)
+
+
+def saved_personal_notice(resolved, ctx) -> str | None:
+    """One ``[i]`` notice naming re-applied saved personal harnesses and the ``--local`` remedy (#7072)."""
+    if getattr(ctx, "personal_source", "") != SOURCE_SAVED:
+        return None
+    _, personal = _personal_only_targets(resolved, ctx)
+    if not personal:
+        return None
+    harnesses = ", ".join(personal)
+    return (
+        f"Re-applied saved personal harness(es): {harnesses}. "
+        "To stop re-applying one, run: apm targets remove <harness> --local"
+    )
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:

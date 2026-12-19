@@ -458,7 +458,7 @@ def _resolve_targets_by_scope(
             raise SystemExit(2) from exc
 
     from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
-    from apm_cli.install.harness_overlay import selection_line
+    from apm_cli.install.harness_overlay import saved_personal_notice, selection_line
 
     _provenance_msg = selection_line(_resolved, ctx)
     from apm_cli.install import verdict_attest
@@ -470,6 +470,15 @@ def _resolve_targets_by_scope(
         from apm_cli.utils.console import _rich_info
 
         _rich_info(_provenance_msg, symbol="info")
+
+    _saved_notice = saved_personal_notice(_resolved, ctx)
+    if _saved_notice:
+        if ctx.logger:
+            ctx.logger.announce_saved_personal(_saved_notice)
+        else:
+            from apm_cli.utils.console import _rich_info
+
+            _rich_info(_saved_notice, symbol="info")
 
     from apm_cli.integration.targets import materialize_project_target_profiles
 

@@ -235,7 +235,18 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
 
 def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
     """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
-    logger.announce_targets(announced_line(project_root, manifest, resolved))
+    from apm_cli.core.target_detection import format_provenance
+    from apm_cli.install.harness_overlay import saved_personal_notice, selection_line
+
+    if resolved is None:
+        resolved = install_targets(project_root, manifest)
+    ctx = _selection_ctx(project_root, manifest)
+    line = selection_line(resolved, ctx) if ctx is not None else format_provenance(resolved)
+    logger.announce_targets(line)
+    if ctx is not None:
+        notice = saved_personal_notice(resolved, ctx)
+        if notice:
+            logger.announce_saved_personal(notice)
 
 
 def announced_line(project_root: Path, manifest: Any, resolved: Any = None) -> str:
@@ -248,10 +259,8 @@ def announced_line(project_root: Path, manifest: Any, resolved: Any = None) -> s
     return _selection(project_root, manifest, resolved) or format_provenance(resolved)
 
 
-def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
-    """The full run's one selection line (harness_overlay.selection_line) for a replay:
-    the manifest split's team plus this clone's personal choice, so a no-op prints the
-    full run's bytes (#6616). ``None`` (the team-only line) outside an overlay run."""
+def _selection_ctx(project_root: Path, manifest: Any) -> Any | None:
+    """Build the replay overlay context when an overlay run applies, else ``None``."""
     from types import SimpleNamespace
 
     from apm_cli.install.overlay_state import in_git_checkout
@@ -261,15 +270,24 @@ def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
     split = manifest_split(project_root, manifest)
     if split is None or split.mode == "legacy" or is_ci() or not in_git_checkout(project_root):
         return None
-    from apm_cli.install.harness_overlay import personal_targets, selection_line
+    from apm_cli.install.harness_overlay import personal_targets
     from apm_cli.install.personal_detection import personal_choice
 
     # A replay follows a full run that saved the choice: no untracked-folder git probe.
     chosen = personal_targets(split, personal_choice(project_root, probe_untracked=False))
-    ctx = SimpleNamespace(
+    return SimpleNamespace(
         target_split=split, personal_targets=chosen.harnesses, personal_source=chosen.source
     )
-    return selection_line(resolved, ctx)
+
+
+def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
+    """The full run's one selection line (harness_overlay.selection_line) for a replay:
+    the manifest split's team plus this clone's personal choice, so a no-op prints the
+    full run's bytes (#6616). ``None`` (the team-only line) outside an overlay run."""
+    from apm_cli.install.harness_overlay import selection_line
+
+    ctx = _selection_ctx(project_root, manifest)
+    return selection_line(resolved, ctx) if ctx is not None else None
 
 
 def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:
