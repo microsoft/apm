@@ -101,13 +101,11 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     for folder in copies:
         assert folder in tools_files, (folder, tools_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
-    # #7075: the expected shadowing is one [i] line; no warning carries it.
-    named = [line for line in installed.stdout.splitlines() if _SHADOW in line]
-    assert len(named) == 1 and named[0].lstrip().startswith("[i] "), text
+    # #7075 grouping, at the 1.0.0 warning level (D2): one [!] line names both packages.
+    named = [line for line in installed.stdout.splitlines() if "Skill 'review'" in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!] "), text
+    assert _SHADOW in named[0], named
     assert "acme/tools" in named[0] and "acme/extras" in named[0], named
-    assert not [
-        line for line in installed.stdout.splitlines() if "[!]" in line and "Skill 'review'" in line
-    ]
 
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
@@ -193,12 +191,11 @@ def test_direct_skill_survives_bundle_selection_and_targeted_install(
         assert all(row["owners"] == [owner] and row["active_owner"] == owner for row in rows)
         assert {row["value"]: row["content_hash"] for row in rows} == {folder: None, path: digest}
         if first or not selected:
-            # #7075: the expected shadowing is one [i] line naming kept and skipped,
-            # and no warning carries it.
+            # #7075 grouping, at the 1.0.0 warning level (D2): one [!] line naming
+            # kept and skipped.
             named = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
-            assert len(named) == 1 and named[0].lstrip().startswith("[i] "), output(result)
+            assert len(named) == 1 and named[0].lstrip().startswith("[!] "), output(result)
             assert all(s in named[0] for s in ("acme/extras", owner, "kept", "skipped"))
-            assert not [line for line in named if "[!]" in line], output(result)
         if not first:
             assert after == before
 
