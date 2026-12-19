@@ -605,6 +605,9 @@ def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
     assert not copilot.is_file() or _ours(copilot) == [], copilot.read_text(encoding="utf-8")
     assert not scope.settings.is_file() or _ours(scope.settings) == [], _evidence(parked)
     assert _hook_references(scope) == [], _evidence(parked)
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    listed = " ".join((pending.stdout + pending.stderr).split())
+    assert pending.returncode == 0 and str(bundle) in listed, _evidence(pending)
     (hint,) = _APPROVE.findall(text)
     approved = scope.apm(*hint.split()[1:])
     assert approved.returncode == 0, _evidence(approved)
@@ -643,8 +646,14 @@ def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_aga
     copilot = scope.root / _COPILOT
     assert _registered(scope.settings) is None, _evidence(result)
     assert not copilot.is_file() or _ours(copilot) == [], _evidence(result)
-    changed = [p for p in plugin.rglob("run.sh") if b"changed" in p.read_bytes()]
-    assert changed == [], _evidence(result)
+    deployed = [p for p in plugin.rglob("run.sh") if p.read_bytes() != b"#!/bin/sh\necho hi\n"]
+    assert deployed == [], _evidence(result)
+    loose = [
+        rel
+        for rel in (".agents/skills/s", ".claude/skills/s", ".github/skills/s")
+        if (scope.root / rel).exists()
+    ]
+    assert loose == [], _evidence(result)
     assert _hook_references(scope) == [], _evidence(result)
     assert _APPROVE.search(" ".join((result.stdout + result.stderr).split())), _evidence(result)
 
