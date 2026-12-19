@@ -176,6 +176,13 @@ class CheckResult:
         apm.yml edit suggested.
         """
         field_fix = POLICY_FIELD_FIXES.get(self.name)
+        if (
+            self.name == "unmanaged-files"
+            and self.passed
+            and field_fix is not None
+            and any(h.entry == "warn" for h in self.rule_hits)
+        ):
+            field_fix = ("unmanaged_files.action: warn", field_fix[1])
         if self.subjects:
             if field_fix is None:
                 return self.subjects
