@@ -882,6 +882,14 @@ def _bundle_owned_baseline(
     }
 
 
+def bundle_mcp_owners(lockfile: LockFile | None) -> frozenset[str]:
+    """The local-bundle owners whose MCP servers the lock still holds as baseline (#6826)."""
+    return frozenset(
+        token[len(BUNDLE_MCP_OWNER_PREFIX) :]
+        for token in _bundle_owned_baseline(lockfile, declared={}).values()
+    )
+
+
 def mcp_package_owner(*names: str | None, package_dir: Path) -> str:
     """Return the ``mcp_config_provenance`` token for a package's MCP servers.
 
@@ -956,12 +964,16 @@ def _package_manifest_path(
 ) -> Path:
     """Resolve a locked package's canonical current manifest path."""
     if dependency.source == "local":
-        package_dir = resolve_local_dep_dir(
-            dependency,
-            lockfile,
-            project_root,
-            parent_index=parent_index,
-            resolved_cache=resolved_cache,
+        from apm_cli.install.local_archive_source import local_source_root
+
+        package_dir = local_source_root(
+            resolve_local_dep_dir(
+                dependency,
+                lockfile,
+                project_root,
+                parent_index=parent_index,
+                resolved_cache=resolved_cache,
+            )
         )
         if package_dir.is_file():
             from tempfile import TemporaryDirectory

@@ -3914,6 +3914,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
+        guard_id="install-deployment-native-bundle-admission",
+        rule_id="install-deployment-native-bundle-admission",
+        path="src/apm_cli/install/bundle_route.py",
+        old="    _refuse_unloadable(bundle_info, path, targets, global_)\n",
+        new="",
+        intent="apm install <bundle> stops refusing what claude_plugins admission parks.",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",
@@ -10484,10 +10492,8 @@ def test_explicitly_inherited_child_streams_are_caught(destinations: str) -> Non
 def test_scripts_log_redaction_cannot_drop_the_shared_owner() -> None:
     """Copilot sinks:80: scripts.log masks every resolved credential, not env values only."""
     path = "src/apm_cli/core/script_executors.py"
-    original = (
-        "    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))\n"
-    )
-    replacement = "    return mask_known_values(text, credential_env_values(os.environ))\n"
+    original = "    return redact_secrets(mask_known_values(text, known))\n"
+    replacement = "    return mask_known_values(text, known)\n"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "transport-platform-resolved-value-sinks"

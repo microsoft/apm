@@ -1290,11 +1290,11 @@ def install(  # noqa: PLR0913
 
         prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
-        if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
-            from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
+        if len(packages) == 1 and not mcp_name and (_probe := _source_root / packages[0]).exists():
+            from ..install.bundle_route import clean_up_on_exit, detect_bundle_route
 
             try:
-                _bundle_info = detect_local_bundle(_probe)
+                _bundle_info, _declared = detect_bundle_route(ctx, _probe, alias, target, global_)
             except AgentPluginError:
                 raise
             except ValueError as exc:
@@ -1385,7 +1385,7 @@ def install(  # noqa: PLR0913
             # ``apm install ./packages/source-pkg`` is a supported local-path
             # install that goes through the dependency-resolver pipeline.
             _suffix = _probe.name.lower()
-            if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
+            if not _declared and _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
                 # Distinguish legacy --format apm bundles (apm.lock.yaml
                 # present, plugin.json absent) from arbitrary tarballs so
                 # the error message guides the user to the right next step.

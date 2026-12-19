@@ -1,0 +1,192 @@
+"""Content of a local bundle that needs a registered Claude plugin (#6823).
+
+The local-bundle route (``apm install <bundle>``) deploys a bundle's files and
+registers no plugin, so nothing sets ``${CLAUDE_PLUGIN_ROOT}`` for it. A bundle
+MCP or LSP server run from that root is skipped and named here, never written broken;
+hook commands get the same rule in ``local_bundle_hook_roots``. Declaring the
+bundle folder in apm.yml is the route that loads it as a native Claude plugin.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
+
+
+def detect_bundle_route(
+    ctx: Any, path: Path, alias: Any, target: Any, global_: bool
+) -> tuple[Any, bool]:
+    """``(local bundle the local-bundle route deploys, or None; declared)`` for *path*.
+
+    *declared*: a Claude plugin bundle that :func:`declared_route_targets` sends to
+    the install pipeline, which declares and installs it by its path like any local
+    folder, an archive included (#6823). An ``--as`` alias names a local-bundle
+    install, so it keeps that route.
+    """
+    bundle_info = detect_local_bundle(path)
+    if bundle_info is None or alias:
+        return bundle_info, False
+    targets = declared_route_targets(bundle_info, path, target=target, global_=global_)
+    if targets is None:
+        return bundle_info, False
+    clean_up_on_exit(ctx, bundle_info)
+    _refuse_unloadable(bundle_info, path, targets, global_)
+    return None, True
+
+
+def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_: bool) -> None:
+    """A named bundle whose Claude plugin cannot load whole fails before any write, where
+    the same plugin declared in apm.yml would park with a warning."""
+    import click
+
+    from ..claude_plugins.admission import local_bundle_native_refusal
+    from ..core.scope import InstallScope
+
+    why = local_bundle_native_refusal(
+        Path(bundle_info.source_dir),
+        bundle_format=bundle_info.format,
+        targets=targets,
+        scope=InstallScope.USER if global_ else InstallScope.PROJECT,
+    )
+    if why is not None:
+        raise click.ClickException(
+            f"Local bundle {path}: nothing was written, because its Claude plugin "
+            f"cannot load whole: {why}"
+        )
+
+
+def bundle_targets(
+    project_root: Path, *, target: Any, global_: bool, create_config: bool
+) -> tuple[Any, list[Any]]:
+    """``(explicit choice, targets)`` an ``apm install <bundle>`` deploys to.
+
+    The bundle never edits apm.yml for this choice; its targets still restrict where
+    files land (--target > apm.yml > apm config > auto-detect).
+    """
+    from ..core.scope import InstallScope, get_manifest_path
+    from ..core.target_detection import resolve_manifest_target_decision
+    from ..integration.targets import resolve_targets
+
+    scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    explicit = resolve_manifest_target_decision(
+        project_root,
+        manifest_path=get_manifest_path(scope),
+        explicit_target=target or None,
+        user_scope=global_,
+        auto_detect=False,
+        create_config=create_config,
+    ).value
+    targets = resolve_targets(
+        project_root, user_scope=global_, explicit_target=explicit, create_config=create_config
+    )
+    return explicit, targets
+
+
+def declared_route_targets(
+    bundle_info: Any, path: Path, *, target: Any, global_: bool
+) -> list[Any] | None:
+    """The targets when ``apm install <bundle>`` installs *bundle_info* declared, else ``None``.
+
+    A ``--format claude-plugin`` bundle (a folder or its archive) whose Claude plugin
+    runs something from ``${CLAUDE_PLUGIN_ROOT}`` that the local-bundle route cannot
+    resolve needs a plugin root: for a Claude target it installs exactly as declaring
+    its path in apm.yml does (#6823), so the declared route loads it whole where Claude
+    can, and loose, with its plugin-root paths resolved, where it cannot. Every other
+    bundle, and every other target, keeps the local-bundle route, as on 1.0.0.
+    """
+    from ..bundle.formats import BundleFormat
+    from ..claude_plugins.admission import claude_manifest_path
+    from ..native_plugins.scopes import CLAUDE
+
+    source = getattr(bundle_info, "source_dir", None)
+    if source is None:
+        return None
+    if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
+        return None
+    manifest = claude_manifest_path(Path(source))
+    if manifest is None or not _runs_from_plugin_root(Path(source), manifest, bundle_info):
+        return None
+    root = Path.home() if global_ else Path.cwd()
+    _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
+    claude = any(getattr(resolved, "name", None) == CLAUDE for resolved in targets)
+    return targets if claude else None
+
+
+def _runs_from_plugin_root(source: Path, manifest_path: Path, bundle_info: Any) -> bool:
+    """Whether the plugin starts an MCP server, or runs a hook command the local-bundle
+    route cannot rewrite, from ``${CLAUDE_PLUGIN_ROOT}``, which only a plugin root sets."""
+    from ..deps.plugin_root_render import contains_plugin_root
+    from .hook_script_refs import hook_commands
+    from .local_bundle_hook_roots import hook_command_rewritable
+    from .local_bundle_inventory import _HOOKS, _MCP, _executables, _json
+
+    lock = getattr(bundle_info, "lockfile", None)
+    pack = lock.get("pack") if isinstance(lock, dict) else None
+    files = pack.get("bundle_files") if isinstance(pack, dict) else None
+    manifest = _json(manifest_path)
+    present = _executables(
+        source,
+        dict(files) if isinstance(files, dict) else {},
+        manifest if isinstance(manifest, dict) else {},
+    )
+    if contains_plugin_root(present.get(_MCP) or {}):
+        return True
+    commands = hook_commands(present.get(_HOOKS) or {})
+    return any(not hook_command_rewritable(command, source) for command in commands)
+
+
+def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
+    """The one next step for content that needs a registered Claude plugin (#6823).
+
+    A bundle declared in apm.yml loads as a native Claude plugin (when it carries
+    ``.claude-plugin/plugin.json``); ``apm unpack`` refuses plugin-format archives,
+    so an archive is extracted with an archive tool first. Rendered for the scope
+    that printed it (FfeBf): user scope names the resolved user manifest
+    (``APM_HOME`` honoured) and ``apm install -g`` without the bundle argument.
+    """
+    lead = (
+        "Extract the archive with an archive tool, then declare the folder that holds plugin.json"
+        if archive
+        else "Declare the bundle folder"
+    )
+    if user_scope:
+        from ..core.scope import get_apm_home, manifest_file
+
+        where, run = f"in {manifest_file(get_apm_home())}", "'apm install -g'"
+        tail = " without the bundle argument"
+    else:
+        where, run, tail = "in apm.yml", "'apm install'", ""
+    return f"{lead} under dependencies.apm {where}, then run {run}{tail}."
+
+
+def refuse_plugin_root_servers(
+    dependencies: list[Any],
+    *,
+    bundle_arg: str,
+    archive: bool,
+    logger: Any,
+    kind: str = "MCP",
+    user_scope: bool = False,
+) -> list:
+    """Drop bundle *kind* (MCP or LSP) servers run from the plugin root; the local-bundle
+    route has none.
+
+    Only a registered Claude plugin gets ``${CLAUDE_PLUGIN_ROOT}`` set, and this
+    route registers no plugin, so such a server would be written broken (#6823).
+    """
+    from ..deps.plugin_root_render import PLUGIN_ROOT_PLACEHOLDER, contains_plugin_root
+
+    fix = folder_route_fix(archive=archive, user_scope=user_scope)
+    kept = []
+    for dependency in dependencies:
+        if not contains_plugin_root(dependency.to_dict()):  # values only, as rendering
+            kept.append(dependency)
+            continue
+        logger.warning(
+            f"Skipped {kind} server '{dependency.name}' from {bundle_arg}: it runs from "
+            f"{PLUGIN_ROOT_PLACEHOLDER}, which only a registered Claude plugin sets, and "
+            f"this install registers no plugin. {fix}"
+        )
+    return kept

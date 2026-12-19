@@ -557,6 +557,15 @@ def check_target_mismatch(
     )
 
 
+def warn_target_mismatch(bundle_info: LocalBundleInfo, targets: list, logger: Any) -> None:
+    """Warn when the install's targets leave some of the bundle's packed targets out."""
+    warning = check_target_mismatch(
+        bundle_targets=bundle_info.pack_targets, install_targets=[t.name for t in targets]
+    )
+    if warning:
+        logger.warning(warning)
+
+
 def bundle_declares_mcp(bundle_info: LocalBundleInfo) -> bool:
     """Whether a local bundle ships ``.mcp.json`` / ``mcp.json`` metadata.
 
