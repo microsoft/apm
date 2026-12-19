@@ -6703,6 +6703,84 @@ journeys:
     oracles:
     - O3
     - I5
+  - n: 11
+    cmd: 'remove targets: from ~/.apm/apm.yml; apm install -g acme/live-kit#main deploys to every detected harness'
+    argv:
+    - - apm
+      - install
+      - -g
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 12
+    cmd: edit the claude skill; apm install -g --target codex names the edited copy with the restore remedy into claude, never a refresh (#6979)
+    argv:
+    - - apm
+      - install
+      - -g
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 13
+    cmd: move the edited claude skill aside (step 12's remedy, its manual part)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 14
+    cmd: apm install -g --target codex,claude (step 12's remedy, as printed)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 15
+    cmd: apm install -g --target codex converges with no stale-copy or kept-edit line
+    argv:
+    - - apm
+      - install
+      - -g
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 16
+    cmd: apm install -g (no --target) stays silent and keeps the restored claude copy
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: E08
   persona: enterprise
   title: Policy refusals on target changes write nothing

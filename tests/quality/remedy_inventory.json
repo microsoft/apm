@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 873,
+  "unmapped_ceiling": 872,
   "ceiling_history": [
     {
       "from": 848,
@@ -5212,12 +5212,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{flags}{...}",
-      "command": "apm install{flags}{...}",
+      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{...} --target {names}{...}",
+      "command": "apm install{...} --target {names}{...}",
       "placeholders": [
         "{...}",
-        "{flags}"
-      ]
+        "{names}"
+      ],
+      "step": "J37:14",
+      "outcome": "the edited claude skill copy is moved aside, then the printed 'apm install -g --target codex,claude' restores APM's copy into claude and the note survives aside; the next --target codex run names nothing (#6979)"
     },
     {
       "id": "src/apm_cli/integration/skill_discovery.py::SkillDiscovery.add_hint | apm install {package} {selection}",

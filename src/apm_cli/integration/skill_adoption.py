@@ -19,7 +19,7 @@ from __future__ import annotations
 import filecmp
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -658,14 +658,15 @@ def report_stale_kept_copies(
         entry = portable_relpath(kept, project_root)
         if recorded_owners.get(entry) != owner:
             continue
-        recorded = [
-            project_root / value
+        values = [
+            value
             for value, value_owner in recorded_owners.items()
             if value_owner == owner
             and value.startswith(f"{entry}/")
             and value[len(entry) + 1 :].split("/", 1)[0] not in _NON_SKILL_MEMBERS
             and (project_root / value).is_file()
         ]
+        recorded = [project_root / value for value in values]
         if not kept_copy_is_stale(
             source,
             kept,
@@ -676,17 +677,45 @@ def report_stale_kept_copies(
         ):
             continue
         integrator._stale_kept_reported.add(kept)
+        shown = f"{'~/' if user_scope else ''}{entry}"
         names = ",".join(
             dict.fromkeys([*(t.name for t in integrator._skill_targets), profile.name])
         )
-        flags = f"{' -g' if user_scope else ''} --target {names}"
-        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(
-            f"apm install{flags}{' --legacy-skill-paths' if legacy else ''}"
+        # The recorded entry's root fixes the target and layout that redeploy this copy.
+        command = (
+            f"apm install{' -g' if user_scope else ''} --target {names}"
+            f"{' --legacy-skill-paths' if legacy else ''}"
         )
+        if _holds_edits(project_root, values, integrator._skill_recorded_hashes):
+            # A refresh keeps an edited copy, so re-adding the harness never converges
+            # (#6979): name it as every kept edit is named, restoring into this root.
+            from apm_cli.integration.base_integrator import kept_edit_message
+
+            diagnostics.warn(
+                kept_edit_message(shown, user_scope=user_scope, proven_edit=True, command=command)
+            )
+            continue
+        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(command)
         diagnostics.warn(
             remediation.kept_file_message(
-                f"stale skill copy {'~/' if user_scope else ''}{entry}",
+                f"stale skill copy {shown}",
                 f"target '{profile.name}' is not part of this install, so it was not refreshed",
                 remedy,
             )
         )
+
+
+def _holds_edits(project_root: Path, values: list[str], recorded: Mapping[str, str]) -> bool:
+    """Whether a recorded member of a kept copy no longer has the bytes APM recorded."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    for value in values:
+        expected = recorded.get(value)
+        if expected is None:
+            continue
+        try:
+            if compute_file_hash(project_root / value) != expected:
+                return True
+        except OSError:
+            return True
+    return False
