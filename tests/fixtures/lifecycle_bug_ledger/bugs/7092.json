@@ -11,8 +11,9 @@
   ],
   "regression_tests": [
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_forecasts_install_s_refusal_when_no_target_takes_mcp",
-    "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes"
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes",
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_reads_install_s_own_mcp_dependencies_when_no_target_takes_mcp"
   ],
   "why_missed": "The #6655 target-source axis of the audit/install agreement cell covered listed, empty and intellij targets, apm config target, auto-detect and nothing, but no target set whose harnesses take no MCP config while MCP is declared, the one case where install's MCP stage refuses; the audit's read-only resolution folded 'no MCP runtime' into an empty selection, so audit and install disagreed only there (law: audit --ci's forecast is what install then does).",
-  "negative_control": "On 03fe83c2 the [declared] cells (project, user) and the class cell's apm-yml-grok-build proven shape (project, user) are red: audit printed 'the next install removes it' while install exited 1. Mutation: mcp_runtime_selection ignores declares_mcp -> only those four cells fail; mutation: the read-only resolver ignores the empty-team exemption -> only the two project empty-team cells fail ([empty-team] and apm-yml-empty proven)."
+  "negative_control": "On 03fe83c2 the [declared] cells (project, user) and the class cell's apm-yml-grok-build proven shape (project, user) are red: audit printed 'the next install removes it' while install exited 1. Mutation: mcp_runtime_selection ignores declares_mcp -> only those four cells fail; mutation: the read-only resolver ignores the empty-team exemption -> only the two project empty-team cells fail ([empty-team] and apm-yml-empty proven). Review fold (kept_mcp_audit:52): declares_mcp read from the config baseline (bool(view.configs)) instead of install's MCP dependencies -> test_audit_reads_install_s_own_mcp_dependencies_when_no_target_takes_mcp is red at both scopes: [bundle-only-baseline] audit withholds the removal install performs, [omitted-dependency] audit promises a removal install refuses."
 }
