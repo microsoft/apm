@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _check_removed_mcp_placeholders,
     _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
@@ -1808,10 +1809,23 @@ def run_baseline_checks(
             return result
 
     # Check 1: Lockfile exists and is readable (manifest already parsed, pass it in)
-    result.checks.append(unreadable or _check_lockfile_exists(project_root, manifest))
+    # 1a: install refuses a <VAR> MCP placeholder before reading the lock, so CI does too.
+    removed_placeholders = (
+        _check_removed_mcp_placeholders(apm_yml_path, user_scope=user_scope)
+        if manifest is not None
+        else None
+    )
+    if removed_placeholders is not None:
+        result.checks.append(removed_placeholders)
+    stop = removed_placeholders is not None and fail_fast
+    lockfile_check = (
+        None if stop else (unreadable or _check_lockfile_exists(project_root, manifest))
+    )
+    if lockfile_check is not None:
+        result.checks.append(lockfile_check)
 
     # If lockfile doesn't exist or isn't needed, remaining checks can't run
-    if not result.checks[0].passed:
+    if lockfile_check is None or not lockfile_check.passed:
         return result
 
     # If there's no apm.yml or no lockfile, the first check already passed
