@@ -121,6 +121,11 @@ def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
             "NOT RED (KeyError raised before any check)",
             1,
         ),
+        (
+            "def test_cell():\n    assert 1 == 2, 'another check'  # law A\n",
+            "WRONG CHECK ('law A' did not fire)",
+            1,
+        ),
     ],
     ids=[
         "wrong-law",
@@ -129,6 +134,7 @@ def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
         "green-before-fix",
         "error-before-the-check",
         "law-text-in-a-non-assertion",
+        "law-text-only-in-the-assertion-source",
     ],
 )
 def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str, rc: int) -> None:
