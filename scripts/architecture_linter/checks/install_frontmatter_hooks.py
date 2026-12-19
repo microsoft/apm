@@ -30,9 +30,13 @@ GUARD_FRONTMATTER_HOOKS = "install-deployment-frontmatter-hooks-owner"
 
 _OWNER = "src/apm_cli/security/frontmatter_hooks.py"
 _REQUIRED: dict[str, tuple[str, ...]] = {
-    _OWNER: ("def markdown_declares_hooks(", "def hooked_skill_files("),
+    _OWNER: (
+        "def markdown_declares_hooks(",
+        "def skill_declares_hooks(",
+        "def hooked_skill_files(",
+    ),
     "src/apm_cli/install/deployable_source_plan.py": (
-        "if not markdown_declares_hooks(skill_file):",
+        "if not skill_declares_hooks(skill_file):",
         "return hook_file_admitted is None or hook_file_admitted(skill_file)",
     ),
     "src/apm_cli/security/executables.py": ("hooked_skills = hooked_skill_files(install_path)",),
@@ -42,7 +46,11 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "for hook_file in hook_item_files(root)",
     ),
 }
-_DEFINITIONS = ("def markdown_declares_hooks(", "def hooked_skill_files(")
+_DEFINITIONS = (
+    "def markdown_declares_hooks(",
+    "def skill_declares_hooks(",
+    "def hooked_skill_files(",
+)
 
 
 def check_frontmatter_hooks_owner(provider: FactsProvider) -> tuple[Violation, ...]:

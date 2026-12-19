@@ -21,6 +21,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration.test_skill_frontmatter_hooks_gate_lifecycle import _HOOKED, _PLAIN
 from tests.lifecycle.upgrade.lane import candidate_engine, producer_engine
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -71,7 +72,7 @@ def test_a_package_approved_on_1_0_0_keeps_its_hooks_and_gates_only_the_hooked_s
     tmp_path: Path, pins: bool
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
-    env = isolated.subprocess_env(overrides={"COLUMNS": "200"})
+    env = isolated.subprocess_env(overrides={"COLUMNS": str(WORLD_COLUMNS)})
     package = isolated.work_root / "skilled"
     _package(package)
     project = isolated.work_root / "consumer"

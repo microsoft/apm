@@ -598,7 +598,12 @@ def _report_parked_hooks(
         from .exec_gate import current_exec_decision
 
         status, allowed = current_exec_decision(
-            lambda: trust, package_info, package_name, whole=whole, withheld=withheld
+            lambda: trust,
+            package_info,
+            package_name,
+            whole=whole,
+            withheld=withheld,
+            skill_hooks=bool(getattr(trust, "gate_enabled", False)),
         )
         if status is not None:
             ctx.package_exec_status[package_name] = status

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
-from ..security.frontmatter_hooks import markdown_declares_hooks
 from ..utils.path_security import PathTraversalError, validate_path_segments
 
 if TYPE_CHECKING:
@@ -328,6 +327,8 @@ def _declares_unapproved_hooks(
     """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
     if hooks_approved or source is None:
         return False
+    from ..security.frontmatter_hooks import markdown_declares_hooks
+
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
         or bundle_render_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
@@ -533,6 +534,7 @@ def declared_bundle_exec_types(
     """Executable types the bundle ships, before trust filters them."""
     from ..core.experimental import is_enabled
     from ..integration.canvas_integrator import is_canvas_bundle_path
+    from ..security.frontmatter_hooks import markdown_declares_hooks
 
     root = Path(bundle_info.source_dir) if bundle_info.source_dir is not None else None
     files = list(bundle_pack_files(bundle_info))

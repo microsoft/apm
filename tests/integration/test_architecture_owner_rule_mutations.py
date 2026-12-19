@@ -3595,7 +3595,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-frontmatter-hooks-owner",
         rule_id="install-deployment-frontmatter-hooks-owner",
         path="src/apm_cli/install/deployable_source_plan.py",
-        old="    if not markdown_declares_hooks(skill_file):\n",
+        old="    if not skill_declares_hooks(skill_file):\n",
         new="    if True:\n",
         intent="The deploy plan stops asking the frontmatter hooks owner, so a skill "
         "whose frontmatter declares hooks deploys without its package's approval.",

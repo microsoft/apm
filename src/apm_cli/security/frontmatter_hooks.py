@@ -19,50 +19,28 @@ _WIDE_BOMS = (
 )
 
 
-def _cannot_name_hooks(path: Path) -> bool | None:
-    """True when no YAML reader can find a ``hooks`` key in *path*; None to fail closed.
+def _scan(data: bytes) -> bool | None:
+    """False when no YAML reader can find a ``hooks`` key in *data*; None to fail closed.
 
     A YAML key spells ``hooks`` literally or through an escape, so a strict
     UTF-8 file with neither the word (in any case) nor a backslash declares
-    none, whatever its frontmatter looks like. False means the full parse
-    decides.
+    none, whatever its frontmatter looks like. True means the parse decides.
 
-    cost: one read and one strict decode of the file, and no YAML parse for a
-    file without either marker: measured 22 us per 3 KB ``SKILL.md`` (read
-    included) against 159 us for the frontmatter read and parse it replaces.
+    cost: one strict decode, and no YAML parse for a file without either
+    marker: measured 22 us per 3 KB ``SKILL.md`` (read included) against
+    159 us for the frontmatter read and parse it replaces.
     """
-    from ..utils.path_security import read_regular_file
-
-    try:
-        data = read_regular_file(path)
-    except OSError:
-        return None
     if data.startswith(_WIDE_BOMS) or b"\x00" in data:
         return None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return "hooks" not in text.casefold() and "\\" not in text
+    return "hooks" in text.casefold() or "\\" in text
 
 
-def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
-    """Whether a file's frontmatter declares ``hooks``.
-
-    Every file is checked, whatever its suffix: a primitive may deploy as
-    Markdown from another name. A file that cannot be read, is not strict
-    UTF-8, carries a UTF-16/32 byte order mark or a NUL byte counts as
-    declaring hooks. A file with neither ``hooks`` (in any case) nor a
-    backslash declares none. Otherwise the frontmatter is parsed: a ``hooks``
-    key in any case declares hooks, a block that is not a mapping or cannot be
-    read declares hooks, and a block that is not valid YAML returns
-    *unreadable* (a converter that judges YAML itself passes ``False``).
-    """
-    verdict = _cannot_name_hooks(path)
-    if verdict is None:
-        return True
-    if verdict:
-        return False
+def _parsed_declares_hooks(path: Path, unreadable: bool) -> bool:
+    """Today's fail-closed frontmatter parse, for a file the scan cannot clear."""
     import yaml
 
     from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
@@ -81,47 +59,109 @@ def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
     )
 
 
+def _judge(path: Path, data: bytes, unreadable: bool) -> bool:
+    marked = _scan(data)
+    if marked is None:
+        return True
+    return marked and _parsed_declares_hooks(path, unreadable)
+
+
+def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
+    """Whether a file's frontmatter declares ``hooks``.
+
+    Every file is checked, whatever its suffix: a primitive may deploy as
+    Markdown from another name. A file that cannot be read, is not strict
+    UTF-8, carries a UTF-16/32 byte order mark or a NUL byte counts as
+    declaring hooks. A file with neither ``hooks`` (in any case) nor a
+    backslash declares none. Otherwise the frontmatter is parsed: a ``hooks``
+    key in any case declares hooks, a block that is not a mapping or cannot be
+    read declares hooks, and a block that is not valid YAML returns
+    *unreadable* (a converter that judges YAML itself passes ``False``).
+    """
+    from ..utils.path_security import read_regular_file
+
+    try:
+        data = read_regular_file(path)
+    except OSError:
+        return True
+    return _judge(path, data, unreadable)
+
+
 SKILL_FILE = "SKILL.md"
+_SKILL_VERDICTS = "frontmatter-hooks-skill-verdicts"
+
+
+def skill_declares_hooks(skill_file: Path) -> bool | None:
+    """Whether a skill's ``SKILL.md`` declares hooks; None when no such file deploys.
+
+    An absent ``SKILL.md``, a link or anything not a regular file is never
+    deployed, so it is no hooks item. One read per file per command: the
+    inventory and the deploy plan share the verdict.
+    """
+    import errno
+
+    from ..core.invocation_memo import invocation_memo
+    from ..utils.path_security import NotRegularFileError, read_regular_file
+
+    memo = invocation_memo(_SKILL_VERDICTS)
+    key = str(skill_file)
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        data = read_regular_file(skill_file)
+    except (FileNotFoundError, NotADirectoryError, NotRegularFileError):
+        verdict = None
+    except OSError as exc:
+        verdict = None if exc.errno == errno.ELOOP else True
+    else:
+        verdict = _judge(skill_file, data, True)
+    if memo is not None:
+        memo[key] = verdict
+    return verdict
+
+
+def _child_dirs(root: Path) -> list[Path]:
+    """The real (not linked) folders directly under *root*; none when it is absent."""
+    import os
+
+    try:
+        with os.scandir(root) as entries:
+            return sorted(Path(e.path) for e in entries if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
 
 
 def _skill_dirs(root: Path) -> list[Path]:
-    """Every skill folder a deploy route can read from *root*, deduped by realpath.
+    """Every skill folder a deploy route can read from *root*, without duplicates.
 
     The root skill, APM's ``skills/<name>`` and ``.apm/skills/<name>`` layout, a
     normalized plugin's receipt sources and a walked skill bundle's skills.
     """
-    import os
-
-    from ..deps.plugin_parser import deployable_skill_dirs, normalized_plugin_skill_sources
+    from ..deps.plugin_parser import normalized_plugin_skill_sources, receipt_skill_children
     from ..integration.skill_discovery import package_skills, walks_package
 
     candidates: list[Path] = [root]
-    for skills_root in (root / "skills", root / ".apm" / "skills"):
-        if skills_root.is_dir() and not skills_root.is_symlink():
-            candidates.extend(sorted(child for child in skills_root.iterdir() if child.is_dir()))
-    candidates.extend(deployable_skill_dirs(root).values())
+    candidates.extend(_child_dirs(root / "skills"))
+    candidates.extend(_child_dirs(root / ".apm" / "skills"))
+    candidates.extend(receipt_skill_children(root).values())
     candidates.extend(normalized_plugin_skill_sources(root)[0].values())
     if walks_package(root):
         candidates.extend(root / skill.subpath for skill in package_skills(root).resolve(None))
-    found: dict[str, Path] = {}
-    for directory in candidates:
-        found.setdefault(os.path.realpath(directory), directory)
-    return list(found.values())
+    return list(dict.fromkeys(candidates))
 
 
 def hooked_skill_files(package_path: Path) -> list[Path]:
     """Each ``SKILL.md`` a package can deploy whose frontmatter declares hooks.
 
     These are ``hooks`` items of the package, pinned and approved like its hook
-    files. A linked ``SKILL.md`` is never deployed, so it is never an item.
+    files. Asked only with the executables gate on.
 
-    cost: one ``is_file`` per skill folder plus the :func:`markdown_declares_hooks`
-    scan of each ``SKILL.md``.
+    cost: one directory listing per skills root, and one read of each
+    ``SKILL.md``, shared with the deploy plan for the command.
     """
     root = Path(package_path).resolve()
-    files = []
-    for directory in _skill_dirs(root):
-        skill = directory / SKILL_FILE
-        if skill.is_file() and not skill.is_symlink() and markdown_declares_hooks(skill):
-            files.append(skill)
-    return sorted(files)
+    return sorted(
+        skill
+        for skill in (directory / SKILL_FILE for directory in _skill_dirs(root))
+        if skill_declares_hooks(skill)
+    )

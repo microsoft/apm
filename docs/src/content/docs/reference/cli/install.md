@@ -586,8 +586,8 @@ and `apm prune` re-checks that exact key against current approvals and org
 policy and retires those `hooks.json` entries and `hooks/` scripts when it no
 longer holds, in every hook target of the scope, including one the bundle was
 installed into with `--target`; `apm audit --ci` reports them first. A bundle Markdown file, such
-as a command `.md` or a `SKILL.md`, whose frontmatter declares `hooks` (or cannot
-be read) waits for the same approval: it is skipped and named until the key is
+as a command `.md` or a `SKILL.md`, whose frontmatter declares `hooks` (in any
+case), or that is not readable UTF-8 text, waits for the same approval: it is skipped and named until the key is
 approved. The approval is recorded in `apm-bundle-markdown-hooks.json` at the
 target root (commit it with the deployed files). When it is later revoked or
 denied, or no record names a deployed file, the next `apm install`, `apm update`

@@ -20,7 +20,6 @@ from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED
 from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.install.cache_pin import MARKER_FILENAME
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
-from apm_cli.security.executables import FIRST_PARTY_PACKAGE
 from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import (
@@ -94,11 +93,16 @@ def _hooked_skill_admitted(
     hook_file_admitted: Callable[[Path], bool] | None,
     parked: set[str],
 ) -> bool:
-    """Whether a skill's frontmatter hooks, if any, may deploy; record it when parked."""
-    from apm_cli.security.frontmatter_hooks import SKILL_FILE, markdown_declares_hooks
+    """Whether a skill's frontmatter hooks, if any, may deploy; record it when parked.
+
+    Approved without item pins (the gate off, or a type grant) reads nothing.
+    """
+    if approved and hook_file_admitted is None:
+        return True
+    from apm_cli.security.frontmatter_hooks import SKILL_FILE, skill_declares_hooks
 
     skill_file = skill_dir / SKILL_FILE
-    if not markdown_declares_hooks(skill_file):
+    if not skill_declares_hooks(skill_file):
         return True
     if approved:
         return hook_file_admitted is None or hook_file_admitted(skill_file)
@@ -222,6 +226,8 @@ class DeployableSourcePlan:
         parked_hooked_skills: set[str] = set()
 
         def skill_admitted(skill_dir: Path) -> bool:
+            from apm_cli.security.executables import FIRST_PARTY_PACKAGE
+
             return _hooked_skill_admitted(
                 skill_dir,
                 source_root,

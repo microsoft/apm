@@ -127,7 +127,7 @@ def bin_deploy_denial(package_info: Any, policy: Any) -> str | None:
 
 
 def _declared_exec_types(
-    package_info: Any, package_name: str, *, whole: bool = False
+    package_info: Any, package_name: str, *, whole: bool = False, skill_hooks: bool = False
 ) -> tuple[str, Path, bool, tuple[str, ...]]:
     """Scan one materialized package as the install gate does (native union included).
 
@@ -144,7 +144,7 @@ def _declared_exec_types(
         exec_types = native_plugin_exec_types(install)
     else:
         exec_types = scan_package_executables(
-            install, package_name, "", approval_identity=pkg_key
+            install, package_name, "", approval_identity=pkg_key, skill_hooks=skill_hooks
         ).exec_types
     return pkg_key, install, native, tuple(exec_types)
 
@@ -175,8 +175,14 @@ def locked_exec_decision(
 
     key = dep.get_unique_key()
     whole = replays_whole(dep, package_info, targets, key)
+    # A row locked with the gate on (it records a status) counts hooked skills.
     decision = current_exec_decision(
-        trust_ctx, package_info, key, whole=whole, transitive=dep.depth > 1
+        trust_ctx,
+        package_info,
+        key,
+        whole=whole,
+        transitive=dep.depth > 1,
+        skill_hooks=dep.exec_status is not None,
     )
     if (
         whole

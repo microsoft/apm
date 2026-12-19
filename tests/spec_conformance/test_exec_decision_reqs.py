@@ -66,7 +66,7 @@ def test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive(tmp_path:
         )
     (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n", encoding="ascii")
 
-    declared = ex.scan_package_executables(root, PKG, "1.0.0")
+    declared = ex.scan_package_executables(root, PKG, "1.0.0", skill_hooks=True)
     approvals = check_executable_approval(
         PKG,
         SimpleNamespace(

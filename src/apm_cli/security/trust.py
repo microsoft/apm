@@ -1134,15 +1134,19 @@ def recorded_hook_pin_mismatches(
         recorded_status in (None, TRUST_DEPLOYED) or EXEC_TYPE_HOOKS in recorded_allowed
     )
     root = install_path.resolve()
-    hook_files = hook_item_files(root) if recorded_deployed else []
-    if not hook_files:
+    if not recorded_deployed:
+        return []
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    # A row without an exec status was locked with the gate off: no skill is a hook item.
+    if recorded_status is None and not HookIntegrator().find_hook_files(root):
         return []
     if callable(ctx):
         ctx = ctx()
     if ctx is None or not ctx.gate_enabled or not has_item_pins(ctx, package_keys, EXEC_TYPE_HOOKS):
         return []
     mismatches: list[HookPinMismatch] = []
-    for hook_file in hook_files:
+    for hook_file in hook_item_files(root):
         verdict = admit(ctx, hook_subject(package_keys, root, hook_file))
         if not verdict.allowed and verdict.reason != REASON_DENIED:
             mismatches.append(
