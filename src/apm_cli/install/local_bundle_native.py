@@ -494,9 +494,9 @@ def _staged_projection(plan: NativeBundlePlan, source: Path | None) -> tuple[Pat
 
 
 def _refuse_unowned(target: Path, fingerprint: str, digest: Callable[[Path], str]) -> None:
-    """A plugin folder no receipt owns is replaced only by its own bytes, never discarded."""
-    if target.is_dir() and not target.is_symlink() and digest(target) == fingerprint:
-        return
+    """A plugin folder no receipt owns is never adopted, not even with the projection's
+    bytes: adopting it would let a later uninstall delete the user's folder (#6826 r5).
+    It is left in place and named; *fingerprint* and *digest* stay for the callers."""
     raise BundleNativeError(
         f"{BUNDLE_PLUGINS_RELATIVE}/{target.name} already exists and no local-bundle receipt "
         "owns it; move it aside, then install again. Nothing was written."
