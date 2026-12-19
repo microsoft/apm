@@ -1,0 +1,18 @@
+{
+  "issue": 7157,
+  "pr": 7158,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile rewrote a bare-name context link that exactly one package ships (#6035) and, in the same run, warned 'Referenced file not found' for it: validate_link_targets checked a link only against the linking file's own folder and never asked the compile lookup. validate_link_targets now takes the compile resolver (AgentsCompiler.validate_primitives registers the run's contexts once) and treats a link UnifiedLinkResolver._resolve_compile_link resolves as found. A missing target and an ambiguous bare name still warn as documented; resolution and the generated output are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_a_link_compile_resolves_is_never_reported_missing"
+  ],
+  "why_missed": "The #6035 cells asserted that a unique bare name is rewritten and that an ambiguous one is named once, but none asserted the absence of the separate validator's 'Referenced file not found' line for the rewritten link; the validator and the compile lookup were two decisions about the same link with no cell comparing them (law: a diagnostic matches what the command did).",
+  "negative_control": "On 03fe83c2 test_a_link_compile_resolves_is_never_reported_missing[unique] is red (the warning prints for the rewritten link) while [missing] and [ambiguous] pass. Mutation: validate_link_targets drops the resolver lookup -> only [unique] fails; [missing] and [ambiguous] still warn."
+}
