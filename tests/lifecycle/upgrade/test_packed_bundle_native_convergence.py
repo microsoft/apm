@@ -22,6 +22,7 @@ from tests.integration._claude_plugin_bundle_kit import (
     _evidence,
     _registered,
     _Scope,
+    _unresolved,
     _World,
 )
 from tests.lifecycle import driver, law_c
@@ -82,6 +83,20 @@ def _loose_servers(scope: _Scope) -> dict:
     return json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {}
 
 
+def _loose_hooks(scope: _Scope) -> list[str]:
+    """Hook commands in the scope's Claude settings that run the bundle's start script."""
+    if not scope.settings.is_file():
+        return []
+    hooks = json.loads(scope.settings.read_text(encoding="utf-8")).get("hooks") or {}
+    return [
+        hook.get("command", "")
+        for entries in hooks.values()
+        for entry in entries
+        for hook in entry.get("hooks", [])
+        if "start.sh" in hook.get("command", "")
+    ]
+
+
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     tmp_path: Path, scope_name: str
@@ -93,11 +108,20 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert previous.returncode == 0, _evidence(previous)
     loose = _loose_servers(scope)
     assert loose[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"], loose
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert skill.is_file(), _evidence(previous)  # gate off: 1.0.0 deployed it loose
+    assert _loose_hooks(scope), _evidence(previous)
 
     upgraded = _candidate(scope, bundle)
 
     assert upgraded.returncode == 0, _evidence(upgraded)
     assert _SERVER not in _loose_servers(scope), _evidence(upgraded)
+    # Copilot #7186 bundle_route.py:41: the loose skill and hook retire, never run twice.
+    assert not skill.exists(), _evidence(upgraded)
+    assert _loose_hooks(scope) == [], _evidence(upgraded)
+    assert _unresolved(scope.root) == [], _evidence(upgraded)
+    retired = [ln for ln in _lines(upgraded) if "Retired the loose install" in ln]
+    assert len(retired) == 1 and "local bundle 'rh-pack'" in retired[0], _evidence(upgraded)
     plugin = _registered(scope.settings)
     assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(upgraded)
     servers = json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
@@ -107,3 +131,85 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     again = _candidate(scope, bundle)
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == before, _evidence(again)
+    assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+def _lines(result) -> list[str]:
+    return (result.stdout + result.stderr).splitlines()
+
+
+def _loose_rows(scope: _Scope) -> list[str]:
+    from apm_cli.utils.yaml_io import load_yaml
+
+    lock_dir = Path(scope.world.env["APM_HOME"]) if scope.user else scope.root
+    return list(load_yaml(lock_dir / "apm.lock.yaml").get("local_deployed_files") or [])
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_an_edited_loose_file_is_kept_and_named_when_the_plugin_replaces_it(
+    tmp_path: Path, scope_name: str
+) -> None:
+    """QL (3)(b): a loose file the user changed since 1.0.0 wrote it is kept, with
+    its lock row, and named once with the remedy; the rest still retires."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    skill.write_text(skill.read_text(encoding="utf-8") + "My note.\n", encoding="utf-8")
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert skill.read_text(encoding="utf-8").endswith("My note.\n"), _evidence(upgraded)
+    named = [ln for ln in _lines(upgraded) if "SKILL.md" in ln and "Kept" in ln]
+    assert len(named) == 1 and "Remove it yourself" in named[0], _evidence(upgraded)
+    rows = _loose_rows(scope)
+    assert [row for row in rows if row.endswith("skills/s/SKILL.md")], rows
+    assert not (scope.root / ".claude" / "skills" / "s" / "server.js").exists()
+    assert _loose_hooks(scope) == [], _evidence(upgraded)
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_parked_plugin_retires_nothing_of_the_loose_install(
+    tmp_path: Path, scope_name: str
+) -> None:
+    """QL (3)(e): with the executables gate on the plugin parks, unregistered, so
+    the loose skill stays as 1.0.0 left it (the gate itself withdraws the loose
+    hooks, as on any install that turns it on)."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    scope.grant(None)  # the gate on, nothing approved
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert skill.is_file()
+    rows = [row for row in _loose_rows(scope) if "/skills/" in row]
+
+    parked = _candidate(scope, bundle)
+
+    assert parked.returncode == 0, _evidence(parked)
+    assert _registered(scope.settings) is None, _evidence(parked)
+    assert skill.is_file(), _evidence(parked)
+    assert [row for row in _loose_rows(scope) if "/skills/" in row] == rows, _evidence(parked)
+    assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
+
+
+def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Path) -> None:
+    """QL (3)(c): when the plugin cannot be registered (settings.json unreadable as
+    JSON), nothing of the loose install retires: the worst case is the status quo."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    rows = _loose_rows(scope)
+    scope.settings.write_text("{not json", encoding="utf-8")
+
+    failed = _candidate(scope, bundle)
+
+    assert failed.returncode == 1, _evidence(failed)
+    assert scope.settings.read_text(encoding="utf-8") == "{not json", _evidence(failed)
+    assert skill.is_file(), _evidence(failed)
+    assert _loose_rows(scope) == rows, _evidence(failed)
+    assert not [ln for ln in _lines(failed) if "Retired the loose install" in ln]

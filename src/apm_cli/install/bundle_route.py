@@ -38,6 +38,10 @@ def route_bundle(
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
+    from .bundle_supersede import retire_on_publication
+
+    # A 1.0.0 loose install of this bundle retires once its plugin is registered.
+    retire_on_publication(ctx, bundle_info, targets, global_=global_, logger=logger)
     return None, True
 
 
