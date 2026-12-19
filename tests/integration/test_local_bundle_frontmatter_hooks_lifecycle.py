@@ -790,7 +790,7 @@ def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_writte
     assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
     named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
     assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
-    assert "'apm install -g' with the same bundle argument" in named[0], text
+    assert "Re-run the install at user scope (add -g)" in named[0], text
     assert (consumer / _DEPLOYED[other]).is_file(), text
 
 
@@ -819,7 +819,7 @@ def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at
     warned = [line for line in text.splitlines() if line.lstrip().startswith("[!]")]
     assert len(warned) == 1, text
     assert "Skipped skill 'hs'" in warned[0] and "${CLAUDE_PLUGIN_ROOT}" in warned[0], text
-    assert "'apm install -g' with the same bundle argument" in warned[0], text
+    assert "Re-run the install at user scope (add -g)" in warned[0], text
     assert not (consumer / _DEPLOYED["skill"]).exists(), text
     assert (consumer / _DEPLOYED["command"]).is_file(), text
     literal = [

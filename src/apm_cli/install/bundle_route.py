@@ -209,8 +209,7 @@ def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
 
 
 FRONTMATTER_ROOT_FIX = (
-    "Install the bundle at user scope instead ('apm install -g' with the same bundle "
-    "argument), where Claude loads it whole as a plugin."
+    "Re-run the install at user scope (add -g), where Claude loads the bundle whole as a plugin."
 )
 
 

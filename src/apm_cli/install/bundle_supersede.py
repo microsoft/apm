@@ -12,7 +12,6 @@ at the same relative path, and the bytes on disk are unchanged and not a link).
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -39,11 +38,15 @@ def retire_superseded(
     lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     hooks = _retire_hooks(root, targets, slug, lock_dir, user_scope, logger)
     removed, kept = _retire_files(bundle_info, root, lock_dir, user_scope)
+    from apm_cli.core.remediation import kept_note
+
     for path in kept:
         logger.warning(
-            f"Kept {path} from the loose install of local bundle '{slug}': APM cannot "
-            "prove it is unchanged since it wrote it. Remove it yourself if the native "
-            "plugin replaces it."
+            kept_note(
+                f"{path} from the loose install of local bundle '{slug}'",
+                "APM cannot prove it is unchanged since it wrote it",
+                "Remove it yourself if the native plugin replaces it.",
+            )
         )
     if hooks or removed:
         logger.info(
@@ -53,11 +56,12 @@ def retire_superseded(
 
 
 def _registered(settings: Path, name: str) -> bool:
+    from apm_cli.native_plugins.settings import ENABLED_KEY, NativeSettingsError, read_settings
+
     try:
-        data = json.loads(settings.read_text(encoding="utf-8"))  # sealed-source-exempt: probe
-    except (OSError, ValueError):
+        enabled = read_settings(settings).get(ENABLED_KEY)
+    except NativeSettingsError:
         return False
-    enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
     return isinstance(enabled, dict) and any(
         key.split("@", 1)[0] == name and value is True for key, value in enabled.items()
     )
