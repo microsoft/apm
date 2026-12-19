@@ -35,17 +35,27 @@ _HOOKS = (
     "        - type: command\n          command: echo bundled\n"
 )
 _COMMAND = "---\ndescription: Run it\n{hooks}---\nRun.\n"
-_MALFORMED = "---\ndescription: [unclosed\n---\nRun.\n"
+# Names hooks: frontmatter with neither "hooks" nor a backslash declares none unparsed.
+_MALFORMED = "---\ndescription: [unclosed hooks\n---\nRun.\n"
 _SKILL = "---\nname: hs\ndescription: Skill hs\n{hooks}---\n# hs\n"
 _AGENT = "---\nname: helper\ndescription: Helper agent\n{hooks}---\nHelp.\n"
+# Frontmatter a scan can judge without parsing: no "hooks" in any case, no backslash.
+_UNMARKED = {
+    "malformed-unmarked": "---\ndescription: [unclosed\n---\nRun.\n",
+    "non-mapping-unmarked": "---\n- run\n- it\n---\nRun.\n",
+}
 _PACKED = {
     "command": "commands/run.md",
+    "upper-case-key": "commands/run.md",
+    **dict.fromkeys(_UNMARKED, "commands/run.md"),
     "skill": "skills/hs/SKILL.md",
     "agent": "agents/helper.agent.md",
     "malformed": "commands/run.md",
 }
 _DEPLOYED = {
     "command": ".claude/commands/run.md",
+    "upper-case-key": ".claude/commands/run.md",
+    **dict.fromkeys(_UNMARKED, ".claude/commands/run.md"),
     "skill": ".claude/skills/hs/SKILL.md",
     "agent": ".claude/agents/helper.md",
     "malformed": ".claude/commands/run.md",
@@ -90,6 +100,8 @@ def _bundle(
             "agent": _AGENT.format(hooks=_HOOKS),
             "malformed": _MALFORMED,
             "malformed-agent": _MALFORMED,
+            "upper-case-key": "---\ndescription: Run it\nHOOKS:\n  Stop: []\n---\nRun.\n",
+            **_UNMARKED,
             "undecodable-agent": "---\nname: helper\n---\n\udcff\n",
         }[hooked]
         rel = _PACKED["agent" if hooked.endswith("-agent") else hooked]
@@ -114,7 +126,7 @@ def _consumer(world: MarketplacePackWorld, name: str) -> Path:
 
 
 # Frontmatter that cannot be parsed counts as declaring hooks (fail closed).
-@pytest.mark.parametrize("hooked", ["command", "skill", "agent", "malformed"])
+@pytest.mark.parametrize("hooked", ["command", "skill", "agent", "malformed", "upper-case-key"])
 def test_bundle_markdown_with_frontmatter_hooks_is_parked_until_approved(
     tmp_path: Path, apm_binary_path: Path, hooked: str
 ) -> None:
@@ -148,11 +160,14 @@ def test_bundle_markdown_with_frontmatter_hooks_is_parked_until_approved(
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
 
+# Frontmatter naming neither "hooks" nor an escape cannot declare a hooks key,
+# whether or not it parses as a mapping.
+@pytest.mark.parametrize("unmarked", [None, *_UNMARKED])
 def test_bundle_markdown_without_frontmatter_hooks_deploys_unapproved(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, unmarked: str | None
 ) -> None:
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    bundle, _key = _bundle(world, tmp_path, None)
+    bundle, _key = _bundle(world, tmp_path, unmarked)
     consumer = _consumer(world, "plain-consumer")
 
     text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
@@ -168,13 +183,13 @@ def test_bundle_markdown_without_frontmatter_hooks_deploys_unapproved(
         pytest.param(
             "agent", "Skipped packed bundle hooks file 'agents/helper.agent.md'", id="hooks"
         ),
-        # A rendered agent's frontmatter is the renderer's to judge: invalid YAML
-        # is ignored with its warning (so no hooks reach the TOML), undecodable
-        # bytes are skipped with the renderer's reason. Neither is reported as hooks.
+        # A rendered agent's YAML is the renderer's to judge: invalid YAML is
+        # ignored with its warning (so no hooks reach the TOML). Undecodable bytes
+        # fail the hooks scan closed before any render.
         pytest.param("malformed-agent", "invalid YAML frontmatter was ignored", id="bad-yaml"),
         pytest.param(
             "undecodable-agent",
-            "Skipped packed bundle agent 'agents/helper.agent.md'",
+            "Skipped packed bundle hooks file 'agents/helper.agent.md'",
             id="bad-bytes",
         ),
     ],

@@ -2178,7 +2178,7 @@ def test_executable_approval_cannot_leave_the_trust_owners(path: str, old: str, 
 def test_frontmatter_fences_stay_in_the_yaml_owner() -> None:
     """Fence detection outside utils/yaml_io.py is a second frontmatter owner (#5248)."""
     rule_id = "contracts-tooling-frontmatter-yaml"
-    path = "src/apm_cli/install/local_bundle_paths.py"
+    path = "src/apm_cli/security/frontmatter_hooks.py"
     source = (ROOT / path).read_text(encoding="utf-8")
     old = "def markdown_declares_hooks("
     assert source.count(old) == 1
@@ -3590,6 +3590,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="inheritance.merge_policies(discovered.policy, explicit.policy)",
         new="inheritance.merge_policies(explicit.policy, discovered.policy)",
         intent="The explicit --policy source becomes the parent and can loosen org policy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frontmatter-hooks-owner",
+        rule_id="install-deployment-frontmatter-hooks-owner",
+        path="src/apm_cli/install/deployable_source_plan.py",
+        old="    if not skill_declares_hooks(skill_file):\n",
+        new="    if True:\n",
+        intent="The deploy plan stops asking the frontmatter hooks owner, so a skill "
+        "whose frontmatter declares hooks deploys without its package's approval.",
     ),
     MutationCase(
         guard_id="install-deployment-frozen-flag-reader",

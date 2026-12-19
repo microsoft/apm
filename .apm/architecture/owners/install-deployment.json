@@ -713,6 +713,13 @@
       ]
     },
     {
+      "id": "frontmatter-hooks",
+      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named",
+      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
+      "selectors": ["src/apm_cli/security/frontmatter_hooks.py"],
+      "guards": ["install-deployment-frontmatter-hooks-owner"]
+    },
+    {
       "id": "claude-agents-md-instruction-routing",
       "decision": "Which Claude project instructions load from AGENTS.md instead of .claude/rules/, and which hand-authored root files block that route (#3939)",
       "owner": "compilation/claude_agents_md.py (routes_to_agents_md, claude_agents_md_blocker, which validates managed-section markers through compilation/managed_section.py; compiled coverage: record_compiled_instructions at compile and CompiledCoverage, one per install root, compare each routed instruction's scope and body fingerprint #4787); consumers: InstructionIntegrator._claude_rule_sources at install, AgentsCompiler._compile_agents_md (without_claude_rule_instructions) and AgentsCompiler._compile_claude_md (ClaudeFormatter.format_agents_md_imports) at compile",

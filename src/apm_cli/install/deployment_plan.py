@@ -308,6 +308,7 @@ def planned_local_skills(
     from apm_cli.install.project_package import build_project_local_package_info
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
     from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.security.executables import FIRST_PARTY_PACKAGE
     from apm_cli.utils.paths import portable_relpath
 
     # Audit replay writes to scratch; its frame names the live project root.
@@ -335,6 +336,8 @@ def planned_local_skills(
         hooks_approved=False,
         canvas_approved=False,
         skip_bin=True,
+        # The project's own skills are first-party: never gated, so each one shadows.
+        package_name=FIRST_PARTY_PACKAGE,
     )
     names = frozenset(
         promoted_skill_name(name)
@@ -559,6 +562,10 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     if hook_filter is not None and hook_filter.parked:
         report(hook_filter, hooks=hooks)
+    if source_plan.parked_hooked_skills:
+        _report_parked_skills(
+            source_plan, package_name, package_info, scope, diagnostics, logger, ctx
+        )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
     return PackageDeploymentPlan(
@@ -617,23 +624,62 @@ def _report_parked_hooks(
             logger.warning(message)
 
 
+def _report_parked_skills(
+    source_plan: DeployableSourcePlan,
+    package_name: str,
+    package_info: Any,
+    scope: Any,
+    diagnostics: Any,
+    logger: Any,
+    ctx: Any,
+) -> None:
+    """Name each skill parked because its frontmatter declares unapproved hooks."""
+    from apm_cli.security.executables import EXEC_TYPE_HOOKS, _strip_version
+    from apm_cli.security.trust import REASON_DENIED, REASON_UNAPPROVED, parked_hook_message
+    from apm_cli.security.trust_fingerprint import hook_item_key
+
+    from .exec_gate import resolve_package_key
+
+    denied = EXEC_TYPE_HOOKS in (getattr(ctx, "package_denied_exec_types", None) or {}).get(
+        package_name, frozenset()
+    )
+    package = _strip_version(resolve_package_key(package_info, package_name))
+    for relative in sorted(source_plan.parked_hooked_skills):
+        item = hook_item_key(source_plan.source_root, source_plan.source_root / relative)
+        message = parked_hook_message(
+            package,
+            item,
+            REASON_DENIED if denied else REASON_UNAPPROVED,
+            user_scope=is_user_scope(scope),
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        elif logger is not None:
+            logger.warning(message)
+
+
 def _recheck_hook_pins(
     hook_filter: Any, report: Callable[..., None], source: DeployableSourcePlan
 ) -> DeployableSourcePlan:
-    """Drop and name every planned hook file whose bytes no longer match its pin (#6802).
+    """Drop and name every planned hook item (a hook file, or a hooked skill admitted
+    on its pin) whose bytes no longer match its pin (#6802).
 
     Plans are built before any package is written, and a later package's trust
     question holds the run open, so the earlier verdict on read bytes is not
     enough: each hook file is judged again as it is when its package is written.
     """
     selection = source.hook_source_selection
-    if selection is None:
+    skills = [source.source_root / relative for relative in sorted(source.pinned_hooked_skills)]
+    if selection is None and not skills:
         return source
     now = hook_filter.fresh()
     planned = [
-        path for target in selection.descriptor_files for path in selection.descriptors_for(target)
+        path
+        for target in (selection.descriptor_files if selection is not None else ())
+        for path in selection.descriptors_for(target)
     ]
-    if all(now(path) for path in planned):
+    # A hooked skill admitted on its pin is judged again too, on sealed bytes.
+    if all(now(path) for path in [*planned, *skills]):
         return source
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.
