@@ -283,6 +283,24 @@ def _refuse_native_mcp_collision(
         logger.verbose_detail(f"MCP collision preflight deferred to install: {exc}")
 
 
+def refuse_mcp_entry_manifest(manifest_path: Path, requested, scope) -> None:
+    """The ``--mcp`` entry's refusals before it reads apm.yml, each a usage error.
+
+    A dependency bucket that is not a list is a usage error here, exit 2 as in
+    1.0.0, with the read owner's message (#7081, QL ruling 15:10); every other
+    command reports the same refusal as an install failure. Then the
+    out-of-team target (#6609).
+    """
+    from apm_cli.models.manifest_io import DependencyListShapeError, read_manifest_text
+
+    if manifest_path.is_file():
+        try:
+            read_manifest_text(manifest_path)
+        except DependencyListShapeError as exc:
+            raise click.UsageError(str(exc)) from exc
+    refuse_out_of_team_target(manifest_path, requested, scope)
+
+
 def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
     """Refuse ``--mcp --target <h>`` for a harness outside the declared team (#6609).
 

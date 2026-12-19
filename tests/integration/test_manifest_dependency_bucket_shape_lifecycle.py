@@ -121,3 +121,28 @@ def test_an_empty_dependency_bucket_installs_and_audits_as_before(
     assert "must be a list" not in output, output
     deployed = (project / ".github" / "instructions" / "alpha.instructions.md").is_file()
     assert deployed == (bucket == "mcp"), output
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_mcp_entry_refuses_a_single_value_mcp_bucket_as_a_usage_error(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """QL 15:10 (#7081): ``apm install --mcp`` against a single-value or mapping
+    ``dependencies.mcp`` still exits 2, a usage error as in 1.0.0, now with the read
+    owner's field, line and fix; nothing is written."""
+    values, kind, fixes = _SHAPES[shape]
+    project, env, runner = _world(tmp_path, apm_binary_path)
+    manifest = project / "apm.yml"
+    manifest.write_text(_manifest("dependencies", "mcp", values["mcp"]), encoding="ascii")
+    before = _snapshot(project)
+
+    result = runner.run(
+        ("install", "--mcp", "added", "--target", "copilot", "--", "echo"), cwd=project, env=env
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 2, output
+    assert f"'dependencies.mcp' on line 6 must be a list, but it is {kind}" in output, output
+    assert f"Write it as a list: '{fixes['mcp']}', then retry." in output, output
+    assert "Traceback" not in output, output
+    assert _snapshot(project) == before
