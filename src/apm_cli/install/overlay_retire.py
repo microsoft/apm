@@ -137,6 +137,7 @@ def retire_uninstalled(
     named=None,
     counted=None,
     withheld: Iterable[str] = (),
+    noted=None,
 ) -> list[str]:
     """Retire the personal files of packages *lockfile* no longer installs (uninstall
     removes what install deployed, personal outputs included); returns one kept
@@ -189,9 +190,12 @@ def retire_uninstalled(
         named(retired_line(result.deleted))
     if result.deleted and counted is not None:
         counted(len(result.deleted))  # a run that retired files never reads "No changes"
+    notes = kept_edit_lines(result.kept_edited) + result.unknown_lines()
     if (unsaved := unsaved or result.unsaved) is not None:
+        for note in notes if noted is not None else ():
+            noted(note)  # which files stayed is said whatever the state save did (#7029)
         raise unsaved  # named once by the post-commit owner; the files are retired (#7029)
-    return kept_edit_lines(result.kept_edited) + result.unknown_lines()
+    return notes
 
 
 def retire_dead(ctx) -> None:
@@ -219,6 +223,7 @@ def retire_dead_at(project_root: Path, logger, withheld: Iterable[str] = ()) -> 
             withheld=withheld,
             named=logger.info if logger else None,
             counted=getattr(logger, "record_personal_changes", None),
+            noted=logger.warning if logger else None,
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         if logger is not None:

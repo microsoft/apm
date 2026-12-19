@@ -381,3 +381,38 @@ def test_a_failed_install_keeps_every_exclude_line_another_writer_added_meanwhil
     exclude, out = _failed_install(ana, edit=edit)
 
     assert exclude.read_text(encoding="utf-8") == edit.replace("{text}", before), out[-2500:]
+
+
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_an_edited_personal_copy_is_named_even_when_the_state_cannot_be_saved(
+    tmp_path: Path, op: str
+) -> None:
+    """#7029 review (overlay_retire:193): the dropped package's personal copy was edited, so
+    its retirement keeps it; .git/apm refuses the state save. The run still names that
+    kept file once and the record failure once, and no other personal-layer [!] (prune's
+    own orphan report keeps its lines)."""
+    ana = _given(tmp_path, "explicit")
+    exclude = (ana.project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    (entry,) = [e for e in exclude.splitlines() if e.endswith(f"/skills/{DROPPED}/SKILL.md")]
+    edited = ana.project / entry.lstrip("/")
+    edited.write_text(edited.read_text(encoding="utf-8") + "my own note\n", encoding="utf-8")
+    before = edited.read_bytes()
+    if op == "uninstall":
+        argv: tuple[str, ...] = ("uninstall", f"./packages/{DROPPED}")
+    else:
+        ana.write("apm.yml", _manifest("explicit", [n for n in PACKAGES if n != DROPPED]))
+        argv = ("prune",)
+
+    result = driver.run(ana, argv, preload=STATE_WRITE_FAULT)
+
+    out = result.stdout + result.stderr
+    args = (op, result.returncode, out[-2500:])
+    assert result.returncode == 0, args
+    assert edited.read_bytes() == before, args  # kept, as the edit asks
+    warned = [line for line in out.splitlines() if "[!]" in line]
+    record = [line for line in warned if ".git/apm" in line]
+    kept = [line for line in warned if entry.lstrip("/") in line]
+    assert len(record) == 1, args
+    assert len(kept) == 1 and "edited" in kept[0], args
+    personal = [line for line in warned if "personal" in line or ".git/" in line]
+    assert sorted(record + kept) == sorted(personal), args  # no other personal-layer [!]

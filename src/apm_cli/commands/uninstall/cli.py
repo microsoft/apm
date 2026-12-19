@@ -424,7 +424,11 @@ def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, bef
         notes = unfailing_state_write(
             lockfile_path.parent,
             lambda: retire_uninstalled(
-                lockfile_path.parent, lockfile, before=before, named=logger.progress
+                lockfile_path.parent,
+                lockfile,
+                before=before,
+                named=logger.progress,
+                noted=logger.warning,
             ),
             logger,
             what="this clone's personal file records",

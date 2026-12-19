@@ -1019,7 +1019,9 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool
     try:
         notes = unfailing_state_write(
             project_root,
-            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            lambda: retire_uninstalled(
+                project_root, lockfile, named=logger.progress, noted=logger.warning
+            ),
             logger,
             what="this clone's personal file records",
             after="APM will retry on the next command",
