@@ -773,7 +773,7 @@ def _resolve_and_persist_chain(
         segment = [(level.policy, level.source, level)]
         current = level.policy
         while current.extends:
-            next_ref = current.extends
+            next_ref = _ref_kind.extends_from(current.extends, segment[-1][1])
             # Host pin enforcement: must validate BEFORE any fetch so we never
             # call git credential fill against an attacker-controlled host.
             _validate_extends_host(leaf_host, next_ref)

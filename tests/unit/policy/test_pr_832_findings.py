@@ -275,6 +275,57 @@ class TestViolationSubjectsContract:
         assert subject.reason == "boom: a, b"
         assert subject.remedy is None
 
+    def test_unmanaged_files_warn_uses_warn_action_label(self):
+        from apm_cli.policy.attribution import value_hit
+
+        check = CheckResult(
+            name="unmanaged-files",
+            passed=True,
+            message="governance directory '.claude' links outside the project",
+            details=["governance directory '.claude' links outside the project"],
+            rule_hits=(value_hit(0, "unmanaged_files.action", "warn"),),
+        )
+        (subject,) = check.violation_subjects()
+        assert subject.ref == "unmanaged_files.action: warn"
+
+    def test_unmanaged_files_deny_keeps_deny_action_label(self):
+        from apm_cli.policy.attribution import value_hit
+
+        check = CheckResult(
+            name="unmanaged-files",
+            passed=False,
+            message="1 unmanaged file(s) found",
+            details=["hand-written.instructions.md"],
+            rule_hits=(value_hit(0, "unmanaged_files.action", "deny"),),
+        )
+        (subject,) = check.violation_subjects()
+        assert subject.ref == "unmanaged_files.action: deny"
+
+    def test_unmanaged_files_mixed_chain_keeps_deny_action_label(self):
+        from apm_cli.policy.attribution import value_hit
+
+        check = CheckResult(
+            name="unmanaged-files",
+            passed=False,
+            message="2 unmanaged file(s) found",
+            details=["a.md", "b.md"],
+            rule_hits=(
+                value_hit(0, "unmanaged_files.action", "warn"),
+                value_hit(1, "unmanaged_files.action", "deny"),
+            ),
+        )
+        (subject,) = check.violation_subjects()
+        assert subject.ref == "unmanaged_files.action: deny"
+
+    def test_unmanaged_files_passing_without_warn_hit_keeps_default_label(self):
+        check = CheckResult(
+            name="unmanaged-files",
+            passed=True,
+            message="No unmanaged files in governance directories",
+        )
+        (subject,) = check.violation_subjects()
+        assert subject.ref == "unmanaged_files.action: deny"
+
 
 # ──────────────────────────────────────────────────────────────────────
 # #7: cache path containment

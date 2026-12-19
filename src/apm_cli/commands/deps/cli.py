@@ -947,6 +947,8 @@ def _build_dep_tree(apm_dir):
         if apm_yml_path.exists():
             root_package = APMPackage.from_apm_yml(apm_yml_path)
             project_name = root_package.name
+    except InvalidManifestError:
+        raise  # refused as every apm.yml reader refuses it, never a fallback root (#7081)
     except Exception:
         pass
 
