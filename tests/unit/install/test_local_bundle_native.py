@@ -933,7 +933,7 @@ def test_audit_reads_an_unsafe_or_missing_receipt_name_as_a_finding(
     )
     receipt.parent.mkdir(parents=True)
     plugins = {"escape": {"name": "../x", "fingerprint": "f"}, "nameless": {"fingerprint": "f"}}
-    receipt.write_text(json.dumps({"root": root, "plugins": plugins}), encoding="utf-8")
+    receipt.write_text(json.dumps({"version": 1, "root": root, "plugins": plugins}), "utf-8")
 
     found = audit_bundle_natives(project, lambda: None, user_scope=False)
 

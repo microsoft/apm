@@ -59,7 +59,7 @@ def audit_bundle_natives(
         try:
             intact = copy.is_dir() and not copy.is_symlink()
             intact = intact and compute_native_plugin_hash(copy) == record.get("fingerprint")
-        except OSError:
+        except (OSError, ValueError):  # a link inside the copy refuses as PathTraversalError
             intact = False
         if not intact:
             found.append(

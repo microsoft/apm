@@ -66,6 +66,7 @@ from .local_bundle_native_receipt import (  # the receipt layer's owner
     _suppress_copilot,
     _sync_registry,
     _write_settings,
+    refuse_linked_settings,
 )
 
 _MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
@@ -221,6 +222,7 @@ def _stage_or_refuse(
     try:
         receipt = _Receipt.load(deploy_root, user_scope=user_scope)
         receipt.verify(deploy_root, user_scope=user_scope)
+        refuse_linked_settings(deploy_root, user_scope=user_scope)
         _refuse_claimed(receipt, plan)
         staging, fingerprint = _staged_projection(plan, plan.source)
         weakref.finalize(plan, shutil.rmtree, str(staging), True)  # a run that never publishes
@@ -426,6 +428,7 @@ def publish_bundle_native(
             )
         return
     _refuse_claimed(receipt, plan)
+    refuse_linked_settings(deploy_root, user_scope=user_scope)
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
     fresh = not (root / plan.name).exists()
     owned = receipt.plugins.get(plan.slug, {}).get("name") == plan.name
