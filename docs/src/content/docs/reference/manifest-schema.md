@@ -548,6 +548,8 @@ The value MUST be a bare hostname: no scheme, port, or path. Each manifest uses 
 
 Contains three OPTIONAL lists: `apm` for agent primitive packages, `mcp` for MCP servers, and `lsp` for LSP servers. Each list entry is either a string shorthand or a typed object. Additional keys MAY be present for future dependency types; conforming resolvers MUST ignore unknown keys for resolution but MUST preserve them when reading and rewriting manifests.
 
+An `apm` or `mcp` value that is not a list, such as a single string (`apm: ./pkg`) or a mapping, is refused, naming the field, its line and the fix: write it as a list (`apm: ["./pkg"]`). An empty value (`apm:`, `[]` or `{}`) declares nothing. These commands read `apm.yml` through the manifest reader and refuse such a value before they write anything: `apm approve`, `apm audit`, `apm compile`, `apm config`, `apm deny`, `apm deps list`, `apm deps tree`, `apm deps update`, `apm install`, `apm lock`, `apm mcp install`, `apm pack`, `apm preview`, `apm prune`, `apm targets`, `apm targets add`, `apm targets remove`, `apm uninstall` and `apm update`. They exit 1, except these, which exit 2 through their usage-error path: `apm mcp install`, `apm targets`, `apm targets add` and `apm targets remove`; with its `--mcp` option, install also exits 2, a usage error as in 1.0.0. `apm pack` reads `devDependencies` raw and never ships them, so an invalid dev bucket is not checked there.
+
 ---
 
 ### 4.1. `dependencies.apm` -- `list<ApmDependency>`

@@ -205,6 +205,7 @@
         "src/apm_cli/install/listing_capability.py",
         "src/apm_cli/install/lock_projection.py",
         "src/apm_cli/install/read_set.py",
+        "src/apm_cli/install/read_set_rmtree.py",
         "src/apm_cli/install/static_notices.py",
         "src/apm_cli/install/verdict_core.py",
         "src/apm_cli/install/verdict_git.py",
@@ -710,6 +711,13 @@
         "install-deployment-local-bundle-hook-retirement",
         "install-deployment-bundle-markdown-recheck-once"
       ]
+    },
+    {
+      "id": "frontmatter-hooks",
+      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named",
+      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
+      "selectors": ["src/apm_cli/security/frontmatter_hooks.py"],
+      "guards": ["install-deployment-frontmatter-hooks-owner"]
     },
     {
       "id": "claude-agents-md-instruction-routing",

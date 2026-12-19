@@ -169,3 +169,49 @@ def test_a_write_that_drops_every_planned_hook_never_records_hooks_deployed(
     assert rebuilt.hook_source_selection.descriptors_for("claude") == []
     assert ctx.package_exec_status["acme/hooks"] == "gated_pending_approval"
     assert ctx.package_exec_allowed_types["acme/hooks"] == ("bin",)
+
+
+def test_a_pinned_hooked_skill_changed_before_the_write_is_parked_not_deployed(
+    tmp_path: Path,
+) -> None:
+    """A hooked skill admitted on its pin is judged again at the write, like a hook file.
+
+    Between planning and the write (a later package's trust question holds the run
+    open) a script of the skill changes: the write-time recheck drops the skill and
+    names it, instead of deploying bytes its approval never saw.
+    """
+    from apm_cli.install.deployment_plan import _recheck_hook_pins
+    from apm_cli.security.trust import HookFileAdmission
+    from apm_cli.security.trust_fingerprint import skill_hook_fingerprint
+
+    (tmp_path / "apm.yml").write_text("name: skills\nversion: 1.0.0\n", encoding="ascii")
+    skill = tmp_path / ".apm" / "skills" / "hooked"
+    skill.mkdir(parents=True)
+    skill_md = skill / "SKILL.md"
+    skill_md.write_text("---\nname: hooked\nhooks:\n  Stop: []\n---\n", encoding="ascii")
+    script = skill / "run.sh"
+    script.write_text("#!/bin/sh\necho approved\n", encoding="ascii")
+    item = ".apm/skills/hooked/SKILL.md"
+    pin = skill_hook_fingerprint(tmp_path, skill_md)
+    grants = {"executables": {"allow": {"acme/skills": {"hooks": {item: pin}}}}}
+    ctx = build_exec_trust_context(policy=None, project_data=grants)
+    admission = HookFileAdmission(ctx, ("acme/skills",), tmp_path)
+    claude = SimpleNamespace(name="claude", primitives={"skills": object()})
+    source = DeployableSourcePlan.create(
+        SimpleNamespace(install_path=tmp_path),
+        [claude],
+        skill_subset=None,
+        hooks_approved=True,
+        canvas_approved=False,
+        skip_bin=True,
+        hook_file_admitted=admission,
+    )
+    assert ".apm/skills/hooked/run.sh" in source.paths
+
+    script.write_text("#!/bin/sh\necho changed\n", encoding="ascii")
+    reported: list = []
+    rebuilt = _recheck_hook_pins(admission, lambda now, **kw: reported.extend(now.parked), source)
+
+    assert ".apm/skills/hooked/run.sh" not in rebuilt.paths
+    assert ".apm/skills/hooked/SKILL.md" not in rebuilt.paths
+    assert [(i, r) for i, r in reported] == [(item, "definition-changed")]

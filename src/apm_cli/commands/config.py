@@ -21,6 +21,19 @@ from ..version import get_version
 from . import self_update as self_update_command
 from ._helpers import HIGHLIGHT, RESET, _get_console, _load_apm_config
 
+
+def _project_manifest(logger: CommandLogger) -> dict | None:
+    """apm.yml for the configuration table; an apm.yml the read owner refuses (#7081)
+    exits 1 with its message, like the other readers."""
+    from ..models.manifest_io import InvalidManifestError
+
+    try:
+        return _load_apm_config()
+    except InvalidManifestError as exc:
+        logger.error(render_config_value("apm.yml", exc))
+        sys.exit(1)
+
+
 # Restore builtin since a subcommand is named ``set``
 set = builtins.set
 
@@ -319,8 +332,8 @@ def config(ctx):
             config_table.add_column("Value", style="cyan")
 
             # Show apm.yml if in project
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 _add_table_row(config_table, "Project", "Name", apm_config.get("name", "Unknown"))
                 _add_table_row(config_table, "", "Version", apm_config.get("version", "Unknown"))
                 _add_table_row(config_table, "", "Entrypoint", apm_config.get("entrypoint", "None"))
@@ -414,8 +427,8 @@ def config(ctx):
             # Fallback display
             logger.progress("Current APM Configuration:")
 
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 click.echo(f"\n{HIGHLIGHT}Project (apm.yml):{RESET}")
                 _echo_setting("Name", apm_config.get("name", "Unknown"), indent="  ")
                 _echo_setting("Version", apm_config.get("version", "Unknown"), indent="  ")

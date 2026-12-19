@@ -11,12 +11,15 @@ a process; a plugin can ship `bin/` executables. This page shows a platform team
 decide, for every repository at once, which packages may deploy them, and how to govern
 the lifecycle scripts APM itself runs during install.
 
-Skills, instructions, agents and prompts are text and are never gated.
+Skills, instructions, agents and prompts are text and are never gated, except a skill
+whose frontmatter declares hooks, which waits for the package's approval like its hook
+files.
 
 ## How the gate works
 
-The executables gate covers hooks, MCP servers, LSP servers, `bin/` executables and
-canvas extensions from dependencies. It is **off by default**: everything deploys. It
+The executables gate covers hooks (hook files, and skills whose `SKILL.md` frontmatter
+declares `hooks`), MCP servers, LSP servers, `bin/` executables and canvas extensions
+from dependencies. It is **off by default**: everything deploys. It
 turns on when any of these holds:
 
 - the repository's `apm.yml` has an `executables:` block, even an empty one (the older

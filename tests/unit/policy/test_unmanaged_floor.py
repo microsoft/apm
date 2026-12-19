@@ -135,6 +135,76 @@ def test_a_cached_merged_policy_keeps_its_floor(tmp_path: Path) -> None:
     assert result.passed is False, result
 
 
+@pytest.mark.parametrize(
+    ("ent", "org", "author"),
+    [("warn", "deny", "file:/p/org.yml"), ("deny", "warn", "file:/p/ent.yml")],
+    ids=["org-escalates", "enterprise-deny-holds"],
+)
+def test_a_floor_refusal_names_the_layer_that_set_its_deny_even_from_cache(
+    tmp_path: Path, ent: str, org: str, author: str
+) -> None:
+    # #7091: the repo layer only narrows directories; the deny comes from a parent floor.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    layers = [_layer(ent), _layer(org), _layer(directories=("docs",))]
+    sources = ["file:/p/ent.yml", "file:/p/org.yml", "file:/p/repo.yml"]
+    merged = resolve_policy_chain(layers, sources)
+    reread = with_cached_floors(_layer("deny", ("docs",)), floors_to_cache(merged))
+
+    for rule in (merged.unmanaged_files, reread.unmanaged_files):
+        result = _check_unmanaged_files(root, None, rule)
+
+        assert result.passed is False, result
+        assert result.rule_source == author, result
+
+
+def test_an_unattributed_floor_names_no_policy(tmp_path: Path) -> None:
+    # #7091: a cache entry written before floors kept their source reads as None,
+    # and the refusal names no policy rather than a guessed one.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    old_sidecar = [{"action": "deny", "directories": [], "exclude": None}]
+    reread = with_cached_floors(_layer("deny", exclude=(".cursor/**",)), old_sidecar)
+
+    result = _check_unmanaged_files(root, None, reread.unmanaged_files)
+
+    assert result.passed is False, result
+    assert result.rule_source is None, result
+    # The remedy stays generic: no parenthesised file when the origin is unknown.
+    assert "that checks it to suppress it" in result.details[-1], result.details
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["fresh", "cached-org-chain"])
+def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
+    tmp_path: Path, cached: bool
+) -> None:
+    # #7202 review: enterprise denies docs; org adds secrets with warn (enterprise's deny
+    # wins); repo excludes secrets/**. The secrets finding's deny is enterprise's. A
+    # cached org chain carries no origin for its own merged rule: it may stay generic,
+    # never name org.
+    root = _world(tmp_path, "secrets/key.txt")
+    ent = _layer("deny", ("docs",))
+    org = _layer("warn", ("secrets",))
+    repo = _layer(exclude=("secrets/**",))
+    if cached:
+        org_chain = resolve_policy_chain([ent, org], ["file:/p/ent.yml", "file:/p/org.yml"])
+        rule = org_chain.unmanaged_files
+        reread = with_cached_floors(
+            _layer(rule.action, rule.directories, rule.exclude), floors_to_cache(org_chain)
+        )
+        layers, sources = [reread, repo], ["file:/p/org.yml", "file:/p/repo.yml"]
+    else:
+        layers = [ent, org, repo]
+        sources = ["file:/p/ent.yml", "file:/p/org.yml", "file:/p/repo.yml"]
+
+    result = _check_unmanaged_files(
+        root, None, resolve_policy_chain(layers, sources).unmanaged_files
+    )
+
+    assert result.passed is False, result
+    assert any("secrets/key.txt" in line for line in result.details), result.details
+    assert result.rule_source == (None if cached else "file:/p/ent.yml"), result
+    assert "org.yml" not in result.details[-1], result.details
+
+
 def test_a_resolved_child_chain_keeps_its_floor_over_a_ruleless_base(tmp_path: Path) -> None:
     # T1: an explicit (or admin) source is itself a resolved chain; composing it over
     # a discovered policy with no unmanaged rule must keep the chain's floor.

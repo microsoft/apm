@@ -1035,7 +1035,10 @@ def test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding(tmp_path):
 
     assert chained.passed is False
     assert ".cursor/rules/x.mdc" in "\n".join(chained.details)
-    assert (chained.passed, chained.details) == (alone.passed, alone.details)
+    # Same findings and verdict; only the trailing advice differs: a child's exclude
+    # cannot suppress what the parent flags, so it names the parent's (#7091).
+    assert (chained.passed, chained.details[:-1]) == (alone.passed, alone.details[:-1])
+    assert "of the parent policy that checks it" in chained.details[-1]
 
 
 @pytest.mark.req("req-pl-016")

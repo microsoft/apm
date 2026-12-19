@@ -141,6 +141,9 @@ class UnmanagedFilesPolicy:
     # Each ancestor layer's own effective rule, in chain order (#7084): never authored,
     # not a field (no YAML, cache or equality shape); only inheritance.with_floors sets it.
     floors: ClassVar[tuple[UnmanagedFilesPolicy, ...]] = ()
+    # The redacted source of the layer that set this rule's action, so output names
+    # the policy a floor flags for (#7091); only inheritance.with_origin sets it.
+    origin: ClassVar[str | None] = None
 
     @property
     def effective_action(self) -> str:

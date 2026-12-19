@@ -1115,6 +1115,22 @@ _UNMANAGED_NEXT_ACTION = (
 )
 
 
+# When a parent floor flags an entry, a child's exclude cannot suppress it (#7084), so
+# the hint points at the exclude that does (#7091).
+_UNMANAGED_CHAIN_NEXT_ACTION = (
+    f"Next: {UNMANAGED_FILE_TRACK.clause()}, or add a glob to unmanaged_files.exclude "
+    "of the parent policy that checks it{named} to suppress it; a child policy's "
+    "exclude only narrows its own check."
+)
+
+
+def _unmanaged_chain_next_action(origins: list[str | None]) -> str:
+    """The next-action for an entry a parent floor flags, naming that policy's file when
+    every flagging floor's is known (never a guessed one)."""
+    named = f" ({' and '.join(dict.fromkeys(origins))})" if all(origins) else ""
+    return _UNMANAGED_CHAIN_NEXT_ACTION.format(named=named)
+
+
 def _classify_primitive_type(rel_path: str) -> str | None:
     """Lazily classify an already-flagged unmanaged file by APM convention.
 
@@ -1298,7 +1314,15 @@ def _check_unmanaged_files(
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
     if details:
-        details.append(f"{_TRACK_UNMANAGED}." if narrowed_dirs else _UNMANAGED_NEXT_ACTION)
+        if narrowed_dirs:
+            details.append(f"{_TRACK_UNMANAGED}.")
+        else:
+            by_floor = [
+                floors.origins.get(key) for key in [*floor_only, *(r for r, _ in floors.refused)]
+            ]
+            details.append(
+                _unmanaged_chain_next_action(by_floor) if by_floor else _UNMANAGED_NEXT_ACTION
+            )
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
@@ -1319,7 +1343,16 @@ def _check_unmanaged_files(
             rule_hits=hits,
         )
 
-    # action == "deny"
+    # action == "deny". Only parent floors deny: the refusal names their policy (#7091).
+    own_deny = policy.effective_action == "deny" and (own_count or scan.refused)
+    floor_deny = [
+        floors.origins.get(key)
+        for key, action in [*floors.refused, *floor_only.items()]
+        if action == "deny"
+    ]
+    rule_source = None
+    if floor_deny and all(floor_deny) and not own_deny:
+        rule_source = " and ".join(dict.fromkeys(floor_deny))
     return CheckResult(
         name="unmanaged-files",
         passed=False,
@@ -1327,6 +1360,7 @@ def _check_unmanaged_files(
         details=details,
         notes=notes,
         rule_hits=hits,
+        rule_source=rule_source,
     )
 
 
