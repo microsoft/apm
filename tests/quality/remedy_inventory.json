@@ -1804,10 +1804,10 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {share_arg}",
-      "command": "apm install {share_arg}",
+      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {bundle_path}",
+      "command": "apm install {bundle_path}",
       "placeholders": [
-        "{share_arg}"
+        "{bundle_path}"
       ]
     },
     {
@@ -3610,6 +3610,20 @@
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_route.py::folder_route_fix | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "J11:12",
+      "outcome": "the printed project remedy (declare the bundle in apm.yml, then 'apm install') configures the plugin-root MCP server the imperative copilot install skipped: .mcp.json holds pr-mcp"
+    },
+    {
+      "id": "src/apm_cli/install/bundle_route.py::folder_route_fix | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J11:15",
+      "outcome": "the printed user-scope remedy (declare the bundle in the APM_HOME user manifest, then 'apm install -g' without the bundle argument) installs the declared bundle at user scope"
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",

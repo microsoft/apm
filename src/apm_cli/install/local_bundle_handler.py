@@ -31,12 +31,16 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
+from ..utils.diagnostics import printable_ascii_text
+from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.policy.models import LocalBundleSubjects
 
@@ -79,13 +83,9 @@ def install_local_bundle(  # noqa: PLR0913
     policy_fetch_result=None,
     before_deploy=lambda: None,
 ) -> None:
-    """Deploy a local bundle into project / user scope.
-
-    Validates rejected flags, verifies bundle integrity, resolves install
-    targets, deploys files, and persists ``local_deployed_files`` to the
-    (project or user) lockfile.  Cleans up tarball extraction on exit.
-    """
-    from ..bundle.local_bundle import check_target_mismatch
+    """Deploy a local bundle into project / user scope: validate rejected flags, verify
+    bundle integrity, resolve targets, deploy files, persist ``local_deployed_files`` to
+    the (project or user) lockfile, and clean up tarball extraction on exit."""
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -173,6 +173,7 @@ def install_local_bundle(  # noqa: PLR0913
             admit_bundle,
             bundle_policy_subjects,
             plugin_bundle_integrity,
+            refuse_unadmittable_native,
             refuse_unmanaged_bundle_files,
         )
 
@@ -193,20 +194,32 @@ def install_local_bundle(  # noqa: PLR0913
             integrity_check(False)
         _refuse_corrupt_bundle_hashes(global_, logger)
 
-        from ..bundle.local_bundle import bundle_declares_mcp
+        from ..bundle.local_bundle import bundle_declares_mcp, warn_target_mismatch
 
-        bundle_mcp_deps: list[MCPDependency] = (
+        bundle_mcp_deps = refuse_plugin_root_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
+                dropped=lambda name, why: logger.warning(
+                    f"Skipped MCP server '{printable_ascii_text(name)}' from {bundle_arg}: {why}."
+                ),
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
+            user_scope=global_,
         )
-        bundle_lsp_deps = (
+        bundle_lsp_deps = refuse_plugin_root_servers(
             _parse_bundle_lsp_servers(bundle_info.source_dir)
             if bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
+            kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
@@ -257,13 +270,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy, get_manifest_path(scope), dry_run=dry_run, logger=logger
         )
 
-        # Warn on bundle/install target mismatch.
-        warning = check_target_mismatch(
-            bundle_targets=bundle_info.pack_targets,
-            install_targets=[t.name for t in targets],
-        )
-        if warning:
-            logger.warning(warning)
+        warn_target_mismatch(bundle_info, targets, logger)
 
         if bundle_lsp_deps:
             from apm_cli.install.lsp.integration import require_lsp_capable_target
@@ -273,6 +280,7 @@ def install_local_bundle(  # noqa: PLR0913
             require_lsp_capable_target(
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
+        refuse_unadmittable_native(bundle_info, targets, scope, bundle_arg, logger)
 
         deploy = functools.partial(
             integrate_local_bundle,
@@ -507,13 +515,14 @@ def _parse_legacy_bundle_mcp_servers(
     bundle_dir: Path,
     *,
     bundle_format: str,
+    dropped: Callable[[str, str], None] | None = None,
 ) -> list[MCPDependency]:
     """Parse legacy bundle MCP metadata into self-defined dependencies.
 
     Returns an empty list when the file is missing, malformed, or has no
-    ``mcpServers`` map.  Per-server parsing errors are logged at debug
-    level and the offending entry is dropped so a single bad entry does
-    not block the rest of the bundle's MCP wiring.
+    ``mcpServers`` map. An entry that cannot be read is dropped so a single
+    bad entry does not block the rest of the bundle's MCP wiring, and
+    *dropped* is told its name and why, never silently (#6826).
     """
     _require_legacy_bundle_mcp_format(bundle_format)
     from urllib.parse import urlparse
@@ -546,27 +555,43 @@ def _parse_legacy_bundle_mcp_servers(
         return []
 
     out: list[MCPDependency] = []
+    drop = dropped or (lambda _name, _why: None)
     for name, cfg in servers.items():
-        if not isinstance(name, str) or not isinstance(cfg, dict):
+        if not isinstance(name, str):
+            continue
+        if not isinstance(cfg, dict):
+            drop(name, "its declaration must be an object")
             continue
         spec = dict(cfg)
         transport = str(spec.get("type") or spec.get("transport") or "").strip().lower()
         if transport in {"http", "sse", "streamable-http"}:
             url = spec.get("url")
-            if not isinstance(url, str) or not url:
-                continue
-            parsed = urlparse(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            try:
+                parsed = urlparse(url) if isinstance(url, str) and url else None
+            except ValueError:  # a malformed URL names this server, not the install
+                parsed = None
+            if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                drop(name, f"its {transport} url is missing or not an http(s) URL")
                 continue
             if parsed.username or parsed.password or parsed.fragment:
+                drop(name, "its url carries credentials or a fragment")
                 continue
+        if not transport and "command" in spec:
+            # The declared plugin parser's rule (_mcp_servers_to_apm_deps): a command is stdio.
+            spec["transport"] = "stdio"
         spec["name"] = name
         spec["registry"] = False
         try:
             out.append(MCPDependency.from_dict(spec))
         except (ValueError, TypeError):
-            continue
+            drop(name, _undeclared_reason(spec, transport))
     return out
+
+
+def _undeclared_reason(spec: dict, transport: str) -> str:
+    if not transport and "url" in spec:  # inferring http is a named follow-up (#6826)
+        return 'it declares a url without a type; add "type": "http" to it'
+    return "its declaration is not a valid MCP server"
 
 
 def effective_bundle_allow_map(

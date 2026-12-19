@@ -267,6 +267,13 @@ def _bundle_owner_aliases(owner: str) -> frozenset[str]:
     return frozenset({canonical, owner})
 
 
+def bundle_lsp_owner_holds(lockfile: Any, owner: str) -> bool:
+    """Whether the lock still records an LSP server bundle *owner* deployed (#6826)."""
+    raw = getattr(lockfile, "lsp_config_provenance", None)
+    aliases = _bundle_owner_aliases(owner)
+    return isinstance(raw, dict) and any(token in aliases for token in raw.values())
+
+
 @dataclass(frozen=True)
 class WithdrawnBundleLspServer:
     """A deployed bundle LSP server whose bundle's LSP grant was withdrawn (RA-041)."""

@@ -776,3 +776,37 @@ def test_the_records_file_digest_is_the_same_on_every_os(
     records = (tmp_path / "negative-merged" / "records.json").read_bytes()
     subject = (tmp_path / "negative-merged" / "subjects.txt").read_text(encoding="utf-8")
     assert subject == f"{hashlib.sha256(records).hexdigest()}  records.json\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "declared"), [("packed-declared", True), ("packed", False)], ids=["declared", "control"]
+)
+def test_the_packed_declared_cell_installs_through_the_declared_route(
+    tmp_path: Path, env: str, declared: bool
+) -> None:
+    """#6823: the packed-declared cell installs a Claude bundle at user scope the way
+    `apm pack`'s share line says (declared in ~/.apm/apm.yml); `packed` stays imperative."""
+    import subprocess
+
+    calls: list[list[str]] = []
+
+    class Recording(packed_cells.PackedCell):
+        def run(self, step, argv, cwd, **_kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    cell = Recording(tmp_path / "rh", "claude", env, "user")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "plugin.json").write_text("{}", "utf-8")
+    cell.evidence["artifact"] = {
+        "name": "rh-probe",
+        "sha256": packed_cells.bundle_digest(bundle, cell.tars),
+    }
+
+    cell.apm_install(bundle)
+
+    install = calls[0]
+    manifest = cell.home / ".apm" / "apm.yml"
+    assert (str(bundle) not in install) is declared, install
+    assert (manifest.is_file() and f"- {bundle}" in manifest.read_text("utf-8")) is declared

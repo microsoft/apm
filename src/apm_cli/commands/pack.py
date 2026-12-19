@@ -931,9 +931,12 @@ def _render_bundle_result(
             # A bare 'build/x' would parse as owner/repo; spell it as a path.
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
-            # Only the Claude plugin layout installs imperatively (#3994).
             if fmt == BundleFormat.CLAUDE_PLUGIN:
-                logger.info(f"Share with: apm install {share_arg}")
+                # `apm install <bundle>` installs it whole where it needs a plugin root
+                # (#6823). Absolute and shell-literal, so it runs from any consumer folder;
+                # soft-wrapped so it pastes as printed (#6826).
+                bundle_path = _literal_shell_arg(str(share.resolve()))
+                logger.info(f"Share with: apm install {bundle_path}", soft_wrap=True)
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
             else:
@@ -941,6 +944,23 @@ def _render_bundle_result(
                     f"Share with: apm unpack {share_arg} (deprecated legacy layout; "
                     "pack without --format apm to share with 'apm install')"
                 )
+
+
+# Characters PowerShell reads specially in an unquoted argument.
+_POWERSHELL_SPECIAL = frozenset("'\"$`;&(){}@#,|<>")
+
+
+def _literal_shell_arg(path: str) -> str:
+    """*path* as one argument a pasted shell expands nothing in (#6826).
+
+    Single quotes are literal in POSIX shells and PowerShell; inside them POSIX
+    spells a quote with shlex's splice and PowerShell doubles it.
+    """
+    if sys.platform != "win32":
+        return shlex.quote(path)
+    if not any(ch.isspace() or ch in _POWERSHELL_SPECIAL for ch in path):
+        return path
+    return "'" + path.replace("'", "''") + "'"
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):

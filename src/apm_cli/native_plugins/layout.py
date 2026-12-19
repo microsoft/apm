@@ -54,16 +54,29 @@ def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
 
     A catalog APM did not generate yields nothing; it is never adopted.
     """
+    return frozenset(catalog_sources(root, marketplace))
+
+
+def catalog_sources(root: Path, marketplace: str) -> dict[str, object]:
+    """``{plugin name: source}`` APM's own generated catalog binds (#6826).
+
+    A catalog APM did not generate yields nothing. A name listed twice binds to
+    ``None``: which copy Claude loads is ambiguous, so no binding is proven.
+    """
     catalog = _checked(root, root / CATALOG_RELATIVE)
     if not catalog.is_file():
-        return frozenset()
+        return {}
     try:
         data = json.loads(catalog.read_text(encoding="utf-8"))
         if data.get("name") != marketplace or data.get("owner") != {"name": CATALOG_OWNER}:
-            return frozenset()
-        return frozenset(entry["name"] for entry in data["plugins"])
+            return {}
+        sources: dict[str, object] = {}
+        for entry in data["plugins"]:
+            name = entry["name"]
+            sources[name] = None if name in sources else entry.get("source")
+        return sources
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return frozenset()
+        return {}
 
 
 def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned: bool) -> None:
@@ -405,6 +418,25 @@ def discard_replaced(root: Path, replaced: Path) -> None:
         safe_rmtree(_checked(root, replaced), root)
 
 
+def kept_reason(
+    root: Path, name: str, fingerprint: str | None, fingerprint_of: Fingerprint
+) -> str | None:
+    """Why :func:`retire_plugin` keeps *name*'s root before removing anything, else ``None``.
+
+    A deterministic keep (a user edit, or bytes APM cannot fingerprint), so a caller
+    retiring several roots can refuse before it retires the first (#6826).
+    """
+    destination = _checked(root, root / name)
+    if fingerprint is None or not destination.exists():
+        return None
+    try:
+        if fingerprint_of(destination) != fingerprint:
+            return "it changed since APM wrote it"
+    except (OSError, ValueError, RuntimeError):
+        return "APM cannot read it to confirm it is unchanged"
+    return None
+
+
 def retire_plugin(
     root: Path, name: str, fingerprint: str | None, fingerprint_of: Fingerprint
 ) -> bool:
@@ -417,12 +449,8 @@ def retire_plugin(
     destination = _checked(root, root / name)
     if not destination.exists():
         return True
-    if fingerprint is not None:
-        try:
-            if fingerprint_of(destination) != fingerprint:
-                return False
-        except (OSError, ValueError, RuntimeError):
-            return False
+    if kept_reason(root, name, fingerprint, fingerprint_of) is not None:
+        return False
     try:
         safe_rmtree(destination, root)
     except OSError:
