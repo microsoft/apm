@@ -1,0 +1,16 @@
+{
+  "issue": 7166,
+  "fixed_in": "Unreleased",
+  "summary": "The native plugin install summary suggested /reload-plugins in Claude even when only GitHub Copilot received the plugin. Reload guidance now follows the actual declarations.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_matches_native_declarations"
+  ],
+  "why_missed": "The marketplace journey exercised a shared plugin. It did not check the reload hint against enabledPlugins when a format or target excludes one harness.",
+  "negative_control": "The Claude-only case keeps the original /reload-plugins hint even when Copilot settings record a disabled entry. The shared case requires both instructions."
+}
