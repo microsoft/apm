@@ -319,11 +319,18 @@ def _past_one_tick(path) -> None:
     info = os.lstat(path)
     seen = max(info.st_mtime_ns, info.st_ctime_ns)
     probe = Path(path).parent / f".tick-{Path(path).name}"
+    deadline = time.time_ns() + 10 * (read_set.RACY_GRAIN_NS + read_set.TICK_LAG_NS)
     try:
         while True:
             probe.write_bytes(b"")
             if os.lstat(probe).st_ctime_ns > seen:
                 return
+            now = time.time_ns()
+            if now > deadline:
+                pytest.fail(
+                    f"the filesystem clock never passed {path}: seen {seen} ns, now {now} ns "
+                    "(clock skew, a future timestamp, or ctime that does not move)"
+                )
             time.sleep(read_set.TICK_LAG_NS / 1e10)
     finally:
         probe.unlink(missing_ok=True)

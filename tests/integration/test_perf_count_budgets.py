@@ -538,7 +538,14 @@ def _wait_until_settled(root: Path) -> None:
     from apm_cli.install.read_set import RACY_GRAIN_NS, TICK_LAG_NS
 
     newest = _newest_change_ns(root)
+    deadline = time.time_ns() + 10 * (RACY_GRAIN_NS + TICK_LAG_NS)
     while time.time_ns() - newest <= RACY_GRAIN_NS + TICK_LAG_NS:
+        now = time.time_ns()
+        if now > deadline:
+            pytest.fail(
+                f"inputs under {root} never settled: newest change {newest} ns, now {now} ns "
+                "(clock skew or a future timestamp)"
+            )
         time.sleep(TICK_LAG_NS / 1e9)
 
 
