@@ -52,7 +52,7 @@ def project_with_deps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "  - copilot\n"
         "dependencies:\n"
         "  apm:\n"
-        "    test-org/test-repo: github:test-org/test-repo\n",
+        "    - test-org/test-repo\n",
         encoding="utf-8",
     )
 

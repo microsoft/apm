@@ -65,7 +65,7 @@ def add_mcp_to_apm_yml(
       the CLI exits with code 2.
     - New entry: append, return ``("added", None)``.
     """
-    from ...models.manifest_io import load_manifest_roundtrip
+    from ...models.manifest_io import DependencyListShapeError, load_manifest_roundtrip
     from ...utils.yaml_io import dump_yaml_roundtrip
 
     log = logger if logger is not None else NullCommandLogger()
@@ -75,7 +75,11 @@ def add_mcp_to_apm_yml(
             f"{apm_yml_path}: no apm.yml found. {PROJECT_MANIFEST_MISSING.sentence()}"
         )
     # Round-trip keeps the user's comments and layout (#2000, #2012).
-    data = load_manifest_roundtrip(apm_yml_path) or {}
+    try:
+        data = load_manifest_roundtrip(apm_yml_path) or {}
+    except DependencyListShapeError as exc:
+        # The --mcp entry's usage error (exit 2, as in 1.0.0; QL 15:10/15:46).
+        raise click.UsageError(str(exc)) from exc
 
     section_name = "devDependencies" if dev else "dependencies"
     if section_name not in data or not isinstance(data[section_name], dict):

@@ -2,6 +2,8 @@
 
 ## String forms (in apm.yml `dependencies.apm`)
 
+`dependencies.apm` and `dependencies.mcp` (and their `devDependencies` twins) are lists. A single value such as `apm: ./pkg` (or a mapping) is refused with the fix, write `apm: ["./pkg"]`; the [manifest reference](https://microsoft.github.io/apm/reference/manifest-schema/#4-dependencies) lists the commands that refuse it.
+
 ```yaml
 dependencies:
   apm:
