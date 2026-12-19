@@ -178,11 +178,9 @@ class TestSelfEntryNotSerialized:
         def _boom(*args, **kwargs):
             raise RuntimeError("simulated dump failure")
 
-        monkeypatch.setattr(yaml_io, "yaml_to_str", _boom)
-        try:  # noqa: SIM105
+        monkeypatch.setattr(yaml_io, "machine_yaml_to_str", _boom)
+        with pytest.raises(RuntimeError, match="simulated dump failure"):
             lock.to_yaml()
-        except RuntimeError:
-            pass
         assert _SELF_KEY in lock.dependencies, "to_yaml() must restore self-entry even on exception"
 
 
