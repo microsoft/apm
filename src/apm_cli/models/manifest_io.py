@@ -131,13 +131,16 @@ def _effective_items(node: yaml.MappingNode) -> list[tuple[str, yaml.ScalarNode,
 
 def _reject_single_value_buckets(path: Path, root: yaml.MappingNode | None) -> None:
     """Raise :class:`DependencyListShapeError` for an ``apm:`` or ``mcp:`` bucket that is
-    a single value or a mapping; an empty bucket stays empty, as before."""
+    a single value or a non-empty mapping; an empty bucket (null, ``[]`` or ``{}``)
+    stays empty, as before."""
     for section, _key_node, section_node in _effective_items(root) if root is not None else ():
         if section not in _LIST_SECTIONS or not isinstance(section_node, yaml.MappingNode):
             continue
         for bucket, bucket_node, value_node in _effective_items(section_node):
             if bucket not in _LIST_BUCKETS or isinstance(value_node, yaml.SequenceNode):
                 continue
+            if isinstance(value_node, yaml.MappingNode) and not value_node.value:
+                continue  # `{}` declares nothing, as an empty or null bucket (QL 15:46)
             if isinstance(value_node, yaml.ScalarNode):
                 if value_node.tag == _NULL_TAG:
                     continue

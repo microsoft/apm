@@ -14,7 +14,6 @@ import pytest
 import yaml
 
 from apm_cli.commands.install import _add_mcp_to_apm_yml
-from apm_cli.models.manifest_io import DependencyListShapeError
 
 pytestmark = pytest.mark.component
 
@@ -202,9 +201,7 @@ class TestStructuralRobustness:
         data["dependencies"]["mcp"] = "not a list"
         with open(tmp_apm_yml, "w", encoding="utf-8") as fh:
             yaml.safe_dump(data, fh, sort_keys=False)
-        # The read owner refuses the bucket first (#7081); writer.py's own check stays as
-        # the in-memory guard. Rule (e) edit named by PGM 15:11.
-        with pytest.raises(DependencyListShapeError, match="must be a list"):
+        with pytest.raises(click.UsageError, match="must be a list"):
             _add_mcp_to_apm_yml("foo", "foo", manifest_path=tmp_apm_yml)
 
 

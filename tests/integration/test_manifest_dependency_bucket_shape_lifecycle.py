@@ -113,12 +113,12 @@ def test_a_single_value_dependency_bucket_is_refused_before_any_write(
     assert again.returncode == 0, again.stdout + again.stderr
 
 
-@pytest.mark.parametrize("value", ["", "~"], ids=["empty", "null"])
+@pytest.mark.parametrize("value", ["", "~", "{}"], ids=["empty", "null", "empty-mapping"])
 @pytest.mark.parametrize("bucket", ["apm", "mcp"])
 def test_an_empty_dependency_bucket_installs_and_audits_as_before(
     tmp_path: Path, apm_binary_path: Path, bucket: str, value: str
 ) -> None:
-    """Control (#7081): an empty or null bucket is still an empty list: install and
+    """Control (#7081): an empty, null or ``{}`` bucket declares nothing: install and
     audit --ci pass, and only the other bucket's dependency deploys."""
     project, env, runner = _world(tmp_path, apm_binary_path)
     (project / "apm.yml").write_text(_manifest("dependencies", bucket, value), encoding="ascii")

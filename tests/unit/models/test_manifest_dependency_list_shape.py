@@ -18,8 +18,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
 @pytest.mark.parametrize(
     "bucket",
-    ["  apm:\n", "  apm: ~\n", "  apm: []\n", "  mcp:\n    - srv\n", "  lsp: one\n"],
-    ids=["empty", "null", "empty-list", "list", "other-bucket"],
+    [
+        "  apm:\n",
+        "  apm: ~\n",
+        "  apm: []\n",
+        "  apm: {}\n",
+        "  mcp:\n    - srv\n",
+        "  lsp: one\n",
+    ],
+    ids=["empty", "null", "empty-list", "empty-mapping", "list", "other-bucket"],
 )
 def test_an_empty_or_list_bucket_loads_as_before(tmp_path: Path, bucket: str) -> None:
     manifest = tmp_path / "apm.yml"

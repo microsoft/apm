@@ -21,6 +21,25 @@ from ..version import get_version
 from . import self_update as self_update_command
 from ._helpers import HIGHLIGHT, RESET, _get_console, _load_apm_config
 
+# An apm.yml the read owner refuses (#7081): True refuses like the other readers
+# (message, exit 1); False keeps printing the table without the project rows.
+_REFUSE_INVALID_MANIFEST = True
+
+
+def _project_manifest(logger: CommandLogger) -> dict | None:
+    """apm.yml for the configuration table, or None after naming why it is not read."""
+    from ..models.manifest_io import InvalidManifestError
+
+    try:
+        return _load_apm_config()
+    except InvalidManifestError as exc:
+        if _REFUSE_INVALID_MANIFEST:
+            logger.error(render_config_value("apm.yml", exc))
+            sys.exit(1)
+        logger.warning(render_config_value("apm.yml", exc))
+        return None
+
+
 # Restore builtin since a subcommand is named ``set``
 set = builtins.set
 
@@ -319,8 +338,8 @@ def config(ctx):
             config_table.add_column("Value", style="cyan")
 
             # Show apm.yml if in project
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 _add_table_row(config_table, "Project", "Name", apm_config.get("name", "Unknown"))
                 _add_table_row(config_table, "", "Version", apm_config.get("version", "Unknown"))
                 _add_table_row(config_table, "", "Entrypoint", apm_config.get("entrypoint", "None"))
@@ -414,8 +433,8 @@ def config(ctx):
             # Fallback display
             logger.progress("Current APM Configuration:")
 
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 click.echo(f"\n{HIGHLIGHT}Project (apm.yml):{RESET}")
                 _echo_setting("Name", apm_config.get("name", "Unknown"), indent="  ")
                 _echo_setting("Version", apm_config.get("version", "Unknown"), indent="  ")
