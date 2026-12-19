@@ -484,6 +484,7 @@ _RENAMED_TIE = "Rename one skill to keep both."
     [
         pytest.param("Review", "review", id="case-variant"),
         pytest.param("review", "review", id="same-name"),
+        pytest.param("Review", "other", id="distinct"),
     ],
 )
 def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins(
@@ -493,8 +494,9 @@ def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins
 
     The install that creates the tie prints one [!] line naming both source names,
     both packages, the kept one and the fix; the first declared wins (req-pr-003). A
-    repeat install says nothing. A same-name tie stays silent, as on 1.0.0 (#6300).
-    Uninstalling the winner deploys the other package's copy.
+    repeat install says nothing. A same-name tie stays silent, as on 1.0.0 (#6300),
+    and distinct names (`Review`, `other`) deploy both with no warning. Uninstalling
+    the winner deploys the other package's copy.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     alpha = _publish_skill(world, "alpha", first)
@@ -509,10 +511,12 @@ def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins
 
     text = output(installed)
     warned = [line for line in installed.stdout.splitlines() if _RENAMED_TIE in line]
-    if first == second:
-        assert not warned, text
+    # One [!] in total for a renamed tie (the grouped same-name line never repeats it).
+    bangs = [line for line in installed.stdout.splitlines() if "[!]" in line]
+    if second in (first, "other"):
+        assert not bangs, text
     else:
-        assert len(warned) == 1, text
+        assert len(warned) == 1 and bangs == warned, text
         line = " ".join(warned[0].split())
         assert line.startswith("[!] "), line
         alpha_label, beta_label = f"{HOST}/acme/alpha", f"{HOST}/acme/beta"
@@ -524,6 +528,11 @@ def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins
     copies = _review_copies(consumer)
     assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
     assert all("from alpha" in body for body in copies.values()), (copies, text)
+    if second == "other":  # no tie: beta's skill deploys under its own name
+        others = sorted(consumer.glob("*/skills/other/SKILL.md"))
+        assert [path.parent.parent.parent.name for path in others] == [".agents", ".claude"]
+        assert all("from beta" in path.read_text(encoding="utf-8") for path in others), text
+        return
     lock = world.lock(consumer)
     assert not lock_dep(lock, "acme/beta").get("deployed_files"), lock
 

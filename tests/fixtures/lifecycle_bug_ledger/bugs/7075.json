@@ -14,5 +14,5 @@
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_four_packages_shipping_one_agent_print_one_grouped_warning_line",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_several_same_name_skills_in_one_package_print_one_grouped_line"
   ],
-  "negative_control": "src at main 03fe83c2: both cells fail (three [!] pair blocks for one path; two 'appears more than once' lines); the deployed winner and lockfile bytes are the same with and without --verbose. D2 level: src at main 46038ad6 prints the grouped line as [i], so test_four_packages_shipping_one_agent_print_one_grouped_warning_line and the shadowed-skill cells in test_same_name_skill_winner_lifecycle.py fail on startswith('[!] ')."
+  "negative_control": "src at main 03fe83c2: both cells fail (three [!] pair blocks for one path; two 'appears more than once' lines); the deployed winner and lockfile bytes are the same with and without --verbose. D2 level: src at main 13fe45d6 prints the grouped line as [i], so test_four_packages_shipping_one_agent_print_one_grouped_warning_line and the shadowed-skill cells in test_same_name_skill_winner_lifecycle.py fail on startswith('[!] ')."
 }
