@@ -20,12 +20,18 @@ named in exactly one hint and deployed only after ``apm targets add gemini
 The negative control deletes the lock-recorded harness's folder in Ben's clone:
 the lockfile alone keeps Claude in the team set, so an untracked folder is the
 only thing that makes a harness Ben's.
+
+Alice declares Claude the way the release documents for a team (``apm targets
+add claude``). A harness folder nobody declared is a personal harness, kept out
+of git and not shared by design (targets.md "Personal harnesses"), so it is not
+a team journey.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -133,6 +139,8 @@ def _released_team_project(world: TeamWorld):
         f"---\nname: {AGENT}\ndescription: Triage incoming issues\n---\nTriage the issue.\n",
     )
     release = producer_engine(PRODUCER).command
+    declared = driver.run(alice, ["targets", "add", TEAM], entry_point=release)
+    assert declared.returncode == 0, (PRODUCER, declared.stdout, declared.stderr)
     released = driver.run(alice, ["install"], entry_point=release)
     assert released.returncode == 0, (PRODUCER, released.stdout, released.stderr)
     alice.commit_push(f"team setup with apm {PRODUCER}")
@@ -153,10 +161,7 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     alice, baseline = _released_team_project(world)
     team = _committed(alice)
     deployed = [f"{_skill_dir(TEAM)}/{name}/SKILL.md" for name in SKILLS]
-    # 1.0.0 deploys an undeclared, untracked harness as personal: its files stay on
-    # disk, kept out of git by the APM-managed .git/info/exclude block (targets.md).
-    assert {"apm.yml", LOCKFILE} <= set(team), sorted(team)
-    assert all((alice.project / path).is_file() for path in deployed), deployed
+    assert {"apm.yml", LOCKFILE, *deployed} <= set(team), sorted(team)
 
     first = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert first.returncode == 0, (first.stdout, first.stderr)
@@ -233,8 +238,7 @@ def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path
     alice, _ = _released_team_project(world)
     team = _committed(alice)
     ben = world.dev("ben")
-    # The release never committed the harness folder, so Ben's clone has none.
-    assert not (ben.project / KNOWN_TARGETS[TEAM].root_dir).exists()
+    shutil.rmtree(ben.project / KNOWN_TARGETS[TEAM].root_dir)
 
     result = driver.run(ben, ["install"], terminal_stdin=PTY)
 
