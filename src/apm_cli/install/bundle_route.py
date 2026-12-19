@@ -114,17 +114,14 @@ def declared_route_targets(
     """The targets when ``apm install <bundle>`` installs *bundle_info* declared, else ``None``.
 
     A ``--format claude-plugin`` bundle (a folder or its archive) whose Claude plugin
-    runs something from ``${CLAUDE_PLUGIN_ROOT}`` that the local-bundle route cannot
-    resolve needs a plugin root: for a Claude target it installs exactly as declaring
-    its path in apm.yml does (#6823), so the declared route loads it whole where Claude
-    can, and loose, with its plugin-root paths resolved, where it cannot. A Markdown
-    frontmatter hook that runs from the plugin root routes there only where that route
-    loads the plugin whole: it never rewrites Markdown either, and the local-bundle
-    route skips and names such a file. Every other bundle, and every other target,
-    keeps the local-bundle route, as on 1.0.0.
+    has a manifest installs, for a Claude target, exactly as declaring its path in
+    apm.yml does (#6823, D6 = B): the declared route loads it whole, natively, at
+    both scopes, so one bundle has one installed shape whichever way it is named.
+    A bundle without a manifest, and every other target, keeps the local-bundle
+    route, as on 1.0.0.
     """
     from ..bundle.formats import BundleFormat
-    from ..claude_plugins.admission import claude_manifest_path, loads_whole_at_project
+    from ..claude_plugins.admission import claude_manifest_path
     from ..native_plugins.scopes import CLAUDE
 
     source = getattr(bundle_info, "source_dir", None)
@@ -133,17 +130,36 @@ def declared_route_targets(
     if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
         return None
     manifest = claude_manifest_path(Path(source))
-    if manifest is None:
-        return None
-    if not _runs_from_plugin_root(Path(source), manifest, bundle_info) and not (
-        (global_ or loads_whole_at_project(Path(source)))
-        and _frontmatter_runs_from_plugin_root(Path(source), bundle_info)
-    ):
+    if manifest is None or not _routes_declared(Path(source), manifest, bundle_info, global_):
         return None
     root = Path.home() if global_ else Path.cwd()
     _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
     claude = any(getattr(resolved, "name", None) == CLAUDE for resolved in targets)
     return targets if claude else None
+
+
+# D6 = B (QL 00:05): a Claude plugin bundle with a manifest installs the same shape
+# whether declared or named on the command line, natively. The narrower fallback,
+# native only for a bundle that needs the plugin root, is ``_needs_plugin_root``.
+_EVERY_MANIFEST_BUNDLE_DECLARED = True
+
+
+def _routes_declared(source: Path, manifest: Path, bundle_info: Any, global_: bool) -> bool:
+    """Whether ``apm install <bundle>`` takes the declared route for this Claude plugin."""
+    if _EVERY_MANIFEST_BUNDLE_DECLARED:
+        return True
+    return _needs_plugin_root(source, manifest, bundle_info, global_)
+
+
+def _needs_plugin_root(source: Path, manifest: Path, bundle_info: Any, global_: bool) -> bool:
+    """Whether the plugin runs something from ``${CLAUDE_PLUGIN_ROOT}`` the local-bundle
+    route cannot resolve: an MCP server, a JSON hook, or a Markdown frontmatter hook."""
+    from ..claude_plugins.admission import loads_whole_at_project
+
+    if _runs_from_plugin_root(source, manifest, bundle_info):
+        return True
+    whole = global_ or loads_whole_at_project(source)
+    return whole and _frontmatter_runs_from_plugin_root(source, bundle_info)
 
 
 def _sealed_files(bundle_info: Any) -> dict[str, str]:
