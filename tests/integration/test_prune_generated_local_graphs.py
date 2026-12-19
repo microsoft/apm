@@ -893,6 +893,39 @@ def test_a_row_prune_redraws_under_a_kept_alias_follows_it_when_install_re_recor
     assert second == first
 
 
+def test_prune_rewrites_a_removed_declaring_parent_as_install_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7048 (req-mf-016 (h), writer): seed 1423614487 prunes p1, the first package that
+    declared p2. The pruned lock names p2's surviving declarer, ./vendor/p0 (what install
+    records), so every declaring_parent names a row of the lock and each local anchor
+    stays recomputable; install --frozen then passes and leaves the lock unchanged."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    _check_seed(1423614487, tmp_path, tally={}, until_prune=True)
+    project = tmp_path / "proj"
+    pruned = (project / "apm.lock.yaml").read_bytes()
+    rows = {row["name"]: row for row in _rows(project)}
+
+    frozen = _run(project, "install", "--frozen")
+    monkeypatch.chdir(tmp_path)
+
+    keys = {row.get("local_path") for row in rows.values()} | {
+        f"local:{row['anchored_local_path']}"
+        for row in rows.values()
+        if row.get("anchored_local_path")
+    }
+    dangling = {
+        name: row["declaring_parent"]
+        for name, row in rows.items()
+        if row.get("declaring_parent") and row["declaring_parent"] not in keys
+    }
+    assert dangling == {}, dangling
+    assert rows["p2"]["declaring_parent"] == "./vendor/p0", rows["p2"]
+    assert frozen.exit_code == 0, frozen.output
+    assert (project / "apm.lock.yaml").read_bytes() == pruned
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 @pytest.mark.parametrize(
     ("roots", "q_spelling"),

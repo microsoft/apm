@@ -1161,6 +1161,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
@@ -1171,8 +1172,9 @@
       "partial": "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))",
       "section": "4.3.5",
       "status": "partial",
-      "test_count": 3,
+      "test_count": 4,
       "tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"

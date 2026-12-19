@@ -37,3 +37,45 @@ def test_consumer_recognises_absolute_local_paths_at_project_scope():
         assert DependencyReference.is_local_path(entry), entry
         dependency = DependencyReference.parse(entry)
         assert dependency.is_local and dependency.local_path == entry
+
+
+def _pruned_lock(child: str, extra: str = ""):
+    from apm_cli.deps.lockfile import LockFile
+
+    return LockFile.from_yaml(
+        "lockfile_version: '4'\ndependencies:\n"
+        "- repo_url: _local/p0\n  source: local\n  local_path: ./vendor/p0\n"
+        f"{extra}- repo_url: _local/p2\n  source: local\n{child}"
+    )
+
+
+@pytest.mark.req("req-mf-016")
+def test_a_pruned_lock_records_a_declaring_parent_that_names_a_row():
+    """req-mf-016 (h), writer duty (#7048): declaring_parent names the lock key of the
+    local package that declared the entry. After prune removes that package, the row
+    names its surviving declarer (the row resolved_by names), drops the field when only
+    the root manifest declares it, and keeps it when resolved_by is ambiguous."""
+    from apm_cli.commands.prune import _repoint_stale_declaring_parents
+
+    edge = "  local_path: ../p2\n  anchored_local_path: vendor/p2\n"
+    repointed = _pruned_lock(f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p1\n{edge}")
+    rooted = _pruned_lock("  local_path: ./vendor/p2\n  declaring_parent: ./vendor/p1\n")
+    twin = "- repo_url: _local/p0\n  source: local\n  local_path: ./other/p0\n"
+    ambiguous = _pruned_lock(
+        f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p1\n{edge}", extra=twin
+    )
+    kept = _pruned_lock(f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p0\n{edge}")
+
+    for lock in (repointed, rooted, ambiguous, kept):
+        _repoint_stale_declaring_parents(lock)
+
+    def parent(lock):
+        (row,) = [r for r in lock.dependencies.values() if r.repo_url == "_local/p2"]
+        return row.declaring_parent
+
+    assert [parent(lock) for lock in (repointed, rooted, ambiguous, kept)] == [
+        "./vendor/p0",
+        None,
+        "./vendor/p1",
+        "./vendor/p0",
+    ]
