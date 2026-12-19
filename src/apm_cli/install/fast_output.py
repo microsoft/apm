@@ -254,7 +254,6 @@ def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
     full run's bytes (#6616). ``None`` (the team-only line) outside an overlay run."""
     from types import SimpleNamespace
 
-    from apm_cli.install.harness_overlay import personal_choice, personal_targets, selection_line
     from apm_cli.install.overlay_state import in_git_checkout
     from apm_cli.install.team_split import manifest_split
     from apm_cli.lens.ci_scope import is_ci
@@ -262,6 +261,9 @@ def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
     split = manifest_split(project_root, manifest)
     if split is None or split.mode == "legacy" or is_ci() or not in_git_checkout(project_root):
         return None
+    from apm_cli.install.harness_overlay import personal_targets, selection_line
+    from apm_cli.install.personal_detection import personal_choice
+
     # A replay follows a full run that saved the choice: no untracked-folder git probe.
     chosen = personal_targets(split, personal_choice(project_root, probe_untracked=False))
     ctx = SimpleNamespace(

@@ -110,9 +110,9 @@ _NAMES = "diff-apply-personal-names"
 def _selected_personal(project_root: Path) -> tuple[str, ...]:
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.diff_apply import Decline
-    from apm_cli.install.harness_overlay import personal_choice, personal_targets
     from apm_cli.install.overlay_state import in_git_checkout
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+    from apm_cli.install.personal_detection import personal_choice
     from apm_cli.install.team_split import manifest_split
     from apm_cli.models.apm_package import APMPackage
 
@@ -122,6 +122,8 @@ def _selected_personal(project_root: Path) -> tuple[str, ...]:
         choice = personal_choice(project_root, probe_untracked=False)
         if not choice.harnesses:
             return ()  # no personal harness: no team inference (no git) on this path
+        from apm_cli.install.harness_overlay import personal_targets
+
         split = manifest_split(project_root, APMPackage.from_apm_yml(manifest_file(project_root)))
         if split is None:
             return ()

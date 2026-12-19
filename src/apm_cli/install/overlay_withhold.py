@@ -737,7 +737,7 @@ def home_harness_roots() -> list[str]:
     """The home root of every harness detection reads (#6608 C3d): a verdict record
     keys their kind, so a harness installed after it misses the record and the full
     run detects it; the hit itself then never imports the detection owners."""
-    from apm_cli.install.harness_overlay import _harness_home_dir, _known_harnesses
+    from apm_cli.install.personal_detection import _harness_home_dir, _known_harnesses
     from apm_cli.integration.targets import PathTraversalError, resolve_user_root
 
     roots = set()
@@ -824,9 +824,8 @@ def _recorded_replay_refusal(
     project_root: Path, manifest, state: dict, saved, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
     """:func:`_readable_replay_refusal` once something personal is recorded or probed."""
-    from apm_cli.install.harness_overlay import personal_choice
-    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.personal_detection import personal_choice
 
     receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     # A verdict record keys the home roots, the config and the harness folders; outside
@@ -835,6 +834,8 @@ def _recorded_replay_refusal(
     found = personal_choice(project_root).harnesses if probe else ()  # config, home, untracked
     if not (receipt or saved or found):
         return None
+    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
+
     if manifest is None:
         from apm_cli.core.scope import manifest_file
         from apm_cli.models.apm_package import APMPackage

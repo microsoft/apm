@@ -1,0 +1,21 @@
+{
+  "issue": 7130,
+  "pr": 7130,
+  "fixed_in": "Unreleased",
+  "summary": "An unchanged apm install that is not a replay (the attested fast apply) loaded the personal-overlay decision stack and the marketplace owner with nothing to judge: 1.0.0 imported 62 more modules than 0.42.0 on that path (+7.7% CPU, Linux binary). The user-state capture read -g through marketplace.catalog_origin; the personal check, the personal-name selection, the replay's target line and the service decision imported harness_overlay (and its hints, notes, policy, retire, services and target-edit owners) before their early returns; the cleanup phase imported overlay_pull_risk at module level. -g now comes from core.scope, personal detection lives in personal_detection, each caller imports harness_overlay only past its gate and the service decision from its owner overlay_services; every check, decision and refusal is unchanged (no-op 784 -> 773 modules, 451 -> 440 apm_cli, macOS source; 0.42.0 = 721 / 405).",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the count budget counted fs, git, http and engine calls but never imported modules, so a no-op install that loaded the overlay and marketplace owners on every run passed every row; #7128 added the import.modules counter but budgets it only on install-noop-replay.",
+  "regression_tests": [
+    "tests/integration/test_install_noop_import_budget.py::test_the_user_state_capture_outside_a_user_scope_command_loads_no_marketplace",
+    "tests/integration/test_install_noop_import_budget.py::test_the_personal_check_with_nothing_personal_loads_no_overlay_decision_stack",
+    "tests/integration/test_install_noop_import_budget.py::test_the_no_op_render_with_nothing_personal_loads_no_harness_overlay",
+    "tests/integration/test_install_noop_import_budget.py::test_an_unusual_overlay_record_still_refuses_the_replay",
+    "tests/integration/test_perf_count_budgets.py::test_journey_stays_within_its_count_budget[install-noop]"
+  ],
+  "negative_control": "on 9d3bf86c (#7128) each probe fails: the capture loads apm_cli.marketplace.*, the personal check loads harness_overlay, overlay_pull_risk, overlay_policy, overlay_services, overlay_retire and overlay_notes, and the render probe loads harness_overlay and overlay_pull_risk. The four red-team states (symlink, empty file, dangling link, directory at the overlay record) refuse the replay with 'personal harness record unreadable' before and after."
+}
