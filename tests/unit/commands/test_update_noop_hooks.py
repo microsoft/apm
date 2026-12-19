@@ -1,0 +1,152 @@
+"""Unit tests for balanced pre/post lifecycle hooks on ``apm update`` (#7043)."""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+from click.testing import CliRunner
+
+from apm_cli.cli import cli
+from apm_cli.core.lifecycle_scripts import DeferredPreInstall
+from apm_cli.install.plan import PlanEntry, UpdatePlan
+from apm_cli.models.results import InstallResult
+
+
+def _write_project(project_dir: Path) -> None:
+    manifest = {
+        "name": "test-project",
+        "version": "1.0.0",
+        "dependencies": {"apm": ["org/pkg"]},
+        "lifecycle": {
+            event: [{"type": "command", "run": f"echo {event}"}]
+            for event in ("pre-update", "pre-install", "post-install", "post-update")
+        },
+    }
+    (project_dir / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (project_dir / "apm.lock.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "lockfile_version": "1",
+                "dependencies": [
+                    {
+                        "repo_url": "org/pkg",
+                        "resolved_commit": "a" * 40,
+                        "resolved_ref": "main",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _run_update(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    args: list[str],
+    plan: UpdatePlan | None,
+    proceeded_result: bool = False,
+) -> tuple[object, list[str]]:
+    monkeypatch.chdir(tmp_path)
+    _write_project(tmp_path)
+    fired: list[str] = []
+
+    def fake_fire(event_name: str, **_kwargs):
+        if _kwargs.get("enabled", True):
+            fired.append(event_name)
+
+    def fake_fire_pre(self):
+        fired.append("pre-install")
+
+    def fake_install(*_args, **kwargs):
+        plan_cb = kwargs.get("plan_callback")
+        proceed = plan_cb(plan) if (plan is not None and plan_cb is not None) else False
+        res = InstallResult(installed_count=1 if proceed else 0)
+        if proceed and proceeded_result:
+            res.post_install = lambda: fired.append("post-install")
+        return res
+
+    with (
+        patch("apm_cli.commands.update._fire_update_scripts", side_effect=fake_fire),
+        patch.object(DeferredPreInstall, "fire", fake_fire_pre),
+        patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
+        patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
+        patch("apm_cli.commands.update._cache_module_rehydration_noop", create=True),
+        patch("apm_cli.commands.update._module_cache_needs_rehydration", return_value=False),
+        patch("apm_cli.commands.update._locked_copy_contradicts_lock", return_value=frozenset()),
+        patch("apm_cli.commands.update._executables_need_reconcile", return_value=False),
+        patch("apm_cli.commands.update._gate_retirements_pending", return_value=False),
+        patch("apm_cli.commands.update._enforce_policy_without_changes"),
+        patch("apm_cli.commands.update._run_mcp_lsp_integration"),
+    ):
+        result = CliRunner().invoke(cli, ["update", *args])
+
+    return result, fired
+
+
+def test_update_noop_runs_post_install_and_post_update(tmp_path: Path, monkeypatch) -> None:
+    """An approved no-op ``apm update`` runs all four hooks in order."""
+    plan = UpdatePlan(entries=(PlanEntry(dep_key="org/pkg", action="unchanged"),))
+    result, fired = _run_update(tmp_path, monkeypatch, args=["--yes"], plan=plan)
+
+    assert result.exit_code == 0, result.output
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"]
+
+
+def test_update_unplanned_noop_runs_post_install_and_post_update(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When ``plan_callback`` is never called, post hooks still pair with pre hooks."""
+    result, fired = _run_update(tmp_path, monkeypatch, args=["--yes"], plan=None)
+
+    assert result.exit_code == 0, result.output
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"]
+
+
+def test_update_with_changes_keeps_hook_order_without_double_post_install(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A normal update with changes runs each hook once via ``result.post_install``."""
+    entry = PlanEntry(
+        dep_key="org/pkg",
+        display_name="org/pkg",
+        action="update",
+        old_resolved_ref="main",
+        old_resolved_commit="a" * 40,
+        new_resolved_ref="main",
+        new_resolved_commit="b" * 40,
+    )
+    plan = UpdatePlan(entries=(entry,))
+    result, fired = _run_update(
+        tmp_path,
+        monkeypatch,
+        args=["--yes"],
+        plan=plan,
+        proceeded_result=True,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"]
+
+
+def test_update_dry_run_and_declined_run_no_hooks(tmp_path: Path, monkeypatch) -> None:
+    """``--dry-run`` and declined updates run neither pre nor post hooks."""
+    plan_noop = UpdatePlan(entries=(PlanEntry(dep_key="org/pkg", action="unchanged"),))
+    dry_res, dry_fired = _run_update(tmp_path, monkeypatch, args=["--dry-run"], plan=plan_noop)
+    assert dry_res.exit_code == 0, dry_res.output
+    assert dry_fired == []
+
+    entry = PlanEntry(
+        dep_key="org/pkg",
+        display_name="org/pkg",
+        action="update",
+        old_resolved_ref="main",
+        old_resolved_commit="a" * 40,
+        new_resolved_ref="main",
+        new_resolved_commit="b" * 40,
+    )
+    plan_changed = UpdatePlan(entries=(entry,))
+    declined_res, declined_fired = _run_update(tmp_path, monkeypatch, args=[], plan=plan_changed)
+    assert declined_res.exit_code == 1, declined_res.output
+    assert declined_fired == []
