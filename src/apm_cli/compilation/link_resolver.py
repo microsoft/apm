@@ -28,6 +28,8 @@ dict = builtins.dict
 
 # A compile-lookup probe that refuses the link: it stays as written (#7162).
 _REFUSED = object()
+# The longest file or folder name, in bytes, that filesystems accept (NAME_MAX).
+_NAME_MAX = 255
 
 
 @dataclass
@@ -551,6 +553,10 @@ class UnifiedLinkResolver:
         """*path_part* read from *root*: the file, ``None`` when it is not there, or
         ``_REFUSED`` when the link must stay as written (it leaves the package, or the
         filesystem cannot answer for it), with no fallback by name (#7162)."""
+        # A name no filesystem can hold (NAME_MAX, 255 bytes) is refused before any
+        # filesystem call: POSIX raises for it, Windows quietly reports it absent.
+        if any(len(part.encode("utf-8")) > _NAME_MAX for part in re.split(r"[\\/]", path_part)):
+            return _REFUSED
         try:
             # Containment is decided on the lexical path first, so a ../ link out of
             # the package never touches the filesystem outside it.
