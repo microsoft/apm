@@ -794,41 +794,50 @@ def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_writte
     assert (consumer / _DEPLOYED[other]).is_file(), text
 
 
-def test_a_user_scope_plugin_root_frontmatter_skip_names_the_user_scope_remedy(
-    tmp_path: Path, apm_binary_path: Path
+_REAPPROVE = re.compile(r"Re-approve: (apm approve -g \S+)")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
 ) -> None:
-    """FU-6826a x #6823 FfeBf (trio composition): at -g the skip line for an approved
-    command whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT} names the user
-    manifest and 'apm install -g', never the project's apm.yml and plain 'apm install'."""
+    """Copilot #7186 local_bundle_inventory.py:73: no route rewrites Markdown, so at -g
+    a packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT}
+    routes the bundle to the declared route, which loads the plugin whole: parked
+    until approved, never skipped, and the printed approval works (the packed
+    bundle's manifest is its root plugin.json, which approve now finds)."""
+    import shlex
+
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    bundle, _ = _bundle(world, tmp_path, "command")
-    packed = bundle / _PACKED["command"]
+    bundle, _ = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
     packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
     lock = load_yaml(bundle / "apm.lock.yaml")
-    lock["pack"]["bundle_files"][_PACKED["command"]] = hashlib.sha256(
-        packed.read_bytes()
-    ).hexdigest()
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
     dump_yaml(lock, bundle / "apm.lock.yaml")
-    info = detect_local_bundle(bundle)
-    key = local_bundle_approval_key(
-        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
-    )
-    home = world.isolated.home
+    home, cwd = world.isolated.home, world.isolated.work_root
     (home / ".claude").mkdir(exist_ok=True)
-    user_manifest = home / ".apm" / "apm.yml"
-    write(user_manifest, "name: user\nversion: 0.1.0\ntargets: [claude]\n")
-    manifest = load_yaml(user_manifest)
-    manifest["executables"] = {"allow": {key: {"hooks": True}}}
-    dump_yaml(manifest, user_manifest)
+    user_manifest = write(
+        home / ".apm" / "apm.yml",
+        "name: user\nversion: 0.1.0\ntargets: [claude]\nexecutables: {}\n",
+    )
 
-    # A credential value that is also a word of the skip line (#6826 thread :84).
-    world.env["API_PASSWORD"] = "frontmatter"
+    first = world.apm(cwd, "install", "-g", str(bundle), "--no-policy")
 
-    text = output(world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy"))
+    text = output(first)
+    assert "Skipped packed bundle file" not in text, text
+    assert str(bundle) in user_manifest.read_text(encoding="utf-8"), text  # declared
+    assert not (home / _DEPLOYED[hooked]).exists(), text  # parked: nothing loose
+    hints = _REAPPROVE.findall(first.stdout + first.stderr)
+    assert len(hints) == 1, text
+    approved = world.apm(cwd, *shlex.split(hints[0])[1:])  # the hint as printed
+    assert "Approved" in output(approved), output(approved)
 
-    assert not (home / ".claude" / "commands" / "run.md").exists(), text
-    flat = " ".join(text.split())
-    assert "Skipped packed bundle file" in flat and "${CLAUDE_PLUGIN_ROOT}" in flat, text
-    assert "'apm install -g' without the bundle argument" in flat, text
-    assert "in apm.yml, then run 'apm install'." not in flat, text
-    assert "frontmatter" not in flat, text  # the whole skip line is masked, not only its command
+    world.apm(cwd, "install", "-g", "--no-policy")
+
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, v in (settings.get("enabledPlugins") or {}).items() if v is True]
+    assert [k.split("@", 1)[0] for k in enabled] == ["fmpkg"], settings
+    plugin = home / ".agents" / "plugins" / "fmpkg"
+    assert "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh" in (plugin / _PACKED[hooked]).read_text("utf-8")
+    assert not (home / _DEPLOYED[hooked]).exists()  # loaded from the plugin, not loose

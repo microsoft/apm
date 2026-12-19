@@ -103,7 +103,8 @@ def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A bundle server with a command and no type is stdio, as the declared plugin
-    parser reads it; a url without a type is not inferred (#6826)."""
+    parser reads it, and the Claude config records it with ``"type": "stdio"``; a url
+    without a type is not inferred (#6826)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "url-source"
     (source / ".apm" / "skills" / "s").mkdir(parents=True)
@@ -133,4 +134,5 @@ def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
     deployed = json.loads(written.read_text(encoding="utf-8"))["mcpServers"]
     assert deployed["cmd-only"]["command"] == "node", deployed
     assert deployed["cmd-only"]["args"] == ["server.js"], deployed
+    assert deployed["cmd-only"].get("type") == "stdio", deployed
     assert "url-only" not in deployed, deployed

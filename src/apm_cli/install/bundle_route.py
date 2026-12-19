@@ -113,11 +113,14 @@ def declared_route_targets(
     runs something from ``${CLAUDE_PLUGIN_ROOT}`` that the local-bundle route cannot
     resolve needs a plugin root: for a Claude target it installs exactly as declaring
     its path in apm.yml does (#6823), so the declared route loads it whole where Claude
-    can, and loose, with its plugin-root paths resolved, where it cannot. Every other
-    bundle, and every other target, keeps the local-bundle route, as on 1.0.0.
+    can, and loose, with its plugin-root paths resolved, where it cannot. A Markdown
+    frontmatter hook that runs from the plugin root routes there only where that route
+    loads the plugin whole: it never rewrites Markdown either, and the local-bundle
+    route skips and names such a file. Every other bundle, and every other target,
+    keeps the local-bundle route, as on 1.0.0.
     """
     from ..bundle.formats import BundleFormat
-    from ..claude_plugins.admission import claude_manifest_path
+    from ..claude_plugins.admission import claude_manifest_path, loads_whole_at_project
     from ..native_plugins.scopes import CLAUDE
 
     source = getattr(bundle_info, "source_dir", None)
@@ -126,12 +129,25 @@ def declared_route_targets(
     if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
         return None
     manifest = claude_manifest_path(Path(source))
-    if manifest is None or not _runs_from_plugin_root(Path(source), manifest, bundle_info):
+    if manifest is None:
+        return None
+    if not _runs_from_plugin_root(Path(source), manifest, bundle_info) and not (
+        (global_ or loads_whole_at_project(Path(source)))
+        and _frontmatter_runs_from_plugin_root(Path(source), bundle_info)
+    ):
         return None
     root = Path.home() if global_ else Path.cwd()
     _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
     claude = any(getattr(resolved, "name", None) == CLAUDE for resolved in targets)
     return targets if claude else None
+
+
+def _sealed_files(bundle_info: Any) -> dict[str, str]:
+    """The bundle's ``pack.bundle_files``: the files its lock sealed."""
+    lock = getattr(bundle_info, "lockfile", None)
+    pack = lock.get("pack") if isinstance(lock, dict) else None
+    files = pack.get("bundle_files") if isinstance(pack, dict) else None
+    return dict(files) if isinstance(files, dict) else {}
 
 
 def _runs_from_plugin_root(source: Path, manifest_path: Path, bundle_info: Any) -> bool:
@@ -142,19 +158,26 @@ def _runs_from_plugin_root(source: Path, manifest_path: Path, bundle_info: Any) 
     from .local_bundle_hook_roots import hook_command_rewritable
     from .local_bundle_inventory import _HOOKS, _MCP, _executables, _json
 
-    lock = getattr(bundle_info, "lockfile", None)
-    pack = lock.get("pack") if isinstance(lock, dict) else None
-    files = pack.get("bundle_files") if isinstance(pack, dict) else None
     manifest = _json(manifest_path)
     present = _executables(
-        source,
-        dict(files) if isinstance(files, dict) else {},
-        manifest if isinstance(manifest, dict) else {},
+        source, _sealed_files(bundle_info), manifest if isinstance(manifest, dict) else {}
     )
     if contains_plugin_root(present.get(_MCP) or {}):
         return True
     commands = hook_commands(present.get(_HOOKS) or {})
     return any(not hook_command_rewritable(command, source) for command in commands)
+
+
+def _frontmatter_runs_from_plugin_root(source: Path, bundle_info: Any) -> bool:
+    """Whether a sealed Markdown file's frontmatter hook runs from ``${CLAUDE_PLUGIN_ROOT}``,
+    whatever the JSON hooks say (Copilot #7186): no route rewrites Markdown."""
+    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
+    from .local_bundle_inventory import _markdown_hooks
+
+    markdown = _markdown_hooks(source, _sealed_files(bundle_info))
+    return any(
+        _frontmatter_plugin_root_command(source / rel) is not None for rel in sorted(markdown)
+    )
 
 
 def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
