@@ -42,7 +42,6 @@ from typing import Any, Literal
 
 from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
-from apm_cli.install import retained_journal as _kept
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
@@ -51,7 +50,6 @@ from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
 from apm_cli.install.deploy_state import valid_state as _valid_state
-from apm_cli.install.retained_journal import RETAINED_MARKER, RETAINED_PREFIX, is_retained
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.file_ops import robust_rmtree
 from apm_cli.utils.path_security import (
@@ -63,6 +61,8 @@ from apm_cli.utils.realpath_win import release_held
 
 _Kind = Literal["absent", "file", "dir", "symlink"]
 _STORE_PREFIX = "deploy-"
+_RETAINED_PREFIX = "retained-"
+_RETAINED_MARKER = "RETAINED"
 _MANIFEST = "journal.jsonl"
 _FORMAT, _VERSION = _STAMP = ("apm-deploy-journal", 2)  # 2 records modes (#5111)
 _KINDS = ("absent", "file", "dir", "symlink")
@@ -336,10 +336,10 @@ class DeployJournal:
         if self.store is None:
             raise RuntimeError("no store to retain")
         # The marker keeps the copies from the reaper even if the rename fails.
-        (self.store / RETAINED_MARKER).write_text(
+        (self.store / _RETAINED_MARKER).write_text(
             "Pre-install copies kept after a failed restore.\n", encoding="ascii"
         )
-        retained = self.store.with_name(RETAINED_PREFIX + self.store.name[len(_STORE_PREFIX) :])
+        retained = self.store.with_name(_RETAINED_PREFIX + self.store.name[len(_STORE_PREFIX) :])
         _modes.release_store_owner(self.store)
         release_held(self.store)
         try:
@@ -750,11 +750,11 @@ def _apply(unit: _Replay) -> None:
 def _keep(store: Path) -> Path:
     """Mark *store* retained and rename it, as a failed in-process restore does."""
     with contextlib.suppress(OSError):
-        (store / RETAINED_MARKER).write_text(
+        (store / _RETAINED_MARKER).write_text(
             "Deploy journal kept: an abandoned install could not be replayed.\n",
             encoding="ascii",
         )
-    retained = store.with_name(RETAINED_PREFIX + store.name[len(_STORE_PREFIX) :])
+    retained = store.with_name(_RETAINED_PREFIX + store.name[len(_STORE_PREFIX) :])
     _modes.release_store_owner(store)
     release_held(store)
     try:
@@ -818,7 +818,7 @@ def _replay_store(
         issues = [(rel, str(exc)) for rel in _deploy_paths(store)] or [(str(store), str(exc))]
         raise JournalReplayError(store, issues, applied=False, home=exc.home) from None
     except _modes.JournalUnparsable as exc:  # set aside, never deleted; the install goes on
-        return ReplayOutcome(0, ((str(kept := _kept.set_aside(_keep(store))), str(exc)),), (kept,))
+        return ReplayOutcome(0, ((str(kept := _keep(store)), str(exc)),), (kept,))
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
     if torn:  # set aside once every complete unit passes replay's own unit checks (#6649)
@@ -929,7 +929,7 @@ def has_abandoned_journals(store_parent: Path, root: Any = None, workspace: Any 
     with contextlib.suppress(OSError):
         return any(
             store.is_dir()
-            and not is_retained(store)
+            and not os.path.lexists(store / _RETAINED_MARKER)
             and (root is None or _replays_for(store, root, workspace))  # else any (#5064)
             for store in store_parent.glob(f"{_STORE_PREFIX}*")
         )
@@ -973,7 +973,7 @@ def replay_abandoned_journals(
         stores = sorted(store_parent.glob(f"{_STORE_PREFIX}*"))
     restored, kept, retained, settled = 0, [], [], 0
     for store in stores:
-        if not store.is_dir() or store.is_symlink() or is_retained(store):
+        if not store.is_dir() or store.is_symlink() or os.path.lexists(store / _RETAINED_MARKER):
             continue
         if not os.path.lexists(store / _MANIFEST):
             # An in-memory journal (fast apply, older APM) proves nothing: reclaim it as before.

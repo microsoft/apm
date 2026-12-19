@@ -652,7 +652,6 @@ def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[P
     asks whether each one's owner still runs.
     """
     from apm_cli.install import deploy_snapshot as journal
-    from apm_cli.install.retained_journal import is_retained
     from apm_cli.utils.path_security import entries_named, status_or_none
 
     try:  # only a missing folder holds no journal: an unlistable one is evidence (#6649)
@@ -665,7 +664,7 @@ def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[P
         if store.is_symlink() or not store.is_dir():
             continue
         try:  # only a missing entry is absent: an unsearchable store stays evidence (#6649)
-            retained = is_retained(store, strict=True)
+            retained = status_or_none(store / journal._RETAINED_MARKER) is not None
             journaled = status_or_none(store / journal._MANIFEST) is not None
         except OSError:
             left.append(store)
