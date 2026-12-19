@@ -79,16 +79,22 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     path = tmp_path / "skill.md"
     path.write_text("a", encoding="utf-8")
     reads = _captured(path.read_text)
-    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS  # issued well after the write
+    info = os.lstat(path)
+    changed = max(info.st_mtime_ns, info.st_ctime_ns)
+    # Issued explicitly, never from the clock: the host's timestamp grain decides nothing.
+    later = changed + 10 * read_set.RACY_GRAIN_NS  # issued well after the write
+    racy_issue = changed + read_set.TICK_LAG_NS  # issued inside the grain
 
     settled = read_set.snapshot(reads, later)
-    racy = read_set.snapshot(reads, time.time_ns())
+    racy = read_set.snapshot(reads, racy_issue)
 
     assert "sha256" not in settled["paths"][str(path)]
     assert "sha256" in racy["paths"][str(path)]
-    path.write_text("a", encoding="utf-8")  # same bytes, but its stat moved
+    # Same bytes, but its stat moved: set a distinct mtime rather than rewrite the
+    # file, which inside one coarse timestamp tick would leave the stat unchanged.
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + read_set.RACY_GRAIN_NS))
     assert read_set.unchanged(settled, later) == str(path)
-    assert read_set.unchanged(racy, time.time_ns()) == ""
+    assert read_set.unchanged(racy, racy_issue) == ""
 
 
 def test_a_racy_file_edited_to_other_bytes_misses(tmp_path) -> None:
@@ -303,6 +309,33 @@ def _listed(directory, *, devices=None, issued=None):
     return read_set.snapshot(reads, issued, (), devices), issued
 
 
+def _past_one_tick(path) -> None:
+    """Poll until the filesystem clock has ticked past *path*'s last change.
+
+    A directory changed in the same coarse timestamp tick as its snapshot keeps its
+    mtime and ctime, so a stat-keyed listing could not see the change on such a host.
+    Waiting for the clock (never a fixed sleep) makes the change move the stat.
+    """
+    info = os.lstat(path)
+    seen = max(info.st_mtime_ns, info.st_ctime_ns)
+    probe = Path(path).parent / f".tick-{Path(path).name}"
+    deadline = time.time_ns() + 10 * (read_set.RACY_GRAIN_NS + read_set.TICK_LAG_NS)
+    try:
+        while True:
+            probe.write_bytes(b"")
+            if os.lstat(probe).st_ctime_ns > seen:
+                return
+            now = time.time_ns()
+            if now > deadline:
+                pytest.fail(
+                    f"the filesystem clock never passed {path}: seen {seen} ns, now {now} ns "
+                    "(clock skew, a future timestamp, or ctime that does not move)"
+                )
+            time.sleep(read_set.TICK_LAG_NS / 1e10)
+    finally:
+        probe.unlink(missing_ok=True)
+
+
 def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> None:
     keyed, outside = tmp_path / "keyed", tmp_path / "outside"
     keyed.mkdir()
@@ -311,6 +344,7 @@ def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> No
     (outside / "skill.md").write_text("b", encoding="utf-8")
     shot, issued = _listed(keyed)
     before = os.lstat(keyed)
+    _past_one_tick(keyed)
     os.replace(outside / "skill.md", keyed / "skill.md")  # same names, same size
     os.utime(keyed, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored
 
@@ -327,6 +361,7 @@ def test_a_listing_keyed_by_stat_misses_a_rename_over_an_entry(tmp_path) -> None
     (keyed / "skill.md").write_text("a", encoding="utf-8")
     (outside / "skill.md").write_text("b", encoding="utf-8")
     shot, issued = _listed(keyed)
+    _past_one_tick(keyed)
     os.replace(outside / "skill.md", keyed / "skill.md")
 
     assert sorted(os.listdir(keyed)) == ["skill.md"]  # the same names
@@ -1028,6 +1063,7 @@ def test_a_link_planted_in_a_proven_strict_zone_listing_misses_and_is_refused(
     (keyed / "a.md").write_text("x", encoding="utf-8")
     devices = frozenset({os.lstat(keyed).st_dev})
     shot, issued = _strict_listed(keyed, devices)
+    _past_one_tick(keyed)
     (keyed / "b.md").symlink_to(keyed / "a.md")
 
     assert read_set.unchanged(shot, issued) == str(keyed)
@@ -1159,3 +1195,51 @@ def test_a_non_directory_at_the_probe_scratch_proves_nothing_and_is_left_alone(
     assert device is None
     assert scratch.is_symlink() if planted != "file" else scratch.read_bytes() == b"keep"
     assert not (tmp_path / "nowhere").exists()
+
+
+_OPENED: list[object] | None = None
+_HOOKED: list[bool] = []
+
+
+def _note_open(event: str, args: tuple) -> None:
+    if event == "open" and _OPENED is not None:
+        _OPENED.append(args[0])
+
+
+@contextlib.contextmanager
+def _counting_opens(path: Path):
+    """The opens of *path* in this block, counted at the I/O boundary (the open audit event)."""
+    global _OPENED
+    if not _HOOKED:
+        sys.addaudithook(_note_open)
+        _HOOKED.append(True)
+    seen: list[object] = []
+    _OPENED = seen
+    try:
+        yield lambda: sum(
+            1 for opened in seen if not isinstance(opened, int) and os.fsdecode(opened) == str(path)
+        )
+    finally:
+        _OPENED = None
+
+
+def test_a_racy_lockfile_costs_one_open_at_the_snapshot_and_a_settled_one_none(tmp_path) -> None:
+    """#5838 repass: apm.lock.yaml written within RACY_GRAIN_NS of the record's issue is
+    hashed (one more open); settled past the grain it is keyed by its stat tuple alone."""
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text("lockfile_version: '2'\ndependencies: []\n", encoding="utf-8")
+    reads = _captured(lock.read_text)
+    info = os.lstat(lock)
+    changed = max(info.st_mtime_ns, info.st_ctime_ns)
+
+    with _counting_opens(lock) as racy_opens:
+        racy = read_set.snapshot(reads, changed + read_set.TICK_LAG_NS)
+        racy_count = racy_opens()
+    with _counting_opens(lock) as settled_opens:
+        settled = read_set.snapshot(reads, changed + read_set.RACY_GRAIN_NS + read_set.TICK_LAG_NS)
+        settled_count = settled_opens()
+
+    assert "sha256" in racy["paths"][str(lock)]
+    assert racy_count == 1
+    assert "sha256" not in settled["paths"][str(lock)]
+    assert settled_count == 0
