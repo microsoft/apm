@@ -222,7 +222,7 @@ APM implements the optional staged-replacement recovery capability (req-lk-023),
 - default frozen in CI when a lockfile exists; without a lockfile, resolve normally
 
 ### req-mf-016
-- APM does not yet meet req-mf-016 as amended by 0.1.93: a frozen install does not recompute a local entry's anchor from its `local_path` and the source directory of its `declaring_parent` (or the root manifest directory when that field is absent), or fail closed, naming the entry, when the anchor cannot be recomputed or differs from the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in #7048. No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace classification through marketplace resolution (clause (e)(3)).
+- Under `apm install --frozen`, APM does not read a locked local entry's `declaring_parent`: it recomputes each anchor from the manifest that declares the entry in the current dependency walk. A `declaring_parent` that names a row no longer in the lockfile therefore does not fail a frozen install, where OpenAPM 1.0.0 req-mf-016 (h) requires it to fail closed. Such lockfiles are written only by `apm prune` in APM 1.0.0; from 1.0.1 `apm prune` no longer writes them (#7151). A strict reader is tracked in #7048. No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace classification through marketplace resolution (clause (e)(3)).
 
 ## Waivers
 
