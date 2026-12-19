@@ -754,3 +754,128 @@ def test_an_explicit_bundle_reinstall_reports_each_markdown_retirement_once(
         assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
     else:
         assert _DEPLOYED["command"] in world.lock(consumer)["local_deployed_files"]
+
+
+_ROOT_HOOKS = _HOOKS.replace("echo bundled", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
+) -> None:
+    """FU-6826a (#6826 Copilot local_bundle_hook_roots:150): the loose bundle route sets
+    no ${CLAUDE_PLUGIN_ROOT} and rewrites no Markdown, so an approved command or skill
+    whose frontmatter hook runs from it would deploy broken. It is skipped and named
+    with the declared route; the bundle's other files still deploy."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    consumer = _consumer(world, f"root-{hooked}-consumer")
+    other = "command" if hooked == "skill" else "skill"
+    world.apm(consumer, "install", str(bundle), "--no-policy")
+    approved = output(world.apm(consumer, "approve", key))
+    assert "[+] Approved local bundle 'fmpkg': hooks" in approved, approved
+
+    text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
+
+    assert not (consumer / _DEPLOYED[hooked]).exists(), text
+    assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
+    named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
+    assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
+    assert "Re-run the install at user scope (add -g)" in named[0], text
+    assert (consumer / _DEPLOYED[other]).is_file(), text
+
+
+def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (A) for #7186: a project install loads a packed bundle with a root
+    plugin.json loose, where nothing sets ${CLAUDE_PLUGIN_ROOT}; a skill whose
+    frontmatter hook runs from it is withheld and named once with the -g route,
+    so no deployed file carries the literal variable. The rest still installs."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, _ = _bundle(world, tmp_path, "skill")
+    packed = bundle / _PACKED["skill"]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED["skill"]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    consumer = world.consumer("declared-root-skill", targets=("claude",))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"path": str(bundle)}]}
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    result = world.apm(consumer, "install")
+
+    text = result.stdout + result.stderr
+    warned = [line for line in text.splitlines() if line.lstrip().startswith("[!]")]
+    assert len(warned) == 1, text
+    assert "Skipped skill 'hs'" in warned[0] and "${CLAUDE_PLUGIN_ROOT}" in warned[0], text
+    assert "Re-run the install at user scope (add -g)" in warned[0], text
+    assert not (consumer / _DEPLOYED["skill"]).exists(), text
+    assert (consumer / _DEPLOYED["command"]).is_file(), text
+    literal = [
+        path.relative_to(consumer).as_posix()
+        for path in consumer.rglob("*")
+        if path.is_file()
+        and not {"apm_modules", ".git"} & set(path.relative_to(consumer).parts)
+        and "${CLAUDE_PLUGIN_ROOT}" in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert literal == [], literal
+
+
+_REAPPROVE = re.compile(r"Re-approve: (apm approve -g \S+)")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
+) -> None:
+    """Copilot #7186 local_bundle_inventory.py:73: no route rewrites Markdown, so at -g
+    a packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT}
+    routes the bundle to the declared route, which loads the plugin whole: parked
+    until approved, never skipped, and the printed approval works (the packed
+    bundle's manifest is its root plugin.json, which approve now finds)."""
+    import shlex
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, _ = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    home, cwd = world.isolated.home, world.isolated.work_root
+    (home / ".claude").mkdir(exist_ok=True)
+    user_manifest = write(
+        home / ".apm" / "apm.yml",
+        "name: user\nversion: 0.1.0\ntargets: [claude]\nexecutables: {}\n",
+    )
+
+    first = world.apm(cwd, "install", "-g", str(bundle), "--no-policy")
+
+    text = output(first)
+    assert "Skipped packed bundle file" not in text, text
+    assert str(bundle) in user_manifest.read_text(encoding="utf-8"), text  # declared
+    assert not (home / _DEPLOYED[hooked]).exists(), text  # parked: nothing loose
+    hints = _REAPPROVE.findall(first.stdout + first.stderr)
+    assert len(hints) == 1, text
+    approved = world.apm(cwd, *shlex.split(hints[0])[1:])  # the hint as printed
+    assert "Approved" in output(approved), output(approved)
+
+    world.apm(cwd, "install", "-g", "--no-policy")
+
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, v in (settings.get("enabledPlugins") or {}).items() if v is True]
+    assert [k.split("@", 1)[0] for k in enabled] == ["fmpkg"], settings
+    plugin = home / ".agents" / "plugins" / "fmpkg"
+    assert "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh" in (plugin / _PACKED[hooked]).read_text("utf-8")
+    assert not (home / _DEPLOYED[hooked]).exists()  # loaded from the plugin, not loose

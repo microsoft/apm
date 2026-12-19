@@ -346,6 +346,21 @@ def planned_local_skills(
     return names
 
 
+def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name):
+    """A loose project install of a packed bundle withholds its plugin-root skills."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.bundle_route import withheld_plugin_root_skills
+
+    if native_plugin is not None:
+        return frozenset()
+    return withheld_plugin_root_skills(
+        package_info,
+        user_scope=scope is InstallScope.USER,
+        diagnostics=diagnostics,
+        package_name=package_name,
+    )
+
+
 def prepare_package_deployment(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -527,7 +542,8 @@ def prepare_package_deployment(  # noqa: PLR0913
             projection_targets,
             user_scope=native_claude_user_scope or scope is InstallScope.USER,
             ctx=ctx,
-        ),
+        )
+        | _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name),
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,
