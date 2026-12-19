@@ -29,6 +29,18 @@ def local_source_root(path: Path) -> Path:
     return extracted_archive_root(path) if path.is_file() and is_local_archive(path) else path
 
 
+def _digest(archive: Path) -> str:
+    """The archive's sha256, streamed: memory stays one chunk whatever its size.
+
+    cost: one sequential read of the archive per install, before the guard extracts it.
+    """
+    digest = hashlib.sha256()
+    with archive.open("rb") as handle:  # sealed-source-exempt: keys the extraction only
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def extracted_archive_root(archive: Path) -> Path:
     """The extracted bundle root of *archive*; a changed archive extracts again.
 
@@ -38,8 +50,7 @@ def extracted_archive_root(archive: Path) -> Path:
     """
     from apm_cli.bundle.local_bundle import detect_local_bundle
 
-    data = archive.read_bytes()  # sealed-source-exempt: keys the extraction, never deployed
-    key = (archive, hashlib.sha256(data).hexdigest())
+    key = (archive, _digest(archive))
     root = _EXTRACTED.get(key)
     if root is not None and root.is_dir():
         return root

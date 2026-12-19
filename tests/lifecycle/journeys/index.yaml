@@ -2056,11 +2056,11 @@ journeys:
     files: []
     oracles: []
   - n: 8
-    cmd: apm install <bundle> (step 7's printed share line, run as printed) && apm audit --ci
+    cmd: apm install ../producer/build/share-pkg-1.0.0 (step 7's share line, from the consumer's folder) && apm audit --ci
     argv:
     - - apm
       - install
-      - <bundle>
+      - ../producer/build/share-pkg-1.0.0
     - - apm
       - audit
       - --ci

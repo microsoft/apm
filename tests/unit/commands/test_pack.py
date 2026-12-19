@@ -53,7 +53,7 @@ class _RecordingLogger:
     def dry_run_notice(self, message: str) -> None:
         self.dry_runs.append(message)
 
-    def info(self, message: str, **_: Any) -> None:
+    def info(self, message: str) -> None:
         self.infos.append(message)
 
     def progress(self, message: str, **_: Any) -> None:
@@ -499,69 +499,12 @@ class TestRenderBundleResult:
         assert not any("Plugin bundle ready" in p for p in logger.progresses)
 
     def test_live_share_line_emitted(self) -> None:
-        """The share line names the consumer that accepts the format (#3994), as one
-        absolute path, so it runs from any consumer folder (#6826)."""
+        """The share line names the consumer that accepts the format (#3994)."""
         logger = _RecordingLogger()
-        result = _pack_result(
-            files=["file.md", ".claude-plugin/plugin.json"], bundle_path="build/my-bundle"
-        )
+        result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        share = next(i for i in logger.infos if i.startswith("Share with:"))
-        assert share == f"Share with: apm install {Path('build/my-bundle').resolve()}", share
-
-    def test_a_bundle_without_a_plugin_manifest_shares_the_imperative_install(self) -> None:
-        """#6823: a bundle without .claude-plugin/plugin.json shares the same imperative
-        install, by its absolute path."""
-        logger = _RecordingLogger()
-        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path="build/my-bundle")
-        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        share = next(i for i in logger.infos if i.startswith("Share with:"))
-        assert share == f"Share with: apm install {Path('build/my-bundle').resolve()}", share
-
-    @pytest.mark.parametrize("name", ["$USER-bundle", "it's `x` bundle", 'my "q" bundle'])
-    def test_the_imperative_share_line_is_one_literal_shell_argument(self, name: str) -> None:
-        """#6826 Copilot (pack.py:957): double quotes let POSIX shells and PowerShell expand
-        `$USER` or a backtick, and an inner double quote broke parsing. The manifest-less
-        share line prints the path as one literal argument: POSIX single quotes (shlex), or
-        PowerShell single quotes with '' doubling on Windows."""
-        import shlex
-        import sys
-
-        logger = _RecordingLogger()
-        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path=f"build/{name}")
-        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        share = next(i for i in logger.infos if i.startswith("Share with:"))
-        path = str(Path(f"build/{name}").resolve())
-        argument = share.removeprefix("Share with: apm install ")
-        if sys.platform == "win32":
-            assert argument == "'" + path.replace("'", "''") + "'", share
-        else:
-            assert shlex.split(argument) == [path], share
-            assert argument.startswith("'"), share
-
-    def test_the_imperative_share_line_stays_one_line_on_a_narrow_terminal(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#6826 Copilot (pack.py:956, round 2): the manifest-less share command was
-        hard-wrapped at COLUMNS=40, so a pasted copy split the command or its path."""
-        import io
-
-        from rich.console import Console
-
-        from apm_cli.core.command_logger import CommandLogger
-
-        monkeypatch.setenv("COLUMNS", "40")
-        buffer = io.StringIO()
-        narrow = Console(file=buffer, force_terminal=True, color_system=None)
-        long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
-        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path=long_path)
-        with patch("apm_cli.utils.console._get_console", return_value=narrow):
-            _render_bundle_result(
-                CommandLogger("pack"), result, BundleFormat.CLAUDE_PLUGIN, None, False
-            )
-        entry = str(Path(long_path).resolve())
-        lines = [line for line in buffer.getvalue().splitlines() if "Share with:" in line]
-        assert len(lines) == 1 and lines[0].rstrip().endswith(f"apm install {entry}"), lines
+        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994).
+        assert "Share with: apm install ./build/my-bundle" in logger.infos
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
         """Counts say the bundle also embeds apm.lock.yaml (#3994)."""

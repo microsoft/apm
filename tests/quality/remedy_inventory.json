@@ -1804,10 +1804,10 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {bundle_path}",
-      "command": "apm install {bundle_path}",
+      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {share_arg}",
+      "command": "apm install {share_arg}",
       "placeholders": [
-        "{bundle_path}"
+        "{share_arg}"
       ]
     },
     {
