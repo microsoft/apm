@@ -130,7 +130,11 @@ Write secrets as references, never values:
 
 APM writes each harness's own reference syntax (Cursor gets
 `${env:LINEAR_TOKEN}`) so the harness reads the value when it starts the
-server. Static values are written as authored. Registry servers prompt once
+server. Static values are written as authored, except a registry server's
+`env:` values: only OpenCode and the targets that write literal values (Codex,
+Hermes Agent, Windsurf) write the value set in `apm.yml`. The other targets
+write a reference, so export the variable; when it is not set, install warns
+that the `apm.yml` value was not written. Registry servers prompt once
 for required variables that are not set. With no terminal on stdin, or in CI,
 APM never prompts; a target that writes literal values names the unset required
 variables in a warning.

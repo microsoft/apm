@@ -799,6 +799,9 @@ dependencies:
       transport: stdio                          # stdio|sse|http|streamable-http (MCP transport names, not URL schemes; remote connects over HTTPS)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # A static value here (LOG_LEVEL: debug) is written as authored only by
+        # OpenCode, Codex, Hermes and Windsurf; other targets write a ${VAR}
+        # reference: export the variable (install warns when it is unset).
       args: ["--port", "3000"]
       version: "1.5.0"
       package: npm                              # npm|pypi|oci

@@ -67,9 +67,8 @@ def test_a_reference_target_names_the_apm_yml_value_it_did_not_write(scene: Harn
     assert result.returncode == 0, describe(result)
     (entry,) = scene.servers("claude", user=False).values()
     assert entry["env"] == {"LOG_LEVEL": "${LOG_LEVEL}"}
-    assert (
-        f"{_NOT_WRITTEN} Claude Code; export it before starting Claude Code."
-        in flat(result.stdout + result.stderr)
+    assert f"{_NOT_WRITTEN} Claude Code; export it before starting Claude Code." in flat(
+        result.stdout + result.stderr
     ), describe(result)
 
 
