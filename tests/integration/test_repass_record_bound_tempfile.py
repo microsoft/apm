@@ -12,7 +12,6 @@ before APM starts.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -38,11 +37,13 @@ def _bound_cleanup(cls, name, ignore_errors=False, repeated=False):
     _tempfile._rmtree(name, ignore_errors=ignore_errors)
 _tempfile.TemporaryDirectory._rmtree = classmethod(_bound_cleanup)
 """
-_RECORD = re.compile(r"verdict record: (recorded \(\d+ paths|no record .*)")
+_RECORDED = "[i] verdict record: recorded ("
 
 
-def _repass_record(root: Path, apm: tuple[str, ...], preamble: str | None) -> re.Match:
-    """Install 9 plugins, add 14, then pass all 23 again; the re-pass's record line."""
+def _repass(
+    root: Path, apm: tuple[str, ...], preamble: str | None
+) -> subprocess.CompletedProcess[str]:
+    """Install 9 plugins, add 14, then pass all 23 again; the re-pass's result."""
     with serve_offline((), root / "world") as world:
         isolated = world.isolated
         plugins = build_plugin_world(isolated.package_root / "plugins")
@@ -71,19 +72,17 @@ def _repass_record(root: Path, apm: tuple[str, ...], preamble: str | None) -> re
             text=True,
         )
         assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
-        found = _RECORD.search(repass.stderr)
-        assert found is not None, repass.stderr[-3000:]
-        return found
+        return repass
 
 
 def test_a_re_pass_records_its_verdict_when_tempfile_binds_rmtree(
     tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    bound = _repass_record(tmp_path / "bound", apm_engine_command, _BOUND_TEMPFILE)
-    upstream = _repass_record(tmp_path / "upstream", apm_engine_command, None)
+    bound = _repass(tmp_path / "bound", apm_engine_command, _BOUND_TEMPFILE)
+    upstream = _repass(tmp_path / "upstream", apm_engine_command, None)
 
-    assert bound.group(1).startswith("recorded"), bound.group(0)
+    assert _RECORDED in bound.stderr, bound.stderr[-3000:]
     # Control: upstream tempfile records as before. Path counts are not compared:
     # deploy-cache record shards are named by hashes of each world's own temp
     # paths, so two worlds key one or two directories more or fewer.
-    assert upstream.group(1).startswith("recorded"), upstream.group(0)
+    assert _RECORDED in upstream.stderr, upstream.stderr[-3000:]
