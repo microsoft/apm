@@ -1,6 +1,6 @@
 {
   "issue": 7130,
-  "pr": 7130,
+  "pr": 7155,
   "fixed_in": "Unreleased",
   "summary": "An unchanged apm install that is not a replay (the attested fast apply) loaded the personal-overlay decision stack and the marketplace owner with nothing to judge: 1.0.0 imported 62 more modules than 0.42.0 on that path (+7.7% CPU, Linux binary). The user-state capture read -g through marketplace.catalog_origin; the personal check, the personal-name selection, the replay's target line and the service decision imported harness_overlay (and its hints, notes, policy, retire, services and target-edit owners) before their early returns; the cleanup phase imported overlay_pull_risk at module level. -g now comes from core.scope, personal detection lives in personal_detection, each caller imports harness_overlay only past its gate and the service decision from its owner overlay_services; every check, decision and refusal is unchanged (no-op 784 -> 773 modules, 451 -> 440 apm_cli, macOS source; 0.42.0 = 721 / 405).",
   "failure_modes": [
