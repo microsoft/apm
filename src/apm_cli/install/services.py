@@ -904,13 +904,15 @@ def integrate_local_bundle(
     staged_fallback_hashes: dict[str, str] = {}
     skipped, _skips = 0, []  # skip warnings wait for the hook stage (#6823)
     user_scope = scope is InstallScope.USER
-    from .bundle_route import folder_route_fix
+    from .bundle_route import FRONTMATTER_ROOT_FIX, folder_route_fix
     from .local_bundle_hook_roots import markdown_plugin_root_skip
 
     # The remedy renders for the scope that prints it (#6823 FfeBf).
     _root_fix = folder_route_fix(
         archive=bool(getattr(bundle_info, "is_archive", False)), user_scope=user_scope
     )
+    # A frontmatter hook needs the plugin loaded whole, which only -g does for this bundle.
+    _md_fix = _root_fix if user_scope else FRONTMATTER_ROOT_FIX
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -1014,7 +1016,7 @@ def integrate_local_bundle(
                     _skips.append((_rel_norm, _skip_warning))
                 continue
             if _hooks_approved_bundle and (
-                _root_skip := markdown_plugin_root_skip(_rel_norm, src, _root_fix)
+                _root_skip := markdown_plugin_root_skip(_rel_norm, src, _md_fix)
             ):
                 _skips.append((_rel_norm, _root_skip))  # FU-6826a: never written broken
                 continue

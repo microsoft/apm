@@ -208,6 +208,46 @@ def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
     return f"{lead} under dependencies.apm {where}, then run {run}{tail}."
 
 
+FRONTMATTER_ROOT_FIX = (
+    "Install the bundle at user scope instead ('apm install -g' with the same bundle "
+    "argument), where Claude loads it whole as a plugin."
+)
+
+
+def withheld_plugin_root_skills(
+    package_info: Any, *, user_scope: bool, diagnostics: Any, package_name: str
+) -> frozenset[str]:
+    """Skills of a packed bundle a project install deploys loose that it must withhold.
+
+    A project install loads an ``apm pack`` bundle with a root plugin.json loose,
+    where nothing sets ``${CLAUDE_PLUGIN_ROOT}`` and no route rewrites Markdown: a
+    skill whose frontmatter hook runs from it would be written with the literal
+    variable. Each such skill is withheld and named once with the user-scope route.
+    """
+    from ..claude_plugins.admission import claude_manifest_path, loads_whole_at_project
+    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
+
+    root = Path(package_info.install_path)
+    if user_scope or claude_manifest_path(root) is None or loads_whole_at_project(root):
+        return frozenset()
+    skills = root / "skills"
+    withheld = set()
+    for skill in sorted(skills.iterdir()) if skills.is_dir() else ():
+        command = _frontmatter_plugin_root_command(skill / "SKILL.md")
+        if command is None:
+            continue
+        withheld.add(skill.name)
+        if diagnostics is not None:
+            diagnostics.warn_once(
+                f"Skipped skill '{skill.name}': its frontmatter hook runs from "
+                "${CLAUDE_PLUGIN_ROOT}, which a project install of this bundle cannot "
+                f"set. {FRONTMATTER_ROOT_FIX}",
+                package=package_name,
+                key=f"plugin-root-skill:{skill.name}",
+            )
+    return frozenset(withheld)
+
+
 def refuse_plugin_root_servers(
     dependencies: list[Any],
     *,

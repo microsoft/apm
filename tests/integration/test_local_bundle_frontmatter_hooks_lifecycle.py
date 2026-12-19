@@ -790,8 +790,46 @@ def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_writte
     assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
     named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
     assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
-    assert "dependencies.apm" in named[0], text
+    assert "'apm install -g' with the same bundle argument" in named[0], text
     assert (consumer / _DEPLOYED[other]).is_file(), text
+
+
+def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (A) for #7186: a project install loads a packed bundle with a root
+    plugin.json loose, where nothing sets ${CLAUDE_PLUGIN_ROOT}; a skill whose
+    frontmatter hook runs from it is withheld and named once with the -g route,
+    so no deployed file carries the literal variable. The rest still installs."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, _ = _bundle(world, tmp_path, "skill")
+    packed = bundle / _PACKED["skill"]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED["skill"]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    consumer = world.consumer("declared-root-skill", targets=("claude",))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"path": str(bundle)}]}
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    result = world.apm(consumer, "install")
+
+    text = result.stdout + result.stderr
+    warned = [line for line in text.splitlines() if line.lstrip().startswith("[!]")]
+    assert len(warned) == 1, text
+    assert "Skipped skill 'hs'" in warned[0] and "${CLAUDE_PLUGIN_ROOT}" in warned[0], text
+    assert "'apm install -g' with the same bundle argument" in warned[0], text
+    assert not (consumer / _DEPLOYED["skill"]).exists(), text
+    assert (consumer / _DEPLOYED["command"]).is_file(), text
+    literal = [
+        path.relative_to(consumer).as_posix()
+        for path in consumer.rglob("*")
+        if path.is_file()
+        and not {"apm_modules", ".git"} & set(path.relative_to(consumer).parts)
+        and "${CLAUDE_PLUGIN_ROOT}" in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert literal == [], literal
 
 
 _REAPPROVE = re.compile(r"Re-approve: (apm approve -g \S+)")
