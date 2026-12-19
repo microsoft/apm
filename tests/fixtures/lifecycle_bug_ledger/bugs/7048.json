@@ -1,0 +1,19 @@
+{
+  "issue": 7048,
+  "pr": 7151,
+  "fixed_in": "Unreleased",
+  "summary": "apm prune removed the first local package that declared a transitive local dependency but kept that row's declaring_parent pointing at the removed package, so the written lock named a parent no row holds and the anchor was no longer recomputable from the lock (OpenAPM req-mf-016 (h)). Prune now re-points the field to the row resolved_by names, as install records it, and drops it when only the root manifest declares the row. This row covers the prune writer only; the frozen reader duty of req-mf-016 (h) (recompute and fail closed) is not fixed here and stays open under #7048.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "why_missed": "Prune's redraw re-pointed resolved_by to the surviving parent but no oracle checked that every recorded declaring_parent names a row of the lock; the generated-graph seed cell compared prune's lock to install's only after excluding declaring_parent, and install --frozen does not read the field, so the dangling parent passed every cell.",
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_rewrites_a_removed_declaring_parent_as_install_records_it",
+    "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row"
+  ],
+  "negative_control": "In the spec cell, a declaring_parent that names a present row is left untouched, and so is one whose resolved_by matches two local rows (ambiguous). tests/integration/test_prune_generated_local_graphs.py::test_a_row_prune_redraws_under_a_kept_alias_follows_it_when_install_re_records is unchanged and stays green. Mutation: _repoint_stale_declaring_parents as a no-op turns both regression cells red; dropping only the root-declared branch turns the spec cell red.",
+  "component_only": "oracle: the generated-graph oracle is the model for this class; it runs prune and install --frozen through the CLI on the generated seed and checks every recorded declaring_parent names a lock row, so an installed-CLI replay of one seed would model nothing more"
+}

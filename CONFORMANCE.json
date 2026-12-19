@@ -1160,6 +1160,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
@@ -1170,8 +1171,9 @@
       "partial": "APM does not yet meet req-mf-016 as amended by 0.1.93: a frozen install does not recompute a local entry's anchor from its `local_path` and the source directory of its `declaring_parent` (or the root manifest directory when that field is absent), or fail closed, naming the entry, when the anchor cannot be recomputed or differs from the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in #7048. No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace classification through marketplace resolution (clause (e)(3)).",
       "section": "4.3.5",
       "status": "partial",
-      "test_count": 3,
+      "test_count": 4,
       "tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"

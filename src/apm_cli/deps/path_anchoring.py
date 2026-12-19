@@ -164,9 +164,20 @@ def root_anchored_local_path(
     ``./packages/parent`` becomes ``./packages/sibling``. Raises
     :class:`LocalResolutionError` like :func:`resolve_local_dep_dir`.
     """
-    resolved = resolve_local_dep_dir(lock_dep, lockfile, project_root)
+    return _relative_spelling(resolve_local_dep_dir(lock_dep, lockfile, project_root), project_root)
+
+
+def spell_local_path(base: Path, local_path: str, target: Path) -> str:
+    """*local_path* when it still names *target* from *base*, else *target* spelled
+    from *base* (``./x`` or ``../x``), so the anchor recomputes from that base."""
+    if _join(base, local_path) == target.resolve():
+        return local_path
+    return _relative_spelling(target.resolve(), base)
+
+
+def _relative_spelling(resolved: Path, base: Path) -> str:
     try:
-        relative = Path(os.path.relpath(resolved, project_root.resolve())).as_posix()
+        relative = Path(os.path.relpath(resolved, base.resolve())).as_posix()
     except ValueError:
         return resolved.as_posix()
     if relative == "." or relative.startswith("../") or relative == "..":
@@ -262,6 +273,23 @@ def _resolve_dep_dir(
     resolved_cache[key] = resolved
     seen.remove(key)
     return resolved
+
+
+def locked_parents(
+    lockfile: LockFile,
+    dep: LockedDependency,
+    *,
+    parent_index: dict[str, tuple[LockedDependency, ...]],
+) -> tuple[LockedDependency, ...]:
+    """The local rows *dep*'s ``resolved_by`` names, () when none does.
+
+    Replacement-aware like resolution: with root replacements ``resolved_by``
+    is the parent's exact lock key, else its repo URL (several rows may share it).
+    """
+    try:
+        return _find_parents(lockfile, dep, parent_index=parent_index)
+    except LocalResolutionError:
+        return ()
 
 
 def _find_parents(
