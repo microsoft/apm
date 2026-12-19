@@ -438,7 +438,7 @@ def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_l
     assert _tree(scope.world.home) == home, _evidence(removed)
 
 
-_APPROVE = re.compile(r"(apm approve (?:-g )?\S+)")
+_APPROVE = re.compile(r"Re-approve: (apm approve (?:-g )?\S+)")
 
 
 def _hook_references(scope: _Scope) -> list[str]:
