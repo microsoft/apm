@@ -598,7 +598,9 @@ def test_an_empty_hooks_object_installs_like_the_same_hookless_bundle(
 ) -> None:
     """(3) `"hooks": {}` in plugin.json declares no hook: the bundle routes and deploys
     exactly as the same hook-less bundle without the field (native at -g, as the
-    hook-less project cell at project scope), with no error."""
+    hook-less project cell at project scope), with no error. The one allowed
+    difference is 1.0.0's declared route writing `.claude/settings.json` with an empty
+    `hooks` map (QL ruling (a)): it may exist, but it carries no hook entry."""
     plain = _Scope(_World(tmp_path / "plain", apm_binary_path), scope_name)
     control = _outcome(plain, plain.install(_hookless(plain.world)))
     scope = _Scope(_World(tmp_path / "empty", apm_binary_path), scope_name)
@@ -608,7 +610,15 @@ def test_an_empty_hooks_object_installs_like_the_same_hookless_bundle(
     result = scope.install(bundle)
 
     assert result.returncode == 0 and "Traceback" not in result.stderr, _evidence(result)
-    _same_outcome(_outcome(scope, result), control, result)
+    outcome = _outcome(scope, result)
+    settings = outcome[0].get(".claude/settings.json")
+    if settings is not None and ".claude/settings.json" not in control[0]:
+        del outcome[0][".claude/settings.json"]
+        assert not json.loads(settings).get("hooks"), settings
+        told = " ".join((result.stdout + result.stderr).split())
+        skipped = "Hook file hooks.json contributed no entries to claude settings; skipped."
+        assert skipped in told, _evidence(result)
+    _same_outcome(outcome, control, result)
     assert control[2] is (scope.user or control[2]), control
 
 
