@@ -11,6 +11,7 @@ before APM starts.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -25,6 +26,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-PERF-count-budgets"),
+    pytest.mark.skipif(os.name != "posix", reason="the local re-pass record is POSIX only"),
 ]
 
 # What Debian's python3.12 tempfile does, applied before APM imports anything.
