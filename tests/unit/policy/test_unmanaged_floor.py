@@ -388,12 +388,12 @@ def test_the_refusal_line_joins_the_next_action_with_one_period(tmp_path: Path, 
         assert ".." not in rendered, rendered
 
 
-@pytest.mark.parametrize("ending", ["is it?", "a file (b)", "ends here."])
+@pytest.mark.parametrize("ending", ["is it?", "stop!", "a file (b)", "ends here."])
 def test_the_printed_refusal_keeps_exactly_one_separator(capsys, ending: str) -> None:
-    # Only a duplicate period is dropped; "?" and ")" keep their ". " separator.
+    # After an end mark (". ", "? ", "! ") only a space; after ")" or a word, ". ".
     check = CheckResult(name="unmanaged-files", passed=False, message="m", details=[ending])
 
     emit_check_violations(InstallLogger(verbose=False), check, severity="block", source=None)
 
-    sep = " " if ending.endswith(".") else ". "
+    sep = " " if ending[-1] in ".?!" else ". "
     assert f"-- m: {ending}{sep}{_MOVE}" in capsys.readouterr().err

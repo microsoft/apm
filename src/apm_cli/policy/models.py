@@ -207,8 +207,8 @@ class CheckResult:
 
 
 def _sentences(text: str, tail: str) -> str:
-    """*text* then *tail* as the next sentence: one period between them, never two."""
-    return f"{text} {tail}" if text.endswith(".") else f"{text}. {tail}"
+    """*text* then *tail* as the next sentence: a period only when *text* has no end mark."""
+    return f"{text} {tail}" if text.endswith((".", "?", "!")) else f"{text}. {tail}"
 
 
 def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
