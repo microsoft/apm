@@ -1,4 +1,4 @@
-"""#6299 guards T2, T3, T4 and T7: mutation cells plus the repository holding.
+"""#6299 guards T2, T3, T4, T6 (pure part), T7 and T8: mutation cells plus the repository.
 
 Each mutation cell breaks one property in a small in-memory world and asserts
 the guard names it; the ``repository`` cells hold the real ledger, docs config
@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.core.deprecations import DEPRECATIONS
+from apm_cli.utils.content_hash import same_package_digest
 from tests.spec_conformance.release_ledger import REPO_ROOT, load_ledger
 from tests.spec_conformance.version_guards import (
     amendment_class_violations,
@@ -224,6 +226,24 @@ def test_a_published_version_the_suite_does_not_run_is_named() -> None:
 
 def test_a_statement_attesting_another_version_is_named() -> None:
     assert coverage_violations([V1], PROSE, V1_MANIFEST, "OpenAPM v0.1") != []
+
+
+# T6, pure checks: the 1.0.0 deprecated forms keep their meaning and horizon.
+
+
+def test_a_bare_hex_content_hash_still_reads_as_sha256() -> None:
+    """Parse only: the Section 9.5 deprecation warning for bare hex is not implemented (#7144)."""
+    digest = "a" * 64
+
+    assert same_package_digest(digest, f"sha256:{digest}")
+    assert not same_package_digest(digest, f"sha256:{'b' * 64}")
+
+
+@pytest.mark.parametrize("key", ["manifest-target-key", "target-alias-vscode"])
+def test_a_deprecated_spec_form_is_not_scheduled_before_the_next_major(key: str) -> None:
+    removal = DEPRECATIONS[key].removal
+
+    assert removal is None or int(removal.split(".", 1)[0]) >= 2
 
 
 @pytest.fixture(scope="module")

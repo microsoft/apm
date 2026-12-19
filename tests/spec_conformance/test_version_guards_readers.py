@@ -2,8 +2,9 @@
 
 T5: documents a later OpenAPM 1.x writer produced load, and APM's writers keep
 the fields APM does not know, the ``x-`` extensions and the lockfile version.
-T6: each form OpenAPM 1.0.0 deprecates (Section 9.5) still parses, warns where
-APM warns today, and its catalog horizon is no earlier than the next major.
+T6: each deprecated target form OpenAPM 1.0.0 names (Section 9.5) still parses
+and warns. The bare-hex and catalog-horizon checks are pure, in
+``test_version_guards.py``.
 """
 
 from __future__ import annotations
@@ -13,13 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.core.deprecations import DEPRECATIONS
 from apm_cli.core.target_detection import resolve_manifest_target_decision
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.models import manifest_targets
 from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
 from apm_cli.models.manifest_io import load_manifest_roundtrip
-from apm_cli.utils.content_hash import same_package_digest
+from apm_cli.models.manifest_targets import reset_manifest_deprecation_warnings
 from tests.spec_conformance._manifest import FIXTURE_ROOT
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-SPEC-release-file-set-immutable")]
@@ -30,9 +29,9 @@ UNKNOWN_LOCK = ("future_top_level: kept", "x-acme-build-id: ci-12345", "future_f
 
 
 @pytest.fixture(autouse=True)
-def _fresh_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fresh_reads() -> None:
     clear_apm_yml_cache()
-    monkeypatch.setattr(manifest_targets, "_deprecated_manifest_keys_warned", set())
+    reset_manifest_deprecation_warnings()
 
 
 def test_a_later_minor_manifest_loads_and_its_rewrite_keeps_unknown_fields(tmp_path: Path) -> None:
@@ -96,18 +95,3 @@ def test_a_deprecated_target_form_still_parses_and_warns(
 
     assert decision.value == selection
     assert warning in capsys.readouterr().err
-
-
-def test_a_bare_hex_content_hash_still_reads_as_sha256() -> None:
-    """Parse only: the Section 9.5 deprecation warning for bare hex is not implemented (#7144)."""
-    digest = "a" * 64
-
-    assert same_package_digest(digest, f"sha256:{digest}")
-    assert not same_package_digest(digest, f"sha256:{'b' * 64}")
-
-
-@pytest.mark.parametrize("key", ["manifest-target-key", "target-alias-vscode"])
-def test_a_deprecated_spec_form_is_not_scheduled_before_the_next_major(key: str) -> None:
-    removal = DEPRECATIONS[key].removal
-
-    assert removal is None or int(removal.split(".", 1)[0]) >= 2
