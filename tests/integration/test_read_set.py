@@ -309,6 +309,26 @@ def _listed(directory, *, devices=None, issued=None):
     return read_set.snapshot(reads, issued, (), devices), issued
 
 
+def _past_one_tick(path) -> None:
+    """Poll until the filesystem clock has ticked past *path*'s last change.
+
+    A directory changed in the same coarse timestamp tick as its snapshot keeps its
+    mtime and ctime, so a stat-keyed listing could not see the change on such a host.
+    Waiting for the clock (never a fixed sleep) makes the change move the stat.
+    """
+    info = os.lstat(path)
+    seen = max(info.st_mtime_ns, info.st_ctime_ns)
+    probe = Path(path).parent / f".tick-{Path(path).name}"
+    try:
+        while True:
+            probe.write_bytes(b"")
+            if os.lstat(probe).st_ctime_ns > seen:
+                return
+            time.sleep(read_set.TICK_LAG_NS / 1e10)
+    finally:
+        probe.unlink(missing_ok=True)
+
+
 def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> None:
     keyed, outside = tmp_path / "keyed", tmp_path / "outside"
     keyed.mkdir()
@@ -317,6 +337,7 @@ def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> No
     (outside / "skill.md").write_text("b", encoding="utf-8")
     shot, issued = _listed(keyed)
     before = os.lstat(keyed)
+    _past_one_tick(keyed)
     os.replace(outside / "skill.md", keyed / "skill.md")  # same names, same size
     os.utime(keyed, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored
 
@@ -333,6 +354,7 @@ def test_a_listing_keyed_by_stat_misses_a_rename_over_an_entry(tmp_path) -> None
     (keyed / "skill.md").write_text("a", encoding="utf-8")
     (outside / "skill.md").write_text("b", encoding="utf-8")
     shot, issued = _listed(keyed)
+    _past_one_tick(keyed)
     os.replace(outside / "skill.md", keyed / "skill.md")
 
     assert sorted(os.listdir(keyed)) == ["skill.md"]  # the same names
@@ -1034,6 +1056,7 @@ def test_a_link_planted_in_a_proven_strict_zone_listing_misses_and_is_refused(
     (keyed / "a.md").write_text("x", encoding="utf-8")
     devices = frozenset({os.lstat(keyed).st_dev})
     shot, issued = _strict_listed(keyed, devices)
+    _past_one_tick(keyed)
     (keyed / "b.md").symlink_to(keyed / "a.md")
 
     assert read_set.unchanged(shot, issued) == str(keyed)
