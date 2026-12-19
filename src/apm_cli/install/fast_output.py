@@ -238,6 +238,8 @@ def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: 
     from apm_cli.core.target_detection import format_provenance
     from apm_cli.install.harness_overlay import saved_personal_notice, selection_line
 
+    if resolved is None:
+        resolved = install_targets(project_root, manifest)
     ctx = _selection_ctx(project_root, manifest)
     line = selection_line(resolved, ctx) if ctx is not None else format_provenance(resolved)
     logger.announce_targets(line)
