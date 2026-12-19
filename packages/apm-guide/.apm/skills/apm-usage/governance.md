@@ -572,6 +572,7 @@ Identity casing compares github.com, `*.ghe.com` and registry owner/repository p
 
 These checks run without a policy file:
 
+- `removed-mcp-placeholders` -- reported only when an apm.yml MCP server uses a `<VAR>` placeholder (removed in v1.0.0); fails with the refusal `apm install` prints: write `${VAR}` instead
 - `lockfile-exists` -- apm.lock.yaml present when APM, MCP or LSP dependencies are declared
 - `ref-consistency` -- dependency refs match lockfile
 - `deployment-ledger-owners` -- every canonical deployment owner and active owner resolves to a current dependency, `.`, or `local-bundle`

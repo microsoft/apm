@@ -33,6 +33,7 @@ first failure to skip expensive I/O.
 |---|---|---|---|
 | `manifest-parse` | block | `ci_checks.py` | only when `apm.yml` cannot be parsed |
 | `manifest-missing` | block in `--ci`, advisory otherwise | `ci_checks.py` | only when `apm.yml` is absent |
+| `removed-mcp-placeholders` | block | `ci_checks_support.py` | only when an `apm.yml` MCP server uses a `<VAR>` placeholder |
 | `lockfile-exists` | block | `ci_checks.py` | yes |
 | `ref-consistency` | block | `ci_checks.py` | yes |
 | `deployment-ledger-owners` | block | `ci_checks.py` | yes |
@@ -67,8 +68,15 @@ the [policy schema](../policy-schema/).
 
 - **What it verifies.** That `apm.yml`, if present, is valid YAML and a valid APM manifest.
 - **Fails when.** The file exists but cannot be parsed (`yaml.YAMLError`, `ValueError`, or `OSError`).
-- **Effect.** Skips every other check and exits `1`. This is the only check that runs before the lockfile gate.
+- **Effect.** Skips every other check and exits `1`. With `removed-mcp-placeholders`, it is one of the two checks that run before the lockfile gate.
 - **Remediation.** Fix the YAML syntax error reported in the message and re-run.
+
+### `removed-mcp-placeholders`
+
+- **What it verifies.** That no MCP server in `apm.yml` uses the `<VAR>` placeholder syntax removed in v1.0.0, in `env`, `headers`, `args` or `url`.
+- **Fails when.** A server still uses it. The message is the one `apm install` refuses with, for example `MCP server 'srv' in apm.yml uses '<TOKEN>' in env.TOK; <VAR> placeholders were removed in v1.0.0. Write '${TOKEN}' instead.`
+- **Effect.** Runs before the lockfile gate, as `apm install` refuses before it reads the lockfile.
+- **Remediation.** Write `${VAR}` instead of `<VAR>`, then run `apm install`.
 
 ### `manifest-missing`
 
@@ -268,7 +276,7 @@ your own changes in a separate hook entry.
 
 ## Run order and fail-fast
 
-The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
+The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `removed-mcp-placeholders` (only when reported), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
 
 With fail-fast on (the default), the runner stops at the first failing check, except `lockfile-mirror-consistent`, which reports and lets the run continue. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
 
