@@ -297,27 +297,49 @@ class TestLedger:
         ledger["findings"][0]["status"] = "false-positive"
         assert findings.gate_row(ledger, "abc1234")["verdict"] == "GO"
 
-    def test_a_blocker_cannot_become_a_known_issue(self) -> None:
+    def test_a_blocker_cannot_become_a_known_issue(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         # CEO release bar (19 Dec 2026): a blocker is fixed before the tag, never listed.
-        ledger = {"sha": None, "findings": []}
-        with pytest.raises(findings.LedgerError, match="fixed before the tag"):
-            findings.add(ledger, [_finding(severity="blocker", status="known-issue")])
-        findings.add(ledger, [_finding(severity="blocker", status="verified")])
-        with pytest.raises(findings.LedgerError, match="RA-001: a blocker cannot be a known"):
-            findings.set_field(ledger, "RA-001", ["pre_existing=true", "status=known-issue"])
-        assert ledger["findings"][0]["status"] == "verified"
+        ledger, new = tmp_path / "findings.json", tmp_path / "new.jsonl"
+        new.write_text(
+            json.dumps(_finding(severity="blocker", status="known-issue")) + "\n", encoding="utf-8"
+        )
+        add = ["add", "--ledger", str(ledger), "--findings", str(new)]
+        assert findings.main(add) == 3
+        assert "fixed before the tag" in capsys.readouterr().err
+        new.write_text(
+            json.dumps(_finding(severity="blocker", status="verified")) + "\n", encoding="utf-8"
+        )
+        assert findings.main(add) == 0
+        capsys.readouterr()
+        argv = ["set", "--ledger", str(ledger), "--id", "RA-001"]
+        assert findings.main([*argv, "pre_existing=true", "status=known-issue"]) == 3
+        assert "RA-001: a blocker cannot be a known" in capsys.readouterr().err
+        saved = json.loads(ledger.read_text(encoding="utf-8"))
+        assert saved["findings"][0]["status"] == "verified"
 
-    def test_a_non_blocker_known_issue_stays_out_of_the_gate(self) -> None:
-        ledger = {"sha": None, "findings": []}
-        findings.add(ledger, [_finding(status="verified", lifecycle_test="t.py::t")])
-        findings.set_field(ledger, "RA-001", ["pre_existing=true", "status=known-issue"])
-        row = findings.gate_row(ledger, "abc1234")
+    def test_a_non_blocker_known_issue_stays_out_of_the_gate(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ledger = tmp_path / "findings.json"
+        old = {**_finding(lifecycle_test="t.py::t"), "id": "RA-001", "status": "verified"}
+        ledger.write_text(json.dumps({"sha": "abc1234", "findings": [old]}), encoding="utf-8")
+        argv = ["set", "--ledger", str(ledger), "--id", "RA-001"]
+        assert findings.main([*argv, "pre_existing=true", "status=known-issue"]) == 0
+        capsys.readouterr()
+        assert findings.main(["gate-row", "--ledger", str(ledger), "--sha", "abc1234"]) == 0
+        row = json.loads(capsys.readouterr().out)
         assert (row["verdict"], row["known_issues"]) == ("GO", ["RA-001"])
 
-    def test_gate_blocks_on_a_known_issue_blocker_from_an_old_ledger(self) -> None:
+    def test_gate_blocks_on_a_known_issue_blocker_from_an_old_ledger(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ledger = tmp_path / "findings.json"
         old = {**_finding(severity="blocker"), "id": "RA-001", "status": "known-issue"}
-        ledger = {"sha": "abc1234", "findings": [old]}
-        row = findings.gate_row(ledger, "abc1234")
+        ledger.write_text(json.dumps({"sha": "abc1234", "findings": [old]}), encoding="utf-8")
+        assert findings.main(["gate-row", "--ledger", str(ledger), "--sha", "abc1234"]) == 0
+        row = json.loads(capsys.readouterr().out)
         assert (row["verdict"], row["open_blockers"], row["open_counts"]["blocker"]) == (
             "NO-GO",
             ["RA-001"],
