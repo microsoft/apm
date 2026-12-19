@@ -47,7 +47,7 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
           - uses: microsoft/apm-action@v1
             with:
               setup-only: 'true'
-              apm-version: '1.0.1'
+              apm-version: '1.0.0'
           - run: |
               apm install --frozen
               apm audit --ci
@@ -88,7 +88,7 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
     apm:
       image: python:3.12
       script:
-        - pip install apm-cli==1.0.1
+        - pip install apm-cli==1.0.0
         - apm install --frozen
         - apm audit --ci
     ```
