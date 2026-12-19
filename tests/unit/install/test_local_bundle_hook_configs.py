@@ -158,4 +158,3 @@ def test_the_skip_line_masks_a_credential_env_value_by_value(
     assert "ordinaryword" in display_hook_command("ordinaryword.sh")  # shaping keeps it
 
     assert "ordinaryword" not in _shown("ordinaryword.sh")
-

@@ -47,7 +47,7 @@ _OWNER_DEFINITIONS: tuple[tuple[str, str, int, str], ...] = (
     ("sub", "def redact_url_userinfo(", 1, "eq"),
     ("sub", "def _matches_credential(", 1, "eq"),
     ("sub", "def credential_env_values(", 1, "eq"),
-    ("sub", "known = tuple(credential_env_values(os.environ, min_len=_MIN_REDACT_LEN))", 1, "eq"),
+    ("sub", "known = tuple(credential_env_values(os.environ))", 1, "eq"),
     ("sub", "def display_ref(", 1, "eq"),
     ("sub", "def is_credential_key(", 1, "eq"),
     ("sub", "def render_credential_value(", 1, "eq"),
@@ -232,8 +232,7 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/script_executors.py",
         (
-            "known = credential_env_values(os.environ, min_len=_MIN_REDACT_LEN)",
-            "return redact_secrets(mask_known_values(text, known))",
+            "return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))",
             "_redact_url_credentials = redact_url_userinfo",
         ),
     ),
