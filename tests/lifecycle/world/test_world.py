@@ -54,6 +54,7 @@ from tests.lifecycle.world.services import (
     policy_org,
 )
 from tests.lifecycle.world.shims import AZ_CALL_LOG, TRAP_EXIT, TRAPPED
+from tests.utils.hermetic_git import QUIET_GIT, hermetic_git_env
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -273,6 +274,43 @@ def test_host_injected_git_config_never_turns_world_maintenance_back_on(
             (*git, key), env={**env, **injected}, capture_output=True, text=True, check=False
         )
         assert (unscrubbed.returncode, unscrubbed.stdout.strip()) == (0, leaked), key
+
+
+_SIGNING_HOST = {
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "commit.gpgsign",
+    "GIT_CONFIG_VALUE_0": "true",
+    "GIT_CONFIG_KEY_1": "gpg.program",
+    "GIT_CONFIG_VALUE_1": "apm-no-such-signer",
+}
+
+
+def _fixture_commit(
+    repo: Path, env: dict[str, str], *quiet: str
+) -> subprocess.CompletedProcess[str]:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    return subprocess.run(
+        ["git", *identity, *quiet, "commit", "--allow-empty", "-qm", "c"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_a_host_that_injects_commit_signing_never_reaches_fixture_git(tmp_path: Path) -> None:
+    """Fixture git outside a world (tests/utils/hermetic_git) drops host-injected
+    config too. Control: a private GIT_CONFIG_GLOBAL alone keeps the signing on."""
+    host = {**os.environ, **_SIGNING_HOST}
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], env=hermetic_git_env(host), check=True)
+
+    control = _fixture_commit(repo, {**host, "GIT_CONFIG_GLOBAL": os.devnull}, *QUIET_GIT[:4])
+    assert control.returncode != 0, control.stderr
+
+    done = _fixture_commit(repo, hermetic_git_env(host))
+    assert done.returncode == 0, done.stderr
 
 
 def test_each_world_starts_with_an_empty_egress_log(lifecycle_world: World) -> None:

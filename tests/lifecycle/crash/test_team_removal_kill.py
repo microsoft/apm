@@ -41,3 +41,15 @@ def test_a_kill_before_the_lock_commit_leaves_apm_yml_unchanged(
     own = cell.roots[0]
     changed = [d for d in differences(cell.pre, own, cell.after, own) if "apm.yml" in d]
     assert not changed, changed
+
+
+def test_a_targets_remove_killed_before_its_commit_converges_on_rerun(tmp_path: Path) -> None:
+    """Guard (#6923 review, targets.py:380; QL: not a defect): a removal killed before
+    its lockfile commit leaves apm.yml as the user had it, so the next run never reads
+    an empty team as a hand edit; one rerun converges with the uninterrupted control."""
+    point = COMMAND_KILL_POINTS[f"targets-remove-last/{_DEPLOY}:DeployJournal.record"]
+    cell = run_kill_cell(tmp_path, point, "before")
+    assert cell.reached and cell.killed.returncode in KILLED, cell.killed.stderr[-600:]
+    assert cell.rerun.returncode == 0, cell.rerun.stderr[-600:]
+    own, control = cell.roots
+    assert not differences(cell.converged, control, cell.converged_after_rerun, own)
