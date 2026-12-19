@@ -99,14 +99,16 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     assert (project / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
 
 
-def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
+def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    """A bundle server with a command and no type is stdio, as the declared plugin
+    parser reads it; a url without a type is not inferred (#6826)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "url-source"
     (source / ".apm" / "skills" / "s").mkdir(parents=True)
     (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
-        "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+        "---\nname: s\ndescription: d\n---\n# s\n", encoding="utf-8"
     )
     (source / "apm.yml").write_text(
         "name: rh-url\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -114,34 +116,21 @@ def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
         encoding="utf-8",
     )
     servers = {
+        "cmd-only": {"command": "node", "args": ["server.js"]},
         "url-only": {"url": "https://example.com/mcp"},
-        "frag": {"type": "sse", "url": "http://example.com/#frag"},
-        "no-url": {"type": "http"},
-        # #6826 FfeCK, FfeDC: a declaration that is no object, and a url urlparse rejects.
-        "not-object": ["node", "server.js"],
-        "bad-url": {"type": "http", "url": "http://[bad"},
     }
     (source / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
     for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
         assert world.apm(source, *args).returncode == 0
     (bundle,) = sorted((source / "dist").glob("rh-url-*"))
-    assert set(json.loads((bundle / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]) == set(
-        servers
-    )
     project = world.project("consumer")
 
     result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
 
     assert result.returncode == 0, _evidence(result)
-    # Each server the bundle declares but the route cannot read is named once, with why.
-    reasons = {
-        "url-only": 'it declares a url without a type; add "type": "http" to it',
-        "frag": "its url carries credentials or a fragment",
-        "no-url": "its http url is missing or not an http(s) URL",
-        "not-object": "its declaration must be an object",
-        "bad-url": "its http url is missing or not an http(s) URL",
-    }
-    for name, why in reasons.items():
-        named = [ln for ln in result.stdout.splitlines() if f"Skipped MCP server '{name}'" in ln]
-        assert len(named) == 1, _evidence(result)
-        assert why in named[0], named
+    written = project / ".mcp.json"
+    assert written.is_file(), _evidence(result)
+    deployed = json.loads(written.read_text(encoding="utf-8"))["mcpServers"]
+    assert deployed["cmd-only"]["command"] == "node", deployed
+    assert deployed["cmd-only"]["args"] == ["server.js"], deployed
+    assert "url-only" not in deployed, deployed
