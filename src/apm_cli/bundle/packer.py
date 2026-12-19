@@ -33,6 +33,7 @@ class PackResult:
     lockfile_enriched: bool = False
     mapped_count: int = 0
     path_mappings: dict[str, str] = field(default_factory=dict)
+    source_paths: dict[str, Path] = field(default_factory=dict)
 
 
 def _bundle_file_paths(
@@ -105,6 +106,21 @@ def pack_bundle(
 
     policy_warnings = pack_policy_preflight(Path(project_root), logger)
 
+    if bundle_format is BundleFormat.DIRECTORY:
+        from .directory_exporter import export_directory_bundle
+
+        return _with_warnings(
+            policy_warnings,
+            export_directory_bundle(
+                project_root,
+                output_dir,
+                target=target,
+                archive=archive,
+                dry_run=dry_run,
+                force=force,
+                logger=logger,
+            ),
+        )
     if bundle_format is BundleFormat.AGENT_PLUGIN:
         from .agent_plugin_exporter import export_agent_plugin_bundle
 

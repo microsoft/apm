@@ -474,7 +474,11 @@ def project_manifest_ecosystems(targets: Iterable[str], bundle_format: Any) -> l
     """
     from ..bundle.formats import BundleFormat, coerce_bundle_format
 
-    claude = coerce_bundle_format(bundle_format) is BundleFormat.CLAUDE_PLUGIN
+    selected = coerce_bundle_format(bundle_format)
+    if selected is BundleFormat.DIRECTORY:
+        # Directory publication owns the bundle manifests; no second project writer.
+        return []
+    claude = selected is BundleFormat.CLAUDE_PLUGIN
     seen: set[str] = set()
     ecosystems: list[str] = []
     for target in targets:
@@ -515,12 +519,14 @@ def pack_written_manifests(
     }
 
 
-def bundle_manifest_source(project_root: Path, written: Mapping[Path, str]) -> Path | None:
+def bundle_manifest_source(
+    project_root: Path, written: Mapping[Path, str], *, ignored: set[Path] | None = None
+) -> Path | None:
     """The on-disk ``plugin.json`` a bundle build reads: the first one this pack does not write."""
     from ..utils.helpers import plugin_json_candidates
 
     for candidate in plugin_json_candidates(project_root):
-        if candidate.exists() and candidate not in written:
+        if candidate.exists() and candidate not in written and candidate not in (ignored or ()):
             return candidate
     return None
 
@@ -575,6 +581,7 @@ def find_or_synthesize_plugin_json(
     *,
     suppress_missing_warning: bool = False,
     written: Mapping[Path, str] | None = None,
+    ignored_manifests: set[Path] | None = None,
     logger: Any = None,
 ) -> dict:
     """Locate an existing ``plugin.json`` or synthesise one from ``apm.yml``.
@@ -595,12 +602,13 @@ def find_or_synthesize_plugin_json(
     surfaced.
 
     *written* names the manifests this pack writes into the project; they are
-    never read back (#5737).
+    never read back (#5737). *ignored_manifests* also excludes previously generated
+    directory-bundle output, so repacking reads the original source metadata.
     """
     from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
 
     written = written or {}
-    plugin_json_path = bundle_manifest_source(project_root, written)
+    plugin_json_path = bundle_manifest_source(project_root, written, ignored=ignored_manifests)
     _note_unread_manifests(project_root, apm_yml_path, written, plugin_json_path, logger)
     if plugin_json_path is not None:
         try:

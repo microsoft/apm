@@ -2,6 +2,17 @@
   "version": 1,
   "owners": [
     {
+      "id": "pack-directory-publication",
+      "decision": "Ownership preflight and publication of plugin bundle files directly into a shared output directory",
+      "owner": "bundle/directory_exporter.py (_previous_files, _publish); stages through claude_plugin_exporter and uses utils/atomic_io.py for identity-checked file writes",
+      "selectors": [
+        "src/apm_cli/bundle/directory_exporter.py"
+      ],
+      "guards": [
+        "marketplace-integrations-pack-directory"
+      ]
+    },
+    {
       "id": "local-authoring-catalog",
       "decision": "Live local authoring catalog interpretation without generation",
       "owner": "marketplace/authoring_source.py coordinates yml_schema, MarketplaceBuilder and resolver path authority",

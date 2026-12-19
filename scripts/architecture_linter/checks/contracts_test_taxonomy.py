@@ -170,6 +170,18 @@ def _named_calls(nodes: Sequence[ast.AST], name: str) -> tuple[ast.Call, ...]:
     )
 
 
+def _keyword_preserves_dry_run(call: ast.Call) -> bool:
+    """Directory staging may add read-only source handling, never disable a dry run."""
+    return any(
+        keyword.arg == "read_only"
+        and isinstance(keyword.value, ast.BoolOp)
+        and isinstance(keyword.value.op, ast.Or)
+        and [getattr(value, "id", None) for value in keyword.value.values]
+        == ["dry_run", "source_read_only"]
+        for keyword in call.keywords
+    )
+
+
 def _keyword_is_name(call: ast.Call, keyword_name: str, value_name: str) -> bool:
     """Return whether a call has `keyword_name=value_name`."""
     return any(
@@ -295,7 +307,13 @@ def check_lockfile_read_resolution(provider: FactsProvider) -> tuple[Violation, 
                 for keyword in calls[0].keywords
             )
             if scope is not None or consumer_path == "src/apm_cli/commands/outdated.py"
-            else _keyword_is_name(calls[0], "read_only", "dry_run")
+            else (
+                _keyword_is_name(calls[0], "read_only", "dry_run")
+                or (
+                    consumer_path == "src/apm_cli/bundle/plugin_exporter.py"
+                    and _keyword_preserves_dry_run(calls[0])
+                )
+            )
         )
         if (
             "resolve_lockfile_path_for_read" not in imported

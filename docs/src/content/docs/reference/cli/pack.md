@@ -5,6 +5,29 @@ sidebar:
   order: 17
 ---
 
+## Write directly into a directory
+
+```sh
+apm pack --format directory --output ./plugin
+```
+
+This writes the same Claude plugin bundle directly into `./plugin`, without a
+`name-version/` subdirectory. Use `--output .` to pack alongside your source
+manifest. Source files and unrelated files remain in place. A conflicting file
+that pack cannot identify as unchanged generated output causes a refusal before
+publication; `--force` does not override this protection. Repacking updates the
+recorded generated files without deleting other files. Source primitives already
+at their destination are kept unchanged. Edit source primitives, not generated copies.
+
+In-place directory packing preserves the project lockfile's install provenance
+and adds pack metadata. A dry run leaves legacy `apm.lock` files in place.
+
+`--dry-run` checks and reports the exact output directory without publishing it.
+Directory mode cannot be combined with `--archive`; use the existing plugin
+format for archives. A shared directory containing source files or other extra
+files is intended for native plugin hosts; `apm install` continues to require a
+standalone bundle with no unlisted files. Use `--format plugin` to produce one.
+
 ## Synopsis
 
 ```bash
@@ -17,7 +40,7 @@ apm pack [OPTIONS]
 
 - `dependencies:` mapping present -> a bundle (directory by default, or archive with `--archive`; see `--archive-format`). An explicit empty mapping (`dependencies: {}`) produces a bundle of the package's local content; an omitted or null `dependencies:` value does not.
 - `marketplace:` block present -> selected marketplace artifacts.
-- `targets:` (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex` -> ecosystem-specific `plugin.json` files.
+- `targets:` (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex` -> ecosystem-specific `plugin.json` files. `--format directory` writes its bundle manifests only inside the chosen output.
 - Both blocks present -> bundle plus selected marketplace artifacts in a single run.
 
 The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-file SHA-256 in `bundle_files`, plus `pack:` metadata) is embedded inside the bundle so `apm install <bundle>` can verify integrity at install time. In the default Claude plugin format, a project with no `apm.lock.yaml` (for example `dependencies: {}` with only local primitives) still gets an embedded lockfile with an empty dependency list and the full `bundle_files` manifest. `--format agent-plugin` needs the lockfile only when `apm.yml` declares dependencies, so a fresh `apm plugin init` scaffold packs as is; `--format apm` requires the project lockfile.
@@ -29,7 +52,7 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 | Flag | Default | Description |
 |---|---|---|
 | `--claude-plugin` | on (no-flag default) | Select the Claude Code plugin bundle: `plugin.json` plus plugin-native subdirs (`agents/`, `skills/`, `commands/`, `instructions/`, `hooks/`). This is what `apm pack` produces with zero flags. |
-| `--format plugin\|agent-plugin\|claude\|claude-plugin\|apm` | `claude-plugin` | Bundle format selector. `agent-plugin` is the sole opt-in for the portable Agent Plugins v1 bundle. `plugin` is a compatibility alias for the Claude Code plugin bundle, not for `agent-plugin`. `claude` and `claude-plugin` also select the Claude Code plugin bundle (the no-flag default). `apm` emits the legacy APM bundle layout, kept for tooling that still consumes it (e.g. `microsoft/apm-action@v1` restore mode). Passing more than one selector (`--claude-plugin`, `--format`) is a usage error. |
+| `--format plugin\|agent-plugin\|claude\|claude-plugin\|apm\|directory` | `claude-plugin` | Bundle format selector. `directory` writes the Claude plugin bundle directly into `--output`. `agent-plugin` is the sole opt-in for the portable Agent Plugins v1 bundle. `plugin` is a compatibility alias for the Claude Code plugin bundle, not for `agent-plugin`. `claude` and `claude-plugin` also select the Claude Code plugin bundle (the no-flag default). `apm` emits the legacy APM bundle layout, kept for tooling that still consumes it (e.g. `microsoft/apm-action@v1` restore mode). Passing more than one selector (`--claude-plugin`, `--format`) is a usage error. |
 | `--archive` | off | Produce a `.zip` archive instead of a directory (previous default: `.tar.gz`; use `--archive-format tar.gz` for legacy CI pipelines). Bundle only. |
 | `--archive-format zip\|tar.gz` | `zip` | Archive format when `--archive` is set. `zip` is natively extractable on Windows and matches the format expected by Claude Code and plugin hosts. `tar.gz` is typically smaller for text-heavy bundles and preserves the previous default for pipelines that depend on it. |
 | `-o`, `--output PATH` | `./build` | Bundle output directory. Does not affect the `marketplace.json` path. |
