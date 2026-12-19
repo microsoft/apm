@@ -164,15 +164,26 @@ def eol_violations(root: Path, releases: list[Release]) -> list[str]:
 
 
 def ledger_regressions(base: list[Release], head: list[Release]) -> list[str]:
-    """Releases of the *base* ledger that *head* removed or edited."""
-    current = {str(release["version"]): release for release in head}
+    """Releases of the *base* ledger that *head* removed, edited or moved.
+
+    The base ledger must stay an unchanged prefix of the head ledger: the
+    version guards read ledger order, so a release is only ever appended.
+    """
+    current = {str(release["version"]): (index, release) for index, release in enumerate(head)}
     regressions: list[str] = []
-    for release in base:
+    for index, release in enumerate(base):
         version = str(release["version"])
         if version not in current:
             regressions.append(f"{version}: release removed from {LEDGER_NAME}. {REMEDY}")
-        elif current[version] != release:
+            continue
+        position, entry = current[version]
+        if entry != release:
             regressions.append(f"{version}: release entry edited in {LEDGER_NAME}. {REMEDY}")
+        elif position != index:
+            regressions.append(
+                f"{version}: release moved from position {index + 1} to {position + 1} in "
+                f"{LEDGER_NAME}; a new release is appended after every published one. {REMEDY}"
+            )
     return regressions
 
 

@@ -223,6 +223,24 @@ def test_the_ledger_is_append_only() -> None:
     ]
 
 
+def test_a_reordered_or_inserted_release_is_named() -> None:
+    base = [{"version": "1.0.0", "files": []}, {"version": "1.1.0", "files": []}]
+
+    assert ledger_regressions(base, [base[1], base[0]]) == [
+        f"1.0.0: release moved from position 1 to 2 in {LEDGER_NAME}; a new release is "
+        "appended after every published one. A published version never changes: publish the "
+        f"corrected file set as a new version and append its entry to {LEDGER_NAME}.",
+        f"1.1.0: release moved from position 2 to 1 in {LEDGER_NAME}; a new release is "
+        "appended after every published one. A published version never changes: publish the "
+        f"corrected file set as a new version and append its entry to {LEDGER_NAME}.",
+    ]
+    inserted = [{"version": "0.9.0", "files": []}, *base]
+    assert [line.split(":", 1)[0] for line in ledger_regressions(base, inserted)] == [
+        "1.0.0",
+        "1.1.0",
+    ]
+
+
 def test_the_repository_release_ledger_holds() -> None:
     ledger = json.loads((REPO_ROOT / LEDGER_NAME).read_text(encoding="utf-8"))["releases"]
     versions = [release["version"] for release in ledger]

@@ -1,0 +1,13 @@
+# Exercises: req-cf-001, req-ext-003 (forward compatibility; #6299 guard T5)
+# A manifest written for a later OpenAPM 1.x minor. A consumer that reads 1.0.0
+# loads it, ignores the fields it does not know at every depth, and keeps them
+# when it rewrites the file.
+$schema: https://microsoft.github.io/apm/specs/schemas/manifest-1.9.0.schema.json
+name: forward-compat
+version: 1.0.0
+future_top_level: true
+x-acme-build: ci-1
+dependencies:
+  apm:
+    - git: https://github.com/acme/pkg.git
+      future_field: 1
