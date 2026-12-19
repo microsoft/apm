@@ -604,7 +604,9 @@ Reference files that instructions link to, kept in `.apm/context/` (or
 `.apm/memory/`). Link them by a path relative to the instruction, for example
 `[architecture](../context/arch.context.md)`. `apm compile` resolves each link
 from its own instruction: the instruction's own package wins over a same-name
-file elsewhere. A bare name resolves only when exactly one package ships it;
+file elsewhere. Exception: if a package links a context file by path and also
+registers one with the same file name, install points the link at the
+registered copy. A bare name resolves only when exactly one package ships it;
 otherwise compile warns and leaves the link as written. A path that names no
 file never falls back to another package's copy. A link that leaves its
 package (`../` or a symlink) is left as written and named. Qualified
