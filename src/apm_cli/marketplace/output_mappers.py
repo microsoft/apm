@@ -153,6 +153,8 @@ class ClaudeMarketplaceMapper(MarketplaceOutputMapper):
             plugin["name"] = pkg.name
 
             meta = remote_metadata.get(pkg.name, {})
+            if meta.get("displayName"):
+                plugin["displayName"] = meta["displayName"]
             if is_local:
                 if _apply_field_with_precedence(
                     plugin,

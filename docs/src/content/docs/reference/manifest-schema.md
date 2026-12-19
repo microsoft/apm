@@ -44,6 +44,7 @@ A conforming manifest MUST be a YAML mapping at the top level with the following
 # apm.yml
 $schema:       <uri>                     # OPTIONAL contract selector
 name:          <string>                  # REQUIRED
+displayName:   <string>                  # OPTIONAL; plugin UI title, see 3.16
 version:       <string>                  # REQUIRED
 description:   <string>
 author:        <string>
@@ -535,6 +536,21 @@ dependencies:
 ```
 
 The value MUST be a bare hostname: no scheme, port, or path. Each manifest uses its own value, so a dependency's `apm.yml` without `default_host:` falls back to the default above, not to the consumer's value. Normative contract: [req-mf-019](../../specs/openapm-v01/#req-mf-019).
+
+### 3.16. `displayName`
+
+| | |
+|---|---|
+| **Type** | `string` |
+| **Required** | OPTIONAL |
+| **Description** | Title a plugin UI shows instead of `name`. It may contain spaces and any casing. It is never used for lookup or namespacing; `name` stays the identifier. |
+
+`apm pack` writes it as `displayName` in the Claude `plugin.json` (the bundle and `.claude-plugin/plugin.json`) and as `interface.displayName` in `.codex-plugin/plugin.json`. The Copilot `plugin.json` and the Agent Plugin bundle have no such field, so it is left out there. When a `marketplace:` block lists the package, its entry in the Claude `marketplace.json` carries it too (see [7.5](#75-marketplacepackages)). Without `displayName:`, the generated files are unchanged.
+
+```yaml
+name: acme-review-tools
+displayName: Acme Review Tools
+```
 
 ---
 
@@ -1213,7 +1229,7 @@ Each entry MUST be a mapping. Unknown keys are rejected.
 
 Remote packages MUST declare at least one of `version` or `ref`. Local packages (sources beginning with `./`) skip git resolution and have no version requirement.
 
-When `description` is omitted, or when a remote entry has no displayable `version`, `apm pack` reads the matching field from the referenced package's own `apm.yml` and uses it in the generated `marketplace.json`. Remote GitHub-class packages (`github.com`, GHES, or authenticated GHE Cloud) are fetched over HTTPS (skipped under `--offline` and for other hosts); local packages are read from disk under the project root. A `description` or display `version` set on the `packages[]` entry still wins. For remote packages, semver ranges such as `^1.0.0` are used for resolution, not emitted as the displayed version, so the package `apm.yml` version is emitted when available.
+When `description` is omitted, or when a remote entry has no displayable `version`, `apm pack` reads the matching field from the referenced package's own `apm.yml` and uses it in the generated `marketplace.json`. Remote GitHub-class packages (`github.com`, GHES, or authenticated GHE Cloud) are fetched over HTTPS (skipped under `--offline` and for other hosts); local packages are read from disk under the project root. A `description` or display `version` set on the `packages[]` entry still wins. `apm pack` also copies a [`displayName`](#316-displayname) set in that `apm.yml` into the package's Claude `marketplace.json` entry; a remote entry that sets both `description` and a display `version` is not fetched, so it carries none. For remote packages, semver ranges such as `^1.0.0` are used for resolution, not emitted as the displayed version, so the package `apm.yml` version is emitted when available.
 
 The first three `source` forms target a remote git host. The second names a non-default host (e.g. GitHub Enterprise or self-hosted GitLab) as a shorthand; the third is a full HTTPS URL on any supported host, including `github.com`, with an optional `.git` suffix normalized away. Path traversal (`..`) in local paths, userinfo (`user@host`), ports, query strings, and non-`https` URL schemes are rejected at parse time.
 

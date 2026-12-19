@@ -389,6 +389,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
     {
         "$schema",
         "name",
+        "displayName",
         "version",
         "description",
         "author",
