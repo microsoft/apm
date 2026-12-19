@@ -26,6 +26,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
+import sys
+import time
 from collections.abc import Sequence
 
 import pytest
@@ -39,6 +42,7 @@ from tests.integration.test_architecture_owner_rule_mutations import (
     MutationCase,
     _mutate,
 )
+from tests.utils.measured_budget import measured_budget
 
 pytestmark = [
     pytest.mark.component,
@@ -147,6 +151,15 @@ def test_session_cache_findings_match_uncached_runs_full_matrix() -> None:
 
 _PARSE_ONCE_SLICES = 4
 
+# Each parse-once slice runs inside a measured budget, not the shard-wide 600 s
+# faulthandler_timeout (#7139). Measured on 2026-12-18/19 from the --durations call times
+# of 17 Integration shard runs (-n 4, --cov), 68 slices: min 222 s, p50 424 s, p95 717 s,
+# max 731 s, 18 of 68 over 600 s (slice0 p95 490 s; slices 1-3 p95 688-717 s). The budget
+# is the pooled p95 x 1.25, rounded up. Eight slices instead of four do not lower it:
+# each session re-parses the tree (~75 s locally), so the total work grew 30% while the
+# heaviest slice shrank 4% (local, -n 4).
+_SLICE_BUDGET_S = 896
+
 
 def _parse_once_runs(
     cases: Sequence[MutationCase],
@@ -183,11 +196,22 @@ def test_full_matrix_shards_replay_every_case_exactly_once() -> None:
 
 
 @pytest.mark.parametrize("index", range(_PARSE_ONCE_SLICES), ids=lambda i: f"slice{i}")
-def test_session_parses_each_file_content_at_most_once_over_full_matrix(index: int) -> None:
+def test_session_parses_each_file_content_at_most_once_over_full_matrix(
+    index: int, pytestconfig: pytest.Config
+) -> None:
     """Guard 2: one session builds each (path, content) once and walks once."""
     runs = _parse_once_runs(_shard_cases(_REPLAYED_CASES, f"{index}/{_PARSE_ONCE_SLICES}"))
     assert len(runs) > 1, f"slice {index} replays too few runs to prove reuse"
-    with linter_session() as session:
+    with (
+        measured_budget(
+            pytestconfig,
+            _SLICE_BUDGET_S,
+            f"Parse-once slice {index}",
+            issue="#7139",
+            work="the slice's replay",
+        ),
+        linter_session() as session,
+    ):
         for case, overrides in runs:
             report = run_selected_rules(ROOT, (case.rule_id,), source_overrides=overrides)
             if overrides is not None:
@@ -200,3 +224,47 @@ def test_session_parses_each_file_content_at_most_once_over_full_matrix(index: i
     assert session.fact_hits > 0
     assert session.inventory_builds == 1
     assert session.inventory_hits == len(runs) - 1
+
+
+def test_a_parse_once_slice_fails_at_its_budget_and_the_worker_lives_on(tmp_path) -> None:
+    """#7139: a slice runs inside its measured budget. One that outlasts it (here a 60 s
+    hang under a 2 s budget) fails at the budget, naming it and the issue, and the worker
+    runs the next test; the shard's 1 s faulthandler timer moves past budget + margin, so
+    it never dumps first. Control: a test with no budget dumps at the shard timeout."""
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(
+        "import time\n"
+        "from tests.utils.measured_budget import measured_budget\n\n"
+        "def test_hung_slice(pytestconfig):\n"
+        "    with measured_budget(pytestconfig, 2, 'The probe slice', issue='#7139',\n"
+        "                         work='the slice\\'s replay'):\n"
+        "        time.sleep(60)\n\n"
+        "def test_worker_alive():\n"
+        "    print('WORKER-ALIVE')\n\n"
+        "def test_no_budget():\n"
+        "    time.sleep(2.5)\n",
+        encoding="ascii",
+    )
+    started = time.monotonic()
+    done = subprocess.run(
+        [
+            *(sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist"),
+            *("-q", "-s", "-o", "faulthandler_timeout=1", "--rootdir", str(tmp_path)),
+            str(probe),
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=50,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+    )
+    said = done.stdout + done.stderr
+    assert time.monotonic() - started < 45, said
+    assert done.returncode == 1, said
+    assert "The probe slice took 2 s, over its 2 s budget (#7139)" in said, said
+    assert "or cut the slice's replay" in said, said
+    assert "1 failed, 2 passed" in said, said
+    assert "WORKER-ALIVE" in said, said
+    assert "in test_no_budget" in said, said
+    assert "in test_hung_slice" not in said, said
