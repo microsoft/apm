@@ -90,5 +90,7 @@ def extends_from(ref: str, referrer_source: str) -> str:
         return ref
     from .admin_source import _resolve_local_extends
 
+    # No lexical collapse of "..": the OS resolves it from a link's real target, as
+    # the admin file's parents do, so the path names the parent the OS reads.
     referrer = Path(referrer_source.removeprefix("file:")).absolute()
-    return os.path.normpath(_resolve_local_extends(referrer, ref))
+    return str(_resolve_local_extends(referrer, ref))

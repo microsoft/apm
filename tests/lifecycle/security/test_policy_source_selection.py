@@ -336,7 +336,7 @@ def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> N
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
 
 
-@pytest.mark.parametrize("parent", ["relative", "absolute", "missing"])
+@pytest.mark.parametrize("parent", ["relative", "absolute", "missing", "two-level", "through-link"])
 @pytest.mark.parametrize("op", ["install", "audit"])
 def test_a_relative_extends_resolves_next_to_the_selected_file(
     lifecycle_world: World, op: str, parent: str
@@ -344,16 +344,36 @@ def test_a_relative_extends_resolves_next_to_the_selected_file(
     """#7087: a selected policy file's ``extends: ./org.yml`` resolves against the
     folder of the file that declares it, never the working directory, as the admin
     file's does; the parent's deny then applies. An absolute parent behaves as before,
-    and a relative parent that does not exist fails closed, naming the resolved path."""
+    and a relative parent that does not exist fails closed, naming the resolved path.
+    [two-level]: the parent's own ``./`` parent resolves next to the parent, and only
+    that grandparent denies. [through-link]: ``./alias/../org.yml`` climbs from the
+    link's real target, as the OS does; a lexical collapse would read the allow-only
+    ``org.yml`` beside the child and drop the deny (#7179 review)."""
+    if parent == "through-link" and os.name == "nt":
+        pytest.skip("POSIX directory links; Windows resolves '..' lexically")
     world = lifecycle_world
     _prepare(world, op)
     policies = world.root / "selected-policies"
     policies.mkdir()
-    (policies / "org.yml").write_bytes(_document("deny-pkg"))
+    deny = _document("deny-pkg")
+    if parent == "two-level":
+        org = {**_ALLOW, "name": "org", "extends": "./enterprise.yml"}
+        (policies / "org.yml").write_text(yaml.safe_dump(org))
+        (policies / "enterprise.yml").write_bytes(deny)
+    elif parent == "through-link":
+        inner = policies / "target" / "inner"
+        inner.mkdir(parents=True)
+        (policies / "alias").symlink_to(inner, target_is_directory=True)
+        (policies / "target" / "org.yml").write_bytes(deny)
+        (policies / "org.yml").write_text(yaml.safe_dump({**_ALLOW, "name": "lexical"}))
+    else:
+        (policies / "org.yml").write_bytes(deny)
     extends = {
         "relative": "./org.yml",
         "absolute": str(policies / "org.yml"),
         "missing": "./no-such-org.yml",
+        "two-level": "./org.yml",
+        "through-link": "./alias/../org.yml",
     }[parent]
     child = policies / "child.yml"
     child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": extends}))
