@@ -485,7 +485,10 @@ def _non_context_world(tmp_path: Path, binary: Path):
     return project.root, result
 
 
-@pytest.mark.parametrize("world", ["unique", "missing", "ambiguous", "non-context", "fragment"])
+@pytest.mark.parametrize(
+    "world",
+    ["unique", "missing", "ambiguous", "non-context", "fragment", "fragment-context-anchor"],
+)
 def test_a_link_compile_resolves_is_never_reported_missing(
     tmp_path: Path, apm_binary_path: Path, world: str
 ) -> None:
@@ -498,7 +501,10 @@ def test_a_link_compile_resolves_is_never_reported_missing(
         missing = "Referenced file not found: docs/guide.md (in link 'arch')"
     else:
         shippers = {"missing": (), "ambiguous": ("first", "second")}.get(world, ("only",))
-        written = "arch.context.md#intro" if world == "fragment" else "arch.context.md"
+        written = {
+            "fragment": "arch.context.md#intro",
+            "fragment-context-anchor": "arch.context.md#other.context.md",
+        }.get(world, "arch.context.md")
         project, result = _bare_name_world(tmp_path, apm_binary_path, written, shippers)
         missing = "Referenced file not found: arch.context.md (in link 'arch')"
 
@@ -510,8 +516,8 @@ def test_a_link_compile_resolves_is_never_reported_missing(
         assert _target(project, link, compiled).endswith("/only/.apm/context/arch.context.md")
     elif world == "non-context":
         assert link == "docs/guide.md", link
-    elif world == "fragment":  # the rewriter takes no context link with a #fragment
-        assert link == "arch.context.md#intro", link
+    elif world.startswith("fragment"):  # the rewriter takes no context link with a #fragment
+        assert link == written, link
     else:
         assert link == "arch.context.md", link
     if world == "ambiguous":

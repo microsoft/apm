@@ -888,7 +888,7 @@ def validate_link_targets(
         # destination is a context file (no #fragment or ?query) without a NUL (#7157).
         context = resolver is not None and "\x00" not in path and resolver._is_context_file(path)
         if (not full_path or not full_path.exists()) and source_file and context:
-            full_path = resolver._resolve_compile_link(path_part, source_file) or full_path
+            full_path = resolver._resolve_compile_link(path, source_file) or full_path
         if not full_path or not full_path.exists():
             errors.append(f"Referenced file not found: {path_part} (in link '{text}')")
         elif not full_path.is_file() and not full_path.is_dir():
