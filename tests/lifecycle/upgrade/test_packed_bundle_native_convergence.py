@@ -280,3 +280,144 @@ def test_a_hooked_bundle_with_the_same_files_keeps_them_when_the_plugin_replaces
     assert not [ln for ln in _lines(upgraded) if "Retired 2 file" in ln], _evidence(upgraded)
     hooks = _loose_hooks(scope)
     assert len(hooks) == 1 and "other-pack" in hooks[0], hooks
+
+
+_FRONTMATTER = (
+    "---\nname: s\ndescription: marker\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
+    "      hooks:\n        - type: command\n          command: {command}\n---\nReply.\n"
+)
+# What a 1.0.0 project install of each root-plugin.json bundle left loose, all of which
+# the native plugin provides: a plain skill, and a skill whose frontmatter declares a
+# hook run from the plugin root or a plain command.
+_KINDS = {
+    "plain-skill": None,
+    "frontmatter-hook-plugin-root": f"{_VARIABLE}/scripts/x.sh",
+    "frontmatter-hook-command": "echo bundled",
+}
+
+
+def _pack_skills(world: _World, kind: str, plugin: str = _PLUGIN, skill: str = "s") -> Path:
+    """A packed bundle with a root plugin.json and one skill, nothing in hooks/ or MCP."""
+    source = world.work / f"{plugin}-{kind}"
+    (source / ".apm" / "skills" / skill).mkdir(parents=True)
+    (source / ".apm" / "skills" / skill / "SKILL.md").write_text(
+        f"---\nname: {skill}\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+    )
+    (source / "apm.yml").write_text(
+        f"name: {plugin}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{plugin}-*"))
+    assert (bundle / "plugin.json").is_file(), sorted(p.name for p in bundle.iterdir())
+    command = _KINDS[kind]
+    if command is not None:
+        # apm pack refuses a frontmatter hook; a bundle author's edit, re-sealed.
+        (bundle / "skills" / skill / "SKILL.md").write_text(
+            _FRONTMATTER.format(command=command), encoding="utf-8"
+        )
+        sealed = [f"skills/{skill}/SKILL.md"]
+        if command.startswith(_VARIABLE):
+            (bundle / "scripts").mkdir()
+            (bundle / "scripts" / "x.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+            (bundle / "scripts" / "x.sh").chmod(0o755)
+            sealed.append("scripts/x.sh")
+        _rehash(bundle, *sealed)
+    return bundle
+
+
+def _audit_ci(scope: _Scope) -> subprocess.CompletedProcess:
+    """The candidate's ``apm audit --ci`` on the scope as it stands."""
+    return subprocess.run(
+        [*candidate_engine().command, "audit", "--ci"],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(_KINDS))
+def test_a_previous_loose_skill_bundle_converges_to_its_native_plugin_at_project_scope(
+    tmp_path: Path, kind: str
+) -> None:
+    """A root-plugin.json bundle that 1.0.0 installed loose at project scope: the
+    candidate's audit --ci passes on that unchanged tree, the same install then loads
+    the plugin natively and retires the loose copy (one load, never two), audit --ci
+    still passes, and a second install changes nothing."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle = _pack_skills(scope.world, kind)
+    previous = _release(scope, bundle)
+    assert previous.returncode == 0, _evidence(previous)
+    loose = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert loose.is_file(), _evidence(previous)
+    roots = law_c.world_roots(_Roots(scope))
+    released = law_c.capture(roots)
+
+    audited = _audit_ci(scope)
+
+    assert audited.returncode == 0, _evidence(audited)
+    assert law_c.capture(roots) == released, _evidence(audited)
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(upgraded)
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(upgraded)
+    assert not loose.exists(), _evidence(upgraded)
+    assert not (scope.root / ".claude" / "skills").exists(), _evidence(upgraded)
+    assert not [row for row in _loose_rows(scope) if "/skills/" in row], _loose_rows(scope)
+    retired = [ln.strip() for ln in _lines(upgraded) if "Retired" in ln]
+    assert retired == [_RETIRED_ONE], _evidence(upgraded)
+    assert _unresolved(scope.root) == [], _evidence(upgraded)
+    assert _audit_ci(scope).returncode == 0
+    converged = law_c.capture(roots)
+    again = _candidate(scope, bundle)
+    assert again.returncode == 0, _evidence(again)
+    assert law_c.capture(roots) == converged, _evidence(again)
+    assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+_RETIRED_ONE = (
+    "[i] Retired 1 file(s) from the loose install of local bundle 'rh-pack'; its native "
+    "plugin now provides them. If another local bundle installed the same files, re-run "
+    "its install."
+)
+
+
+def test_a_plain_skill_bundle_keeps_every_loose_file_another_loose_bundle_may_own(
+    tmp_path: Path,
+) -> None:
+    """While another local bundle's loose files stand, the lock cannot tell whose a
+    loose file is: the plugin's bundle keeps its loose skill, with its row, named once,
+    and the other bundle keeps everything."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle = _pack_skills(scope.world, "plain-skill")
+    other = _pack_skills(scope.world, "plain-skill", plugin="other-pack", skill="t")
+    for packed in (bundle, other):
+        assert _release(scope, packed).returncode == 0
+    own = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    theirs = scope.root / ".claude" / "skills" / "t" / "SKILL.md"
+    assert own.is_file() and theirs.is_file()
+    assert _audit_ci(scope).returncode == 0
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert _registered(scope.settings) == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve()
+    assert own.is_file() and theirs.is_file(), _evidence(upgraded)
+    rows = _loose_rows(scope)
+    assert {".claude/skills/s/SKILL.md", ".claude/skills/t/SKILL.md"} <= set(rows), rows
+    kept = [ln for ln in _lines(upgraded) if "Kept" in ln and "local bundle 'rh-pack'" in ln]
+    assert len(kept) == 1 and "another local bundle" in kept[0], _evidence(upgraded)
+    assert not [ln for ln in _lines(upgraded) if "Retired" in ln], _evidence(upgraded)
+    assert _audit_ci(scope).returncode == 0
