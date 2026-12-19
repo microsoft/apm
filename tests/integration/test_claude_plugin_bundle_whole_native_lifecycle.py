@@ -633,17 +633,30 @@ def _unapproved_scripts(scope: _Scope) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("targets", ["claude", "claude-copilot"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_parked_native_hooked_skill_stays_parked_when_its_script_changes(
-    tmp_path: Path, apm_binary_path: Path, scope_name: str
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """#7186 with #7197: a bundle parked for approval and then re-sealed with a changed
     script stays parked on the next install: not registered, no loose copy of the
-    skill, and none of its unapproved bytes outside APM's own store."""
+    skill (Copilot's .agents/skills included when the manifest targets it), and none of
+    its unapproved bytes outside APM's own store."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
-    scope.install(bundle)
+    if targets == "claude-copilot":
+        scope.manifest.write_text(
+            scope.manifest.read_text(encoding="utf-8").replace(
+                "targets: [claude]", "targets: [claude, copilot]"
+            ),
+            encoding="utf-8",
+        )
+        first = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    else:
+        first = scope.install(bundle)
+    assert _registered(scope.settings) is None, _evidence(first)
+    assert _unapproved_scripts(scope) == [], _evidence(first)
     (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
     _rehash(bundle, "skills/s/run.sh")
 
