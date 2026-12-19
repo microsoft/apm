@@ -27,6 +27,7 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -526,6 +527,11 @@ def start(
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
+            # A tempfile that bound shutil.rmtree at import (Debian's python3.12
+            # minimal patch) cleans a TemporaryDirectory through that reference.
+            if getattr(tempfile, "_rmtree", None) is _REAL["rmtree"]:
+                _REAL["tempfile._rmtree"] = tempfile._rmtree
+                tempfile._rmtree = _rmtree
         if "io.open" not in _REAL:
             builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
         for name in ("open", "listdir", "scandir"):
@@ -557,6 +563,8 @@ def stop(reads: ReadSet | None) -> None:
                     _restore_os(name[3:], real)
                 elif name == "rmtree":
                     shutil.rmtree = real
+                elif name == "tempfile._rmtree":
+                    tempfile._rmtree = real
                 else:
                     _restore_os(name, real)
             _REAL.clear()

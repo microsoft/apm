@@ -1159,3 +1159,42 @@ def test_a_non_directory_at_the_probe_scratch_proves_nothing_and_is_left_alone(
     assert device is None
     assert scratch.is_symlink() if planted != "file" else scratch.read_bytes() == b"keep"
     assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_tempfile_cleanup_through_a_bound_rmtree_is_judged_as_rmtree(
+    tmp_path, monkeypatch
+) -> None:
+    """#7193: Debian's python3.12 binds tempfile._rmtree = shutil.rmtree at import, so a
+    TemporaryDirectory cleanup bypasses the read set's shutil.rmtree wrapper. Simulated
+    here on any interpreter: the bound reference is the real rmtree when the run starts."""
+    import shutil
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "_rmtree", shutil.rmtree, raising=False)
+    # The run's own scratch root, as local_repass_record starts it (tempfile.gettempdir()).
+    reads = read_set.start(scratch=(str(tmp_path),))
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="apm-synth-", dir=tmp_path))
+        (scratch / "SKILL.md").write_text("x", encoding="utf-8")
+        (scratch / "plugin.json").write_text("{}", encoding="utf-8")
+        tempfile._rmtree(scratch)  # what Debian's TemporaryDirectory.cleanup calls
+    finally:
+        read_set.stop(reads)
+
+    assert not scratch.exists()
+    assert reads.doubts == []
+    assert tempfile._rmtree is shutil.rmtree
+
+
+def test_a_listing_by_fd_outside_an_rmtree_still_makes_no_snapshot(tmp_path) -> None:
+    """#7193 control: only rmtree's own fd listings are judged by the tree's path."""
+    (tmp_path / "a.md").write_text("x", encoding="utf-8")
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        reads = _captured(lambda: list(os.scandir(fd)))
+    finally:
+        os.close(fd)
+
+    assert "listed a directory by fd" in reads.doubts
+    with pytest.raises(ValueError, match=r"listed a directory by fd"):
+        read_set.snapshot(reads, time.time_ns())
