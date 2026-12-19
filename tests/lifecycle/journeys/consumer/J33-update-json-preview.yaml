@@ -60,3 +60,40 @@ steps:
     exit: 0
     files: []
     key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']
+  # Interrupt a real update while the old pin is still on disk (#6617).
+  - n: 6
+    seam: killed-after-manifest-seal
+    run: [apm update --yes]
+    exit: 137
+    files: [apm_modules/]
+  # The remedy oracle also runs the retry from this step before restoring the world.
+  - n: 7
+    seam: confirm-update
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["Run 'apm update' to apply it again."]
+  - n: 8
+    seam: confirm-update
+    hint:
+      from: 7
+      advice: apm update
+      values: {}
+      outcome:
+        has:
+          apm.yml: [c9663563]
+          apm.lock.yaml: [c9663563]
+          .agents/skills/triage/SKILL.md: [triage]
+        lacks:
+          apm.yml: [6a2b9bdb]
+          apm.lock.yaml: [6a2b9bdb]
+    run: [apm update]
+    exit: 0
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - .gitattributes
+      - apm_modules/
+      - .agents/skills/legacy/SKILL.md
+      - .agents/skills/review/SKILL.md
+      - .agents/skills/triage/SKILL.md

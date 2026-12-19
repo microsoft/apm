@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 872,
+  "unmapped_ceiling": 871,
   "ceiling_history": [
     {
       "from": 848,
@@ -4170,7 +4170,9 @@
       "placeholders": [],
       "catalog": [
         "interrupted-update-retry"
-      ]
+      ],
+      "step": "J33:8",
+      "outcome": "The printed update advances the manifest and lock to the new pin and deploys the triage skill."
     },
     {
       "id": "src/apm_cli/install/mcp/command.py::user_manifest_bootstrap_config | apm install -g",

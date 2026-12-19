@@ -233,6 +233,13 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # The printed retry is bare apm update. Answer its real consent prompt
+    # without changing the command to include --yes.
+    "confirm-update": (
+        "import io, sys\n"
+        "sys.stdin = io.StringIO('y\\n')\n"
+        "sys.stdin.isatty = lambda: True\n"
+    ),
     # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
     # records its first write, as a SIGKILL there would leave it.
     "killed-before-deploy-record": (
@@ -317,7 +324,7 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
 # and an applied update refreshes the registered marketplace's metadata cache.
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
     "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
-    "update": ("cache/marketplace/lifecycle-market.meta.json",),
+    "update": ("cache/marketplace/lifecycle-market.meta.json", "install-snapshots"),
 }
 _UNTRACKED_ROOTS = frozenset({".git", ".apm-local"})
 _DECLARED_WRITES = ("apm.yml", "apm.lock.yaml", ".gitignore", "apm_modules/")

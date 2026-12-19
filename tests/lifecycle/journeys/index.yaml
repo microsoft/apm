@@ -5074,6 +5074,48 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 6
+    cmd: apm update --yes
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 7
+    cmd: apm list
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: apm update
+    argv:
+    - - apm
+      - update
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J34
   persona: consumer
   title: Empty-team lifecycle with org policy, teammates, a bot and CI
