@@ -1,0 +1,18 @@
+{
+  "issue": 7083,
+  "pr": 7181,
+  "fixed_in": "Unreleased",
+  "summary": "Two packages shipping skills whose names differ but normalise to one folder name (Review and review) formed a silent equal-depth tie: promoted_skill_name normalised Review to review before deploy, select_skill_winners gave the name to the first declared package (req-pr-003), and #6300 ties announce nothing, so the other skill was lost with no word. announce_renamed_ties (install/skill_winners.py, after the lock commits) now prints one [!] warning naming both source names, both packages, the kept one and the fix (rename one skill), only for a tie whose source names differ and only when a tied package is new to the lock or resolved differently. A same-name tie stays silent and the winner is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins"
+  ],
+  "why_missed": "The #6300 cells pinned that an equal-depth tie of one skill name is silent, but no cell shipped two source names that normalise to one folder name, so the silent tie also swallowed a skill the user never saw deployed (law: a skipped copy is named).",
+  "negative_control": "src at main 46038ad6: [case-variant] fails (assert 0 == 1, no warning) while [same-name] passes. Mutation: announce_renamed_ties without the source-name check -> only [same-name] fails (an exact tie warns). Mutation: without the _row_changed lock-transition gate -> only [case-variant] fails (adding an unrelated dependency warns again)."
+}
