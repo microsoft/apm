@@ -145,8 +145,10 @@ class _Scope:
     def apm(self, *args: str) -> subprocess.CompletedProcess[str]:
         return self.world.apm(self.cwd, *args)
 
-    def install(self, bundle: Path) -> subprocess.CompletedProcess[str]:
-        return self.apm("install", *self.flags, "--no-policy", "--target", "claude", str(bundle))
+    def install(self, bundle: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return self.apm(
+            "install", *self.flags, "--no-policy", "--target", "claude", *extra, str(bundle)
+        )
 
     def grant(self, key: str | None, *, types: tuple[str, ...] = ("hooks", "mcp")) -> None:
         """Approve *key*'s *types* in the scope manifest; None revokes (the gate stays on)."""
@@ -1286,22 +1288,39 @@ def test_a_native_bundle_ships_bin_only_under_the_binary_grant(
     assert key in text, text
 
 
-def test_a_bin_grant_ships_the_native_bundle_bin(tmp_path: Path, apm_binary_path: Path) -> None:
-    """The control: with bin granted for this exact bundle, bin/tool ships, executable."""
+@pytest.mark.parametrize(
+    "posture",
+    [("--trust-bin",), ("--no-trust-bin",), ()],
+    ids=["trust-bin", "no-trust-bin", "non-interactive"],
+)
+def test_a_granted_native_bundle_bin_ships_only_with_this_run_s_consent(
+    tmp_path: Path, apm_binary_path: Path, posture: tuple[str, ...]
+) -> None:
+    """#6826 :171 (req-sc-014): bin granted for this exact bundle still needs this
+    invocation's consent, as on the declared route. --trust-bin ships bin/tool,
+    executable; --no-trust-bin, and no flag in a run without a terminal (this one),
+    withhold it and name the --trust-bin remedy once, never an approve hint."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
     bundle, _key = scope.world.pack()
     key = _with_bin(bundle)
     scope.grant(key, types=("hooks", "mcp", "bin"))
 
-    result = scope.install(bundle)
+    result = scope.install(bundle, *posture)
 
     text = _text(result)
     assert result.returncode == 0, _evidence(result)
     plugin = _registered(scope.settings)
     assert plugin is not None, text
-    assert (plugin / "bin" / "tool").read_text(encoding="utf-8") == "#!/bin/sh\necho tool\n"
-    assert os.access(plugin / "bin" / "tool", os.X_OK)
-    assert "Skipped bundle BIN" not in text, text
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    if posture == ("--trust-bin",):
+        assert (plugin / "bin" / "tool").read_text(encoding="utf-8") == "#!/bin/sh\necho tool\n"
+        assert os.access(plugin / "bin" / "tool", os.X_OK)
+        assert "Skipped bundle BIN" not in text, text
+        return
+    assert not (plugin / "bin").exists(), text
+    assert text.count("Skipped bundle BIN") == 1, text
+    assert "not trusted" in text and "apm install --trust-bin <bundle-path>" in text, text
+    assert f"apm approve '{key}'" not in text, text
 
 
 def test_the_printed_approve_command_grants_the_native_bundle_bin(
@@ -1320,7 +1339,7 @@ def test_the_printed_approve_command_grants_the_native_bundle_bin(
     approved = scope.apm("approve", key)
 
     assert approved.returncode == 0, _evidence(approved)
-    again = scope.install(bundle)
+    again = scope.install(bundle, "--trust-bin")  # and this run's consent (req-sc-014)
     assert again.returncode == 0, _evidence(again)
     plugin = _registered(scope.settings)
     assert plugin is not None, _evidence(again)

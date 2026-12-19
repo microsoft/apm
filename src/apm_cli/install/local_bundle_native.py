@@ -129,6 +129,7 @@ def _plan_bundle_native(
     user_scope: bool,
     logger: Any,
     deploy_root: Path,
+    trust_bin: bool | None = None,
 ) -> NativeBundlePlan | None:
     """Decide whether *bundle_info* goes native for Claude; None keeps today's route.
 
@@ -169,11 +170,14 @@ def _plan_bundle_native(
     _refuse_rebound_alias(slug, name, deploy_root, user_scope=user_scope, logger=logger)
     _warn_loose_hooks(slug, targets, deploy_root, user_scope=user_scope, logger=logger)
     approved = frozenset(t for t in present if _approved(allow_executables, approval_key, t))
+    # req-sc-014: an approved bin/ ships only with this invocation's consent (#6826 :171).
+    untrusted = _BIN in approved and _bin_untrusted(trust_bin, slug, name, user_scope, logger)
+    approved -= {_BIN} if untrusted else set()
     withheld = frozenset(present) - approved
     if approval_key is not None:
         from apm_cli.security.executables import local_bundle_approval_hint
 
-        for exec_type in sorted(withheld):
+        for exec_type in sorted(withheld - ({_BIN} if untrusted else set())):
             logger.warning(
                 f"Skipped bundle {exec_type.upper()} from {slug} in native plugin '{name}'. "
                 + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
@@ -183,6 +187,23 @@ def _plan_bundle_native(
     )
     _stage_or_refuse(plan, deploy_root, user_scope=user_scope, logger=logger)
     return plan
+
+
+def _bin_untrusted(trust_bin: Any, slug: str, name: str, user_scope: bool, logger: Any) -> bool:
+    """The declared route's ``--trust-bin`` posture for an approved bin/ (resolve_bin_skip):
+    withheld under ``--no-trust-bin`` or, without the flag, a non-interactive run."""
+    from apm_cli.core.remediation import BIN_EXECUTABLES_UNTRUSTED
+    from apm_cli.install.plan_admission import resolve_bin_skip
+    from apm_cli.utils.env_prompt import stdout_is_interactive
+
+    skip, _reason = resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())
+    if skip:
+        package = "-g <bundle-path>" if user_scope else "<bundle-path>"
+        logger.warning(
+            f"Skipped bundle BIN from {slug} in native plugin '{name}': bin/ executables are "
+            f"not trusted. {BIN_EXECUTABLES_UNTRUSTED.bind(package=package).sentence()}"
+        )
+    return skip
 
 
 def _stage_or_refuse(

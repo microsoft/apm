@@ -1346,6 +1346,7 @@ def install(  # noqa: PLR0913
                     logger=logger,
                     legacy_skill_paths=legacy_skill_paths,
                     allow_executables=_allow_execs_for_bundle,
+                    trust_bin=trust_bin,
                     create_config=create_user_config,
                     policy_fetch_result=None if global_ else _bundle_policy,
                     # An explicit bundle install skips the pipeline's trust re-check (#5667).
