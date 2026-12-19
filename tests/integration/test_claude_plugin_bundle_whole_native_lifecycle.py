@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._claude_plugin_bundle_kit import (
     _PLUGIN,
     _SERVER,
@@ -260,6 +262,272 @@ def test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry
     catalog = scope.root / ".agents" / "plugins" / ".claude-plugin" / "marketplace.json"
     listed = json.loads(catalog.read_text(encoding="utf-8"))["plugins"] if catalog.is_file() else []
     assert _PLUGIN not in [entry["name"] for entry in listed]
+
+
+_FM_HOOKS = (
+    "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
+    f"        - type: command\n          command: {_VARIABLE}/skills/s/run.sh\n"
+)
+
+
+def _frontmatter_hooked(world: _World) -> Path:
+    """A packed bundle whose only hook is its skill's frontmatter hook, run from the
+    plugin root: no hook files, no MCP server."""
+    source = world.work / "fmhooked"
+    skill = source / ".apm" / "skills" / "s"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+    )
+    (skill / "run.sh").write_text("#!/bin/sh\necho hi\n", "utf-8")
+    (source / "apm.yml").write_text(
+        f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+    packed = bundle / "skills" / "s" / "SKILL.md"
+    text = packed.read_text(encoding="utf-8")
+    packed.write_text(text.replace("---\nReply.", f"{_FM_HOOKS}---\nReply.", 1), "utf-8")
+    _rehash(bundle, "skills/s/SKILL.md")
+    return bundle
+
+
+def _plain_skills(world: _World) -> Path:
+    """A packed bundle that carries only a skill: root plugin.json, no MCP, no hooks."""
+    source = world.work / "plainskills"
+    (source / ".apm" / "skills" / "s").mkdir(parents=True)
+    (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+        "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+    )
+    (source / "apm.yml").write_text(
+        f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+    return bundle
+
+
+_SHAPES = {
+    "hookless-mcp": _hookless,
+    "frontmatter-hooks": _frontmatter_hooked,
+    "hook-files": lambda world: world.pack()[0],
+    "plain-skills": _plain_skills,
+}
+_USER_CLAUDE = {
+    "enabledPlugins": {"mine@my-market": True},
+    "extraKnownMarketplaces": {
+        "my-market": {"source": {"source": "directory", "path": "/opt/my-market"}}
+    },
+    "permissions": {"allow": ["Bash(ls)"]},
+}
+_USER_COPILOT = {"enabledPlugins": {"mine@my-market": True}, "model": "mine"}
+_COPILOT = Path(".github") / "copilot" / "settings.json"
+_USER_FILES = (".claude/settings.json", ".github/copilot/settings.json", "NOTES.md")
+
+
+def _seed_user_state(scope: _Scope) -> None:
+    """The user's own Claude and Copilot settings entries and a file of their own."""
+    scope.settings.write_text(json.dumps(_USER_CLAUDE, indent=2) + "\n", encoding="utf-8")
+    (scope.root / _COPILOT).parent.mkdir(parents=True)
+    (scope.root / _COPILOT).write_text(json.dumps(_USER_COPILOT, indent=2) + "\n", "utf-8")
+    (scope.root / "NOTES.md").write_text("user notes\n", encoding="utf-8")
+
+
+def _ours(path: Path) -> list[str]:
+    """The ``rh-pack@<marketplace>`` keys a settings file declares, enabled or not."""
+    declared = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+    return [key for key in declared if key.startswith(f"{_PLUGIN}@")]
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every file (its bytes) and directory (None) under *root*, outside ``.git``."""
+    return {
+        path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.relative_to(root).parts[0] != ".git"
+    }
+
+
+def _residue(before: dict, after: dict) -> dict[str, bytes | str | None]:
+    """What an install+uninstall leaves: each path whose bytes differ, or that went."""
+    return {
+        rel: after.get(rel, "<removed>")
+        for rel in sorted(set(before) | set(after))
+        if before.get(rel, "<absent>") != after.get(rel, "<absent>")
+    }
+
+
+def _as_plugin_folder(bundle: Path, into: Path) -> Path:
+    """The same plugin as a local Claude plugin folder, the route 1.0.0 already loads
+    natively at project scope: the bundle without its pack lock, manifest under
+    ``.claude-plugin/``."""
+    shutil.copytree(bundle, into)
+    (into / "apm.lock.yaml").unlink()
+    (into / ".claude-plugin").mkdir(exist_ok=True)
+    if (into / "plugin.json").is_file():
+        (into / "plugin.json").replace(into / ".claude-plugin" / "plugin.json")
+    return into
+
+
+def _install_then_uninstall(scope: _Scope, target: Path) -> tuple[dict, dict]:
+    """Seed the user state, install *target* natively, uninstall it: (residue, before)."""
+    _seed_user_state(scope)
+    before = _tree(scope.root)
+    installed = scope.install(target)
+    assert installed.returncode == 0, _evidence(installed)
+    assert _registered(scope.settings) is not None, _evidence(installed)
+    assert _ours(scope.root / _COPILOT) == _ours(scope.settings), _evidence(installed)
+    assert len(_ours(scope.settings)) == 1, _evidence(installed)
+    removed = driver.run(
+        _DriverWorld.of(scope), ["uninstall", str(target)], entry_point=(scope.world.binary,)
+    )
+    assert removed.returncode == 0, _evidence(removed)
+    return _residue(before, _tree(scope.root)), before
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_leaves(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """D6=B (#7186): at project scope a packed bundle with a root plugin.json registers
+    natively in Claude's and Copilot's settings, from APM's copy that carries the
+    materialized .claude-plugin/plugin.json. `apm uninstall <bundle>` retires the unit
+    whole and leaves exactly what uninstalling the same plugin as a local plugin folder
+    (the 1.0.0 native route) leaves: no new residue. The plugin copy, its materialized
+    manifest, the catalog entry, both settings entries and the lock entry go; the user's
+    own settings entries in both files and their file stay byte-identical; HOME is untouched."""
+    scope = _Scope(_World(tmp_path / "bundle", apm_binary_path), "project")
+    bundle = _SHAPES[shape](scope.world)
+    home = _tree(scope.world.home)
+    control = _Scope(_World(tmp_path / "folder", apm_binary_path), "project")
+    folder = _as_plugin_folder(bundle, control.world.work / "plugin")
+    expected, _ = _install_then_uninstall(control, folder)
+
+    _seed_user_state(scope)
+    before = _tree(scope.root)
+    installed = scope.install(bundle)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(installed)
+    manifest = plugin / ".claude-plugin" / "plugin.json"
+    root_manifest = bundle / "plugin.json"
+    assert manifest.read_bytes() == root_manifest.read_bytes(), _evidence(installed)
+    assert _ours(scope.root / _COPILOT) == _ours(scope.settings), _evidence(installed)
+    assert len(_ours(scope.settings)) == 1, _evidence(installed)
+    removed = driver.run(
+        _DriverWorld.of(scope), ["uninstall", str(bundle)], entry_point=(scope.world.binary,)
+    )
+    after = _tree(scope.root)
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _residue(before, after) == expected, _evidence(removed)
+    for rel in _USER_FILES:
+        assert after[rel] == before[rel], rel
+    assert not [rel for rel in after if rel.startswith(".agents/plugins/")], sorted(after)
+    lock = load_yaml(scope.root / "apm.lock.yaml") or {}
+    assert lock.get("dependencies") in ([], None), lock
+    assert _PLUGIN not in json.dumps(lock.get("deployments") or []), lock
+    assert str(bundle) not in after["apm.yml"].decode("utf-8"), _evidence(removed)
+    assert _tree(scope.world.home) == home, _evidence(removed)
+
+
+_APPROVE = re.compile(r"(apm approve (?:-g )?\S+)")
+
+
+def _hook_references(scope: _Scope) -> list[str]:
+    """Paths under *scope*'s root that Claude or Copilot read and that name the hook:
+    APM's own stores (apm_modules, .apm-local, APM_HOME) and the bundle's source aside."""
+    found = []
+    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root).as_posix()
+        if not path.is_file() or rel.startswith((".git/", "apm_modules/", ".apm-local/")):
+            continue
+        if any(path.resolve().is_relative_to(root) for root in skip):
+            continue
+        if "skills/s/run.sh" in path.read_text(encoding="utf-8", errors="replace"):
+            found.append(rel)
+    return found
+
+
+def _gated(scope: _Scope) -> None:
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 with the executables gate (#7197): a packed bundle whose only hook is its
+    skill's frontmatter hook installs as a native plugin, at project scope (D6=B) and
+    with -g, and is parked whole until approved, like a bundle with hook files: not
+    registered in Claude's or Copilot's settings, and nothing Claude or Copilot reads
+    names the hook. The printed `apm approve` then `apm install` registers it, with the
+    hooked skill inside the plugin root."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+
+    parked = scope.install(bundle)
+
+    text = " ".join((parked.stdout + parked.stderr).split())
+    assert parked.returncode == 0, _evidence(parked)
+    assert _registered(scope.settings) is None, _evidence(parked)
+    copilot = scope.root / _COPILOT
+    assert not copilot.is_file() or _ours(copilot) == [], copilot.read_text(encoding="utf-8")
+    assert not scope.settings.is_file() or _ours(scope.settings) == [], _evidence(parked)
+    assert _hook_references(scope) == [], _evidence(parked)
+    (hint,) = _APPROVE.findall(text)
+    approved = scope.apm(*hint.split()[1:])
+    assert approved.returncode == 0, _evidence(approved)
+    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    assert loaded.returncode == 0, _evidence(loaded)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(loaded)
+    skill = (plugin / "skills" / "s" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"{_VARIABLE}/skills/s/run.sh" in skill, skill
+    assert (plugin / "skills" / "s" / "run.sh").read_bytes() == b"#!/bin/sh\necho hi\n"
+    assert scope.user or _ours(copilot) == _ours(scope.settings), _evidence(loaded)
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_again(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 with #7197: the approval binds the hooked skill's supporting script.
+    A re-sealed bundle whose run.sh changed after approval is not served from the
+    approved state: the next install parks the plugin again and unregisters it, so the
+    changed script never runs from the plugin root."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+    parked = scope.install(bundle)
+    (hint,) = _APPROVE.findall(" ".join((parked.stdout + parked.stderr).split()))
+    assert scope.apm(*hint.split()[1:]).returncode == 0
+    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    assert _registered(scope.settings) is not None, _evidence(loaded)
+    (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
+    _rehash(bundle, "skills/s/run.sh")
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    plugin = scope.root / ".agents" / "plugins" / _PLUGIN
+    copilot = scope.root / _COPILOT
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not copilot.is_file() or _ours(copilot) == [], _evidence(result)
+    changed = [p for p in plugin.rglob("run.sh") if b"changed" in p.read_bytes()]
+    assert changed == [], _evidence(result)
+    assert _hook_references(scope) == [], _evidence(result)
+    assert _APPROVE.search(" ".join((result.stdout + result.stderr).split())), _evidence(result)
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
