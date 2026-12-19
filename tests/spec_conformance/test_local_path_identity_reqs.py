@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from apm_cli.deps.local_identity import root_local_dirs, transitive_local_identity
@@ -39,43 +41,73 @@ def test_consumer_recognises_absolute_local_paths_at_project_scope():
         assert dependency.is_local and dependency.local_path == entry
 
 
-def _pruned_lock(child: str, extra: str = ""):
+def _pruned_lock(child: str, *, extra: str = "", replacements: bool = False):
+    """A lock prune left behind: p0 at ./vendor/a/p0 survives, p1 at ./vendor/p1
+    (p2's first declarer) is gone, and *child* holds p2's remaining fields."""
     from apm_cli.deps.lockfile import LockFile
 
     return LockFile.from_yaml(
-        "lockfile_version: '4'\ndependencies:\n"
-        "- repo_url: _local/p0\n  source: local\n  local_path: ./vendor/p0\n"
-        f"{extra}- repo_url: _local/p2\n  source: local\n{child}"
+        "lockfile_version: '4'\n"
+        + ("replacements: []\n" if replacements else "")
+        + "dependencies:\n"
+        "- repo_url: _local/p0\n  source: local\n  local_path: ./vendor/a/p0\n"
+        f"{extra}- repo_url: _local/p2\n  source: local\n  anchored_local_path: vendor/p2\n"
+        f"  declaring_parent: ./vendor/p1\n{child}"
     )
+
+
+def _p2(lock):
+    (row,) = [row for row in lock.dependencies.values() if row.repo_url == "_local/p2"]
+    return row
+
+
+def _recomputed_anchor(lock, row, root: Path) -> Path:
+    """The directory the recorded declaring_parent and local_path name: the parent
+    row's own directory (its local_path from the root), or the root without one."""
+    base = (
+        root
+        if row.declaring_parent is None
+        else root / lock.dependencies[row.declaring_parent].local_path
+    )
+    return (base / row.local_path).resolve()
 
 
 @pytest.mark.req("req-mf-016")
-def test_a_pruned_lock_records_a_declaring_parent_that_names_a_row():
+def test_a_pruned_lock_records_a_declaring_parent_that_names_a_row(tmp_path: Path):
     """req-mf-016 (h), writer duty (#7048): declaring_parent names the lock key of the
-    local package that declared the entry. After prune removes that package, the row
-    names its surviving declarer (the row resolved_by names), drops the field when only
-    the root manifest declares it, and keeps it when resolved_by is ambiguous."""
+    local package that declared the entry, and that package's directory plus local_path
+    recompute anchored_local_path. After prune removes the first declarer (./vendor/p1),
+    the row names the surviving one at another depth (./vendor/a/p0), found by its repo
+    URL or, with root replacements, by its lock key, and local_path is spelled from it;
+    with only the root manifest left the field is dropped and local_path is spelled
+    from the root. An ambiguous resolved_by and a present parent are left alone."""
     from apm_cli.commands.prune import _repoint_stale_declaring_parents
 
-    edge = "  local_path: ../p2\n  anchored_local_path: vendor/p2\n"
-    repointed = _pruned_lock(f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p1\n{edge}")
-    rooted = _pruned_lock("  local_path: ./vendor/p2\n  declaring_parent: ./vendor/p1\n")
+    for package in ("vendor/a/p0", "vendor/p2", "other/p0"):
+        (tmp_path / package).mkdir(parents=True)
+    root = tmp_path.resolve()
+    by_url = _pruned_lock("  resolved_by: _local/p0\n  local_path: ../p2\n")
+    by_key = _pruned_lock("  resolved_by: ./vendor/a/p0\n  local_path: ../p2\n", replacements=True)
+    rooted = _pruned_lock("  local_path: ../p2\n")
     twin = "- repo_url: _local/p0\n  source: local\n  local_path: ./other/p0\n"
-    ambiguous = _pruned_lock(
-        f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p1\n{edge}", extra=twin
-    )
-    kept = _pruned_lock(f"  resolved_by: _local/p0\n  declaring_parent: ./vendor/p0\n{edge}")
+    ambiguous = _pruned_lock("  resolved_by: _local/p0\n  local_path: ../p2\n", extra=twin)
+    kept_lock = _pruned_lock("  resolved_by: _local/p0\n  local_path: ../../p2\n")
+    _p2(kept_lock).declaring_parent = "./vendor/a/p0"
 
-    for lock in (repointed, rooted, ambiguous, kept):
-        _repoint_stale_declaring_parents(lock)
+    for lock in (by_url, by_key, rooted, ambiguous, kept_lock):
+        _repoint_stale_declaring_parents(lock, tmp_path)
 
-    def parent(lock):
-        (row,) = [r for r in lock.dependencies.values() if r.repo_url == "_local/p2"]
-        return row.declaring_parent
-
-    assert [parent(lock) for lock in (repointed, rooted, ambiguous, kept)] == [
-        "./vendor/p0",
-        None,
-        "./vendor/p1",
-        "./vendor/p0",
+    recorded = [
+        (_p2(lock).declaring_parent, _p2(lock).local_path)
+        for lock in (by_url, by_key, rooted, ambiguous, kept_lock)
     ]
+    assert recorded == [
+        ("./vendor/a/p0", "../../p2"),
+        ("./vendor/a/p0", "../../p2"),
+        (None, "./vendor/p2"),
+        ("./vendor/p1", "../p2"),
+        ("./vendor/a/p0", "../../p2"),
+    ]
+    for lock in (by_url, by_key, rooted, kept_lock):
+        assert _recomputed_anchor(lock, _p2(lock), root) == root / "vendor" / "p2"
+        assert "local:vendor/p2" in lock.dependencies

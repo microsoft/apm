@@ -893,6 +893,7 @@ def test_a_row_prune_redraws_under_a_kept_alias_follows_it_when_install_re_recor
     assert second == first
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_prune_rewrites_a_removed_declaring_parent_as_install_records_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -922,6 +923,27 @@ def test_prune_rewrites_a_removed_declaring_parent_as_install_records_it(
     }
     assert dangling == {}, dangling
     assert rows["p2"]["declaring_parent"] == "./vendor/p0", rows["p2"]
+    # req-mf-016 (h): the recorded parent's directory plus local_path is the anchor.
+    root = project.resolve()
+    dirs = {
+        f"local:{row['anchored_local_path']}"
+        if row.get("anchored_local_path")
+        else row["local_path"]: root / (row.get("anchored_local_path") or row["local_path"])
+        for row in rows.values()
+    }
+    recomputed = {
+        name: (
+            (dirs[row["declaring_parent"]] if row.get("declaring_parent") else root)
+            / row["local_path"]
+        ).resolve()
+        for name, row in rows.items()
+        if row.get("anchored_local_path")
+    }
+    assert recomputed == {
+        name: (root / row["anchored_local_path"]).resolve()
+        for name, row in rows.items()
+        if row.get("anchored_local_path")
+    }
     assert frozen.exit_code == 0, frozen.output
     assert (project / "apm.lock.yaml").read_bytes() == pruned
 
