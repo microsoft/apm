@@ -270,8 +270,10 @@ class UnifiedLinkResolver:
             text, path = match.group(1), match.group(2)
             if path.startswith(("http://", "https://", "ftp://", "mailto:", "#")):
                 return match.group(0)
-            path_part, _suffix = self._split_link_target(path)
-            if not path_part:
+            path_part, suffix = self._split_link_target(path)
+            if not path_part or suffix:
+                # Inlining copies the whole file, so a #fragment or ?query link is
+                # never resolved here: it stays as written (#7162).
                 return match.group(0)
             if "\x00" not in path_part and self._is_context_file(path_part):
                 full_path = self._resolve_compile_link(path_part, instruction_file)
@@ -516,19 +518,30 @@ class UnifiedLinkResolver:
             else (source_dir, self.base_dir)
         )
         for root in roots:
+            # Containment is decided on the lexical path first, so a ../ link out of
+            # the package never touches the filesystem outside it (#7162).
             try:
-                lexical = Path(os.path.normpath(root / path_part))
+                lexical = Path(os.path.normpath(root.resolve() / path_part))
+            except (OSError, ValueError):
+                continue
+            if not lexical.is_relative_to(package_root):
+                if root != source_dir:
+                    # The project-root reading of a ../ link: not there, not an escape.
+                    continue
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+                return None
+            try:
                 potential_path = (root / path_part).resolve()
-                is_file = potential_path.is_file()
             except (OSError, ValueError):
                 continue
             if not potential_path.is_relative_to(package_root):
-                if root != source_dir and not lexical.is_relative_to(self.base_dir):
-                    # The project-root reading of a ../ link: not there, not an escape.
-                    continue
-                # A ../ escape or a symlink out of the package: never read outside it.
+                # A symlink out of the package: never read outside it.
                 self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
                 return None
+            try:
+                is_file = potential_path.is_file()
+            except (OSError, ValueError):
+                continue
             if is_file:
                 # Keep the discovered spelling of a registered file (stable output bytes).
                 return next(

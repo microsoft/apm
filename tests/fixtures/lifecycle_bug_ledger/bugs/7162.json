@@ -1,0 +1,23 @@
+{
+  "issue": 7162,
+  "pr": 7172,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile read a context link's #fragment or ?query as part of the file path: UnifiedLinkResolver._is_context_file and _resolve_compile_link took the whole destination, so a fragment ending in .context.md could pick the target (missing.context.md#sub/arch.context.md took the project's arch.context.md), a normal #heading link to an existing context file was left unrewritten and reported missing, and a 300-character fragment made compile exit 1 with Errno 63. The resolver now classifies and resolves a context link by its path part (_split_link_target) and re-appends the suffix verbatim in distributed compile; validate_link_targets decides on the same path part, so validation and the rewriter agree (#7157); filesystem errors on odd destinations leave the link as written. Single-file compile never resolves a link with a #fragment or ?query (it would inline the whole file), and containment is decided on the lexical path before any filesystem call outside the package. Contributed by @Shashankcodelover.",
+  "failure_modes": [
+    "outcome",
+    "reference"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_a_link_compile_resolves_is_never_reported_missing",
+    "tests/integration/test_context_reference_lifecycle.py::test_single_agents_keeps_a_link_with_a_fragment_or_query_as_written",
+    "tests/unit/compilation/test_link_resolver_resolution.py::TestCompileLookupContainment::test_a_link_out_of_the_package_touches_nothing_outside_it",
+    "tests/unit/compilation/test_link_resolver.py::TestCompileContextLinkFragments::test_compile_cli_resolves_context_fragment_by_path_not_fragment",
+    "tests/unit/compilation/test_link_resolver.py::TestCompileContextLinkFragments::test_compile_cli_does_not_crash_on_overlong_context_fragment"
+  ],
+  "why_missed": "The #6035 and #7157 cells linked context files only without a suffix, or pinned 1.0.0's suffixed behaviour (the [fragment] ids asserted the warning and the unrewritten link) instead of the documented promise that #fragment and ?query are kept and only the file path is checked (write-primitives.md); no cell used a fragment naming another context file or an overlong fragment.",
+  "negative_control": "On main e9848120 [fragment], [fragment-context-anchor], [query], [fragment-names-a-shipped-file] and [overlong-fragment] fail (warned and left unrewritten, the fragment's file taken, exit 1) while [unique], [missing], [ambiguous] and [non-context] pass, as does the single-file cell. On the contributor head ffa42794 the single-file cell fails (suffixed links inlined) and test_a_link_out_of_the_package_touches_nothing_outside_it fails (resolve stats the outside path). Mutation: the single-file suffix guard removed -> only the single-file cell fails. Mutation: resolving before the lexical containment check -> only the no-access cell fails."
+}
