@@ -79,16 +79,22 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     path = tmp_path / "skill.md"
     path.write_text("a", encoding="utf-8")
     reads = _captured(path.read_text)
-    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS  # issued well after the write
+    info = os.lstat(path)
+    changed = max(info.st_mtime_ns, info.st_ctime_ns)
+    # Issued explicitly, never from the clock: the host's timestamp grain decides nothing.
+    later = changed + 10 * read_set.RACY_GRAIN_NS  # issued well after the write
+    racy_issue = changed + read_set.TICK_LAG_NS  # issued inside the grain
 
     settled = read_set.snapshot(reads, later)
-    racy = read_set.snapshot(reads, time.time_ns())
+    racy = read_set.snapshot(reads, racy_issue)
 
     assert "sha256" not in settled["paths"][str(path)]
     assert "sha256" in racy["paths"][str(path)]
-    path.write_text("a", encoding="utf-8")  # same bytes, but its stat moved
+    # Same bytes, but its stat moved: set a distinct mtime rather than rewrite the
+    # file, which inside one coarse timestamp tick would leave the stat unchanged.
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + read_set.RACY_GRAIN_NS))
     assert read_set.unchanged(settled, later) == str(path)
-    assert read_set.unchanged(racy, time.time_ns()) == ""
+    assert read_set.unchanged(racy, racy_issue) == ""
 
 
 def test_a_racy_file_edited_to_other_bytes_misses(tmp_path) -> None:
