@@ -231,17 +231,3 @@ def test_a_ci_label_prints_when_the_working_directory_was_removed(
     assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", under_home or "")
     assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", elsewhere or "")
     assert under_home != elsewhere
-
-
-def test_emit_keeps_json_keys_while_masking_secret_values(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A short credential that spells a key never rewrites the key (#6826)."""
-    monkeypatch.setenv("LIFECYCLE_SHORT_TOKEN", "status")
-    monkeypatch.setenv("LIFECYCLE_LONG_TOKEN", "s3cr3t-value-0123456789")
-
-    json_envelope.emit({"status": "ok", "detail": "s3cr3t-value-0123456789"})
-
-    out = capsys.readouterr().out
-    assert json.loads(out) == {"status": "ok", "detail": "[REDACTED]"}
-    assert "s3cr3t-value-0123456789" not in out

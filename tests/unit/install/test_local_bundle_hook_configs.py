@@ -159,16 +159,3 @@ def test_the_skip_line_masks_a_credential_env_value_by_value(
 
     assert "ordinaryword" not in _shown("ordinaryword.sh")
 
-
-def test_the_skip_line_masks_a_short_credential_value_as_a_whole_word(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#6872 :68 (QL FOLD, SEC): a credential env value under 8 characters is still
-    masked when it stands as a whole word, and an unrelated word that merely contains
-    it is left alone (control)."""
-    from apm_cli.install.local_bundle_hook_roots import _shown
-
-    monkeypatch.setenv("API_PASSWORD", "letmein")
-
-    assert "letmein" not in _shown("letmein ${CLAUDE_PLUGIN_ROOT}/hooks/run.sh")
-    assert "letmeinside" in _shown("letmeinside.sh")

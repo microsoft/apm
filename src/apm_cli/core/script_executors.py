@@ -75,7 +75,7 @@ from ..utils.credential_rendering import (  # noqa: E402
     _CREDENTIAL_DENYLIST,  # noqa: F401
     _CREDENTIAL_NAME_PREFIX,  # noqa: F401
     _DENYLIST_EXEMPT,  # noqa: F401
-    _MIN_REDACT_LEN,
+    _MIN_REDACT_LEN,  # noqa: F401
     _matches_credential,
     credential_env_values,
 )
@@ -126,11 +126,9 @@ def _redact_secrets(text: str) -> str:
     """
     if not text:
         return text
-    # The env values first (the floor keeps structured output valid: a short value
-    # is a JSON token), then the shared owner: every resolved credential (helper,
-    # config, encoded forms) and every credential-shaped substring, as any other sink.
-    known = credential_env_values(os.environ, min_len=_MIN_REDACT_LEN)
-    return redact_secrets(mask_known_values(text, known))
+    # Then the shared owner: every resolved credential (helper, config, encoded
+    # forms) and every credential-shaped substring, as any other output sink.
+    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))
 
 
 # Logged http event targets drop ``user:password@`` userinfo through the

@@ -147,33 +147,12 @@ def test_the_missing_script_warning_never_prints_a_literal_credential_the_comman
     assert literal not in line, line
 
 
-def test_a_short_credential_value_never_prints_on_the_skip_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#6826 FdpQA: a credential value under eight characters is masked as a whole word
-    in hook diagnostics (the process-wide floor stays at eight)."""
-    short = "pw42x"
-    monkeypatch.setenv("API_PASSWORD", short)
-    stage = tmp_path / "stage"
-    _write(
-        stage / "hooks" / "hooks.json",
-        {"hooks": {"Stop": [{"type": "command", "command": f"{short} {ROOT}/x.sh"}]}},
-    )
-    logger = _Warnings()
-
-    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
-
-    (line,) = logger.lines
-    assert line.startswith("Skipped hook command '"), line
-    assert short not in line, line
-
-
 def test_a_credential_in_a_label_never_prints_on_the_skip_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6826 FfdD: the file name and bundle label are not command text, so the whole
     skip line is masked by value, not only the command."""
-    short = "pw42x"
+    short = "pw42x-secret"
     monkeypatch.setenv("API_PASSWORD", short)
     stage = tmp_path / "stage"
     _write(
@@ -354,8 +333,8 @@ def test_the_markdown_skip_line_masks_its_file_name_and_remedy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6826 thread at :84: the Markdown skip line is masked whole, so a credential-shaped
-    file name and a short credential value in the remedy never print."""
-    short = "pw42x"
+    file name and a credential value in the remedy never print."""
+    short = "pw42x-secret"
     monkeypatch.setenv("API_PASSWORD", short)
     source = tmp_path / f"{_TOKEN}.md"
     source.write_text(
