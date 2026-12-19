@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install import overlay_notes as notes
 from apm_cli.install.overlay_choice import write_choice
 from apm_cli.install.overlay_hints import new_harness_hints
 from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
@@ -78,20 +79,16 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _record_hint,
     _record_withheld,
     _withhold_imported_hooks,
-    kept_render,
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
     name_personal_mcp,
-    name_stated_override,
-    note_personal_changes,
     note_withheld_hooks,
     planned_harness,
     protect_tracked_outputs,
     retire_unstated,
     share_remedy,
     unstated_personal,
-    unteamed_local,
     withheld_kinds,
     withhold_unreadable_state,
 )
@@ -633,7 +630,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     _withhold_imported_hooks(ctx, split.team, harnesses)
     if personal.source == SOURCE_FLAG:
-        name_stated_override(ctx, harnesses)
+        notes.name_stated_override(ctx, harnesses)
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
@@ -654,7 +651,7 @@ def _stated_override(ctx, split: TargetSplit) -> tuple[str, ...]:
         harnesses = _withhold_tracked_merges(ctx, harnesses)
         if harnesses:
             _withhold_imported_hooks(ctx, split.team, harnesses)
-    name_stated_override(ctx, harnesses)
+    notes.name_stated_override(ctx, harnesses)
     ctx.personal_targets = harnesses
     ctx.personal_source = SOURCE_FLAG if harnesses else ""
     return harnesses
@@ -792,7 +789,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
         if claim is None or current is None or claim[1] == f"sha256:{current}":
             remaining.append(conflict)
         elif conflict.path not in kept:
-            kept.append(kept_render(ctx, conflict))
+            kept.append(notes.kept_render(ctx, conflict))
             named.append((conflict.path, conflict.package))
     # Each keeps its one "Kept ... edited" line here: the lock records the team's render
     # (F-C), cleanup and the skipped-files count never name it; the summary does (R8b).
@@ -906,7 +903,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
-        note_personal_changes(ctx, previous, current, retired.deleted)
+        notes.note_personal_changes(ctx, previous, current, retired.deleted)
 
     _after_commit(ctx, publish)
     return team
@@ -950,7 +947,7 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     if not personal or ledger is None:  # targets: [] still locks no new output (FRj1u)
-        return unteamed_local(ctx, files, hashes, ledger, prior_ledger)
+        return notes.unteamed_local(ctx, files, hashes, ledger, prior_ledger)
     from dataclasses import replace
 
     from apm_cli.core.target_detection import canonical_target_token
@@ -988,7 +985,7 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         previous = dict(receipt)
         receipt.update(personal_entries(root, produced))
         save_receipt(root, receipt)
-        note_personal_changes(ctx, previous, receipt, ())
+        notes.note_personal_changes(ctx, previous, receipt, ())
 
     _after_commit(ctx, publish)
     records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}

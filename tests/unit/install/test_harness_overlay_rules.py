@@ -571,7 +571,7 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
     from dataclasses import dataclass
     from types import SimpleNamespace
 
-    from apm_cli.install.overlay_withhold import unteamed_local
+    from apm_cli.install.overlay_notes import unteamed_local
 
     @dataclass(frozen=True)
     class Ledger:

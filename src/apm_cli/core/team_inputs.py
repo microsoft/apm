@@ -10,9 +10,11 @@ access routes through ``install/overlay_state``; the once-per-clone notice is a
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from apm_cli.core.deployment_state import DeploymentRecord
-from apm_cli.core.team_inference import InferredTeam
+if TYPE_CHECKING:  # annotations only: a replay's notice check loads neither (#7116)
+    from apm_cli.core.deployment_state import DeploymentRecord
+    from apm_cli.core.team_inference import InferredTeam
 
 _NOTICE_KEY = "team-inferred"
 _UNCOMMITTED_KEY = "team-uncommitted-folder"
