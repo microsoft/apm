@@ -91,14 +91,6 @@ PARTIAL_CONFORMANCE = {
         "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace "
         "classification through marketplace resolution (clause (e)(3))."
     ),
-    # Amendment 0.1.104 (#3110); the 1.0.0 text is the target (QL ruling, #7078).
-    "req-sc-004": (
-        "APM does not yet meet req-sc-004 clause (d) as amended by 0.1.104: when only a "
-        "subdirectory of an archive is extracted, a link entry outside it is not checked "
-        "for a duplicate entry path, so an archive whose left-out link shares a path with "
-        "another entry is not refused; containment still holds and no link is written; "
-        "tracked for 1.0.1 in #7078."
-    ),
 }
 
 
