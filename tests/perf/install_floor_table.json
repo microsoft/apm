@@ -86,8 +86,8 @@
         },
         "realpath_calls": {
           "floor": 14,
-          "measured": 26,
-          "budget": 28
+          "measured": 23,
+          "budget": 25
         },
         "stat_calls": {
           "floor": 14,
@@ -115,8 +115,8 @@
           "budget": 77857
         }
       },
-      "reason": "admission parses the lockfile 6 times (refusal paths rerun the read by design), proves 23 paths, probes 387 and writes 6 run-state files (install journal, hint record); realpath measured 26 on the #6823 trio head 3db3f33b (#6826, #6847; Lifecycle Smoke Shard 4), suspected root, unconfirmed: #6826's manifest identity (from_apm_yml's identity stat, _manifest_key's realpath, utils/atomic_io.py's manifest-identity checks on writes)",
-      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo, and one realpath per argument shared by validation and the manifest update; 1.0.1 card: confirm the root with the Linux counters and fold the identity into stats the path already pays",
+      "reason": "admission parses the lockfile 6 times (refusal paths rerun the read by design), proves 23 paths, probes 387 and writes 6 run-state files (install journal, hint record)",
+      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo, and one realpath per argument shared by validation and the manifest update",
       "cost": "cost: 6.6% of journey CPU (CLI validation and manifest, floor record 7682494507)"
     },
     {
@@ -147,8 +147,8 @@
         },
         "realpath_calls": {
           "floor": 0,
-          "measured": 247,
-          "budget": 260
+          "measured": 233,
+          "budget": 245
         },
         "stat_calls": {
           "floor": 14,
@@ -157,8 +157,8 @@
         },
         "lstat_calls": {
           "floor": 0,
-          "measured": 2395,
-          "budget": 2515
+          "measured": 2219,
+          "budget": 2330
         },
         "scandir_calls": {
           "floor": 0,
@@ -176,8 +176,8 @@
           "budget": 2471557
         }
       },
-      "reason": "each local plugin is staged into an apm_modules image, normalized and validated on disk: 213 writes, 621 reads, 750 listings, 432 hashes; realpath 247 and lstat 2395 measured on the #6823 trio head 3db3f33b (#6826, #6847; Lifecycle Smoke Shard 4), suspected root, unconfirmed: #6826's manifest identity (from_apm_yml's identity stat, _manifest_key's realpath, utils/atomic_io.py's manifest-identity checks on writes)",
-      "design": "decide from the one-pass sealed inventory instead of staging and re-walking each plugin image (upper-bound probe 0.92x Linux, 0.88x macOS; parked, comment 7682925091); 1.0.1 card: confirm the root with the Linux counters and fold the identity into stats the path already pays",
+      "reason": "each local plugin is staged into an apm_modules image, normalized and validated on disk: 213 writes, 621 reads, 750 listings, 432 hashes",
+      "design": "decide from the one-pass sealed inventory instead of staging and re-walking each plugin image (upper-bound probe 0.92x Linux, 0.88x macOS; parked, comment 7682925091)",
       "cost": "cost: 21.6% of journey CPU (floor record 7682494507)"
     },
     {

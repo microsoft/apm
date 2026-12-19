@@ -7,7 +7,6 @@ compatibility.
 """
 
 import logging
-import os
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -16,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from ..constants import APM_YML_FILENAME
 from .dependency import (
     DependencyReference,
     GitReferenceType,
@@ -72,9 +70,7 @@ __all__ = [  # noqa: RUF022
     "APMPackage",
     "PackageInfo",
     "build_installed_package_info",
-    "caches_manifest_named",
     "clear_apm_yml_cache",
-    "needs_manifest_identity",
     "invalidate_apm_yml_cache_entry",
     "surviving_dependency_refs_for_reintegration",
 ]
@@ -125,84 +121,15 @@ def _apm_yml_flight() -> Any:
     return _apm_yml_fills
 
 
-# Each cached parse's file identity (st_dev, st_ino), from the stat its existence
-# check takes: an APM write under another name for the same file (a symlink, a
-# hard link, another casing) still finds it (#6826). The cache stays
-# stale-until-invalidated (req-mf-001): only APM's writers invalidate it.
-_apm_yml_cache_ids: dict[tuple[Path, Path | None, bool], tuple[int, int]] = {}
-# Parses in flight, by normcased resolved name and by file identity, so a rewrite
-# that lands while one parses still bumps the generation before it caches.
-_apm_yml_in_flight: dict[object, int] = {}
-
-
-def _identity(st: os.stat_result | None) -> tuple[int, int] | None:
-    """A file's (st_dev, st_ino), or None where the filesystem reports no inode."""
-    return (st.st_dev, st.st_ino) if st is not None and st.st_ino else None
-
-
-# Normcased names manifests were read or resolved under: apm.yml, and the
-# referent name of a symlinked one. A write under one of these names is
-# identity-checked; any other write is not a manifest write and pays no stat.
-_apm_yml_read_names: set[str] = set()
-
-
-def _manifest_key(path: Path) -> Path:
-    """``Path.resolve()``'s answer for a manifest path, without its loop-check stat.
-
-    On Python 3.12 and earlier ``Path.resolve`` follows ``os.path.realpath`` with
-    a ``stat`` that only detects a symlink loop; a write's invalidation must not
-    pay it (#6826, one identity stat per manifest-named write on every Python). A
-    loop just misses the cache: invalidation is no containment decision. Equal to
-    :func:`apm_cli.utils.realpath.resolve_path`, the store and lookup key (pinned
-    by a cell), so the two cannot diverge.
-    """
-    return Path(os.path.realpath(path))
-
-
-def needs_manifest_identity(name: str) -> bool:
-    """Whether a write named *name* must be matched by file identity (#6826).
-
-    Only while a parse is cached or in flight, and only for a manifest name:
-    ``apm.yml`` or a name a cached manifest was read or resolved under. APM
-    writes manifests only under the names it reads them through; a write that
-    bypasses APM stays unseen (req-mf-001). Lock-free reads.
-    """
-    if not (_apm_yml_cache or _apm_yml_in_flight):
-        return False
-    folded = os.path.normcase(name)
-    return folded == os.path.normcase(APM_YML_FILENAME) or folded in _apm_yml_read_names
-
-
 def clear_apm_yml_cache() -> None:
     """Clear the from_apm_yml parse cache. Call in tests for isolation."""
     global _apm_yml_cache_generation
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
-        _apm_yml_cache_ids.clear()
-        _apm_yml_read_names.clear()
 
 
-def caches_manifest_named(name: str, identity: os.stat_result | None = None) -> bool:
-    """Whether a cached or in-flight parse is this file (cheap, no I/O).
-
-    Matched by the normcased resolved name, or by the identity of the file the
-    writer holds (*identity*, its stat), so a write through a differently named
-    symlink, a hard link or another spelling of the name is still found; any
-    other write skips the resolve.
-    """
-    folded, ident = os.path.normcase(name), _identity(identity)
-    with _apm_yml_cache_lock:
-        if folded in _apm_yml_in_flight or (ident is not None and ident in _apm_yml_in_flight):
-            return True
-        if ident is not None and ident in _apm_yml_cache_ids.values():
-            return True
-        return any(os.path.normcase(key[0].name) == folded for key in _apm_yml_cache)
-
-
-def invalidate_apm_yml_cache_entry(
-    apm_yml_path: Path, identity: os.stat_result | None = None
-) -> None:
+def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
     """Drop every cache entry for *apm_yml_path* (all source_path variants).
 
     MUST be called after rewriting an ``apm.yml`` on disk within a run
@@ -217,18 +144,11 @@ def invalidate_apm_yml_cache_entry(
     neither the lockfile record nor a fresh install's tree.
     """
     global _apm_yml_cache_generation
-    resolved = _manifest_key(apm_yml_path)
-    ident = _identity(identity)
+    resolved = apm_yml_path.resolve()
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
-        stale = [
-            k
-            for k in _apm_yml_cache
-            if k[0] == resolved or (ident is not None and _apm_yml_cache_ids.get(k) == ident)
-        ]
-        for key in stale:
+        for key in [k for k in _apm_yml_cache if k[0] == resolved]:
             _apm_yml_cache.pop(key, None)
-            _apm_yml_cache_ids.pop(key, None)
 
 
 _REGISTRY_KEYS = ("insecure", "url")
@@ -1105,11 +1025,8 @@ class APMPackage:
         """
         from apm_cli.utils.realpath import resolve_path
 
-        # The one existence check is a stat: the file's identity comes with it.
-        try:
-            ident = _identity(apm_yml_path.stat())
-        except (FileNotFoundError, NotADirectoryError):
-            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}") from None
+        if not apm_yml_path.exists():
+            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}")
 
         resolved = resolve_path(apm_yml_path)
         resolved_source = resolve_path(source_path) if source_path is not None else None
@@ -1121,67 +1038,49 @@ class APMPackage:
         # Snapshot BEFORE reading the file: if an invalidation lands while
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison
-        # the cache. The name and file identity are registered as in flight under
-        # the same lock, so a writer of this file bumps the generation (#6826). The
-        # generation is part of the fill key, so a caller that arrives after a clear
-        # never joins a fill started before it (#5838).
-        markers = [os.path.normcase(resolved.name)] + ([ident] if ident is not None else [])
-        with _apm_yml_cache_lock:
-            _apm_yml_read_names.update(
-                {os.path.normcase(apm_yml_path.name), os.path.normcase(resolved.name)}
-            )
-            generation_snapshot = _apm_yml_cache_generation
-            for marker in markers:
-                _apm_yml_in_flight[marker] = _apm_yml_in_flight.get(marker, 0) + 1
+        # the cache. Plain int read is GIL-atomic; writers bump under the
+        # lock. The generation is part of the fill key, so a caller that
+        # arrives after a clear never joins a fill started before it (#5838).
+        generation_snapshot = _apm_yml_cache_generation
+
         fills = _apm_yml_flight()
+        claim = fills.claim((generation_snapshot, cache_key))
+        if claim.shared:
+            return claim.answer
         stored = False
         try:
-            claim = fills.claim((generation_snapshot, cache_key))
-            if claim.shared:
-                return claim.answer
+            cached = _apm_yml_cache.get(cache_key)
+            if cached is not None:
+                fills.release(claim, cached, share=True)
+                return cached
+            from .manifest_io import load_manifest
+
+            # A DuplicateManifestKeyError (ValueError) propagates as-is: its
+            # message already names the file, key and lines.
             try:
-                cached = _apm_yml_cache.get(cache_key)
-                if cached is not None:
-                    fills.release(claim, cached, share=True)
-                    return cached
-                from .manifest_io import load_manifest
+                data = load_manifest(apm_yml_path)
+            except yaml.YAMLError as e:
+                raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
 
-                # A DuplicateManifestKeyError (ValueError) propagates as-is: its
-                # message already names the file, key and lines.
-                try:
-                    data = load_manifest(apm_yml_path)
-                except yaml.YAMLError as e:
-                    raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
+            if not isinstance(data, dict):
+                raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
 
-                if not isinstance(data, dict):
-                    raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
-
-                result = cls.from_mapping(
-                    data,
-                    package_path=apm_yml_path.parent,
-                    source_path=resolved_source,
-                    manifest_path=apm_yml_path,
-                    create_config=create_config,
-                )
-                with _apm_yml_cache_lock:
-                    # A nested same-key parse inside its own fill stays local.
-                    stored = _apm_yml_cache_generation == generation_snapshot
-                    if stored and claim.role != "nested":
-                        _apm_yml_cache[cache_key] = result
-                        if ident is not None:
-                            _apm_yml_cache_ids[cache_key] = ident
-            finally:
-                if not stored:  # an error or a stale generation: waiters parse again
-                    fills.release(claim)
-            fills.release(claim, result, share=True)
-        finally:
+            result = cls.from_mapping(
+                data,
+                package_path=apm_yml_path.parent,
+                source_path=resolved_source,
+                manifest_path=apm_yml_path,
+                create_config=create_config,
+            )
             with _apm_yml_cache_lock:
-                for marker in markers:
-                    left = _apm_yml_in_flight[marker] - 1
-                    if left:
-                        _apm_yml_in_flight[marker] = left
-                    else:
-                        del _apm_yml_in_flight[marker]
+                # A nested same-key parse inside its own fill stays local.
+                stored = _apm_yml_cache_generation == generation_snapshot
+                if stored and claim.role != "nested":
+                    _apm_yml_cache[cache_key] = result
+        finally:
+            if not stored:  # an error or a stale generation: waiters parse again
+                fills.release(claim)
+        fills.release(claim, result, share=True)
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

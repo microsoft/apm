@@ -20,7 +20,6 @@ import os
 import re
 import secrets
 import stat
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -594,35 +593,6 @@ def write_text_lf(path: Path, data: str) -> None:
     bytes (and therefore their content hash) are identical on every OS.
     """
     path.write_text(normalize_crlf_to_lf(data), encoding="utf-8", newline="")
-    forget_manifest_parse(path)
-
-
-def forget_manifest_parse(
-    path: Path, identity: os.stat_result | None = None, *, probe: bool = True
-) -> None:
-    """Drop the parse cache's entry for an apm.yml this process just rewrote.
-
-    The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
-    lifetime and requires every rewrite to invalidate it; the writers do it here,
-    so a read after any write sees the new file (#6823). Matched by the written
-    file's normcased name, or by its *identity*: an APM write through a symlink,
-    a hard link or another spelling of the name is the same file (#6826). A
-    writer that holds the file's stat passes it (``probe=False`` when it has
-    none); otherwise one stat is taken, only for a manifest name (apm.yml, or a
-    name a cached manifest was read under) while a parse is cached. A
-    write that bypasses APM is not seen: the cache is stale-until-invalidated
-    (req-mf-001). Nothing is cached before the parser loads.
-    """
-    parser = sys.modules.get("apm_cli.models.apm_package")
-    if parser is None:
-        return
-    if identity is None and probe and parser.needs_manifest_identity(Path(path).name):
-        with contextlib.suppress(OSError):
-            identity = os.stat(path)
-    # Only a file a cached parse was read from pays the resolve and the
-    # invalidation; an install writes many unrelated files.
-    if parser.caches_manifest_named(Path(path).name, identity):
-        parser.invalidate_apm_yml_cache_entry(Path(path), identity)
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
@@ -750,8 +720,7 @@ def atomic_write_text(
     if site is not None:
         text = normalize_crlf_to_lf(data) if normalize_line_endings else data
         with site:
-            target = site.target  # the file the cache read, whatever the link is named
-            published = _write_text_at_site(
+            return _write_text_at_site(
                 site,
                 text.encode("utf-8", errors),
                 mode=file_mode if file_mode is not None else _held_mode(site),
@@ -761,13 +730,8 @@ def atomic_write_text(
                 create_only=create_only,
                 before_publish=before_publish,
             )
-        forget_manifest_parse(target)
-        return published
     existed = path.exists()
-    # The file being replaced: its mode is kept, and its identity is what a cached
-    # parse of it recorded.
-    before = path.stat() if existed else None
-    existing_mode = stat.S_IMODE(before.st_mode) if before is not None else None
+    existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
     fd, tmp_name = tempfile.mkstemp(
         prefix=temp_prefix,
         suffix=temp_suffix,
@@ -810,6 +774,4 @@ def atomic_write_text(
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
-    # The replaced file's stat is in hand; a new file was never parsed.
-    forget_manifest_parse(path, before, probe=False)
     return True

@@ -44,12 +44,7 @@ def test_snapshot_reads_acquired_bytes_without_mutating_path_cache(
     assert snapshot.resolved_commit == "a" * 40
     assert snapshot.extensions == {"x-snapshot": "current"}
     assert snapshot.get_apm_dependencies()[0].local_path == "../sibling"
-    # The rewrite dropped the cached parse (its writer invalidates, #6823); the
-    # snapshot neither entered the path cache nor touched the old instance.
-    reread = APMPackage.from_apm_yml(manifest, source_path=original_source)
-    assert reread is not snapshot
-    assert reread is not stale
-    assert reread.version == version
+    assert APMPackage.from_apm_yml(manifest, source_path=original_source) is stale
     assert stale.version == "1.0.0"
 
 
