@@ -98,7 +98,10 @@ def refuse_unadmittable_native(
         return
     from .errors import InstallFailureAlreadyRendered
 
-    logger.error(f"Cannot install the Claude plugin in local bundle {bundle_arg}: {why}")
+    logger.error(
+        f"Local bundle {bundle_arg}: nothing was written, because its Claude plugin "
+        f"cannot load whole: {why}"
+    )
     raise InstallFailureAlreadyRendered(f"local bundle {bundle_arg} cannot load in Claude")
 
 

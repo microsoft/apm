@@ -217,11 +217,6 @@ _EXCLUDE_CLAUDE = "or exclude Claude from this dependency's targets"
 _EXCLUDE_CLAUDE_LOCAL_BUNDLE = "or reinstall with --target listing your harnesses without claude"
 
 
-def _exclusion(route: str) -> str:
-    """The remedy's exclusion step for *route* (``"declared"`` or ``"local-bundle"``)."""
-    return _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
-
-
 def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None:
     """Name a manifest path outside the plugin directory (req-na-002), else ``None``."""
     resolved = root.resolve()
@@ -319,11 +314,14 @@ def claude_manifest_path(root: Path) -> Path | None:
         return None
     import hashlib
 
-    from apm_cli.utils.yaml_io import load_yaml
+    import yaml
+
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
+    from apm_cli.utils.yaml_io import load_yaml_str
 
     try:
-        lock = load_yaml(root / "apm.lock.yaml") or {}
-    except (OSError, ValueError):
+        lock = load_yaml_str(read_lockfile_text(root / "apm.lock.yaml")) or {}
+    except (OSError, ValueError, yaml.YAMLError):
         return None
     pack = lock.get("pack") if isinstance(lock, dict) else None
     if not isinstance(pack, dict) or pack.get("format") != "claude-plugin":
@@ -515,7 +513,7 @@ def _intact_source(
 
     *route* picks the remedy's exclusion step, as in :func:`_unsupported_capability`.
     """
-    exclude = _exclusion(route)
+    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
     manifest_path = claude_manifest_path(root)
     if manifest_path is None:
         return _Ineligible(
@@ -563,7 +561,7 @@ def _unsupported_capability(
 
     *route* picks the remedy's exclusion step: ``"local-bundle"`` names the reinstall.
     """
-    exclude = _exclusion(route)
+    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
     if manifest.get("dependencies"):
         return _Ineligible(
             "it declares plugin dependencies, which APM cannot resolve yet",
@@ -680,8 +678,8 @@ def local_bundle_native_refusal(
         return None
     if not plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {t.name for t in targets}:
         return None
-    if not user_scope and not loads_whole_at_project(root):
-        return None
+    if claude_manifest_path(root) is None or (not user_scope and not loads_whole_at_project(root)):
+        return None  # not a whole Claude plugin here: the loose route, as on 1.0.0
     intact = _intact_source(root, None, portable=not user_scope, route="local-bundle")
     if isinstance(intact, _Ineligible):
         return f"{intact.why}. {intact.step}."

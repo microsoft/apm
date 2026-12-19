@@ -318,16 +318,15 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    if hooked:  # native: Claude reads the server from the plugin root
+    if hooked or project is None:  # native: Claude reads the server from the plugin root
+        # #7152: at user scope the hook-less bundle's sealed root plugin.json admits it.
         plugin_mcp = root / ".agents" / "plugins" / _PLUGIN / ".mcp.json"
         assert "pack-mcp" in json.loads(plugin_mcp.read_text(encoding="utf-8"))["mcpServers"]
-    elif project is not None:  # loose: written to the project config, variable rewritten
+        assert "Parked native plugin" not in said, _evidence(result)
+    else:  # loose: written to the project config, variable rewritten
         servers = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "pack-mcp" in servers, _evidence(result)
         assert _VARIABLE not in json.dumps(servers["pack-mcp"]), servers
-    else:  # parked: one named line says why nothing was written
-        assert f"Parked native plugin {bundle}" in said, _evidence(result)
-        assert "has no .claude-plugin/plugin.json" in said, _evidence(result)
 
 
 _SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
