@@ -13,7 +13,9 @@ cannot pass it.
 Link members (#3110) are materialized only through ``_LinkTable``: it plans
 them with ``git_sparse.plan_member_links`` (the one ``_LinkResolver`` that
 git installs use), charges every copy to the size and entry caps before any
-write, and never creates a filesystem link.
+write, and never creates a filesystem link. Every link member, one left
+out of a subtree install included, is claimed as an input path against the
+other members before any write (#7078).
 
 Closed world, keyed on call shape rather than variable names:
 
@@ -96,13 +98,16 @@ def _check_archive_extraction_limits(provider: FactsProvider) -> tuple[Violation
             (
                 ("sub", "plans = plan_member_links(", 1, "eq"),
                 ("sub", "table.expand(", 2, "eq"),
+                ("sub", "self._inputs.claim(name, is_dir=False, error_type=error_type)", 1, "eq"),
+                ("sub", "claims.check(name, is_dir=False, error_type=error_type)", 1, "eq"),
                 ("sub", "if entries > max_entries:", 1, "eq"),
                 ("sub", "if declared > max_bytes:", 1, "eq"),
                 ("re", r"^class _?\w*LinkResolver\b", 0, "eq"),
                 ("re", r"\bos\.(?:sym)?link\(|\.(?:symlink_to|hardlink_to)\(", 0, "eq"),
             ),
             "archive links materialize through the git link resolver, charged to the caps, "
-            "and never as a filesystem link",
+            "never as a filesystem link, and every link member, left-out links included, "
+            "is claimed against the other members before any write",
         )
     )
     findings.extend(

@@ -273,18 +273,22 @@ class _MemberClaims:
         self._dirs: set[str] = set()
         self._parents: set[str] = set()
 
-    def claim(self, member_name: str, *, is_dir: bool, error_type: type[_ErrorT]) -> None:
+    def check(self, member_name: str, *, is_dir: bool, error_type: type[_ErrorT]) -> list[str]:
+        """Refuse *member_name* if it collides with a claim; return its parent keys, then its key."""
         key = _member_key(member_name)
         if key in self._files or key in self._dirs:
             _raise(error_type, f"Refusing to extract duplicate entry: {member_name}")
         if not is_dir and key in self._parents:
             _raise(error_type, f"Refusing to extract conflicting entry: {member_name}")
         parts = key.split("/")
-        for depth in range(1, len(parts)):
-            parent = "/".join(parts[:depth])
-            if parent in self._files:
-                _raise(error_type, f"Refusing to extract conflicting entry: {member_name}")
-            self._parents.add(parent)
+        parents = ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+        if any(parent in self._files for parent in parents):
+            _raise(error_type, f"Refusing to extract conflicting entry: {member_name}")
+        return [*parents, key]
+
+    def claim(self, member_name: str, *, is_dir: bool, error_type: type[_ErrorT]) -> None:
+        *parents, key = self.check(member_name, is_dir=is_dir, error_type=error_type)
+        self._parents.update(parents)
         (self._dirs if is_dir else self._files).add(key)
 
 
@@ -434,6 +438,10 @@ class _LinkTable:
         self.links: dict[str, Callable[[], bytes]] = {}
         self.planned: list[str] = []
         self.heads: dict[str, str] = {}
+        # Every link member as an input path, left-out links included (#7078):
+        # a link is a leaf, so it may share no path with another member.
+        self._inputs = _MemberClaims()
+        self._names: list[str] = []
 
     def file(self, name: str, target: Path, size: int, mode: int) -> None:
         path = _tree_path(name)
@@ -453,8 +461,8 @@ class _LinkTable:
     ) -> None:
         """Record a link member; one left out of the extraction still resolves others."""
         path = _tree_path(name)
-        if path in self.links:
-            _raise(error_type, f"Refusing to extract duplicate entry: {name}")
+        self._inputs.claim(name, is_dir=False, error_type=error_type)
+        self._names.append(name)
         self.modes[path] = "120000"
         self.links[path] = read
         if planned:
@@ -475,6 +483,10 @@ class _LinkTable:
 
         *limits* is (entries so far, entry limit, declared bytes so far, size limit).
         """
+        # The link inputs against the other members, before their copies claim
+        # the output paths: a left-out link has no copy to catch a collision.
+        for name in self._names:
+            claims.check(name, is_dir=False, error_type=error_type)
         if not self.planned:
             return
         from .git_sparse import LinkMemberError, plan_member_links
@@ -702,17 +714,17 @@ def safe_extract_zip(
         if file_type == _ZIP_SYMLINK:
             skipped = _skipped_link(info.filename, member_name_transform, skip_link)
             if skipped is not None:
-                # A left-out link still passes every name check and is never
-                # written, but a selected link may resolve through it.
+                # A left-out link still passes every name check and every
+                # collision claim and is never written, but a selected link
+                # may resolve through it.
                 _archive_member_target(skipped, dest_root, error_type=error_type)
-                if materialize_links:
-                    read = functools.partial(zf.open, info, "r")
-                    table.link(
-                        skipped,
-                        lambda o=read: _bounded_link_text(o(), error_type),
-                        error_type,
-                        planned=False,
-                    )
+                read = functools.partial(zf.open, info, "r")
+                table.link(
+                    skipped,
+                    lambda o=read: _bounded_link_text(o(), error_type),
+                    error_type,
+                    planned=False,
+                )
                 continue
             if not materialize_links:
                 _raise(

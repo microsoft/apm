@@ -105,6 +105,18 @@ def _shared_linter_session() -> Iterator[LinterSession]:
             id="archive-links-bypass-the-git-resolver",
         ),
         pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "        self._inputs.claim(name, is_dir=False, error_type=error_type)\n",
+            "",
+            id="archive-link-inputs-skip-the-collision-claim",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "            claims.check(name, is_dir=False, error_type=error_type)\n",
+            "            pass\n",
+            id="archive-link-inputs-skip-the-member-claims",
+        ),
+        pytest.param(
             "src/apm_cli/deps/download_strategies.py",
             "return read_zip_member(zf, entry, error_type=ArchiveError)",
             "return archive_handle.open(entry).read()",
