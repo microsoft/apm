@@ -32,9 +32,8 @@ from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from ..utils.diagnostics import printable_ascii_text
+from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
-from .local_bundle_native import plan_native_route
-from .local_bundle_native_guards import guarded_lsp_servers, guarded_servers
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -80,7 +79,6 @@ def install_local_bundle(  # noqa: PLR0913
     legacy_skill_paths: bool = False,
     rejected_flags: dict[str, object],
     allow_executables: dict | None = None,
-    trust_bin: bool | None = None,
     create_config: bool = True,
     policy_fetch_result=None,
     before_deploy=lambda: None,
@@ -91,13 +89,14 @@ def install_local_bundle(  # noqa: PLR0913
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
+        resolve_manifest_target_decision,
     )
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..install.services import (
         enforce_agent_plugin_deployment_boundary,
         integrate_local_bundle,
     )
-    from .bundle_route import bundle_targets
+    from ..integration.targets import resolve_targets
 
     # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
     bad = [name for name, value in rejected_flags.items() if value]
@@ -122,9 +121,23 @@ def install_local_bundle(  # noqa: PLR0913
     try:
         enforce_agent_plugin_deployment_boundary(bundle_info=bundle_info)
 
-        # Targets before policy preflight, so its restrictions apply to the actual set.
-        explicit, targets = bundle_targets(
-            project_root, target=target, global_=global_, create_config=create_config
+        # Resolve targets before policy preflight so target restrictions apply to
+        # the actual deployment set, auto-detected targets included. The bundle never
+        # edits apm.yml; its targets still restrict where files land (--target >
+        # apm.yml > apm config > auto-detect).
+        explicit = resolve_manifest_target_decision(
+            project_root,
+            manifest_path=get_manifest_path(scope),
+            explicit_target=target or None,
+            user_scope=global_,
+            auto_detect=False,
+            create_config=create_config,
+        ).value
+        targets = resolve_targets(
+            project_root,
+            user_scope=global_,
+            explicit_target=explicit,
+            create_config=create_config,
         )
         from .target_hints import emit_disabled_experimental_target_hint
 
@@ -183,7 +196,7 @@ def install_local_bundle(  # noqa: PLR0913
 
         from ..bundle.local_bundle import bundle_declares_mcp, warn_target_mismatch
 
-        bundle_mcp_deps, policy_mcp_deps = guarded_servers(
+        bundle_mcp_deps = refuse_plugin_root_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
@@ -193,28 +206,27 @@ def install_local_bundle(  # noqa: PLR0913
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else [],
-            bundle_info,
-            targets,
             bundle_arg=bundle_arg,
-            user_scope=global_,
+            archive=bundle_info.is_archive,
             logger=logger,
+            user_scope=global_,
         )
-        bundle_lsp_deps, recorded_lsp = guarded_lsp_servers(
+        bundle_lsp_deps = refuse_plugin_root_servers(
             _parse_bundle_lsp_servers(bundle_info.source_dir)
             if bundle_info.source_dir is not None
             else [],
-            bundle_info,
-            targets,
             bundle_arg=bundle_arg,
-            user_scope=global_,
+            archive=bundle_info.is_archive,
             logger=logger,
+            kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
             bundle_info,
             str(alias or bundle_info.package_id),
             bundle_approval_key,
-            (bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps, recorded_lsp),
+            (bundle_mcp_deps, bundle_lsp_deps),
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
@@ -243,7 +255,7 @@ def install_local_bundle(  # noqa: PLR0913
         bundle_policy = admit_bundle(
             policy_root=manifest_root(source_root, user_scope=global_),
             apm_deps=(),
-            mcp_deps=bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps,
+            mcp_deps=bundle_mcp_deps,
             target_decision=deployment_decision,
             integrity_check=integrity_check,
             no_policy=no_policy,
@@ -269,17 +281,6 @@ def install_local_bundle(  # noqa: PLR0913
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
         refuse_unadmittable_native(bundle_info, targets, scope, bundle_arg, logger)
-        native, targets = plan_native_route(
-            bundle_info,
-            targets,
-            slug=str(alias or bundle_info.package_id),
-            approval_key=bundle_approval_key,
-            allow_executables=allow_executables,
-            user_scope=global_,
-            logger=logger,
-            deploy_root=project_root,
-            trust_bin=trust_bin,
-        )
 
         deploy = functools.partial(
             integrate_local_bundle,
@@ -300,7 +301,6 @@ def install_local_bundle(  # noqa: PLR0913
             logger=logger,
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
-            native=native,
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
@@ -322,10 +322,11 @@ def install_local_bundle(  # noqa: PLR0913
         # input, never deployment claims (#3705); a compile hint says why AGENTS.md /
         # GEMINI.md do not show them.
         staged_instructions = result.get("staged_files", [])
-        # #1207 D2.c: legacy Claude bundle MCP goes through MCPIntegrator.install; native Agent
-        # Plugins fail at deployment. A Claude bundle always reconciles its owner: a reinstall
-        # with no approved MCP retires the servers it wired (#3956), as does a native upgrade.
-        bundle_mcp_present = (bool(targets) or (native is not None and not native.declared)) and (
+        # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
+        # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
+        # A Claude bundle always reconciles its owner, so a reinstall shipping no
+        # approved MCP retires the servers it wired earlier (#3956).
+        bundle_mcp_present = (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
 
@@ -355,7 +356,7 @@ def install_local_bundle(  # noqa: PLR0913
                     user_scope=global_,
                     verbose=getattr(logger, "verbose", False),
                     logger=logger,
-                    deps=bundle_mcp_deps if targets else [],  # no loose target: retire only
+                    deps=bundle_mcp_deps,
                     owner=_bundle_owner_key(bundle_info),
                 )
         # A kept user LSP entry fails install only after files and receipts are recorded (#4628).
@@ -367,7 +368,7 @@ def install_local_bundle(  # noqa: PLR0913
                 user_scope=global_,
                 verbose=getattr(logger, "verbose", False),
                 logger=logger,
-                deps=bundle_lsp_deps if targets else [],  # no loose target: retire only
+                deps=bundle_lsp_deps,
                 owner=_bundle_owner_key(bundle_info),
                 force=force,
             )
@@ -448,9 +449,8 @@ def install_local_bundle(  # noqa: PLR0913
             if _kept_legacy:
                 _refuse_unproven_legacy(_kept_legacy, logger, user_scope=global_)
 
-        from .local_bundle_pending import publish_with_record
-
-        publish_with_record(native, bundle_info, bundle_record, project_root, global_, logger)
+        if bundle_record is not None:
+            bundle_record.commit()
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"

@@ -762,15 +762,11 @@ def recheck_scope_bundle_hooks(
     against its user-level grants; one whose lock records no local bundle has
     nothing to re-check. Grants are read at the source root, as the handler reads them. *package* is :func:`preflight_scope_manifest`'s result.
     """
-    from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_source_root
+    from ..core.scope import InstallScope, get_apm_dir, get_source_root
     from .local_bundle_hook_trust import local_bundle_paths, reconcile_scope_bundle_hooks
-    from .local_bundle_native import has_bundle_natives
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-    # A native-only bundle records no lockfile bundle path: its receipt still counts.
-    if not local_bundle_paths(get_apm_dir(scope)) and not has_bundle_natives(
-        get_deploy_root(scope), user_scope=user_scope
-    ):
+    if not local_bundle_paths(get_apm_dir(scope)):
         return
     reconcile_scope_bundle_hooks(
         scope,

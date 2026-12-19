@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from tests.integration import test_audit_primitive_contract as audit_contract
-from tests.integration import test_claude_plugin_bundle_native_lifecycle as native_bundle
 from tests.spec_conformance._helpers import (
     assert_spec_contains,
     fixture_path,
@@ -1037,38 +1036,6 @@ def test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding(tmp_path):
     assert chained.passed is False
     assert ".cursor/rules/x.mdc" in "\n".join(chained.details)
     assert (chained.passed, chained.details) == (alone.passed, alone.details)
-
-
-@pytest.mark.req("req-pl-015")
-def test_unmanaged_files_judges_the_native_writes_of_a_local_bundle(tmp_path):
-    """req-pl-015: a native local bundle's own writes are judged with the files on disk.
-
-    A Claude-only native bundle writes no loose file; its plugin copy, catalog
-    and ``.claude/settings.json`` declaration carry no ``apm.lock.yaml`` claim,
-    so a deny over ``.claude/settings.json`` refuses the install before any
-    write (#6826).
-    """
-    world = native_bundle._World(tmp_path / "world", Path(apm_command()[0]))
-    scope = native_bundle._Scope(world, "project")
-    bundle, key = world.pack()
-    scope.grant(key)
-    policy = tmp_path / "org-policy.yml"
-    policy.write_text(
-        "name: org\nversion: '1.0'\nenforcement: block\nunmanaged_files:\n"
-        "  action: deny\n  directories: ['.claude/settings.json']\n",
-        encoding="utf-8",
-    )
-    world.env["APM_POLICY_SOURCE"] = str(policy)
-
-    result = scope.apm("install", "--target", "claude", str(bundle))
-
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert ".claude/settings.json" in output
-    assert "not tracked in apm.lock.yaml" in " ".join(output.split())
-    assert not scope.settings.exists()
-    assert not (scope.root / ".agents" / "bundle-plugins").exists()
-    assert_spec_contains("not tracked in `apm.lock.yaml`")
 
 
 @pytest.mark.req("req-pl-016")

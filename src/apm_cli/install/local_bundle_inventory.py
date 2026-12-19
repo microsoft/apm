@@ -1,9 +1,8 @@
-"""The executable inventory of a native local bundle (#6823): the owner of what it declares.
+"""The executable inventory of a Claude plugin bundle (#6823): the owner of what it declares.
 
 What hooks, MCP servers, LSP servers, canvas extensions and ``bin/`` executables a
 Claude plugin bundle declares, and which bundle files carry them: read only, never
-written. ``local_bundle_native`` plans, projects and withholds from this inventory;
-nothing else decides it.
+written. ``bundle_route`` reads it to decide whether a bundle needs a plugin root.
 """
 
 from __future__ import annotations
@@ -17,81 +16,6 @@ _MCP = "mcp"
 _LSP = "lsp"
 _CANVAS = "canvas"  # security.executables.EXEC_TYPE_CANVAS: the canvas grant
 _BIN = "bin"  # security.executables.EXEC_TYPE_BIN: the declared route's binary admission
-
-
-# One verified copy per bundle (keyed by object id; removed when the bundle is).
-_VERIFIED: dict[int, Path] = {}
-_HELD: list[Any] = []  # a bundle object that takes no weak reference stays alive with its copy
-
-
-def verified_source(bundle_info: Any, files: dict[str, str]) -> Path:
-    """The bundle's packed files as verified bytes, in a private folder (#6826 GSPqf).
-
-    Every native decision (eligibility, capability admission, the approved and
-    withheld types, the policy subjects) and the projection read this one copy,
-    each file checked against the ``pack.bundle_files`` digests the approval key
-    binds, so what was decided is what ships. Made once per bundle. A file changed
-    since packing raises the sealed-image refusal; a key that is not a plain
-    contained path is never copied.
-    cost: one verified read and one local write per bundle file, once per install.
-    """
-    cached = _VERIFIED.get(id(bundle_info))
-    if cached is not None:
-        return cached
-    import shutil
-    import tempfile
-    import weakref
-
-    from apm_cli.utils import sealed_files
-    from apm_cli.utils.sealed_probe import verified_bytes
-
-    source = Path(bundle_info.source_dir)
-    if sealed_files.seal_identity(source) is not None:  # one seal per root: never drop another
-        raise RuntimeError(f"{source} is already sealed; the verified copy is made first")
-    copy = Path(tempfile.mkdtemp(prefix="apm-bundle-verified-"))
-    sealed_files.seal_image(
-        source, {}, dict(files), owner=source.name, key=f"verified:{id(bundle_info)}"
-    )
-    try:
-        for relative in sorted(files):
-            if _bundle_relative(relative) != relative:
-                continue
-            data = verified_bytes(source / relative)
-            if data is None:
-                raise sealed_files.changed_error(source / relative)
-            target = copy / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            if (source / relative).stat().st_mode & 0o100:
-                target.chmod(0o700)
-    except BaseException:
-        shutil.rmtree(copy, ignore_errors=True)
-        raise
-    finally:
-        sealed_files.unseal_image(source)
-    try:
-        weakref.finalize(bundle_info, _forget_verified, id(bundle_info), str(copy))
-    except TypeError:  # not weak-referenceable: held, so its id is never reused
-        import atexit
-
-        _HELD.append(bundle_info)
-        atexit.register(shutil.rmtree, str(copy), True)
-    _VERIFIED[id(bundle_info)] = copy
-    return copy
-
-
-def discard_verified(bundle_info: Any) -> None:
-    """Remove *bundle_info*'s verified copy now: a refused plan leaves no residue."""
-    copy = _VERIFIED.get(id(bundle_info))
-    if copy is not None:
-        _forget_verified(id(bundle_info), str(copy))
-
-
-def _forget_verified(key: int, copy: str) -> None:
-    import shutil
-
-    _VERIFIED.pop(key, None)
-    shutil.rmtree(copy, ignore_errors=True)
 
 
 def _json(path: Path) -> Any:
@@ -211,52 +135,4 @@ def _markdown_hooks(source: Path, files: dict[str, str]) -> frozenset[str]:
         relative
         for relative in files
         if relative.endswith(".md") and markdown_declares_hooks(source / relative)
-    )
-
-
-def _scripts(document: Any, files: dict[str, str]) -> set[str]:
-    """Bundle files only the withheld hooks run: absent with them."""
-    from apm_cli.install.hook_script_refs import executed_script_words, hook_commands
-
-    found: set[str] = set()
-    for command in hook_commands(document):
-        for path in executed_script_words(command):
-            relative = str(path).replace("${CLAUDE_PLUGIN_ROOT}/", "").removeprefix("./")
-            if relative in files:
-                found.add(relative)
-    return found
-
-
-def _unshared(script: str, retained: str) -> bool:
-    """Whether no retained declaration (an approved server) runs *script*: withhold it."""
-    return script not in retained
-
-
-# Descriptors Claude loads from a plugin root by default; the manifest can name more.
-_DESCRIPTORS = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks.json", ".mcp.json")
-_DESCRIPTOR_FIELDS = ("hooks", "mcpServers", "lspServers")
-
-
-def case_ambiguous_descriptors(files: dict[str, str], manifest: dict) -> list[tuple[str, str]]:
-    """``(packed file, descriptor)`` for each bundle file spelled like a descriptor Claude
-    loads but in another case (#6826 :607).
-
-    A case-insensitive volume opens such a file as the descriptor while every check here
-    matches by exact spelling, so its hooks or servers would load unapproved. Judged on
-    every volume: a case-ambiguous name is refused, never guessed.
-    """
-    wanted = set(_DESCRIPTORS)
-    for field in _DESCRIPTOR_FIELDS:
-        value = manifest.get(field) if isinstance(manifest, dict) else None
-        for path in [value] if isinstance(value, str) else value if isinstance(value, list) else []:
-            if (relative := _bundle_relative(path)) is not None:
-                wanted.add(relative)
-    by_fold: dict[str, list[str]] = {}
-    for relative in files:
-        by_fold.setdefault(relative.casefold(), []).append(relative)
-    return sorted(
-        (packed, descriptor)
-        for descriptor in wanted
-        for packed in by_fold.get(descriptor.casefold(), ())
-        if packed != descriptor
     )

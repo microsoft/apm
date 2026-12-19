@@ -626,7 +626,7 @@ def declared_bundle_exec_types(
     ):
         declared.append("canvas")
     from ..bundle.formats import BundleFormat
-    from .local_bundle_native_inventory import _bin_files
+    from .local_bundle_inventory import _bin_files
 
     # Only a Claude plugin bundle goes native, where Claude puts bin/ on PATH (#6826).
     if getattr(bundle_info, "format", None) == BundleFormat.CLAUDE_PLUGIN.value and _bin_files(
@@ -640,7 +640,7 @@ def _manifest_declares_hooks(root: Path | None, files: list[str]) -> bool:
     """plugin.json hooks Claude loads: inline, or the hook files it names (#6847)."""
     if root is None or ".claude-plugin/plugin.json" not in files:
         return False
-    from .local_bundle_native_inventory import _hook_files, _json
+    from .local_bundle_inventory import _hook_files, _json
 
     manifest = _json(root / ".claude-plugin" / "plugin.json")
     if not isinstance(manifest, dict):

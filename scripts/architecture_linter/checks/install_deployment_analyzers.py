@@ -597,7 +597,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         GUARD_NATIVE_BUNDLE_ADMISSION,
-        "A native bundle registration passes claude_plugins/admission.py's verdict first.",
+        "apm install <bundle> refuses what claude_plugins/admission.py parks, before any write.",
         check_native_bundle_admission,
     ),
     _rule(

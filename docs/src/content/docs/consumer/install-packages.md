@@ -109,13 +109,12 @@ apm install ./dist/review-skills-1.1.0.zip --target copilot
 APM checks the files against the hashes `apm pack` recorded in the bundle,
 deploys them and records them in `apm.lock.yaml`. For Claude, a bundle made by
 `apm pack --format claude-plugin` whose MCP server, or a hook APM cannot rewrite,
-runs from `${CLAUDE_PLUGIN_ROOT}` is registered as a native Claude plugin under
-`.agents/bundle-plugins/` instead of copied as files. Only the hooks and MCP
-servers you approved for that exact bundle (`apm approve <key>`) are included;
-`apm uninstall <bundle>`, revoking the approval, or declaring the same plugin in
-`apm.yml` removes the registration. Other targets register no plugin, so such a
+runs from `${CLAUDE_PLUGIN_ROOT}` needs a plugin root: APM adds its path (folder or
+archive) to `apm.yml` and installs it as it installs a local plugin folder, as a
+native Claude plugin in `.agents/plugins/` where Claude loads it whole.
+`apm uninstall <bundle>` removes it. Other targets register no plugin, so such a
 server or hook is skipped and named there. Files are copied, except
-agents for Codex, which are rendered to TOML in `.codex/agents/`. It does not edit an existing `apm.yml`;
+agents for Codex, which are rendered to TOML in `.codex/agents/`. Other bundles do not edit an existing `apm.yml`;
 in a project without one it creates the same minimal `apm.yml` that `apm install <pkg>` does, so
 `apm audit --ci` can check the install. A reinstall
 removes bundle MCP and LSP servers that are no longer shipped, are denied or are not

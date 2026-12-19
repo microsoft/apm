@@ -63,22 +63,10 @@ tool expects.
    [*] Packed 13 file(s) plus apm.lock.yaml -> build/review-plugin-0.1.0
    [i] Claude plugin bundle ready -- contains plugin.json, plugin-native
    directories, and an embedded apm.lock.yaml for integrity verification.
-   [i] Share with: declare the bundle in the consumer's apm.yml:
-   dependencies:
-     apm:
-       - /home/you/review-plugin/build/review-plugin-0.1.0
-   then run 'apm install' to install the bundle.
-   [i] If the consumer's apm.yml already has a 'dependencies:' key, add only the
-   '- /home/you/review-plugin/build/review-plugin-0.1.0' line to its 'apm:' list
-   (create the list if it is missing); paste the block above only when there is no
-   'dependencies:' key.
+   [i] Share with: apm install ./build/review-plugin-0.1.0
    ```
 
    Add `license: MIT` (or your license) to `apm.yml` to clear the warning.
-
-   An `apm init` manifest already has a `dependencies:` key, so add only the path
-   entry to its `dependencies.apm` list. If you copied the bundle to another machine,
-   use its path there.
 
 </Steps>
 

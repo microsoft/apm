@@ -267,14 +267,12 @@ class BundleRecordStage:
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
     committed: bool = False
-    prior: dict | None = None
 
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
         if self.committed:
             return
         self.committed = True
-        self.prior = _read(self.scope_dir).get(self.slug)
         record_bundle_executables(
             self.scope_dir,
             self.slug,
@@ -282,41 +280,6 @@ class BundleRecordStage:
             self.exec_types,
             policy_subjects=self.policy_subjects,
         )
-
-    def rollback(self) -> None:
-        """Put back the entry :meth:`commit` replaced: a later step of the install failed."""
-        if not self.committed:
-            return
-        self.committed = False
-        bundles = _read(self.scope_dir)
-        if self.prior is None:
-            bundles.pop(self.slug, None)
-        else:
-            bundles[self.slug] = self.prior
-        _write(self.scope_dir, bundles)
-
-
-def publish_with_record(plan, bundle_info, record, deploy_root, user_scope, logger) -> None:
-    """Commit the bundle's approval *record*, then publish the native route; a failed
-    publication puts the record back as it was, so a failed install leaves it (#6826)."""
-    from .local_bundle_native import publish_or_refuse
-
-    if record is not None:
-        record.commit()
-    try:
-        publish_or_refuse(
-            plan, bundle_info, deploy_root=deploy_root, user_scope=user_scope, logger=logger
-        )
-    except BaseException:
-        if record is not None:
-            try:
-                record.rollback()
-            except Exception as exc:  # the publication failure stays the error shown
-                logger.warning(
-                    f"Could not restore the local bundle record {_record_path(record.scope_dir)}"
-                    f" ({exc}); restore its '{record.slug}' entry by hand."
-                )
-        raise
 
 
 def _recorded(scope_dir: Path) -> list[PendingBundle]:
@@ -382,30 +345,6 @@ def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> None:
     _write(scope_dir, bundles)
 
 
-# A retiring note, not an executable type: the bundle's native plugin is being retired.
-NATIVE_RETIRING = "native"
-
-
-def mark_native_retiring(scope_dir: Path, slugs: Iterable[str]) -> None:
-    """Note, before uninstall retires their native plugins, the bundles whose record it drops.
-
-    The receipt row goes with the plugin, so a retry after a failed
-    :func:`drop_bundle_record` finds the bundle by this note and finishes (#6826).
-    Raises ``ValueError`` when the record exists but cannot be read.
-    """
-    slugs = list(slugs)
-    if not slugs:
-        return
-    bundles = _read_strict(scope_dir)
-    noted = {
-        slug: {**entry, "retiring": sorted({*_retiring(entry), NATIVE_RETIRING})}
-        for slug in slugs
-        if isinstance(entry := bundles.get(slug), dict) and NATIVE_RETIRING not in _retiring(entry)
-    }
-    if noted:
-        _write(scope_dir, {**bundles, **noted})
-
-
 def retiring_bundle_slugs(scope_dir: Path, exec_type: str) -> set[str]:
     """Slugs whose uninstall began retiring *exec_type* and did not finish its record update."""
     return set(retiring_bundle_keys(scope_dir, exec_type))
@@ -439,31 +378,6 @@ def drop_bundle_exec_type(scope_dir: Path, slug: str, exec_type: str) -> None:
         bundles[slug]["exec_types"] = remaining
         if retiring:
             bundles[slug]["retiring"] = retiring
-    _write(scope_dir, bundles)
-
-
-def drop_bundle_record(scope_dir: Path, slug: str, served: Callable[[str, str], bool]) -> None:
-    """Forget the types one uninstalled bundle recorded, all but a still-served one (#6826).
-
-    *served(owner, type)* says a loose server in the lock still holds *type* for
-    the bundle *owner*: that entry stays the server's revocation baseline
-    (RA-025, RA-041). Raises ``ValueError`` when the record exists but cannot be read.
-    """
-    bundles = _read_strict(scope_dir)
-    entry = bundles.get(slug)
-    if not isinstance(entry, dict):
-        return
-    types = entry.get("exec_types") if isinstance(entry.get("exec_types"), list) else []
-    owners = {slug, str(entry.get("approval_key") or "").split("#", 1)[0]}
-    owners.discard("")
-    kept = [t for t in types if any(served(owner, t) for owner in owners)]
-    if not kept:
-        del bundles[slug]
-    elif kept != types or "retiring" in entry:
-        bundles[slug] = {k: v for k, v in entry.items() if k != "retiring"}
-        bundles[slug]["exec_types"] = kept
-    else:
-        return
     _write(scope_dir, bundles)
 
 

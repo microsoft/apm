@@ -113,7 +113,6 @@ def refuse_unmanaged_bundle_files(
     logger: Any,
     dry_run: bool,
     service_writes: tuple[Sequence[Any], Sequence[Any], Sequence[str]] = ((), (), ()),
-    native: Any = None,
 ) -> None:
     """Judge ``unmanaged_files`` on the claims a bundle install leaves (#4826).
 
@@ -122,8 +121,7 @@ def refuse_unmanaged_bundle_files(
     join the current lockfile's, so a governed file none of them claims
     refuses the install before the bundle writes anything. *service_writes*
     (MCP dependencies, LSP dependencies, target names) add the MCP and LSP
-    config files the bundle's servers are written to (#4956). *native* is the
-    bundle's native plan: its copy, catalog and settings writes are judged too (#6823).
+    config files the bundle's servers are written to (#4956).
     """
     from .commit_gate import judges_unmanaged_files
 
@@ -136,7 +134,6 @@ def refuse_unmanaged_bundle_files(
     from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
     from .local_bundle_hooks import created_roots
-    from .local_bundle_native import native_projected_writes
 
     project_root = deploy.args[1]
     # The dry run applies the deploy's own adopt-or-skip decision to every file.
@@ -169,7 +166,6 @@ def refuse_unmanaged_bundle_files(
     projected += lsp_config_files(
         runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
     )
-    projected += native_projected_writes(native, Path(project_root), user_scope=user_scope)
     refuse_unmanaged_files(
         logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected
     )

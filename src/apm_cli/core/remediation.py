@@ -1241,11 +1241,6 @@ AGENT_PLUGIN_BUNDLE_CONSUMER = _entry(
     "deploy the bundle",
     before="add the bundle path under dependencies.apm in apm.yml",
 )
-CLAUDE_PLUGIN_BUNDLE_SHARE = _entry(
-    "claude-plugin-bundle-share",
-    "apm install",
-    "install the bundle",
-)
 LEGACY_BUNDLE_FORMAT = _entry(
     "legacy-bundle-format",
     "apm install <bundle-path>",

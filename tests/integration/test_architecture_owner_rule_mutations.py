@@ -3910,10 +3910,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-native-bundle-admission",
         rule_id="install-deployment-native-bundle-admission",
-        path="src/apm_cli/install/local_bundle_native.py",
-        old="    _refuse_unvetted_capability(source, manifest, slug, logger)\n",
+        path="src/apm_cli/install/bundle_route.py",
+        old="    _refuse_unloadable(bundle_info, path, targets, global_)\n",
         new="",
-        intent="Native bundle planning stops refusing what claude_plugins admission refuses.",
+        intent="apm install <bundle> stops refusing what claude_plugins admission parks.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",

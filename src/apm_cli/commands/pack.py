@@ -10,7 +10,6 @@ import click
 from apm_cli.core.remediation import (
     AGENT_PLUGIN_BUNDLE_CONSUMER,
     BUNDLE_TARGET_MISMATCH,
-    CLAUDE_PLUGIN_BUNDLE_SHARE,
     DEPLOYMENT_RECORDS_STALE,
 )
 from apm_cli.core.scope import manifest_file
@@ -726,7 +725,6 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 bundle_format,
                 target,
                 effective_dry_run,
-                archive=archive,
                 show_zip_migration_notice=(
                     archive
                     and archive_format == "zip"
@@ -850,14 +848,6 @@ def _bundle_size_suffix(bundle_path) -> str:
     return f" ({size / (1024 * 1024):.1f} MiB)"
 
 
-def _ships_plugin_manifest(pack_result) -> bool:
-    """Whether the bundle carries Claude's plugin manifest (the declared route's anchor)."""
-    from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
-
-    manifest = PLUGIN_ECOSYSTEM_PATHS["claude"]
-    return any(str(path).replace("\\", "/").endswith(manifest) for path in pack_result.files)
-
-
 def _lock_note(pack_result) -> str:
     """Every bundle embeds apm.lock.yaml; name it when the file list omits it (#3994)."""
     return "" if "apm.lock.yaml" in pack_result.files else " plus apm.lock.yaml"
@@ -870,14 +860,9 @@ def _render_bundle_result(
     target,
     dry_run,
     *,
-    archive: bool = False,
     show_zip_migration_notice: bool = False,
 ):
-    """Mirror the legacy ``apm pack`` output for the bundle producer.
-
-    *archive* is the run's ``--archive`` decision: a directory whose name ends in
-    ``.zip`` (a version such as ``1.2.3-rc.zip``) is still a directory (#6826).
-    """
+    """Mirror the legacy ``apm pack`` output for the bundle producer."""
     if pack_result is None:
         return
 
@@ -946,54 +931,9 @@ def _render_bundle_result(
             # A bare 'build/x' would parse as owner/repo; spell it as a path.
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
-            # The declared route loads a Claude plugin bundle natively; `apm install
-            # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
-            if fmt == BundleFormat.CLAUDE_PLUGIN and not _ships_plugin_manifest(pack_result):
-                # No .claude-plugin/plugin.json: the declared route would park it at -g
-                # (#6823 FfeAw); the imperative install deploys it loose at either scope.
-                # Absolute, like the declared block: it runs from any consumer folder.
-                bundle_path = _literal_shell_arg(str(share.resolve()))
-                # Soft-wrapped like the declared block: pasted as printed (#6826).
-                logger.info(f"Share with: apm install {bundle_path}", soft_wrap=True)
-            elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
-                # The declared route reads a folder, never an archive (#6823).
-                logger.info(
-                    f"Share with: extract {share_arg} with an archive tool, then declare "
-                    "the extracted folder that holds plugin.json under dependencies.apm "
-                    f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
-                )
-            elif fmt == BundleFormat.CLAUDE_PLUGIN and (
-                reason := _undeclarable_reason(share.resolve())
-            ):
-                # A path the dependency parser rejects would print a recipe that fails:
-                # name the parser's reason and the move instead (#6826).
-                logger.info(
-                    f"Share with: the bundle path can't be declared in apm.yml ({reason}); "
-                    "move or repack the bundle to a folder apm.yml can declare, then declare "
-                    "that folder under dependencies.apm in the consumer's apm.yml; then "
-                    f"{CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
-                )
-            elif fmt == BundleFormat.CLAUDE_PLUGIN:
-                from ..utils.yaml_io import yaml_flow_scalar
-
-                # Absolute: install resolves a local entry from the consumer's apm.yml,
-                # which may sit anywhere; soft-wrapped so a long path stays one scalar
-                # on a narrow terminal (#6826).
-                entry = yaml_flow_scalar(str(share.resolve()))
-                logger.info(
-                    "Share with: declare the bundle in the consumer's apm.yml:\n"
-                    f"dependencies:\n  apm:\n    - {entry}\n"
-                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}.",
-                    soft_wrap=True,
-                )
-                # A second `dependencies:` key is rejected (an `apm init` manifest has one).
-                logger.info(
-                    "If the consumer's apm.yml already has a 'dependencies:' key, add only "
-                    f"the '- {entry}' line to its 'apm:' list (create the list if it is "
-                    "missing); paste the block above only when there is no 'dependencies:' "
-                    "key.",
-                    soft_wrap=True,
-                )
+            # Only the Claude plugin layout installs imperatively (#3994).
+            if fmt == BundleFormat.CLAUDE_PLUGIN:
+                logger.info(f"Share with: apm install {share_arg}")
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
             else:
@@ -1001,35 +941,6 @@ def _render_bundle_result(
                     f"Share with: apm unpack {share_arg} (deprecated legacy layout; "
                     "pack without --format apm to share with 'apm install')"
                 )
-
-
-# Characters PowerShell reads specially in an unquoted argument.
-_POWERSHELL_SPECIAL = frozenset("'\"$`;&(){}@#,|<>")
-
-
-def _literal_shell_arg(path: str) -> str:
-    """*path* as one argument a pasted shell expands nothing in (#6826).
-
-    Single quotes are literal in POSIX shells and PowerShell; inside them POSIX
-    spells a quote with shlex's splice and PowerShell doubles it.
-    """
-    if sys.platform != "win32":
-        return shlex.quote(path)
-    if not any(ch.isspace() or ch in _POWERSHELL_SPECIAL for ch in path):
-        return path
-    return "'" + path.replace("'", "''") + "'"
-
-
-def _undeclarable_reason(path: Path) -> str | None:
-    """Why *path* cannot be declared under dependencies.apm, or None when it can."""
-    from ..models.dependency.reference import DependencyReference
-    from ..utils.diagnostics import printable_ascii_text
-
-    try:
-        DependencyReference.parse(str(path))
-    except ValueError as exc:
-        return printable_ascii_text(str(exc))
-    return None
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):

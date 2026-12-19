@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.test_claude_plugin_bundle_native_lifecycle import (
+from tests.integration._claude_plugin_bundle_kit import (
     _PLUGIN,
     _SERVER,
     _VARIABLE,

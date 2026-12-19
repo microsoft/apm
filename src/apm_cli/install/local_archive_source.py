@@ -38,7 +38,8 @@ def extracted_archive_root(archive: Path) -> Path:
     """
     from apm_cli.bundle.local_bundle import detect_local_bundle
 
-    key = (archive, hashlib.sha256(archive.read_bytes()).hexdigest())
+    data = archive.read_bytes()  # sealed-source-exempt: keys the extraction, never deployed
+    key = (archive, hashlib.sha256(data).hexdigest())
     root = _EXTRACTED.get(key)
     if root is not None and root.is_dir():
         return root

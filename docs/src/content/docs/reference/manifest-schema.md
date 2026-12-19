@@ -694,9 +694,11 @@ Local path dependency (development only):
 - path: ./ai/agents/xyz.agent.md
 ```
 
-Local `path:` and string entries accept directory packages or one file ending
-in `.agent.md`, `.instructions.md`, or `.prompt.md`. Single-file packages contain
-only that file; companion assets require a directory package. Relative paths
+Local `path:` and string entries accept directory packages, one file ending
+in `.agent.md`, `.instructions.md`, or `.prompt.md`, or a bundle archive made by
+`apm pack` (`.zip`, `.tar.gz`, `.tgz`), which installs as its extracted folder.
+Single-file packages contain only that file; companion assets require a directory
+package. Relative paths
 resolve against the declaring local package, even when that lands outside
 the project root (e.g. `../shared-skills`). At user scope, an entry in
 `~/.apm/apm.yml` must be absolute or `~/...`. Single-file symlinks, and links

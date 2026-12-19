@@ -120,7 +120,7 @@ def _runs_from_plugin_root(source: Path, manifest_path: Path, bundle_info: Any) 
     from ..deps.plugin_root_render import contains_plugin_root
     from .hook_script_refs import hook_commands
     from .local_bundle_hook_roots import hook_command_rewritable
-    from .local_bundle_native_inventory import _HOOKS, _MCP, _executables, _json
+    from .local_bundle_inventory import _HOOKS, _MCP, _executables, _json
 
     lock = getattr(bundle_info, "lockfile", None)
     pack = lock.get("pack") if isinstance(lock, dict) else None
