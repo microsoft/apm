@@ -11,9 +11,12 @@ threshold that is justified by measured noise. This page states the budget,
 the benchmark set and the judging rule.
 
 **Status:** the method, the judge and the release-pipeline check are fixed.
-The check runs from APM 1.0. The thresholds (T) are pending calibration.
-Until they are published below, every gated cell is INCONCLUSIVE and no
-release has a budget verdict.
+The check runs from APM 1.0. Only two cells are gated today: Linux binary
+`install-cold` and `install-noop-replay`. Linux pip, macOS pip and macOS
+binary are not calibrated yet; macOS binary's 1.0.0 run had a VOID
+instrument. Until a population's T values are published below, its gated
+cells are INCONCLUSIVE and it has no budget verdict. `install-noop` and
+`install-cold-auth` stay reported, never gated.
 
 ## What is measured
 
@@ -118,10 +121,19 @@ release is judged against them.
 
 | Journey | Budget | Required outcome | Linux pip | Linux binary | macOS pip | macOS binary |
 |---|---|---|---|---|---|---|
-| `install-cold` | Gated | `attested` | pending calibration | pending calibration | pending calibration | pending calibration |
-| `install-noop-replay` | Gated | `hit` | pending calibration | pending calibration | pending calibration | pending calibration |
+| `install-cold` | Gated | `attested` | pending calibration | 2% | pending calibration | pending calibration |
+| `install-noop-replay` | Gated | `hit` | pending calibration | 3% | pending calibration | pending calibration |
 | `install-cold-auth` | Reported | `attested` or the `github-auth-first` no-attestation trace | - | - | - | - |
 | `install-noop` | Reported | `recorded` | - | - | - | - |
+
+Linux binary T comes from A/A runs 50376468799, 50376482501 and 50376495472
+(1.0.0 vs 1.0.0). The largest band upper ends were 1.020 for `install-cold`
+and 1.021 for `install-noop-replay`.
+
+**Re-calibration.** If a release run's control is VALID but a gated cell is
+INCONCLUSIVE in two release runs in a row, re-run the three A/A runs for that
+population and derive T again by the rule above. Nobody edits a T value by
+hand.
 
 The negative control's window, 0.98 to 1.02, is declared before the first
 judged release. All six Linux A/A control medians fell between 1.000 and

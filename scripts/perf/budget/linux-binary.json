@@ -1,5 +1,16 @@
 {
   "population": "binary",
-  "gated": {},
-  "reported": ["tree-10/install-cold-auth/30", "tree-10/install-noop/30"]
+  "gated": {
+    "tree-10/install-cold/30": 0.02,
+    "tree-10/install-noop-replay/30": 0.03
+  },
+  "reported": ["tree-10/install-cold-auth/30", "tree-10/install-noop/30"],
+  "calibration": {
+    "method": "three same-version (A/A) runs of 15 pairs, 1.0.0 vs 1.0.0; T = largest band upper end - 1, rounded up to the next 1%, floor 2%",
+    "runs": [50376468799, 50376482501, 50376495472],
+    "band_upper": {
+      "tree-10/install-cold/30": [1.02, 1.011, 1.004],
+      "tree-10/install-noop-replay/30": [1.021, 0.999, 1.009]
+    }
+  }
 }
