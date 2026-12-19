@@ -50,7 +50,17 @@
     "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_a_user_scope_plugin_root_frontmatter_skip_names_the_user_scope_remedy",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_hook_file_name_never_prints_on_the_skip_line",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_markdown_skip_line_masks_its_file_name_and_remedy",
-    "tests/unit/utils/test_atomic_io.py::test_a_g_write_through_a_differently_named_link_drops_the_cached_parse"
+    "tests/unit/utils/test_atomic_io.py::test_a_g_write_through_a_differently_named_link_drops_the_cached_parse",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_recording_a_denied_package_is_refused_before_it_is_declared",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_edited_after_packing_is_refused_before_it_is_declared",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_named_without_a_leading_dot_installs_declared",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_pack_prints_the_relative_share_line_of_1_0_0",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_archive_install_leaves_no_unresolved_plugin_root_and_deploys_the_skill",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_target_without_a_plugin_root_skips_the_server_with_one_warning",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_denying_an_approved_bundle_leaves_nothing_of_it_active",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_empty_hooks_object_installs_like_the_same_hookless_bundle",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_lsp_servers_named_by_a_file_path_install_like_the_inline_object"
   ],
-  "negative_control": "main 46038ad6 src (red tree, head tests): 20 of the 23 cells in test_claude_plugin_bundle_whole_native_lifecycle.py fail on their intended assertion (no enabledPlugins entry or a literal ${CLAUDE_PLUGIN_ROOT} in the loose .mcp.json; exit 0 for an unadmittable bundle; a declared .zip refused as an unsupported single-file dependency); the 3 controls pass on main by design (a bundle that needs no plugin root keeps the undeclared route; an escaping archive member is refused by the archive guard). The 1.0.0 upgrade cell is red on main at both scopes (the loose pack-mcp entry stays). Mutant: dropping the _refuse_unloadable call in install/bundle_route.py turns test_a_bundle_that_cannot_be_admitted_exits_non_zero red (MutationCase install-deployment-native-bundle-admission)."
+  "negative_control": "main 46038ad6 src (red tree, head tests): 20 of the 23 cells in test_claude_plugin_bundle_whole_native_lifecycle.py fail on their intended assertion (no enabledPlugins entry or a literal ${CLAUDE_PLUGIN_ROOT} in the loose .mcp.json; exit 0 for an unadmittable bundle; a declared .zip refused as an unsupported single-file dependency); the 3 controls pass on main by design (a bundle that needs no plugin root keeps the undeclared route; an escaping archive member is refused by the archive guard). The 1.0.0 upgrade cell is red on main at both scopes (the loose pack-mcp entry stays). Mutant: dropping the _refuse_unloadable call in install/bundle_route.py turns test_a_bundle_that_cannot_be_admitted_exits_non_zero red (MutationCase install-deployment-native-bundle-admission). On 42769cfe the declared-admission cells fail at both scopes: a bundle recording a denied package and a bundle edited after packing install with exit 0, and a bundle named without a leading ./ (build/x, x.zip) is refused; all pass at a50c7322."
 }
