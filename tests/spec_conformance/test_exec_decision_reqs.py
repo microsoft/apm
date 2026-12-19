@@ -56,6 +56,30 @@ def test_executable_gate_fails_closed_without_explicit_authorization(
     assert approvals[: len(expected)] == expected
 
 
+@pytest.mark.req("req-sc-009")
+def test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive(tmp_path: Path) -> None:
+    root = tmp_path / "pkg"
+    for name, frontmatter in (("hooked", "hooks:\n  Stop: []\n"), ("plain", "")):
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+        (root / ".apm" / "skills" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\n{frontmatter}---\n", encoding="ascii"
+        )
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n", encoding="ascii")
+
+    declared = ex.scan_package_executables(root, PKG, "1.0.0")
+    approvals = check_executable_approval(
+        PKG,
+        SimpleNamespace(
+            dependency_ref=None, package=SimpleNamespace(name=PKG, version=""), install_path=root
+        ),
+        _allow_map({"executables": {"allow": {}}}),
+    )
+
+    assert declared.exec_types == ["hooks"]
+    assert declared.hook_details == [".apm/skills/hooked/SKILL.md"]
+    assert approvals[0] is False
+
+
 @pytest.mark.req("req-sc-014")
 @pytest.mark.parametrize(
     ("bin_approved", "trust_bin", "non_interactive", "expected"),

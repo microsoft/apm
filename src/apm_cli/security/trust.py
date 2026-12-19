@@ -47,6 +47,7 @@ from .trust_fingerprint import (
     hook_item_key,
     mcp_definition_fingerprint,
     native_plugin_fingerprint,
+    skill_hook_fingerprint,
 )
 
 # Park reasons recorded as lockfile evidence (``mcp_omissions[*].reason``).
@@ -511,12 +512,32 @@ class McpAdmission:
 # -------------------------------------------------------------------
 
 
+def hook_item_files(package_path: Path) -> list[Path]:
+    """Every ``hooks`` item of a package: its hook files, then each ``SKILL.md``
+    whose frontmatter declares hooks. Pins, admission and approval read here."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    from .frontmatter_hooks import hooked_skill_files
+
+    return [*HookIntegrator().find_hook_files(package_path), *hooked_skill_files(package_path)]
+
+
+def _is_skill_item(hook_file: Path) -> bool:
+    from .frontmatter_hooks import SKILL_FILE
+
+    return hook_file.name == SKILL_FILE
+
+
 def hook_subject(
     package_keys: tuple[str, ...], package_path: Path, hook_file: Path
 ) -> TrustSubject:
-    """Build the subject for one hook file of a dependency package."""
+    """Build the subject for one hook item (a hook file or a hooked skill) of a package."""
     try:
-        fingerprint = hook_file_fingerprint(package_path, hook_file)
+        fingerprint = (
+            skill_hook_fingerprint(package_path, hook_file)
+            if _is_skill_item(hook_file)
+            else hook_file_fingerprint(package_path, hook_file)
+        )
     except (UnfingerprintableError, OSError, ValueError):
         fingerprint = None
     return TrustSubject(
@@ -565,9 +586,7 @@ class HookFileAdmission:
 
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""
-        from apm_cli.integration.hook_integrator import HookIntegrator
-
-        verdicts = [self(hook_file) for hook_file in HookIntegrator().find_hook_files(self._path)]
+        verdicts = [self(hook_file) for hook_file in hook_item_files(self._path)]
         return any(verdicts)
 
 
@@ -630,11 +649,16 @@ def explain_command(package: str, *, user_scope: bool = False) -> str:
 
 
 def parked_hook_message(package: str, item: str, reason: str, *, user_scope: bool = False) -> str:
-    """Return the warning for one pinned hook file the trust owner parked."""
+    """Return the warning for one hook item (a hook file or a hooked skill) parked."""
+    from .frontmatter_hooks import SKILL_FILE
+
+    skill = Path(item).name == SKILL_FILE
+    what = f"skill '{item}'" if skill else f"hook file '{item}'"
+    because = " (its frontmatter declares hooks)" if skill else ""
     if reason == REASON_DENIED:
         # apm approve cannot clear a deny; point at the deciding layer instead.
         return (
-            f"Parked hook file '{item}' ({package}): denied\n"
+            f"Parked {what} ({package}): denied{because}\n"
             f"    Explain: {explain_command(package, user_scope=user_scope)}"
         )
     why = (
@@ -643,7 +667,7 @@ def parked_hook_message(package: str, item: str, reason: str, *, user_scope: boo
         else ("not approved")
     )
     return (
-        f"Parked hook file '{item}' ({package}): {why}\n"
+        f"Parked {what} ({package}): {why}{because}\n"
         f"    Review: {approve_command('--pending', user_scope=user_scope)}  |  "
         f"Re-approve: {approve_command(package, user_scope=user_scope)}"
     )
@@ -1103,7 +1127,6 @@ def recorded_hook_pin_mismatches(
     here: the deny ladder owns that verdict. *ctx* may be a provider; it is
     called only for a package the lock records as deploying hook files.
     """
-    from apm_cli.integration.hook_integrator import HookIntegrator
 
     from .executables import TRUST_DEPLOYED
 
@@ -1111,7 +1134,7 @@ def recorded_hook_pin_mismatches(
         recorded_status in (None, TRUST_DEPLOYED) or EXEC_TYPE_HOOKS in recorded_allowed
     )
     root = install_path.resolve()
-    hook_files = HookIntegrator().find_hook_files(root) if recorded_deployed else []
+    hook_files = hook_item_files(root) if recorded_deployed else []
     if not hook_files:
         return []
     if callable(ctx):
@@ -1220,7 +1243,6 @@ def pinned_exec_status(
     Returns ``{exec_type: deployed | gated_pending_approval | denied}`` only for
     types the package pins; other types keep the type-level resolution.
     """
-    from apm_cli.integration.hook_integrator import HookIntegrator
 
     from .executables import TRUST_DEPLOYED, TRUST_GATED
 
@@ -1231,8 +1253,7 @@ def pinned_exec_status(
         root = install_path.resolve()
         if exec_type == EXEC_TYPE_HOOKS:
             subjects = [
-                hook_subject(package_keys, root, hook_file)
-                for hook_file in HookIntegrator().find_hook_files(root)
+                hook_subject(package_keys, root, hook_file) for hook_file in hook_item_files(root)
             ]
         else:
             subjects = _package_mcp_subjects(
@@ -1814,6 +1835,23 @@ def package_pins(
                 error,
                 details=lines[1:],
                 source=_shown_path(hook_file),
+            )
+        )
+    from .frontmatter_hooks import hooked_skill_files
+
+    for skill_file in hooked_skill_files(root):
+        try:
+            fingerprint, error = skill_hook_fingerprint(root, skill_file), None
+        except OSError as exc:
+            fingerprint, error = None, str(exc)
+        pins.append(
+            PinnedItem(
+                EXEC_TYPE_HOOKS,
+                hook_item_key(root, skill_file),
+                fingerprint,
+                "hooks declared in the skill's frontmatter",
+                error,
+                source=_shown_path(skill_file),
             )
         )
 

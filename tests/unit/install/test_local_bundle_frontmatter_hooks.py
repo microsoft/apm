@@ -1,4 +1,4 @@
-"""Reading bundle Markdown frontmatter for ``hooks`` (#5248)."""
+"""Reading Markdown frontmatter for ``hooks`` (#5248): one owner for bundles and skills."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.install.local_bundle_paths import markdown_declares_hooks
+from apm_cli.security.frontmatter_hooks import markdown_declares_hooks
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-local-bundle-hook-trust")]
 
@@ -25,11 +25,32 @@ def _assert_declares(path: Path, expected: bool, expected_when_converted: bool) 
         pytest.param("a.md", b"---\nhooks: {}\n---\nbody\n", True, True, id="hooks"),
         pytest.param("a.md", b"---\nname: x\n---\nbody\n", False, False, id="no-hooks"),
         pytest.param("a.md", b"# body\n", False, False, id="no-frontmatter"),
-        pytest.param("a.md", b"---\nname: [x\n---\nbody\n", True, False, id="bad-yaml"),
-        pytest.param("a.md", b"---\nname: x\nbody\n", True, False, id="unclosed"),
+        # Neither "hooks" nor a backslash: no YAML reader can find a hooks key.
+        pytest.param("a.md", b"---\nname: [x\n---\nbody\n", False, False, id="bad-yaml"),
+        pytest.param("a.md", b"---\nname: x\nbody\n", False, False, id="unclosed"),
+        pytest.param(
+            "a.md", b"---\nname: [x\nhooks: {}\n---\n", True, False, id="bad-yaml-with-hooks"
+        ),
+        pytest.param("a.md", b"---\nname: x\nhooks: {}\nbody\n", True, False, id="unclosed-hooks"),
+        pytest.param("a.md", b"---\nname: [x\n---\nhooks\n", True, False, id="hooks-in-body"),
+        pytest.param("a.md", b"---\nHOOKS: {}\n---\n", True, True, id="upper-case-key"),
+        pytest.param("a.md", b"---\nHooks: {}\n---\n", True, True, id="title-case-key"),
+        pytest.param("a.md", b'---\n"\\x68ooks": {}\n---\n', True, True, id="x-escaped-key"),
+        pytest.param("a.md", b'---\n"\\u0068ooks": {}\n---\n', True, True, id="u-escaped-key"),
+        pytest.param("a.md", b"---\nname: x\nnote: '\\'\n---\n", False, False, id="backslash"),
+        pytest.param("a.md", b"---\nname: x\n---\nsee the hooks docs\n", False, False, id="word"),
+        pytest.param(
+            "a.md",
+            "---\nhooks: {}\n---\n".encode("utf-16"),
+            True,
+            True,
+            id="utf-16-bom",
+        ),
+        pytest.param("a.md", b"---\nname: x\x00\n---\n", True, True, id="nul-byte"),
         # Undecodable frontmatter fails closed even where a converter would judge YAML.
         pytest.param("a.md", b"---\nname: \xff\n---\nbody\n", True, True, id="bad-fm-bytes"),
-        pytest.param("a.md", b"---\nname: x\n---\n\xff\xfe\n", False, False, id="bad-body-bytes"),
+        # The whole file is decoded strictly: undecodable bytes anywhere fail closed.
+        pytest.param("a.md", b"---\nname: x\n---\n\xff\xfe\n", True, True, id="bad-body-bytes"),
         pytest.param("a.md", b"\xef\xbb\xbf---\nhooks: {}\n---\n", True, True, id="bom"),
         pytest.param(
             "a.md",
@@ -79,8 +100,12 @@ def test_only_a_prefix_is_read_when_the_fence_closes_inside_it(tmp_path: Path, m
     # The reader opens through a descriptor it has judged a regular file (#5268).
     monkeypatch.setattr(os, "fdopen", counting_fdopen)
 
+    from apm_cli.utils.yaml_io import read_frontmatter_block
+
+    assert read_frontmatter_block(path) == "---\nhooks: {}\n---"
+    assert reads == [4096]
+    # The hooks scan reads the whole file: the undecodable tail fails it closed.
     _assert_declares(path, True, True)
-    assert reads == [4096] * 2
 
 
 def _assert_skipped_as_hooks(rel: str, source: Path) -> None:

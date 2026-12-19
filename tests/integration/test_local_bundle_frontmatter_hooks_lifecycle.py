@@ -35,7 +35,8 @@ _HOOKS = (
     "        - type: command\n          command: echo bundled\n"
 )
 _COMMAND = "---\ndescription: Run it\n{hooks}---\nRun.\n"
-_MALFORMED = "---\ndescription: [unclosed\n---\nRun.\n"
+# Names hooks: frontmatter with neither "hooks" nor a backslash declares none unparsed.
+_MALFORMED = "---\ndescription: [unclosed hooks\n---\nRun.\n"
 _SKILL = "---\nname: hs\ndescription: Skill hs\n{hooks}---\n# hs\n"
 _AGENT = "---\nname: helper\ndescription: Helper agent\n{hooks}---\nHelp.\n"
 _PACKED = {
@@ -168,13 +169,13 @@ def test_bundle_markdown_without_frontmatter_hooks_deploys_unapproved(
         pytest.param(
             "agent", "Skipped packed bundle hooks file 'agents/helper.agent.md'", id="hooks"
         ),
-        # A rendered agent's frontmatter is the renderer's to judge: invalid YAML
-        # is ignored with its warning (so no hooks reach the TOML), undecodable
-        # bytes are skipped with the renderer's reason. Neither is reported as hooks.
+        # A rendered agent's YAML is the renderer's to judge: invalid YAML is
+        # ignored with its warning (so no hooks reach the TOML). Undecodable bytes
+        # fail the hooks scan closed before any render.
         pytest.param("malformed-agent", "invalid YAML frontmatter was ignored", id="bad-yaml"),
         pytest.param(
             "undecodable-agent",
-            "Skipped packed bundle agent 'agents/helper.agent.md'",
+            "Skipped packed bundle hooks file 'agents/helper.agent.md'",
             id="bad-bytes",
         ),
     ],

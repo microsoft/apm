@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
+from ..security.frontmatter_hooks import markdown_declares_hooks
 from ..utils.path_security import PathTraversalError, validate_path_segments
 
 if TYPE_CHECKING:
@@ -313,32 +314,6 @@ def _deploy_relative_candidate(
         return None
     matched_prefix = max(allowed_matches, key=len, default="")
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
-
-
-def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
-    """Whether a packed file's frontmatter declares ``hooks``.
-
-    Every packed file is checked, whatever its suffix: a primitive may deploy
-    as Markdown from another packed name. A file without a frontmatter fence
-    declares none. Frontmatter that cannot be read or decoded always counts as
-    declaring hooks. Frontmatter that is not valid YAML returns *unreadable*:
-    by default it counts as declaring hooks too, so it never deploys without
-    the bundle hook approval; a converter that judges YAML itself passes
-    ``False``.
-    """
-    import yaml
-
-    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
-
-    try:
-        text = read_frontmatter_block(path)
-    except (OSError, UnicodeError):
-        return True
-    try:
-        metadata = loads_frontmatter(text).metadata
-    except (ValueError, yaml.YAMLError):
-        return unreadable
-    return not isinstance(metadata, dict) or "hooks" in metadata
 
 
 def _declares_unapproved_hooks(

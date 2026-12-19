@@ -308,6 +308,7 @@ def planned_local_skills(
     from apm_cli.install.project_package import build_project_local_package_info
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
     from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.security.executables import FIRST_PARTY_PACKAGE
     from apm_cli.utils.paths import portable_relpath
 
     # Audit replay writes to scratch; its frame names the live project root.
@@ -335,6 +336,8 @@ def planned_local_skills(
         hooks_approved=False,
         canvas_approved=False,
         skip_bin=True,
+        # The project's own skills are first-party: never gated, so each one shadows.
+        package_name=FIRST_PARTY_PACKAGE,
     )
     names = frozenset(
         promoted_skill_name(name)
@@ -559,6 +562,10 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     if hook_filter is not None and hook_filter.parked:
         report(hook_filter, hooks=hooks)
+    if source_plan.parked_hooked_skills:
+        _report_parked_skills(
+            source_plan, package_name, package_info, scope, diagnostics, logger, ctx
+        )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
     return PackageDeploymentPlan(
@@ -611,6 +618,40 @@ def _report_parked_hooks(
         if not hooks and parked_reason == REASON_DENIED:
             continue
         message = parked_hook_message(package, item, parked_reason, user_scope=is_user_scope(scope))
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        elif logger is not None:
+            logger.warning(message)
+
+
+def _report_parked_skills(
+    source_plan: DeployableSourcePlan,
+    package_name: str,
+    package_info: Any,
+    scope: Any,
+    diagnostics: Any,
+    logger: Any,
+    ctx: Any,
+) -> None:
+    """Name each skill parked because its frontmatter declares unapproved hooks."""
+    from apm_cli.security.executables import EXEC_TYPE_HOOKS, _strip_version
+    from apm_cli.security.trust import REASON_DENIED, REASON_UNAPPROVED, parked_hook_message
+    from apm_cli.security.trust_fingerprint import hook_item_key
+
+    from .exec_gate import resolve_package_key
+
+    denied = EXEC_TYPE_HOOKS in (getattr(ctx, "package_denied_exec_types", None) or {}).get(
+        package_name, frozenset()
+    )
+    package = _strip_version(resolve_package_key(package_info, package_name))
+    for relative in sorted(source_plan.parked_hooked_skills):
+        item = hook_item_key(source_plan.source_root, source_plan.source_root / relative)
+        message = parked_hook_message(
+            package,
+            item,
+            REASON_DENIED if denied else REASON_UNAPPROVED,
+            user_scope=is_user_scope(scope),
+        )
         if diagnostics is not None:
             diagnostics.warn(message)
         elif logger is not None:

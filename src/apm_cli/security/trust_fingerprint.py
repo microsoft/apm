@@ -247,6 +247,43 @@ def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any 
     )
 
 
+def skill_hook_fingerprint(package_path: Path, skill_file: Path) -> str:
+    """Fingerprint a ``SKILL.md`` whose frontmatter declares hooks, with its folder.
+
+    The hooks run with the skill's own files (its scripts), so the pin binds
+    every regular file the skill folder deploys: a changed byte re-gates it.
+    A root skill (the package root) skips APM's ``.apm/`` and ``apm_modules/``
+    and version-control metadata, which never deploy as the skill.
+    """
+    from apm_cli.security.gate import is_vcs_metadata_name
+
+    package_path = package_path.resolve()
+    skill_dir = skill_file.resolve().parent
+    root_skill = skill_dir == package_path
+    members: list[list[str]] = []
+    for parent, directories, files in os.walk(skill_dir):
+        directories[:] = sorted(
+            name
+            for name in directories
+            if not is_vcs_metadata_name(name)
+            and not os.path.islink(os.path.join(parent, name))
+            and not (root_skill and parent == str(skill_dir) and name in (".apm", "apm_modules"))
+        )
+        for name in sorted(files):
+            path = Path(parent) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            members.append(
+                [
+                    path.relative_to(skill_dir).as_posix(),
+                    hashlib.sha256(_pinned_bytes(path)).hexdigest(),
+                ]
+            )
+    return definition_fingerprint(
+        KIND_HOOK, hook_item_key(package_path, skill_file), {"skill": members}
+    )
+
+
 def seal_native_plugin(plugin_root: Path) -> None:
     """Read a native plugin's file set once and serve those bytes for the run (#6802).
 
