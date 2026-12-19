@@ -8,6 +8,7 @@ The org's own rule still surfaces both files (OpenAPM 0.1.108, req-pl-015 (c)).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -226,3 +227,59 @@ def test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end(
     assert expected in output, output
     if command[0] == "install" and chain in _DENY_AUTHOR:
         assert f"{_DENY_AUTHOR[chain]} (unmanaged-files)" in _blocked_line(output), output
+
+
+@pytest.mark.parametrize("source", ["env", "flag"])
+def test_audit_attributes_a_floor_finding_to_the_parent_policy(
+    tmp_path: Path, apm_binary_path: Path, source: str
+) -> None:
+    """#7091: audit --ci JSON names the org policy's chain position as the author of
+    the deny that flags both files; the child only excludes them."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=False)
+    argv = _argv(("audit", "--ci", "--no-drift", "-f", "json"), source, env)
+    runner = ApmLifecycleRunner(
+        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
+    )
+
+    result = runner.run(argv, scenario_id=f"7091-audit-json-{source}", cwd=project, env=env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    chain = report["policy"].get("chain") or []
+    assert [Path(entry).name for entry in chain] == ["org.yml", "child.yml"], report["policy"]
+    check = next(c for c in report["checks"] if c["name"] == "unmanaged-files")
+    rows = check["policy_attribution"]
+    assert {row["detail_index"] for row in rows} == {0, 1}, rows
+    assert all(row["basis"] == "direct" and row["sources"] == [0] for row in rows), rows
+
+
+@pytest.mark.parametrize("admin", ["silent", "deny"])
+def test_an_admin_layer_over_the_chain_never_names_the_wrong_policy(
+    tmp_path: Path, apm_binary_path: Path, admin: str
+) -> None:
+    """#7091 with an admin layer composed over the chain (admin_source): a silent
+    admin keeps the org floor's attribution; an admin deny makes the merged rule flag
+    the files itself, which has no single author, so today's line prints."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=True)
+    rule = "unmanaged_files:\n  action: deny\n" if admin == "deny" else ""
+    admin_file = tmp_path / "admin.yml"
+    admin_file.write_text(f"name: admin\nversion: '1.0.0'\n{rule}", encoding="utf-8")
+    env["APM_TEST_ADMIN_POLICY_FILE"] = str(admin_file)
+    runner = ApmLifecycleRunner(
+        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
+    )
+
+    result = runner.run(("install",), scenario_id=f"7091-admin-{admin}", cwd=project, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    for rel in _ROGUE:
+        assert rel in output, (rel, output)
+    blocked = _blocked_line(output)
+    if admin == "silent":
+        assert "org.yml (unmanaged-files)" in blocked, output
+    else:
+        assert "org.yml (unmanaged-files)" not in blocked, output
+        assert "child.yml (unmanaged-files)" in blocked, output

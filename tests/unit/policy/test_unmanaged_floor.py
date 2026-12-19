@@ -157,6 +157,19 @@ def test_a_floor_refusal_names_the_layer_that_set_its_deny_even_from_cache(
         assert result.rule_source == author, result
 
 
+def test_an_unattributed_floor_names_no_policy(tmp_path: Path) -> None:
+    # #7091: a cache entry written before floors kept their source reads as None,
+    # and the refusal names no policy rather than a guessed one.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    old_sidecar = [{"action": "deny", "directories": [], "exclude": None}]
+    reread = with_cached_floors(_layer("deny", ("docs",)), old_sidecar)
+
+    result = _check_unmanaged_files(root, None, reread.unmanaged_files)
+
+    assert result.passed is False, result
+    assert result.rule_source is None, result
+
+
 def test_a_resolved_child_chain_keeps_its_floor_over_a_ruleless_base(tmp_path: Path) -> None:
     # T1: an explicit (or admin) source is itself a resolved chain; composing it over
     # a discovered policy with no unmanaged rule must keep the chain's floor.

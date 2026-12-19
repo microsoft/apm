@@ -101,8 +101,12 @@ def resolve_policy_chain(policies: list[ApmPolicy], sources: list[str] | None = 
     if sources is not None and len(sources) == len(policies):
         from .discovery_support import _redact_policy_ref
 
+        # A layer that is itself a composed chain (it has floors) may owe its action
+        # to a deeper layer: it stays unattributed, never named wrongly.
         policies = [
-            replace(p, unmanaged_files=with_origin(p.unmanaged_files, _redact_policy_ref(src)))
+            p
+            if p.unmanaged_files.floors
+            else replace(p, unmanaged_files=with_origin(p.unmanaged_files, _redact_policy_ref(src)))
             for p, src in zip(policies, sources, strict=True)
         ]
 
