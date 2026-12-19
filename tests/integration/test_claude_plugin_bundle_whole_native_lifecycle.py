@@ -28,6 +28,7 @@ from tests.integration._claude_plugin_bundle_kit import (
     _registered,
     _rehash,
     _Scope,
+    _unresolved,
     _World,
 )
 from tests.lifecycle import driver, law_c
@@ -388,3 +389,249 @@ def test_a_declared_archive_is_locked_by_its_path_like_a_folder(
     row = _lock_row(scope)
     assert row["local_path"] == str(archive), row
     assert set(row) == set(_lock_row(folder_scope)), (row, _lock_row(folder_scope))
+
+
+def test_pack_prints_the_relative_share_line_of_1_0_0(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(1) `apm pack --format claude-plugin -o <dir>` prints the share line 1.0.0 printed:
+    `apm install ./<dir>/<bundle>`, relative to where pack ran, never an absolute path."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, _key = world.pack()
+    source = bundle.parent.parent
+
+    packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", "shared")
+
+    assert packed.returncode == 0, _evidence(packed)
+    said = packed.stdout + packed.stderr
+    lines = [line for line in said.splitlines() if "apm install" in line]
+    assert len(lines) == 1, said
+    (shared,) = sorted((source / "shared").glob(f"{_PLUGIN}-*"))
+    assert lines[0].strip().endswith(f"Share with: apm install ./shared/{shared.name}"), lines
+    assert str(source) not in lines[0], lines
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+@pytest.mark.parametrize("form", ["archive", "tarball"])
+def test_an_archive_install_leaves_no_unresolved_plugin_root_and_deploys_the_skill(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, form: str
+) -> None:
+    """(6) From a `.zip` or `.tar.gz`, the plugin's skill is deployed in the plugin root,
+    and no config outside a plugin root carries a literal ${CLAUDE_PLUGIN_ROOT}."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+
+    result = scope.install(_target(bundle, form))
+
+    plugin = _assert_whole_native(scope, result)
+    skill = plugin / "skills" / "s" / "SKILL.md"
+    assert skill.read_text(encoding="utf-8").endswith("Reply.\n"), _evidence(result)
+    assert _unresolved(scope.root) == [], _evidence(result)
+    assert _unresolved(scope.world.home) == [], _evidence(result)
+
+
+def test_a_target_without_a_plugin_root_skips_the_server_with_one_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(2) QL ruling (a), 1.0.0's convention for content a target cannot run
+    (targets-matrix.md): `apm install --target cursor <bundle>` exits 0, names the
+    skipped server once with the variable and the remedy, installs the rest, writes no
+    broken server entry; each run names it once (QL 15:56: no repeat-quiet leg)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    install = ("install", "--target", "cursor", str(bundle))
+
+    result = scope.apm(*install)
+
+    assert result.returncode == 0, _evidence(result)
+    said = (result.stdout + result.stderr).splitlines()
+    warned = [line for line in said if _SERVER in line]
+    assert len(warned) == 1 and warned[0].lstrip().startswith("[!] "), _evidence(result)
+    line = " ".join(warned[0].split())
+    assert _SERVER in line and _VARIABLE in line and "Declare the bundle folder" in line, line
+    skills = scope.root / KNOWN_TARGETS["cursor"].skills_rel_root
+    assert (skills / "s" / "SKILL.md").is_file(), _evidence(result)
+    configs = [*scope.root.joinpath(".cursor").rglob("*.json"), *scope.world.home.rglob("mcp.json")]
+    for config in configs:
+        assert _SERVER not in config.read_text(encoding="utf-8", errors="replace"), config
+
+    again = scope.apm(*install)
+
+    assert again.returncode == 0, _evidence(again)
+    repeated = [line for line in (again.stdout + again.stderr).splitlines() if _SERVER in line]
+    assert len(repeated) == 1, _evidence(again)  # one line per run, never a duplicate
+
+
+def _configs_outside_plugins(root: Path) -> dict[str, str]:
+    """Every config a harness reads under *root*: not plugin roots, caches, the bundle
+    source, or APM's own records (``.apm/`` receipts, which run nothing)."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if not path.is_file() or path.suffix not in (".json", ".toml", ".yml", ".yaml"):
+            continue
+        if rel.startswith(".apm/") or any(
+            part in rel for part in ("plugins/", "apm_modules/", "source/", ".git/")
+        ):
+            continue
+        found[rel] = path.read_text(encoding="utf-8", errors="replace")
+    return found
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_denying_an_approved_bundle_leaves_nothing_of_it_active(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """(5) With the executable gate on, `apm approve <bundle>` then `apm install`
+    registers the plugin; `apm deny <bundle>` (the CLI revoke) then `apm install` leaves
+    nothing active: no enabled plugin, no bundle hook, no server entry. The output names
+    the park and its remedy (`apm policy explain`, the documented one for a deny)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+    )
+    parked = scope.install(bundle)
+    assert parked.returncode == 0 and _registered(scope.settings) is None, _evidence(parked)
+    approved = scope.apm("approve", *scope.flags, str(bundle))
+    assert approved.returncode == 0, _evidence(approved)
+    registered = scope.apm("install", *scope.flags, "--no-policy")
+    assert registered.returncode == 0, _evidence(registered)
+    assert _registered(scope.settings) is not None, _evidence(registered)
+
+    denied = scope.apm("deny", *scope.flags, str(bundle))
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    assert denied.returncode == 0 and result.returncode == 0, _evidence(result)
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    enabled = settings.get("enabledPlugins") or {}
+    assert not [k for k, v in enabled.items() if k.startswith(f"{_PLUGIN}@") and v], enabled
+    for rel, text in _configs_outside_plugins(scope.root).items():
+        assert "scripts/start.sh" not in text, rel
+        assert f'"{_SERVER}"' not in text, rel
+    assert _SERVER not in _loose_servers(scope), _evidence(result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "Parked native plugin" in text and "apm policy explain" in text, text
+
+
+def test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(7) codex: the hooked bundle's MCP server (pack-mcp) and hook script
+    (scripts/start.sh) both run from ${CLAUDE_PLUGIN_ROOT}, so codex skips each, named
+    exactly once; codex's MCP config and hooks get no entry for them, no literal variable
+    is written anywhere in the project, and the skill is deployed."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+
+    result = scope.apm("install", "--target", "codex", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    said = (result.stdout + result.stderr).splitlines()
+    for name in (f"'{_SERVER}'", "scripts/start.sh"):
+        assert len([line for line in said if name in line]) == 1, (name, _evidence(result))
+    codex = scope.root / KNOWN_TARGETS["codex"].root_dir
+    for path in (p for p in codex.rglob("*") if p.is_file()) if codex.is_dir() else ():
+        content = path.read_text(encoding="utf-8", errors="replace")
+        assert _SERVER not in content and "start.sh" not in content, path
+    assert not [p for p in scope.root.rglob("start.sh") if "apm_modules" not in p.parts]
+    for path in scope.root.rglob("*"):
+        if path.is_file() and "apm_modules" not in path.parts and ".git" not in path.parts:
+            assert _VARIABLE not in path.read_text(encoding="utf-8", errors="replace"), path
+    skills = scope.root / KNOWN_TARGETS["codex"].skills_rel_root
+    assert (skills / "s" / "SKILL.md").is_file(), _evidence(result)
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _outcome(scope: _Scope, result) -> tuple:
+    """What an install left, comparable across two worlds: every file outside the plugin
+    copy, caches and APM's records (world paths, marketplace ids and digests masked), the
+    lock row's fields, and whether Claude loads the plugin natively."""
+    assert result.returncode == 0, _evidence(result)
+    said = result.stdout + result.stderr
+    assert "[x]" not in said and "Traceback" not in said, _evidence(result)
+    world = str(scope.world.home.parent)
+    files = {}
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root).as_posix()
+        skipped = ("apm_modules/", ".git/", f".agents/plugins/{_PLUGIN}/", "source/")
+        if not path.is_file() or rel.startswith((".apm/", ".apm-local/")):
+            continue
+        if any(s in rel for s in skipped):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace").replace(world, "<W>")
+        text = _DIGEST.sub("<h>", re.sub(r"apm-[pu]-[0-9a-f]{8}", "apm-x", text))
+        files[rel] = text
+    files.pop("apm.lock.yaml", None)
+    return files, sorted(_lock_row(scope)), _registered(scope.settings) is not None
+
+
+def _same_outcome(outcome: tuple, control: tuple, result) -> None:
+    """*outcome* equals *control*, naming only what differs."""
+    files, control_files = outcome[0], control[0]
+    differ = {
+        rel: (files.get(rel), control_files.get(rel))
+        for rel in sorted(set(files) | set(control_files))
+        if files.get(rel) != control_files.get(rel)
+    }
+    assert not differ, (differ, _evidence(result))
+    assert outcome[1:] == control[1:], (outcome[1:], control[1:], _evidence(result))
+
+
+def _with_manifest(bundle: Path, **fields) -> None:
+    """Set *fields* in the bundle's root plugin.json and re-seal it."""
+    manifest = json.loads((bundle / "plugin.json").read_text(encoding="utf-8"))
+    manifest.update(fields)
+    (bundle / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, "plugin.json")
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_an_empty_hooks_object_installs_like_the_same_hookless_bundle(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """(3) `"hooks": {}` in plugin.json declares no hook: the bundle routes and deploys
+    exactly as the same hook-less bundle without the field (native at -g, as the
+    hook-less project cell at project scope), with no error."""
+    plain = _Scope(_World(tmp_path / "plain", apm_binary_path), scope_name)
+    control = _outcome(plain, plain.install(_hookless(plain.world)))
+    scope = _Scope(_World(tmp_path / "empty", apm_binary_path), scope_name)
+    bundle = _hookless(scope.world)
+    _with_manifest(bundle, hooks={})
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0 and "Traceback" not in result.stderr, _evidence(result)
+    _same_outcome(_outcome(scope, result), control, result)
+    assert control[2] is (scope.user or control[2]), control
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_lsp_servers_named_by_a_file_path_install_like_the_inline_object(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """(4) `"lspServers": "./.lsp.json"` (a path, as Claude allows) installs exactly as
+    the same servers inline, with no error and no unresolved ${CLAUDE_PLUGIN_ROOT}
+    outside a plugin root. It adds no LSP routing of its own."""
+    servers = {"pylsp": {"command": "pylsp", "args": []}}
+    inline = _Scope(_World(tmp_path / "inline", apm_binary_path), scope_name)
+    inline_bundle = _hookless(inline.world)
+    _with_manifest(inline_bundle, lspServers=servers)
+    control = _outcome(inline, inline.install(inline_bundle))
+    scope = _Scope(_World(tmp_path / "path", apm_binary_path), scope_name)
+    bundle = _hookless(scope.world)
+    (bundle / ".lsp.json").write_text(json.dumps(servers), encoding="utf-8")
+    _rehash(bundle, ".lsp.json")
+    _with_manifest(bundle, lspServers="./.lsp.json")
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0 and "Traceback" not in result.stderr, _evidence(result)
+    _same_outcome(_outcome(scope, result), control, result)
+    assert _unresolved(scope.root) == [], _evidence(result)
