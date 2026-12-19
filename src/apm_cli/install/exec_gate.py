@@ -107,15 +107,10 @@ def check_executable_approval(
         from apm_cli.security.executables import scan_package_executables
 
         _install = Path(package_info.install_path)
-        _decl = replace(
-            scan_package_executables(
-                _install,
-                package_name,
-                "",
-                approval_identity=pkg_key,
-            ),
-            install_path=str(_install),
+        _decl = scan_package_executables(
+            _install, package_name, "", approval_identity=pkg_key, skill_hooks=True
         )
+        _decl = replace(_decl, install_path=str(_install))
         from apm_cli.security.trust import pinned_exec_status
 
         pinned_status = pinned_exec_status(
@@ -240,6 +235,7 @@ def current_exec_decision(
     whole: bool = False,
     withheld: tuple[str, ...] = (),
     transitive: bool = False,
+    lock: Any = None,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -254,7 +250,9 @@ def current_exec_decision(
     """
     from apm_cli.security.trust import package_exec_decision
 
-    key, install, native, types = _declared_exec_types(package_info, package_name, whole=whole)
+    key, install, native, types = _declared_exec_types(
+        package_info, package_name, whole=whole, skill_hooks=trust_ctx_provider, lock=lock
+    )
     if not types:
         return None, ()
     trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
@@ -542,7 +540,9 @@ def locked_hooks_retired(
         try:
             package_info = _build_package_info(dep, install_path)
             row, whole = dep.get_unique_key(), replays_whole(dep, package_info, targets, key)
-            status, allowed = current_exec_decision(trust_ctx, package_info, row, whole=whole)
+            status, allowed = current_exec_decision(
+                trust_ctx, package_info, row, whole=whole, lock=dep
+            )
         except (ExecPolicyUnavailable, OSError, ValueError):
             continue
         if _strip_version(resolve_package_key(package_info, dep.get_unique_key())) in pinned:

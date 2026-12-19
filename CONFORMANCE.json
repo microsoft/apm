@@ -3060,6 +3060,8 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_codex_compatibility_admission_reqs.py::test_codex_consumer_denies_unapproved_manifest_referenced_mcp",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_hooked_skill_behind_a_linked_folder_is_no_hooks_item",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[gate-disabled]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[listed-type-approved]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[missing-map-denied]",
@@ -3075,9 +3077,11 @@
       "keyword": "MUST",
       "section": "10.13",
       "status": "active",
-      "test_count": 15,
+      "test_count": 17,
       "tests": [
         "tests/spec_conformance/test_codex_compatibility_admission_reqs.py::test_codex_consumer_denies_unapproved_manifest_referenced_mcp",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_hooked_skill_behind_a_linked_folder_is_no_hooks_item",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[gate-disabled]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[listed-type-approved]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_executable_gate_fails_closed_without_explicit_authorization[missing-map-denied]",

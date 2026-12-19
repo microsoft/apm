@@ -90,6 +90,10 @@ from scripts.architecture_linter.checks.install_entry_and_commit import (
     check_install_entry_routing,
     check_install_transactional_pipeline,
 )
+from scripts.architecture_linter.checks.install_frontmatter_hooks import (
+    GUARD_FRONTMATTER_HOOKS,
+    check_frontmatter_hooks_owner,
+)
 from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_AUDIT_REPLAY,
     _GUARD_FROZEN,
@@ -650,6 +654,12 @@ RULES: tuple[Rule, ...] = (
         GUARD_LOCAL_BUNDLE_HOOK_TRUST,
         "Local-bundle hooks are re-checked against their recorded approval on every command.",
         check_local_bundle_hook_trust,
+    ),
+    _rule(
+        GUARD_FRONTMATTER_HOOKS,
+        "One owner decides whether frontmatter declares hooks; the deploy plan, "
+        "the executables inventory and the trust owner route through it.",
+        check_frontmatter_hooks_owner,
     ),
     _rule(
         GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,

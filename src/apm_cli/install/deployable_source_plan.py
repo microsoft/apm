@@ -86,6 +86,35 @@ def _select_admitted_hook_sources(
     )
 
 
+def _hooked_skill_admitted(
+    skill_dir: Path,
+    source_root: Path,
+    approved: bool,
+    hook_file_admitted: Callable[[Path], bool] | None,
+    record: tuple[set[str], set[str]],
+) -> bool:
+    """Whether a skill's frontmatter hooks, if any, may deploy; record it when parked.
+
+    Approved without item pins (the gate off, or a type grant) reads nothing.
+    """
+    if approved and hook_file_admitted is None:
+        return True
+    from apm_cli.security.frontmatter_hooks import SKILL_FILE, skill_declares_hooks
+
+    skill_file = skill_dir / SKILL_FILE
+    if not skill_declares_hooks(skill_file):
+        return True
+    parked, pinned = record
+    relative = portable_relpath(skill_file, source_root)
+    if approved:
+        admitted = hook_file_admitted is None or hook_file_admitted(skill_file)
+        if admitted:
+            pinned.add(relative)
+        return admitted
+    parked.add(relative)
+    return False
+
+
 @dataclass(frozen=True)
 class DeployableSourcePlan:
     """Authorized sources plus a skill-scoped discovery witness.
@@ -104,6 +133,11 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Source-relative SKILL.md files parked because their frontmatter declares
+    # hooks the package may not deploy (a pinned item is parked by its admission).
+    parked_hooked_skills: frozenset[str] = frozenset()
+    # Source-relative SKILL.md files admitted on their own pin: the write judges them again.
+    pinned_hooked_skills: frozenset[str] = frozenset()
     # Builds this plan again with another hook admission (#6802).
     rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
         default=None, compare=False, repr=False
@@ -139,6 +173,8 @@ class DeployableSourcePlan:
             plugin_bin_deployable=rebuilt.plugin_bin_deployable and self.plugin_bin_deployable,
             skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
             skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
+            parked_hooked_skills=rebuilt.parked_hooked_skills | self.parked_hooked_skills,
+            pinned_hooked_skills=rebuilt.pinned_hooked_skills & self.pinned_hooked_skills,
         )
 
     def __post_init__(self) -> None:
@@ -174,6 +210,9 @@ class DeployableSourcePlan:
 
         *shadowed_skills* names skills the project ships itself: local files win
         on collision, so a dependency's skill of the same name is not deployed.
+        A skill whose ``SKILL.md`` frontmatter declares hooks is a hooks item:
+        it deploys only when *hooks_approved* and its own pin admits it,
+        otherwise the whole skill is parked; first-party skills are never gated.
         """
         inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
@@ -192,6 +231,19 @@ class DeployableSourcePlan:
         selected_skill_names: frozenset[str] | None = None
         hook_source_selection = None
         target_primitives = {primitive for target in targets for primitive in target.primitives}
+        parked_hooked_skills: set[str] = set()
+        pinned_hooked_skills: set[str] = set()
+
+        def skill_admitted(skill_dir: Path) -> bool:
+            from apm_cli.security.executables import FIRST_PARTY_PACKAGE
+
+            return _hooked_skill_admitted(
+                skill_dir,
+                source_root,
+                hooks_approved or package_name == FIRST_PARTY_PACKAGE,
+                hook_file_admitted,
+                (parked_hooked_skills, pinned_hooked_skills),
+            )
 
         def safe(path: Path, on_symlink: Callable[[Path], None] | None = None) -> bool:
             nonlocal discovery_complete
@@ -329,8 +381,10 @@ class DeployableSourcePlan:
                 discovery_complete = False
             source_skill = source_root / "SKILL.md"
             has_root_skill = safe(source_skill) and source_skill.is_file()
-            if has_root_skill and promoted_skill_name(package_info.install_path.name) not in (
-                shadowed_skills
+            if (
+                has_root_skill
+                and promoted_skill_name(package_info.install_path.name) not in shadowed_skills
+                and skill_admitted(source_root)
             ):
                 skill_source_roots.add(".")
                 for path in tree_files(source_root):
@@ -379,6 +433,7 @@ class DeployableSourcePlan:
                     and safe(skill_dir / "SKILL.md")
                     and (skill_dir / "SKILL.md").is_file()
                     and (selected is None or skill_dir.name in selected)
+                    and skill_admitted(skill_dir)
                 ):
                     continue
                 skill_source_roots.add(portable_relpath(skill_dir, source_root))
@@ -409,6 +464,8 @@ class DeployableSourcePlan:
             skill_discovery_complete=discovery_complete,
             skill_source_roots=frozenset(skill_source_roots),
             skill_source_files=frozenset(skill_source_files),
+            parked_hooked_skills=frozenset(parked_hooked_skills),
+            pinned_hooked_skills=frozenset(pinned_hooked_skills),
         )
 
     def primitive_of(self, relative_path: str) -> str | None:

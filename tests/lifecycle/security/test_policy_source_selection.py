@@ -24,6 +24,7 @@ import re
 import subprocess
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
@@ -334,6 +335,75 @@ def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> N
     paths = {entry["path"] for entry in _source_requests(world)}
     assert {"/policies/leaf.yml", "/policies/base.yml"} <= paths, paths
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+@pytest.mark.parametrize(
+    "parent", ["relative", "absolute", "missing", "two-level", "through-link", "policy-flag"]
+)
+@pytest.mark.parametrize("op", ["install", "audit"])
+def test_a_relative_extends_resolves_next_to_the_selected_file(
+    lifecycle_world: World, op: str, parent: str
+) -> None:
+    """#7087: a selected policy file's ``extends: ./org.yml`` resolves against the
+    folder of the file that declares it, never the working directory, as the admin
+    file's does; the parent's deny then applies. An absolute parent behaves as before,
+    and a relative parent that does not exist fails closed, naming the resolved path.
+    [two-level]: the parent's own ``./`` parent resolves next to the parent, and only
+    that grandparent denies. [through-link]: ``./alias/../org.yml`` climbs from the
+    link's real target, as the OS does; a lexical collapse would read the allow-only
+    ``org.yml`` beside the child and drop the deny (#7179 review). [policy-flag]: the
+    same file passed as ``--policy <file>`` (not APM_POLICY_SOURCE) resolves the same."""
+    if parent == "through-link" and os.name == "nt":
+        pytest.skip("POSIX directory links; Windows resolves '..' lexically")
+    world = lifecycle_world
+    _prepare(world, op)
+    policies = world.root / "selected-policies"
+    policies.mkdir()
+    deny = _document("deny-pkg")
+    if parent == "two-level":
+        org = {**_ALLOW, "name": "org", "extends": "./enterprise.yml"}
+        (policies / "org.yml").write_text(yaml.safe_dump(org))
+        (policies / "enterprise.yml").write_bytes(deny)
+    elif parent == "through-link":
+        inner = policies / "target" / "inner"
+        inner.mkdir(parents=True)
+        (policies / "alias").symlink_to(inner, target_is_directory=True)
+        (policies / "target" / "org.yml").write_bytes(deny)
+        (policies / "org.yml").write_text(yaml.safe_dump({**_ALLOW, "name": "lexical"}))
+    else:
+        (policies / "org.yml").write_bytes(deny)
+    extends = {
+        "relative": "./org.yml",
+        "absolute": str(policies / "org.yml"),
+        "missing": "./no-such-org.yml",
+        "two-level": "./org.yml",
+        "through-link": "./alias/../org.yml",
+        "policy-flag": "./org.yml",
+    }[parent]
+    child = policies / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": extends}))
+    argv = _argv(world, op)
+    if parent == "policy-flag":
+        argv = [*argv, "--policy", str(child)]
+    else:
+        _select(world, str(child))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, argv)
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    if parent == "missing":
+        assert f"Policy chain incomplete: {policies / 'no-such-org.yml'} unreachable" in output
+    else:
+        assert "Policy chain incomplete" not in output, output
+        assert ("denied by pattern" if op == "install" else "dependency-denylist") in output
+    if parent != "policy-flag":
+        # APM_POLICY_SOURCE replaces discovery; --policy keeps the git-host requests it
+        # made before #7087 (same counts on 46038ad6 with an absolute parent).
+        assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
 
 
 def test_unknown_policy_keys_warn_and_do_not_block(lifecycle_world: World) -> None:
@@ -725,3 +795,34 @@ def test_project_scope_install_enforces_the_same_selected_source(lifecycle_world
     assert result.returncode == 1, _output(result)
     assert "deny-everything" in _output(result), _output(result)
     assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_a_policy_add_chain_over_discovery_reports_as_before(lifecycle_world: World) -> None:
+    """#7091 control: a --policy-add file with an extends chain, over the discovered
+    policy, keeps audit's header, policy.source ("<discovered> + <file>"), policy.chain
+    and policy_attribution as on main."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    org = world.root / "org.yml"
+    rule = {"action": "deny", "directories": ["secrets"]}
+    org.write_text(yaml.safe_dump({**_ALLOW, "name": "org-file", "unmanaged_files": rule}))
+    child = world.root / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": str(org)}))
+    secret = world.project / "secrets" / "key.txt"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("x\n", encoding="utf-8")
+    argv = ["audit", "--ci", "--no-drift", "--policy-add", str(child)]
+
+    text = _run(world, argv)
+    data = _run(world, [*argv, "-f", "json"])
+
+    assert data.returncode == 1, _output(data)
+    policy = json.loads(data.stdout)["policy"]
+    assert " + " in policy["source"] and policy["source"].endswith("child.yml"), policy
+    assert "org.yml" not in policy["source"], policy
+    assert [Path(ref).name for ref in policy["chain"]][1:] == ["child.yml"], policy
+    header = next(line for line in text.stderr.splitlines() if " Policy: " in line)
+    assert header == f"[i] Policy: {policy['source']} -- enforcement=block", header
+    check = next(c for c in json.loads(data.stdout)["checks"] if c["name"] == "unmanaged-files")
+    rows = check["policy_attribution"]
+    assert rows and all(row["basis"] == "unknown" for row in rows), rows

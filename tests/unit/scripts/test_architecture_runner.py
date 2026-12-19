@@ -792,6 +792,7 @@ install-deployment-trust-policy-outcome
 install-deployment-trust-policy-skip-callers
 install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
+install-deployment-frontmatter-hooks-owner
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof

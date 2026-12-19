@@ -898,17 +898,22 @@ class TestLocalBundlePathRouting:
         assert forced["deployed_file_hashes"] == installed["deployed_file_hashes"]
 
     @pytest.mark.parametrize(
-        ("rel", "content", "reason"),
+        ("rel", "content", "expected"),
         [
-            ("agents/bad.md", b"---\nname: bad\n---\n\xff\xfe\n", "UnicodeDecodeError"),
-            ("agents/native.toml", b'name = "native"\n', "cannot convert"),
+            # Undecodable bytes fail the frontmatter hooks scan closed, before render.
+            (
+                "agents/bad.md",
+                b"---\nname: bad\n---\n\xff\xfe\n",
+                ("Skipped packed bundle hooks file",),
+            ),
+            ("agents/native.toml", b'name = "native"\n', ("for target codex", "cannot convert")),
         ],
-        ids=["render-failure", "non-markdown-source"],
+        ids=["undecodable-source", "non-markdown-source"],
     )
     def test_codex_bundle_agent_that_cannot_render_writes_nothing(
-        self, tmp_path: Path, rel: str, content: bytes, reason: str
+        self, tmp_path: Path, rel: str, content: bytes, expected: tuple[str, ...]
     ) -> None:
-        """A failed render skips the agent with a named warning and no claim (#3714)."""
+        """An agent that cannot deploy skips with a named warning and no claim (#3714)."""
         from apm_cli.utils.diagnostics import CATEGORY_WARNING
 
         bundle = _make_bundle(tmp_path / "src", pack_target="claude", files={})
@@ -928,8 +933,8 @@ class TestLocalBundlePathRouting:
         assert not (project / ".codex").exists()
         [warning] = diagnostics.by_category()[CATEGORY_WARNING]
         assert f"{rel!r}" in warning.message
-        assert "for target codex" in warning.message
-        assert reason in warning.message
+        for fragment in expected:
+            assert fragment in warning.message
 
     def test_codex_bundle_agent_renders_the_verified_bytes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -491,7 +491,7 @@ def reconcile_native_plugins(
     }
     _report(
         logger,
-        declared,
+        harnesses,
         retiring,
         kept,
         changed,
@@ -1039,7 +1039,7 @@ def _display_path(path: Path, base: Path, user_scope: bool) -> str:
 
 
 def _report(
-    logger, declared, retiring, kept, changed, settings_changed, root: str, restored=()
+    logger, harnesses, retiring, kept, changed, settings_changed, root: str, restored=()
 ) -> None:
     if not logger:
         return
@@ -1055,16 +1055,22 @@ def _report(
                 "Review and delete it yourself; no harness loads it any more.",
             )
         )
-    if declared and (changed or settings_changed):
+    if harnesses and (changed or settings_changed):
+        # A settings write can also disable a plugin on an excluded harness.
+        enabled = frozenset().union(*harnesses.values())
         files = " and ".join(
             f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
             for h in HARNESSES
             if h in settings_changed
         )
         where = f" in {files}" if files else ""
+        hint = ""
+        if COPILOT in enabled:
+            hint = " Start a new session in GitHub Copilot."
+        if CLAUDE in enabled:
+            hint += " Start a new session, or run /reload-plugins in Claude, to load them."
         logger.tree_item(
-            f"{len(declared)} native plugin(s) deployed to {root}/ and declared{where}. "
-            "Start a new session, or run /reload-plugins in Claude, to load them."
+            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
         )
 
 

@@ -773,7 +773,7 @@ def _resolve_and_persist_chain(
         segment = [(level.policy, level.source, level)]
         current = level.policy
         while current.extends:
-            next_ref = current.extends
+            next_ref = _ref_kind.extends_from(current.extends, segment[-1][1])
             # Host pin enforcement: must validate BEFORE any fetch so we never
             # call git credential fill against an attacker-controlled host.
             _validate_extends_host(leaf_host, next_ref)
@@ -863,7 +863,7 @@ def _resolve_and_persist_chain(
         return
 
     # chain_policies is already ordered [root, ..., leaf].
-    merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    merged = _inheritance_mod.resolve_policy_chain(chain_policies, chain_sources)
     # The composition keeps every level's required contract, else the leaf's pin.
     with_policy_contract(merged, *compose_contract(fetch_result.policy, chain_policies))
     fetch_result.warnings[:] = normalize_schema_notices(fetch_result.warnings)

@@ -326,6 +326,8 @@ class FloorFindings:
 
     files: dict[str, str] = field(default_factory=dict)  # path -> strictest floor action
     refused: list[tuple[str, str]] = field(default_factory=list)  # (refusal line, action)
+    # path or refusal line -> the source of the floor that sets its action (#7091)
+    origins: dict[str, str | None] = field(default_factory=dict)
 
 
 def floor_flags(
@@ -373,10 +375,12 @@ def floor_flags(
         for rel in candidates:
             if _SEVERITY[action] > _SEVERITY.get(found.files.get(rel, ""), 0):
                 found.files[rel] = action
+                found.origins[rel] = floor.origin
         for line in layer.refused:
             if line in reported:
                 continue
             if _SEVERITY[action] > _SEVERITY.get(floor_refusals.get(line, ""), 0):
                 floor_refusals[line] = action  # strictest across floors, as for files
+                found.origins[line] = floor.origin
     found.refused = list(floor_refusals.items())
     return found

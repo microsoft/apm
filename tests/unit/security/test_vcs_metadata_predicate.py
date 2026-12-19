@@ -111,6 +111,7 @@ EXPECTED_CALLERS = {
     "install/phases/local_content.py",
     "personal/plan.py",
     "security/gate.py",
+    "security/trust_fingerprint.py",
     "utils/archive.py",
     "utils/content_hash.py",
 }
