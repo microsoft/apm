@@ -37,7 +37,8 @@ def retire_superseded(
         return  # parked, refused or failed: the loose install stays
     lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     hooks = _retire_hooks(root, targets, slug, lock_dir, user_scope, logger)
-    removed, kept, shared = _retire_files(bundle_info, root, lock_dir, user_scope)
+    others = _another_bundle_stands(root, targets, lock_dir, slug, user_scope)
+    removed, kept, shared = _retire_files(bundle_info, root, lock_dir, user_scope, others)
     from apm_cli.core.remediation import kept_note
 
     if shared:
@@ -57,10 +58,16 @@ def retire_superseded(
                 "Remove it yourself if the native plugin replaces it.",
             )
         )
-    if hooks or removed:
+    if removed:
         logger.info(
-            f"Retired the loose install of local bundle '{slug}' that its native plugin "
-            f"replaces: {len(removed)} file(s){' and its hooks' if hooks else ''}."
+            f"Retired {len(removed)} file(s) from the loose install of local bundle "
+            f"'{slug}'; its native plugin now provides them. If another local bundle "
+            "installed the same files, re-run its install."
+        )
+    elif hooks:
+        logger.info(
+            f"Retired the hooks from the loose install of local bundle '{slug}'; its "
+            "native plugin now provides them."
         )
 
 
@@ -89,7 +96,7 @@ def _retire_hooks(
     return bool(retired) and not retired.failed_paths
 
 
-def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool):
+def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool, others: bool):
     """Retire the loose files proven to be *bundle_info*'s; ``(removed, kept, shared)``.
 
     A claim is the bundle's when its recorded hash is a sealed bundle file's at the
@@ -117,7 +124,9 @@ def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool
     recorded = lockfile.local_deployed_file_hashes
     claims = [claim for claim in lockfile.local_deployed_files if not _hook_path(claim)]
     proven = [c for c in claims if _sealed_at(c, str(recorded.get(c) or ""), sealed)]
-    if len(proven) != len(claims):
+    slug = str(bundle_info.package_id)
+    others = others or any(_hook_slug(c) not in (None, slug) for c in lockfile.local_deployed_files)
+    if others or len(proven) != len(claims):
         return [], [], proven  # another loose claim stands: any proven path may be shared
     if not user_scope:
         from apm_cli.install.overlay_pull_risk import cleanup_keeps
@@ -153,9 +162,58 @@ def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool
     return sorted(gone), sorted(set(proven) - gone), []
 
 
+def _another_bundle_stands(
+    root: Path, targets: list[Any], lock_dir: Path, slug: str, user_scope: bool
+) -> bool:
+    """Whether any record names a local bundle other than *slug* in this scope.
+
+    The lock records no bundle per loose file, so the bundle's files retire only
+    when it is provably the scope's sole loose bundle: no other bundle's hook
+    marker, Markdown hook record, approval key, pending record or compile staging
+    slug. A record APM cannot read counts as another bundle (it keeps everything).
+    """
+    try:
+        return bool(_other_bundle_slugs(root, targets, lock_dir, user_scope) - {slug})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return True
+
+
+def _other_bundle_slugs(
+    root: Path, targets: list[Any], lock_dir: Path, user_scope: bool
+) -> set[str]:
+    from apm_cli.core.scope import scope_manifest_path
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.security.executables import load_project_executables, load_user_executables
+
+    from .local_bundle_hook_scope import bundle_hook_cleanup_targets
+    from .local_bundle_hook_trust import deployed_bundle_hook_keys, local_bundle_paths
+    from .local_bundle_markdown_hooks import _records
+    from .local_bundle_pending import recorded_bundle_slugs
+
+    cleanup = bundle_hook_cleanup_targets(targets, user_scope=user_scope)
+    slugs = set(deployed_bundle_hook_keys(root, cleanup, local_bundle_paths(lock_dir)))
+    slugs |= {record.slug for record in _records(root, cleanup)}
+    slugs |= set(recorded_bundle_slugs(lock_dir))
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    slugs |= set(lockfile.local_staging_slugs()) if lockfile is not None else set()
+    if user_scope:
+        allow = load_user_executables(migrate_legacy=False)[0]
+    else:
+        allow = load_project_executables(scope_manifest_path(root, user_scope=False))[0]
+    slugs |= {key.split("#", 1)[0] for key in allow if "#" in key and "@sha256:" in key}
+    return slugs
+
+
 def _hook_path(claim: str) -> bool:
     """A hook script a bundle deployed (``<root>/hooks/<slug>/...``): the hook owner's."""
     return "hooks" in Path(claim).parts[:-1]
+
+
+def _hook_slug(claim: str) -> str | None:
+    """The bundle a hook-script row names (``<root>/hooks/<slug>/...``), else ``None``."""
+    parts = Path(claim).parts
+    index = parts.index("hooks") if "hooks" in parts[:-1] else -1
+    return parts[index + 1] if 0 <= index < len(parts) - 2 else None
 
 
 def _sealed_at(claim: str, digest: str, sealed: dict) -> bool:

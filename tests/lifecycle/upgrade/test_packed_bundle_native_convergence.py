@@ -121,8 +121,8 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert not skill.exists(), _evidence(upgraded)
     assert _loose_hooks(scope) == [], _evidence(upgraded)
     assert _unresolved(scope.root) == [], _evidence(upgraded)
-    retired = [ln for ln in _lines(upgraded) if "Retired the loose install" in ln]
-    assert len(retired) == 1 and "local bundle 'rh-pack'" in retired[0], _evidence(upgraded)
+    retired = [ln for ln in _lines(upgraded) if "Retired" in ln]
+    assert [ln.strip() for ln in retired] == [_RETIRED], _evidence(upgraded)
     plugin = _registered(scope.settings)
     assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(upgraded)
     servers = json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
@@ -133,6 +133,13 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == before, _evidence(again)
     assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+_RETIRED = (
+    "[i] Retired 2 file(s) from the loose install of local bundle 'rh-pack'; its native "
+    "plugin now provides them. If another local bundle installed the same files, re-run "
+    "its install."
+)
 
 
 def _lines(result) -> list[str]:
@@ -213,7 +220,7 @@ def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Pa
     assert scope.settings.read_text(encoding="utf-8") == "{not json", _evidence(failed)
     assert skill.is_file(), _evidence(failed)
     assert _loose_rows(scope) == rows, _evidence(failed)
-    assert not [ln for ln in _lines(failed) if "Retired the loose install" in ln]
+    assert not [ln for ln in _lines(failed) if "Retired" in ln], _evidence(failed)
 
 
 def test_a_file_another_loose_bundle_may_share_is_kept_when_the_plugin_replaces_one(
@@ -245,5 +252,31 @@ def test_a_file_another_loose_bundle_may_share_is_kept_when_the_plugin_replaces_
     assert ".claude/skills/s/SKILL.md" in _loose_rows(scope), _loose_rows(scope)
     kept = [ln for ln in _lines(upgraded) if "Kept" in ln and "local bundle 'rh-pack'" in ln]
     assert len(kept) == 1 and "another local bundle" in kept[0], _evidence(upgraded)
+    hooks = _loose_hooks(scope)
+    assert len(hooks) == 1 and "other-pack" in hooks[0], hooks
+
+
+def test_a_hooked_bundle_with_the_same_files_keeps_them_when_the_plugin_replaces_one(
+    tmp_path: Path,
+) -> None:
+    """QL (3) cross-bundle: another loose bundle shipping the very same files at the
+    same paths is still named by its own hook scripts, so the shared files stay."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle, _key = scope.world.pack()
+    other, _ = scope.world.pack(plugin="other-pack", server_name="other-mcp")
+    for packed in (bundle, other):
+        assert _release(scope, packed).returncode == 0
+    shared = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert shared.is_file(), _evidence(upgraded)
+    assert ".claude/skills/s/SKILL.md" in _loose_rows(scope), _loose_rows(scope)
+    kept = [ln for ln in _lines(upgraded) if "Kept" in ln and "local bundle 'rh-pack'" in ln]
+    assert len(kept) == 1 and "another local bundle" in kept[0], _evidence(upgraded)
+    assert ".claude/skills/s/server.js" in _loose_rows(scope), _loose_rows(scope)
+    assert not [ln for ln in _lines(upgraded) if "Retired 2 file" in ln], _evidence(upgraded)
     hooks = _loose_hooks(scope)
     assert len(hooks) == 1 and "other-pack" in hooks[0], hooks
