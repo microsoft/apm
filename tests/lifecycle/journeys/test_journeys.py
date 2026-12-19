@@ -236,9 +236,7 @@ _SEAMS: Mapping[str, str] = {
     # The printed retry is bare apm update. Answer its real consent prompt
     # without changing the command to include --yes.
     "confirm-update": (
-        "import io, sys\n"
-        "sys.stdin = io.StringIO('y\\n')\n"
-        "sys.stdin.isatty = lambda: True\n"
+        "import io, sys\nsys.stdin = io.StringIO('y\\n')\nsys.stdin.isatty = lambda: True\n"
     ),
     # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
     # records its first write, as a SIGKILL there would leave it.
