@@ -24,8 +24,12 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-cli-startup-impo
 
 _ADMIN_KEY_PROBE = """
 import json, sys
+from pathlib import Path
 from apm_cli.install import verdict_policy
 from apm_cli.install.verdict_core import Digest
+from apm_cli.policy import admin_source
+# The host's own admin file never decides the probe: the system path is an absent one.
+admin_source.system_admin_policy_path = lambda: Path(sys.argv[1])
 verdict_policy._key_admin_policy(Digest(b"k"))
 heavy = ("yaml", "frontmatter", "toml", "apm_cli.policy.schema", "apm_cli.policy.discovery_support")
 print(json.dumps(sorted(m for m in heavy if m in sys.modules)))
@@ -64,7 +68,9 @@ def _probe(source: str, *args: str, cwd: Path) -> subprocess.CompletedProcess[st
 
 
 def test_the_admin_policy_key_without_an_admin_file_loads_no_parser(tmp_path: Path) -> None:
-    result = _probe(_ADMIN_KEY_PROBE, cwd=tmp_path)
+    absent = tmp_path / "no-admin" / "policy.yml"
+
+    result = _probe(_ADMIN_KEY_PROBE, str(absent), cwd=tmp_path)
 
     assert result.returncode == 0, result.stderr[-2000:]
     assert json.loads(result.stdout.splitlines()[-1]) == []
