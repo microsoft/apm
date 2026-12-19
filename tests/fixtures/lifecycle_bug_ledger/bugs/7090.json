@@ -1,0 +1,18 @@
+{
+  "issue": 7090,
+  "pr": 7135,
+  "fixed_in": "Unreleased",
+  "summary": "apm install did not give Kiro a hook declared on Copilot's userPromptSubmitted event: older releases wrote it with \"trigger\": \"userPromptSubmitted\", which Kiro does not run, and later ones skip it as not a Kiro hook event. The Kiro event map now translates it to UserPromptSubmit, the event the Claude target writes for the same file.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.written_event_is_documented"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_kiro_prompt_submit_hook.py::test_a_prompt_submit_hook_is_written_with_the_kiro_trigger[copilot-spelling]",
+    "tests/unit/integration/test_kiro_target.py::test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit[userPromptSubmitted]"
+  ],
+  "why_missed": "the Kiro event map was pinned only for the Claude and camelCase prompt-submit spellings; no test fed it Copilot's userPromptSubmitted, which the Claude and Copilot maps already translated",
+  "negative_control": "tests/lifecycle/scenarios/test_kiro_prompt_submit_hook.py::test_a_prompt_submit_hook_is_written_with_the_kiro_trigger[claude-spelling]"
+}

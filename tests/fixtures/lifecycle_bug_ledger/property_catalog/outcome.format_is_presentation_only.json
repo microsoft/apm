@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "outcome",
   "law": "--format json changes only how results are shown; what a command admits, writes, deploys or runs is identical to the text run.",
-  "forward": "#5999"
+  "credit": {
+    "test": "tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state",
+    "fault": "law-json-update-writes-nothing"
+  }
 }

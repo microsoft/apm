@@ -263,6 +263,7 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "UserPromptSubmit": "UserPromptSubmit",
         "userPromptSubmit": "UserPromptSubmit",
         "promptSubmit": "UserPromptSubmit",
+        "userPromptSubmitted": "UserPromptSubmit",
         "Stop": "Stop",
         "stop": "Stop",
         "AgentStop": "Stop",

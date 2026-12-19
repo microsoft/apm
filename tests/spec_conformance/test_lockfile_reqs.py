@@ -475,7 +475,7 @@ def test_lockfile_tree_sha256_canonicalisation_invariant():
         "compute and record `content_hash`, a `sha256` envelope over the\npackage tree",
         "the consumer MUST re-compute `content_hash` from\nthe package tree at `resolved_commit`",
         "MUST name the entry, the expected envelope, and the observed\nenvelope.",
-        "recorded as `tree_sha256`, is reserved\nfor v0.2.",
+        "recorded as `tree_sha256`, is reserved\nfor a later version.",
     )
 
 

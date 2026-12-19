@@ -2836,12 +2836,19 @@ def _seed_record(repo: Path, rel: str) -> None:
 
 
 def _records_name(repo: Path, rel: str) -> bool:
-    """Whether this clone's deployment records on disk (APM home) still name *rel*."""
-    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    """Whether this clone's deployment records on disk (APM home) hold a record keyed *rel*."""
+    from apm_cli.core.deployment_ledger import (
+        DeploymentLedgerCodec,
+        materialization_evidence_paths,
+    )
     from apm_cli.core.scope import InstallScope
 
     records = materialization_evidence_paths(repo, InstallScope.PROJECT)[0]
-    return records.is_file() and rel in records.read_text(encoding="utf-8")
+    if not records.is_file():
+        return False
+    rows = json.loads(records.read_text(encoding="utf-8"))["records"]
+    ledger = DeploymentLedgerCodec.from_rows(rows)
+    return rel in {record.locator.value for record in ledger.records.values()}
 
 
 def _records_folder(repo: Path) -> Path:
@@ -3065,22 +3072,40 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"
 
 
-def test_orphan_cleanup_consults_the_predicate_for_a_tracked_personal_claim(tmp_path: Path) -> None:
-    """t5a step B (per-path proof): orphan cleanup's own filter keeps a path this clone's
-    personal record claims and git tracks, whatever the deployment records say."""
-    from apm_cli.core.receipt_orphans import ReceiptOrphan, _untracked
+def test_orphan_cleanup_consults_the_predicate_for_a_tracked_personal_claim(
+    tmp_path: Path, home: Path
+) -> None:
+    """t5a step B (per-path proof): orphan cleanup keeps a path this clone's personal
+    record claims and git tracks, whatever the deployment records say. Control: an
+    unclaimed, untracked orphan recorded the same way is deleted by the same run, so
+    the kept path is a real keep decision, not a cleanup that deletes nothing."""
+    from apm_cli.core.receipt_orphans import remove_receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.diagnostics import DiagnosticCollector
 
     project = _repo(tmp_path / "p")
     rel = ".agents/skills/review/SKILL.md"
-    overlay.save_receipt(project, {rel: _written(project, rel)})
-    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
     other = ".agents/skills/other/SKILL.md"
+    overlay.save_receipt(project, {rel: _written(project, rel)})
     _written(project, other)
+    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
+    _seed_record(project, rel)
+    _seed_record(project, other)
+    lock = LockFile.from_yaml("lockfile_version: '4'\ndependencies: []\n")
 
-    kept = _untracked(project, False, [ReceiptOrphan(rel, True), ReceiptOrphan(other, True)])
+    result = remove_receipt_orphans(
+        project,
+        InstallScope.PROJECT,
+        lock,
+        diagnostics=DiagnosticCollector(),
+        targets=[KNOWN_TARGETS["copilot"]],
+    )
 
-    assert [orphan.path for orphan in kept] == [other]
-    assert (project / rel).read_text(encoding="utf-8") == "mine\n"  # nothing deleted here
+    assert result.deleted == [other]
+    assert not (project / other).exists()
+    assert (project / rel).read_text(encoding="utf-8") == "mine\n"
     assert rel in overlay.load_receipt(project)
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.compilation.agents_compiler import AgentsCompiler, CompilationConfig
+from tests.utils.hermetic_git import QUIET_GIT, hermetic_git_env
 
 pytestmark = [
     pytest.mark.component,
@@ -35,16 +36,17 @@ _SHAPED = {
 
 
 def _git(root: Path, *args: str) -> None:
-    import os
     import subprocess
 
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
     # No detached `git maintenance run --auto` after a commit: the clones copy origin's
     # .git, and a background maintenance writing it mid-copy tore a clone (N6, xdist).
-    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
     subprocess.run(
-        ["git", *identity, *quiet, *args], cwd=root, env=env, check=True, capture_output=True
+        ["git", *identity, *QUIET_GIT, *args],
+        cwd=root,
+        env=hermetic_git_env(),
+        check=True,
+        capture_output=True,
     )
 
 

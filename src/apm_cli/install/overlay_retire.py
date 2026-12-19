@@ -137,6 +137,7 @@ def retire_uninstalled(
     named=None,
     counted=None,
     withheld: Iterable[str] = (),
+    noted=None,
 ) -> list[str]:
     """Retire the personal files of packages *lockfile* no longer installs (uninstall
     removes what install deployed, personal outputs included); returns one kept
@@ -164,7 +165,11 @@ def retire_uninstalled(
     alive = proven_alive(project_root, lockfile)
     if alive is None:  # no readable lock: report-only, nothing retires
         return []
-    drop_dead_notes(project_root, alive)
+    unsaved = None
+    try:
+        drop_dead_notes(project_root, alive)
+    except OSError as error:  # a state folder APM cannot write never stops the retirement
+        unsaved = error
     dead = dead_personal(project_root, lockfile, receipt, alive=alive)
     if held := frozenset(withheld):  # never a withheld harness's file (#5955 clause 8)
         dead = frozenset(p for p in dead if not receipt[p].consumers & held)
@@ -176,14 +181,21 @@ def retire_uninstalled(
             f"install or prune retires them: {', '.join(sorted(left))}"
         )
     if not dead - left:
+        if unsaved is not None:
+            raise unsaved
         return []
-    result = retire_personal(project_root, set(receipt) - (dead - left))
+    result = retire_personal(project_root, set(receipt) - (dead - left), settled=True)
     release_team_replaced(project_root, sorted(result.deleted))  # their records go too
     if result.deleted and named is not None:
         named(retired_line(result.deleted))
     if result.deleted and counted is not None:
         counted(len(result.deleted))  # a run that retired files never reads "No changes"
-    return kept_edit_lines(result.kept_edited) + result.unknown_lines()
+    notes = kept_edit_lines(result.kept_edited) + result.unknown_lines()
+    if (unsaved := unsaved or result.unsaved) is not None:
+        for note in notes if noted is not None else ():
+            noted(note)  # which files stayed is said whatever the state save did (#7029)
+        raise unsaved  # named once by the post-commit owner; the files are retired (#7029)
+    return notes
 
 
 def retire_dead(ctx) -> None:
@@ -211,6 +223,7 @@ def retire_dead_at(project_root: Path, logger, withheld: Iterable[str] = ()) -> 
             withheld=withheld,
             named=logger.info if logger else None,
             counted=getattr(logger, "record_personal_changes", None),
+            noted=logger.warning if logger else None,
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         if logger is not None:

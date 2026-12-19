@@ -598,7 +598,7 @@ def prune(ctx, dry_run):
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
             project_root, lockfile, unclaimed_targets
         )
-        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
+        dry_run or release_tracked_personal(project_root, logger)  # a tracked path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
@@ -1019,7 +1019,9 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool
     try:
         notes = unfailing_state_write(
             project_root,
-            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            lambda: retire_uninstalled(
+                project_root, lockfile, named=logger.progress, noted=logger.warning
+            ),
             logger,
             what="this clone's personal file records",
             after="APM will retry on the next command",

@@ -84,6 +84,7 @@ def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major
     assert f"major {major}" in message and "supports policy major 0 or major 1." in message, message
 
 
+@pytest.mark.req("req-sid-002")
 @pytest.mark.parametrize(
     "schema",
     [
@@ -124,6 +125,7 @@ def test_a_required_major_1_id_newer_than_the_reader_refuses(schema: str, newer:
     assert f"requires OpenAPM policy schema {newer};" in str(caught.value)
 
 
+@pytest.mark.req("req-sid-001")
 @pytest.mark.parametrize(
     "schema",
     [
@@ -174,6 +176,7 @@ def test_the_published_rc2_policy_id_is_enforced_as_without_it() -> None:
     assert pinned_warnings == unpinned_warnings
 
 
+@pytest.mark.req("req-sid-003")
 def test_a_not_published_refusal_names_the_published_pins() -> None:
     """0.1.100: the remedy names the published ids this APM reads, not an upgrade."""
     from urllib.parse import urlparse
@@ -198,6 +201,7 @@ def test_a_not_published_refusal_names_the_published_pins() -> None:
     ], message
 
 
+@pytest.mark.req("req-sid-003")
 def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
     """0.1.100: the notice names the newest published pin of the named major."""
     _, warnings = _load(f"{_SCHEMAS}policy-1.1.0.schema.json")

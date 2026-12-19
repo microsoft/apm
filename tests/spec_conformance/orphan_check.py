@@ -34,7 +34,7 @@ APPC_RE = re.compile(
     r"^\|\s*\[(req-[a-z]{2,3}-[0-9]{3})\]\(#\1\)\s*\|"
     r"\s*(MUST NOT|SHOULD NOT|MUST|SHOULD|MAY)\s*\|"
     r"\s*([0-9.]+)\s*\|"
-    r"\s*(producer|consumer|registry|governance)\s*\|"
+    r"\s*((?:producer|consumer|registry|governance)(?:,\s*(?:producer|consumer|registry|governance))*)\s*\|"
 )
 
 
@@ -128,7 +128,7 @@ def check_appendix_c_consistency() -> list[str]:
             problems.append(f"  {req_id}: keyword Appendix C={keyword} != manifest={entry.keyword}")
         if entry.section != section:
             problems.append(f"  {req_id}: section Appendix C={section} != manifest={entry.section}")
-        if entry.conformance_class != klass:
+        if entry.conformance_class not in [c.strip() for c in klass.split(",")]:
             problems.append(
                 f"  {req_id}: class Appendix C={klass} != manifest={entry.conformance_class}"
             )

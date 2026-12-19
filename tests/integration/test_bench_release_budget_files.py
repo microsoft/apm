@@ -533,11 +533,8 @@ def test_an_uncalibrated_budget_never_passes_without_the_required_cells(tmp_path
     required release cell is VOID; with every required cell measured, it judges."""
     from tests.benchmarks.release_engagement import REQUIRED_CELLS
 
-    t_file = json.loads(
-        (Path(__file__).resolve().parents[2] / "scripts/perf/budget/linux-binary.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    # The checked-in file is calibrated (#6279): judge the same roster with no T at all.
+    t_file = {**_checked_in_budget("linux-binary"), "gated": {}}
     partial, full = tmp_path / "partial", tmp_path / "full"
     ratios = {"install-cold-auth": 1.0, "install-noop": 1.0, "copy-14-plugins": 1.0}
     _OUTCOME.setdefault("install-cold-auth", "attested")
@@ -568,6 +565,36 @@ def test_an_uncalibrated_budget_never_passes_without_the_required_cells(tmp_path
     assert set(REQUIRED_CELLS) <= set(by_cell)
     # Every required cell measured, none calibrated: inconclusive, never a pass.
     assert _report_with(full, t_file) != 0
+
+
+def _checked_in_budget(population: str) -> dict:
+    path = Path(__file__).resolve().parents[2] / f"scripts/perf/budget/{population}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("replay", "verdict", "code"),
+    [(1.0, "PASS", 0), (1.235, "FAIL", 1)],
+    ids=["unchanged", "v1.0.0-replay-ratio"],
+)
+def test_the_calibrated_linux_binary_budget_judges_its_gated_cells(
+    tmp_path: Path, replay: float, verdict: str, code: int
+) -> None:
+    """#6279: linux-binary's A/A calibration gates install-cold (T 2%) and
+    install-noop-replay (T 3%), so a release run ends PASS or FAIL, never the
+    calibration-pending INCONCLUSIVE; v1.0.0's measured replay ratio fails it."""
+    t_file = _checked_in_budget("linux-binary")
+    _bench_journeys(
+        tmp_path, {"copy-14-plugins": 1.0, "install-cold": 1.0, "install-noop-replay": replay}, 15
+    )
+
+    exit_code = _report_with(tmp_path, t_file)
+
+    judged = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    by_cell = {c["cell"]: c["verdict"] for c in judged["cells"]}
+    assert by_cell["tree-10/install-cold/30"] == "PASS", by_cell
+    assert by_cell["tree-10/install-noop-replay/30"] == verdict, by_cell
+    assert exit_code == code, by_cell
 
 
 def _report_with(root: Path, t_file: dict) -> int:
