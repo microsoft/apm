@@ -77,3 +77,18 @@ def leaf_cache_key(leaf_source: str, cache_ref: str) -> str:
     if leaf_source.startswith("file:"):
         return "file:" + os.path.realpath(leaf_source.removeprefix("file:"))
     return cache_ref
+
+
+def extends_from(ref: str, referrer_source: str) -> str:
+    """The ``extends:`` *ref* of the policy loaded from *referrer_source*, as the chain
+    fetches it. In a local policy file, a ``./`` or ``../`` ref names the file beside
+    it, as in the admin file, never one under the working directory (#7087); any other
+    ref, or one in a URL or repository policy, is kept as written."""
+    if not referrer_source.startswith("file:"):
+        return ref
+    if not ref.replace("\\", "/").startswith(("./", "../")):
+        return ref
+    from .admin_source import _resolve_local_extends
+
+    referrer = Path(referrer_source.removeprefix("file:")).absolute()
+    return os.path.normpath(_resolve_local_extends(referrer, ref))

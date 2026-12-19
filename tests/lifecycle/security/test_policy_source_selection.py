@@ -336,6 +336,44 @@ def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> N
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
 
 
+@pytest.mark.parametrize("parent", ["relative", "absolute", "missing"])
+@pytest.mark.parametrize("op", ["install", "audit"])
+def test_a_relative_extends_resolves_next_to_the_selected_file(
+    lifecycle_world: World, op: str, parent: str
+) -> None:
+    """#7087: a selected policy file's ``extends: ./org.yml`` resolves against the
+    folder of the file that declares it, never the working directory, as the admin
+    file's does; the parent's deny then applies. An absolute parent behaves as before,
+    and a relative parent that does not exist fails closed, naming the resolved path."""
+    world = lifecycle_world
+    _prepare(world, op)
+    policies = world.root / "selected-policies"
+    policies.mkdir()
+    (policies / "org.yml").write_bytes(_document("deny-pkg"))
+    extends = {
+        "relative": "./org.yml",
+        "absolute": str(policies / "org.yml"),
+        "missing": "./no-such-org.yml",
+    }[parent]
+    child = policies / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": extends}))
+    _select(world, str(child))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, _argv(world, op))
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    if parent == "missing":
+        assert f"Policy chain incomplete: {policies / 'no-such-org.yml'} unreachable" in output
+    else:
+        assert "Policy chain incomplete" not in output, output
+        assert ("denied by pattern" if op == "install" else "dependency-denylist") in output
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
 def test_unknown_policy_keys_warn_and_do_not_block(lifecycle_world: World) -> None:
     world = lifecycle_world
     _split_host(world)
