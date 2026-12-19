@@ -47,7 +47,7 @@ def extracted_archive_root(archive: Path) -> Path:
     if info is None or info.source_dir is None:
         raise ValueError(
             f"{archive.name} is not an APM bundle archive (no plugin.json at its root). "
-            "Declare an archive made by 'apm pack', or the folder that holds plugin.json."
+            "Declare a bundle archive, or the folder that holds plugin.json."
         )
     if info.temp_dir is not None:
         atexit.register(shutil.rmtree, info.temp_dir, True)

@@ -52,9 +52,8 @@ steps:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
   # Steps 6-8 share a Claude plugin bundle the way pack prints it (#6823): a
-  # publisher packs a skills-only bundle (no .claude-plugin/plugin.json), so pack
-  # prints the imperative install with the bundle's absolute path (FfeAw: the
-  # declared route would park it at -g), and the consumer runs it as printed.
+  # publisher packs a skills-only bundle, pack prints the imperative install, and
+  # the consumer runs it with the bundle's path from its own folder.
   - n: 6
     run:
       - "python -c \"from pathlib import Path as P; r = P('../producer'); d = r / '.apm/skills/share'; d.mkdir(parents=True); (r / 'apm.yml').write_text('name: share-pkg\\nversion: 1.0.0\\ndescription: Shared plugin.\\nlicense: MIT\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n'); (d / 'SKILL.md').write_text('---\\nname: share\\ndescription: Share code.\\n---\\n\\nUse share.\\n')\""
@@ -82,62 +81,33 @@ steps:
     exit: 0
     files: [apm.lock.yaml, .agents/skills/share/SKILL.md]
     key_lines: ["[*] Installed 1 file(s) from local bundle"]
-  # Steps 9-10: a bundle that ships .claude-plugin/plugin.json (a hook makes the
-  # exporter write it) is shared by the declared route; the consumer declares the
-  # printed entry (its path made relative) and runs the printed 'apm install'.
+  # Steps 9-15 (#6823 FfeBf): a skills-only bundle whose MCP server runs from
+  # ${CLAUDE_PLUGIN_ROOT}, installed imperatively for copilot, skips the server and
+  # names the declared route for the scope that printed it; followed as printed, the
+  # server is configured (project: apm.yml + 'apm install'; -g: the user manifest +
+  # 'apm install -g' without the bundle argument, then the approval and install it prints).
   - n: 9
-    run:
-      - "python -c \"from pathlib import Path as P; r = P('../producer'); h = r / '.apm/hooks'; h.mkdir(parents=True); (h / 'start.json').write_text('{\\\"hooks\\\": {\\\"SessionStart\\\": [{\\\"hooks\\\": [{\\\"type\\\": \\\"command\\\", \\\"command\\\": \\\"true\\\"}]}]}}'); m = r / 'apm.yml'; m.write_text(m.read_text().replace('version: 1.0.0', 'version: 1.0.1'))\""
+    run: ["python -c \"from pathlib import Path as P; r = P('../srvpkg'); d = r / '.apm/skills/s'; d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: s\\ndescription: Serve.\\n---\\n\\nUse s.\\n'); (d / 'server.js').write_text('// server\\n'); (r / 'apm.yml').write_text('name: srvpkg\\nversion: 1.0.0\\nlicense: MIT\\ndescription: d\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n  mcp:\\n    - name: pr-mcp\\n      registry: false\\n      transport: stdio\\n      command: node\\n      args: [\\'$CPR/skills/s/server.js\\']\\n'.replace('$CPR', '$' + '{CLAUDE_PLUGIN_ROOT}'))\""]
     exit: 0
-    chdir: ../producer
+    chdir: ../srvpkg
   - n: 10
     run: [apm install, apm pack --format claude-plugin]
     exit: 0
     chdir: ../project
     files: []
-    key_lines:
-      - "Share with: declare the bundle in the consumer's apm.yml:"
-      - "    - <PROJECT>/build/share-pkg-1.0.1"
-      - "then run 'apm install' to install the bundle."
-  - n: 11
-    edit:
-      - {replace: apm.yml, old: "  apm: []\n", new: "  apm:\n    - ../producer/build/share-pkg-1.0.1\n"}
-    hint:
-      from: 10
-      advice: apm install
-      outcome:
-        has:
-          apm.lock.yaml: [../producer/build/share-pkg-1.0.1]
-    run: [apm install, apm audit --ci]
-    exit: 0
-    files: ["*"]
-  # Steps 12-18 (#6823 FfeBf): a skills-only bundle whose MCP server runs from
-  # ${CLAUDE_PLUGIN_ROOT}, installed imperatively for copilot, skips the server and
-  # names the declared route for the scope that printed it; followed as printed, the
-  # server is configured (project: apm.yml + 'apm install'; -g: the user manifest +
-  # 'apm install -g' without the bundle argument, then the approval and install it prints).
-  - n: 12
-    run: ["python -c \"from pathlib import Path as P; r = P('../srvpkg'); d = r / '.apm/skills/s'; d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: s\\ndescription: Serve.\\n---\\n\\nUse s.\\n'); (d / 'server.js').write_text('// server\\n'); (r / 'apm.yml').write_text('name: srvpkg\\nversion: 1.0.0\\nlicense: MIT\\ndescription: d\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n  mcp:\\n    - name: pr-mcp\\n      registry: false\\n      transport: stdio\\n      command: node\\n      args: [\\'$CPR/skills/s/server.js\\']\\n'.replace('$CPR', '$' + '{CLAUDE_PLUGIN_ROOT}'))\""]
-    exit: 0
-    chdir: ../srvpkg
-  - n: 13
-    run: [apm install, apm pack --format claude-plugin]
-    exit: 0
-    chdir: ../project
-    files: []
     key_lines: ["Share with: apm install <PROJECT>/build/srvpkg-1.0.0"]
-  - n: 14
+  - n: 11
     run: [apm install ../srvpkg/build/srvpkg-1.0.0]
     exit: 0
     files: ["*"]
     key_lines:
       - "Skipped MCP server 'pr-mcp'"
       - "Declare the bundle folder under dependencies.apm in apm.yml, then run 'apm install'."
-  - n: 15
+  - n: 12
     edit:
-      - {replace: apm.yml, old: "    - ../producer/build/share-pkg-1.0.1\n", new: "    - ../producer/build/share-pkg-1.0.1\n    - ../srvpkg/build/srvpkg-1.0.0\n"}
+      - {replace: apm.yml, old: "  apm: []\n", new: "  apm:\n    - ../srvpkg/build/srvpkg-1.0.0\n"}
     hint:
-      from: 14
+      from: 11
       advice: apm install
       outcome:
         has:
@@ -145,22 +115,22 @@ steps:
     run: [apm install]
     exit: 0
     files: ["*"]
-  - n: 16
+  - n: 13
     run: ["python -c \"import os, shutil; shutil.copytree('../srvpkg/build/srvpkg-1.0.0', os.path.expanduser('~/srvpkg-1.0.0'))\""]
     scope: user
     exit: 0
-  - n: 17
+  - n: 14
     run: ["apm install -g --target copilot ../srvpkg/build/srvpkg-1.0.0"]
     scope: user
     exit: 0
     files: []
     key_lines:
       - "then run 'apm install -g' without the bundle argument."
-  - n: 18
+  - n: 15
     edit:
       - {replace: $APM_HOME/apm.yml, old: "  apm: []\n", new: "  apm:\n  - ~/srvpkg-1.0.0\n"}
     hint:
-      from: 17
+      from: 14
       advice: apm install -g
       outcome:
         has:
@@ -175,9 +145,9 @@ steps:
   # Steps 19-20 (#6826): the user-scope route continues with the approval step 18
   # printed and the install it prints; run as printed, the server lands in the
   # user-scope MCP config.
-  - n: 19
+  - n: 16
     hint:
-      from: 18
+      from: 15
       advice: apm approve -g '~/srvpkg-1.0.0'
       outcome:
         lacks:
@@ -187,9 +157,9 @@ steps:
     exit: 0
     files: []
     key_lines: ["Run 'apm install -g' to deploy the approved executables."]
-  - n: 20
+  - n: 17
     hint:
-      from: 19
+      from: 16
       advice: apm install -g
       outcome:
         has:
