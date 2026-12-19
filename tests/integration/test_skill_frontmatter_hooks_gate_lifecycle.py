@@ -67,7 +67,7 @@ def _skill_package(root: Path, dependencies: list[str] | None = None) -> None:
 class _World:
     def __init__(self, tmp_path: Path, apm_binary_path: Path, route: str, gate: dict | None):
         isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
-        self.env = isolated.subprocess_env(overrides={"COLUMNS": "200"})
+        self.env = dict(isolated.subprocess_env(overrides={"COLUMNS": "200"}))
         self.package = isolated.work_root / "skilled"
         _skill_package(self.package)
         dependency = str(self.package)
@@ -244,23 +244,54 @@ def test_a_command_whose_frontmatter_declares_hooks_deploys_as_before(
 
 
 @pytest.mark.parametrize("route", ["project", "user"])
-def test_turning_the_gate_on_after_a_gate_off_install_parks_the_hooked_skill(
+def test_turning_the_gate_on_after_a_gate_off_install_judges_the_lock_again(
     tmp_path: Path, apm_binary_path: Path, route: str
 ) -> None:
-    """A lock written with the gate off holds no approval, so it never replays one."""
+    """A lock written with the gate off records no decision, so it never vouches for one.
+
+    Audit and ``--frozen`` refuse the recorded state (``--frozen`` leaves the
+    files, as for any stale decision); a bare install, the control, parks it.
+    """
     world = _World(tmp_path, apm_binary_path, route, gate=None)
-    world.apm("install", "--no-policy")
-    world.apm("install", "--no-policy")  # a converged no-op: its verdict is recorded
+    world.apm("install")
+    world.apm("install")  # a converged no-op: its verdict is recorded
     assert world.hooked().read_text(encoding="ascii") == _HOOKED
 
     world.manifest["executables"] = {}
     dump_yaml(world.manifest, world.manifest_path)
     if not world.user:  # audit judges a project; it has no -g
-        stale = world.apm("audit", "--ci", "--no-policy", expect=1)
-        assert _ITEM in stale or "hooked" in stale, stale
-    gated = world.apm("install", "--no-policy")
+        stale = world.apm("audit", "--ci", expect=1)
+        assert "exec-status-current" in stale, stale
+        assert "records an executables decision the gate no longer makes" in stale, stale
+    frozen = world.apm("install", "--frozen", expect=1)
+    assert "recorded ungated, now gated_pending_approval" in frozen, frozen
+    assert world.hooked().read_text(encoding="ascii") == _HOOKED  # refused, nothing written
+
+    gated = world.apm("install")
     assert not world.hooked().exists(), gated
     assert _ITEM in gated, gated
     assert world.plain().read_text(encoding="ascii") == _PLAIN
     if not world.user:
-        world.apm("audit", "--ci", "--no-policy")
+        world.apm("audit", "--ci")
+
+
+def test_an_org_policy_that_turns_the_gate_on_parks_the_hooked_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: the org policy turns the gate on with apm.yml unchanged, after a recorded no-op."""
+    world = _World(tmp_path, apm_binary_path, "project", gate=None)
+    world.apm("install")
+    world.apm("install")  # a converged no-op: its verdict is recorded
+    assert world.hooked().read_text(encoding="ascii") == _HOOKED
+
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nexecutables:\n  deny:\n"
+        "    - acme/unrelated\n",
+        encoding="ascii",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    gated = world.apm("install")
+    assert not world.hooked().exists(), gated
+    assert _ITEM in gated, gated
+    assert world.plain().read_text(encoding="ascii") == _PLAIN
