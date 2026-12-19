@@ -23,6 +23,7 @@ import pytest
 
 from apm_cli.install.skill_winners import shadowed_skill_message
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     HOST,
     MarketplacePackWorld,
@@ -468,3 +469,83 @@ def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
     assert tree_bytes(consumer) == settled, output(again)
+
+
+def _publish_skill(world: MarketplacePackWorld, name: str, skill: str) -> str:
+    root = world.isolated.package_root / name
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\ndescription: {name}\n")
+    write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill, f"from {name}"))
+    _, commit = world.publish(name, root)
+    return commit.sha
+
+
+_RENAMED_TIE = "Rename one skill to keep both."
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("Review", "review", id="case-variant"),
+        pytest.param("review", "review", id="same-name"),
+    ],
+)
+def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins(
+    tmp_path: Path, apm_binary_path: Path, first: str, second: str
+) -> None:
+    """#7083: alpha ships skill `Review`, beta `review`; both deploy as folder `review`.
+
+    The install that creates the tie prints one [!] line naming both source names,
+    both packages, the kept one and the fix; the first declared wins (req-pr-003). A
+    repeat install says nothing. A same-name tie stays silent, as on 1.0.0 (#6300).
+    Uninstalling the winner deploys the other package's copy.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    alpha = _publish_skill(world, "alpha", first)
+    beta = _publish_skill(world, "beta", second)
+    deps = (
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    )
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps)
+
+    installed = world.apm(consumer, "install")
+
+    text = output(installed)
+    warned = [line for line in installed.stdout.splitlines() if _RENAMED_TIE in line]
+    if first == second:
+        assert not warned, text
+    else:
+        assert len(warned) == 1, text
+        line = " ".join(warned[0].split())
+        assert line.startswith("[!] "), line
+        alpha_label, beta_label = f"{HOST}/acme/alpha", f"{HOST}/acme/beta"
+        for fact in (f"'Review' (from '{alpha_label}')", f"'review' (from '{beta_label}')"):
+            assert fact in line, line
+        assert f"only '{alpha_label}' (declared first) is deployed, not '{beta_label}'" in line, (
+            line
+        )
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
+    lock = world.lock(consumer)
+    assert not lock_dep(lock, "acme/beta").get("deployed_files"), lock
+
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install")
+    assert _RENAMED_TIE not in again.stdout, output(again)
+    assert tree_bytes(consumer) == settled, output(again)
+    # A new, unrelated dependency rewrites the lock but creates no tie: still silent.
+    gamma = _publish(world, "gamma", skill=False)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"]["apm"].append({"git": remote_url("gamma"), "ref": gamma})
+    dump_yaml(manifest, consumer / "apm.yml")
+    widened = world.apm(consumer, "install")
+    assert lock_dep(world.lock(consumer), "acme/gamma"), output(widened)
+    assert _RENAMED_TIE not in widened.stdout, output(widened)
+    assert _review_copies(consumer) == copies, output(widened)
+
+    removed = world.apm(consumer, "uninstall", remote_url("alpha"))
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, output(removed)
+    assert all("from beta" in body for body in copies.values()), (copies, output(removed))
+    assert _RENAMED_TIE not in removed.stdout, output(removed)

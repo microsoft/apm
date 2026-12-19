@@ -497,6 +497,14 @@ def install_skill_winners(
     skill_integrator.skill_member_writers = member_writers(
         winners, listings, deployment_plans, lockfile, skill_pairings
     )
+    skill_integrator.skill_tied_sources = {
+        name: {
+            key: source.name
+            for key in keys
+            if key in listings and (source := _skill_source(*listings[key], name)) is not None
+        }
+        for name, keys in winners.tied.items()
+    }
     # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
 
@@ -827,6 +835,45 @@ def announce_committed_winners(ctx, committed) -> None:
     if winners is not None and winners.tied:
         prior, diagnostics = getattr(ctx, "existing_lockfile", None), ctx.diagnostics
         announce_winner_changes(winners, prior, diagnostics, committed=committed)
+        sources = getattr(skill, "skill_tied_sources", None) or {}
+        announce_renamed_ties(winners, sources, prior, committed, diagnostics)
+
+
+def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diagnostics) -> None:
+    """One warning per tie of skills whose source names differ but deploy under one
+    folder name (``Review`` and ``review``, #7083): only the first declared is deployed.
+
+    A tie of the same source name stays silent (#6300). "Once" comes from the lock
+    transition: the warning is printed only when a tied package is new to the lock or
+    changed since it, so a repeat install has nothing to say.
+    """
+    if diagnostics is None:
+        return
+    for name in sorted(winners.tied):
+        named = sources.get(name) or {}
+        keys = [key for key in winners.tied[name] if key in named]
+        if len(keys) < 2 or len({named[key] for key in keys}) < 2:
+            continue
+        if not any(_row_changed(prior, committed, key) for key in keys):
+            continue
+        listed = " and ".join(f"'{named[key]}' (from '{package_label(key)}')" for key in keys)
+        skipped = ", ".join(f"'{package_label(key)}'" for key in keys[1:])
+        diagnostics.warn(
+            f"Skills {listed} both deploy as skill '{name}': only '{package_label(keys[0])}' "
+            f"(declared first) is deployed, not {skipped}. Rename one skill to keep both."
+        )
+
+
+def _row_changed(prior, committed, key: str) -> bool:
+    """Whether *key*'s package is new to the lock or resolved differently since *prior*."""
+    before = prior.get_dependency(key) if prior is not None else None
+    after = committed.get_dependency(key) if committed is not None else None
+    if before is None or after is None:
+        return True
+    return (before.resolved_commit, before.content_hash) != (
+        after.resolved_commit,
+        after.content_hash,
+    )
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
