@@ -851,7 +851,12 @@ def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diag
             continue
         if not any(_row_changed(prior, committed, key) for key in keys):
             continue
-        listed = " and ".join(f"'{named[key]}' (from '{package_label(key)}')" for key in keys)
+        from apm_cli.utils.diagnostics import shown_name
+
+        # Folder names come from package content: one escaped line each (no forged [!]).
+        listed = " and ".join(
+            f"'{shown_name(named[key])}' (from '{package_label(key)}')" for key in keys
+        )
         diagnostics.warn(
             f"Skills {listed} both deploy as skill '{name}', so one folder cannot hold "
             "both. Rename one skill to keep both."

@@ -468,10 +468,11 @@ def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     assert tree_bytes(consumer) == settled, output(again)
 
 
-def _publish_skill(world: MarketplacePackWorld, name: str, skill: str) -> str:
+def _publish_skill(world: MarketplacePackWorld, name: str, skill: str, title: str = "") -> str:
     root = world.isolated.package_root / name
     write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\ndescription: {name}\n")
-    write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill, f"from {name}"))
+    body = skill_md(title or skill, f"from {name}")
+    write(root / ".apm" / "skills" / skill / "SKILL.md", body)
     _, commit = world.publish(name, root)
     return commit.sha
 
@@ -587,3 +588,33 @@ def test_installing_a_package_whose_skill_deploys_under_an_installed_name_warns_
 
     again = world.apm(consumer, "install")
     assert "[!]" not in again.stdout, output(again)
+
+
+def test_a_renamed_tie_names_untrusted_folder_names_on_one_escaped_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7083: skill folder names are package content. alpha ships `Re<ESC>view`, beta
+    `re<LF>view`; both deploy as `review`. The one [!] line shows each name escaped
+    (`Re?view`, `re?view`): no raw ESC or BEL, and the newline cannot forge a line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    try:
+        alpha = _publish_skill(world, "alpha", "Re\x1bview", title="review")
+        beta = _publish_skill(world, "beta", "re\nview", title="review")
+    except OSError as error:  # a file system that refuses control bytes in names
+        pytest.skip(f"control bytes in folder names refused here: {error}")
+    deps = (
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    )
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps)
+
+    installed = world.apm(consumer, "install")
+
+    said = installed.stdout + installed.stderr
+    assert "\x1b" not in said and "\x07" not in said, repr(said)
+    bangs = [line for line in installed.stdout.splitlines() if "[!]" in line]
+    assert len(bangs) == 1 and _RENAMED_TIE in bangs[0], said
+    line = " ".join(bangs[0].split())
+    assert f"'Re?view' (from '{HOST}/acme/alpha')" in line, line
+    assert f"'re?view' (from '{HOST}/acme/beta')" in line, line
+    assert not [row for row in said.splitlines() if row.lstrip().startswith("view'")], said
