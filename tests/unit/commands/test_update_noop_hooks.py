@@ -3,13 +3,19 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
-from apm_cli.core.lifecycle_scripts import DeferredPreInstall
+from apm_cli.core.lifecycle_scripts import deferred_pre_install
 from apm_cli.install.plan import PlanEntry, UpdatePlan
 from apm_cli.models.results import InstallResult
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-lifecycle-script-firing-gate"),
+]
 
 
 def _write_project(project_dir: Path) -> None:
@@ -56,10 +62,10 @@ def _run_update(
         if _kwargs.get("enabled", True):
             fired.append(event_name)
 
-    def fake_fire_pre(self):
-        fired.append("pre-install")
-
     def fake_install(*_args, **kwargs):
+        gate = deferred_pre_install()
+        if gate is not None and not kwargs.get("preview_plan", False):
+            gate.arm(lambda: fired.append("pre-install"))
         plan_cb = kwargs.get("plan_callback")
         proceed = plan_cb(plan) if (plan is not None and plan_cb is not None) else False
         res = InstallResult(installed_count=1 if proceed else 0)
@@ -69,7 +75,6 @@ def _run_update(
 
     with (
         patch("apm_cli.commands.update._fire_update_scripts", side_effect=fake_fire),
-        patch.object(DeferredPreInstall, "fire", fake_fire_pre),
         patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
         patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
         patch("apm_cli.commands.update._cache_module_rehydration_noop", create=True),
@@ -150,3 +155,55 @@ def test_update_dry_run_and_declined_run_no_hooks(tmp_path: Path, monkeypatch) -
     declined_res, declined_fired = _run_update(tmp_path, monkeypatch, args=[], plan=plan_changed)
     assert declined_res.exit_code == 1, declined_res.output
     assert declined_fired == []
+
+
+def test_update_disabled_hooks_skips_post_install_callback(tmp_path: Path, monkeypatch) -> None:
+    """When hooks are disabled (e.g. removal-only update), ``post_install`` is skipped."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "test-project",
+                "version": "1.0.0",
+                "lifecycle": {
+                    "post-install": [{"type": "command", "run": "echo post-install"}],
+                    "post-update": [{"type": "command", "run": "echo post-update"}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "apm.lock.yaml").write_text(
+        yaml.safe_dump({"lockfile_version": "1", "dependencies": []}),
+        encoding="utf-8",
+    )
+    fired: list[str] = []
+    entry = PlanEntry(dep_key="org/pkg", display_name="org/pkg", action="remove")
+    plan = UpdatePlan(entries=(entry,))
+
+    def fake_install(*_args, **kwargs):
+        plan_cb = kwargs.get("plan_callback")
+        proceed = plan_cb(plan) if plan_cb is not None else False
+        res = InstallResult(installed_count=0)
+        if proceed:
+            res.post_install = lambda: fired.append("post-install")
+        return res
+
+    with (
+        patch(
+            "apm_cli.commands.update._fire_update_scripts",
+            side_effect=lambda ev, **kw: fired.append(ev) if kw.get("enabled", True) else None,
+        ),
+        patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
+        patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
+        patch("apm_cli.commands.update._module_cache_needs_rehydration", return_value=False),
+        patch("apm_cli.commands.update._locked_copy_contradicts_lock", return_value=frozenset()),
+        patch("apm_cli.commands.update._executables_need_reconcile", return_value=False),
+        patch("apm_cli.commands.update._gate_retirements_pending", return_value=False),
+        patch("apm_cli.commands.update._enforce_policy_without_changes"),
+        patch("apm_cli.commands.update._run_mcp_lsp_integration"),
+    ):
+        result = CliRunner().invoke(cli, ["update", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert fired == []

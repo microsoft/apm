@@ -1829,6 +1829,8 @@ def _fire_post_update_hooks(
     enabled: bool,
 ) -> None:
     """Pair ``post-install`` and ``post-update`` with an update that ran pre-hooks (#7043)."""
+    if not enabled:
+        return
     post_install = getattr(result, "post_install", None)
     if post_install is not None:
         post_install()
