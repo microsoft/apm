@@ -4,6 +4,8 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from apm_cli.core.command_logger import CommandLogger
 from apm_cli.core.target_detection import TargetSplit
 from apm_cli.install import fast_output
@@ -15,6 +17,8 @@ from apm_cli.install.harness_overlay import (
     saved_personal_notice,
 )
 from apm_cli.models.apm_package import APMPackage
+
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5")]
 
 
 def _git_init(repo: Path) -> None:
