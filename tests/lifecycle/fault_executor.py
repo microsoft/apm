@@ -292,6 +292,23 @@ def merged(stored: Mapping[str, Any], run: Mapping[str, Any]) -> dict[str, Any]:
     return {**stored, "artifact": run["artifact"], "laws": {**stored["laws"], **run["laws"]}}
 
 
+def write_evidence(
+    run: Mapping[str, Any], *, out: Path | None, committed: Path | None, partial: bool
+) -> None:
+    """Write *run* to *out*, and store it at *committed* (merged into it when *partial*).
+
+    The stored snapshot is computed before either file is written, and *committed*
+    is written last, so ``--out`` naming the committed file never truncates the
+    records a partial run did not select.
+    """
+    stored = None
+    if committed is not None:
+        stored = merged(fault_credit.load_evidence(committed), run) if partial else run
+    for target, document in ((out, run), (committed, stored)):
+        if target is not None:
+            target.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", "utf-8")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fault_executor", description=__doc__.splitlines()[0])
     parser.add_argument("--wheel", type=Path, required=True, help="the built apm_cli wheel")
@@ -305,14 +322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         faults = {law: faults[law] for law in args.law}
     with tempfile.TemporaryDirectory(prefix="apm-law-faults-") as work:
         evidence = execute(args.wheel.resolve(), faults, Path(work))
-    text = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
-    if args.out is not None:
-        args.out.write_text(text, encoding="utf-8")
-    if args.write:
-        stored = merged(fault_credit.load_evidence(), evidence) if args.law else evidence
-        fault_credit.EVIDENCE_PATH.write_text(
-            json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+    committed = fault_credit.EVIDENCE_PATH if args.write else None
+    write_evidence(evidence, out=args.out, committed=committed, partial=bool(args.law))
     if not args.check:
         return 0
     problems = check(evidence, faults)

@@ -306,6 +306,30 @@ def test_a_per_law_evidence_write_keeps_every_other_law_record() -> None:
     assert {law: combined["laws"][law] for law in stored["laws"]} == stored["laws"]
 
 
+def test_a_per_law_write_with_out_at_the_committed_path_keeps_unselected_records(
+    tmp_path: Path,
+) -> None:
+    """#7142 review: ``--law X --write --out <committed evidence>`` never truncates it first."""
+    import json
+
+    from tests.lifecycle.fault_executor import write_evidence
+
+    committed = tmp_path / "evidence.json"
+    laws = {"list.a": {"kept": True}, "outcome.x": {"ran": False}}
+    stored = {"schema_version": 1, "artifact": {"name": "old.whl"}, "laws": laws}
+    committed.write_text(json.dumps(stored), encoding="utf-8")
+    run = {
+        "schema_version": 1,
+        "artifact": {"name": "new.whl"},
+        "laws": {"outcome.x": {"ran": True}},
+    }
+
+    write_evidence(run, out=committed, committed=committed, partial=True)
+
+    written = json.loads(committed.read_text(encoding="utf-8"))
+    assert written["laws"] == {"list.a": {"kept": True}, "outcome.x": {"ran": True}}
+
+
 def test_one_fault_per_law_across_fault_files(tmp_path: Path) -> None:
     row = "schema_version: 1\nfaults:\n  - law: outcome.x\n    mutation: m\n"
     first, second = tmp_path / "a_faults.yaml", tmp_path / "b_faults.yaml"

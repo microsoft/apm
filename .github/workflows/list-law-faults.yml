@@ -11,6 +11,8 @@ on:
     paths:
       - 'src/apm_cli/**'
       - 'tests/lifecycle/**'
+      # A credited law's test outside tests/lifecycle (#7127): an edit there replays its fault.
+      - 'tests/integration/test_update_json_bin_admission_lifecycle.py'
       - 'tests/fixtures/lifecycle_bug_ledger/**'
       - '.github/workflows/list-law-faults.yml'
   workflow_dispatch:
