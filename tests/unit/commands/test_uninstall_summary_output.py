@@ -84,9 +84,7 @@ def test_reported_package_failure_makes_uninstall_incomplete(
         logger.diagnostics.error("Could not remove a tracked file", package="pkg")
     cleanup = IntegrationCleanupOutcome({}, {}, [], 0, package_failures=reintegrated)
 
-    incomplete = _report_uninstall_outcome(
-        logger, "removed 1 package", cleanup, None, None, None, False
-    )
+    incomplete = _report_uninstall_outcome(logger, "removed 1 package", cleanup, None, None, None)
 
     assert incomplete is True
     logger.success.assert_not_called()

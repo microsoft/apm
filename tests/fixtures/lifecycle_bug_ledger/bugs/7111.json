@@ -1,0 +1,19 @@
+{
+  "issue": 7111,
+  "pr": 7120,
+  "fixed_in": "Unreleased",
+  "summary": "Under the deprecated singular 'target: agents' (admitted by OpenAPM 4.2.1, resolved to copilot by install), apm uninstall of a package that declares an MCP server printed '[x] Uninstall incomplete ... MCP cleanup failed: UnknownTargetError: Unknown target 'agents'', kept the server in .mcp.json and in every lockfile MCP field, then printed 'Uninstall complete' and exited 0. ManifestTargetDeclaration.restriction() now resolves a valid singular declaration through the declaration's own alias rule (canonical, the view install uses) before plural validation, so every restriction() reader agrees with install; and _report_uninstall_outcome decides from the MCP cleanup error itself, so any MCP cleanup failure exits 1 with no completion line.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_mcp_target_declaration_lifecycle.py::test_uninstall_under_target_agents_retires_the_package_mcp_server",
+    "tests/integration/test_uninstall_mcp_target_declaration_lifecycle.py::test_an_uninstall_whose_mcp_cleanup_fails_exits_non_zero"
+  ],
+  "why_missed": "Every uninstall MCP cell declared the plural 'targets:' key, so restriction()'s plural validation of a singular 'target:' (which refuses the still-admitted 'agents' alias) was never reached on the uninstall path; and the uninstall outcome counted only the typed MCP errors (a flag the generic except branch never set), so no cell forced an untyped MCP cleanup error and checked the exit code against the printed '[x] Uninstall incomplete' (law: the outcome line matches the state).",
+  "negative_control": "On main 70c58c85 the module is 4 failed, 1 passed: the three target: agents spellings fail on 'assert \"[x]\" not in output' and the forced-failure cell fails on 'assert result.returncode == 1' (rc 0); the targets: [copilot] control passes. Mutation: ManifestTargetDeclaration._singular_resolved returns data unchanged -> only the three agents cells fail (rc 1). Mutation: _report_uninstall_outcome counts only isinstance(mcp_cleanup_error, (MCPUninstallCleanupError, PathTraversalError)) -> only test_an_uninstall_whose_mcp_cleanup_fails_exits_non_zero fails (rc 0)."
+}
