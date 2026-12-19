@@ -162,6 +162,7 @@ def test_a_planned_write_a_child_excludes_is_still_refused(tmp_path: Path) -> No
 
     assert result.passed is False, result
     assert any(".github/lsp.json" in line for line in result.details), result.details
+    assert any("unmanaged_files.exclude" in note for note in result.notes)
 
 
 def test_a_parent_floor_keeps_its_own_refusal(tmp_path: Path) -> None:
@@ -220,3 +221,19 @@ def test_two_floors_with_no_overlapping_finding_change_nothing(tmp_path: Path) -
         alone.details,
     )
     assert [h.entry for h in chained.rule_hits] == [h.entry for h in alone.rule_hits]
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_floor_notes_only_explain_rules_that_hid_a_finding(tmp_path: Path, matches: bool) -> None:
+    root = _world(tmp_path, ".claude/rules/x.md", ".github/instructions/y.md")
+    child = _layer(
+        directories=(".github",),
+        exclude=(".github/**" if matches else "unrelated/**",),
+    )
+    policy = resolve_policy_chain([_layer("deny"), child]).unmanaged_files
+
+    result = _check_unmanaged_files(root, None, policy)
+
+    assert not result.passed
+    assert any("unmanaged_files.directories" in note for note in result.notes)
+    assert any("unmanaged_files.exclude" in note for note in result.notes) == matches
