@@ -320,30 +320,79 @@ def test_audit_reports_a_selected_chain_as_before(
         assert all(row["basis"] == "unknown" and row["sources"] == [] for row in rows), rows
 
 
+_FLAGGED = (
+    "2 unmanaged file(s) in governance directories: .github/instructions/rogue.instructions.md "
+    "[type: instruction] -- not tracked in apm.lock.yaml, secrets/key.txt -- not tracked in "
+    "apm.lock.yaml, Next: run 'apm install <ref>' to track a flagged file, or add a glob to "
+    "unmanaged_files.exclude{remedy} to suppress it{tail}. Move or delete each listed file, or ask "
+    "your policy admin to exclude it."
+)
+_MAIN_FLAGGED = _FLAGGED.format(remedy="", tail=".")
+_CHAIN_FLAGGED = _FLAGGED.format(
+    remedy=" of the parent policy that checks it (file:<W>/org.yml)",
+    tail="; a child policy's exclude only narrows its own check.",
+)
+# main's `apm install --mcp` refusal in the #7091 world, from its policy line on, stdout
+# then stderr (#7202).
+_MCP_ON_MAIN = [
+    "[!] Policy: file:<W>/child.yml -- enforcement=block",
+    "[i] A parent policy still checks files a child policy's unmanaged_files.exclude lists: "
+    "an exclusion only narrows its own policy. Move it into the parent policy to apply it.",
+    "  [!] 1 policy warning",
+    "    +- [srv] self-defined server",
+    f"[x] Policy violation: unmanaged_files.action: deny -- {_MAIN_FLAGGED}",
+    "  [x] 1 dependency blocked by org policy",
+    f"    +- unmanaged_files.action: deny -- {_MAIN_FLAGGED}",
+    "[x] Install failed after <T>s.",
+]
+
+
+def _normalized(output: str, root: Path) -> list[str]:
+    """The lines from the policy line on, the world root as <W>, durations as <T>."""
+    for path in {str(root), os.path.realpath(root)}:
+        output = output.replace(path, "<W>")
+    lines = [re.sub(r"after [0-9.]+s", "after <T>s", line) for line in output.splitlines()]
+    return lines[next(i for i, line in enumerate(lines) if " Policy: " in line) :]
+
+
 def test_an_mcp_install_refusal_names_the_parent_policy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#7091 (#7202 review): `apm install --mcp` judges unmanaged files through the
-    same reporter; a refusal only the org floor denies names org.yml there too."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
-    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=False)
-    argv = (
-        "install",
-        "--mcp",
-        "srv",
-        "--transport",
-        "http",
-        "--url",
-        "https://mcp.example.com/mcp",
-    )
+    """#7091 (#7202 review): `apm install --mcp` refuses through the reporter every
+    install shares. Its new block line names org.yml exactly as a regular install's
+    does; its exit code and every other line are main's, but for the remedy wording
+    every install now prints."""
     runner = ApmLifecycleRunner(
         (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
     )
+    blocked = {}
+    for kind in ("mcp", "install"):
+        root = tmp_path / kind
+        root.mkdir()
+        isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
+        project, env = _world(root, isolated.subprocess_env(), deploys=kind == "install")
+        argv = ("install",)
+        if kind == "mcp":
+            argv = (
+                "install",
+                "--mcp",
+                "srv",
+                "--transport",
+                "http",
+                "--url",
+                "https://mcp.example.com/mcp",
+            )
+        result = runner.run(argv, scenario_id=f"7091-{kind}", cwd=project, env=env)
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        lines = _normalized(output, root)
+        blocked[kind] = [line for line in lines if "Blocked by org policy at" in line]
+        if kind == "mcp":
+            others = [line.replace(_CHAIN_FLAGGED, _MAIN_FLAGGED) for line in lines]
+            assert [line for line in others if line not in blocked[kind]] == _MCP_ON_MAIN, lines
 
-    result = runner.run(argv, scenario_id="7091-mcp", cwd=project, env=env)
-
-    output = result.stdout + result.stderr
-    assert result.returncode == 1, output
-    for rel in _ROGUE:
-        assert rel in output, (rel, output)
-    assert "org.yml (unmanaged-files)" in _blocked_line(output), output
+    assert blocked["mcp"] == blocked["install"], blocked
+    assert blocked["mcp"] == [
+        "  Blocked by org policy at file:<W>/org.yml (unmanaged-files). Nothing was changed. "
+        "Contact your policy admin to allow it. Run `apm policy status` to see the active policy."
+    ], blocked
