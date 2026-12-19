@@ -36,7 +36,6 @@
     "tests/unit/utils/test_atomic_io.py::test_an_apm_yml_write_through_a_symlinked_folder_drops_the_cached_parse",
     "tests/unit/utils/test_atomic_io.py::test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_literal_credential_the_command_hid",
-    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_short_credential_value_never_prints_on_the_skip_line",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_label_never_prints_on_the_skip_line",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_same_handler_in_two_hook_files_is_named_for_each_file",
     "tests/unit/install/test_bundle_route_remedy.py::test_the_user_scope_remedy_names_the_resolved_manifest_and_apm_install_g",
