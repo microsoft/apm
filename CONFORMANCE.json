@@ -1924,6 +1924,9 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_policy_reqs.py::test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding",
+        "tests/spec_conformance/test_policy_reqs.py::test_a_report_without_floors_keeps_its_exclude_advice_byte_identical",
+        "tests/spec_conformance/test_policy_reqs.py::test_the_directories_note_needs_a_refused_root_the_child_skips[other-root]",
+        "tests/spec_conformance/test_policy_reqs.py::test_the_directories_note_needs_a_refused_root_the_child_skips[same-root]",
         "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_surfacing_completeness"
       ],
       "conformance_class": "governance",
@@ -1931,9 +1934,12 @@
       "keyword": "MUST",
       "section": "6.3.5",
       "status": "active",
-      "test_count": 2,
+      "test_count": 5,
       "tests": [
         "tests/spec_conformance/test_policy_reqs.py::test_a_child_exclude_never_suppresses_a_parent_unmanaged_finding",
+        "tests/spec_conformance/test_policy_reqs.py::test_a_report_without_floors_keeps_its_exclude_advice_byte_identical",
+        "tests/spec_conformance/test_policy_reqs.py::test_the_directories_note_needs_a_refused_root_the_child_skips[other-root]",
+        "tests/spec_conformance/test_policy_reqs.py::test_the_directories_note_needs_a_refused_root_the_child_skips[same-root]",
         "tests/spec_conformance/test_policy_reqs.py::test_unmanaged_files_surfacing_completeness"
       ]
     },
