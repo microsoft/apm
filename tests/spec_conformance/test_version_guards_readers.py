@@ -99,6 +99,7 @@ def test_a_deprecated_target_form_still_parses_and_warns(
 
 
 def test_a_bare_hex_content_hash_still_reads_as_sha256() -> None:
+    """Parse only: the Section 9.5 deprecation warning for bare hex is not implemented (#7144)."""
     digest = "a" * 64
 
     assert same_package_digest(digest, f"sha256:{digest}")
