@@ -1,6 +1,9 @@
 {
   "issue": 6979,
-  "pr": 6973,
+  "pr": [
+    6973,
+    7149
+  ],
   "fixed_in": "Unreleased",
   "summary": "Dropping a harness from targets: while its skill copy was edited made apm install warn that the target 'is not part of this install' and print 'apm install -g --target <kept>,<dropped>', which re-adds the dropped harness, never converges and repeats every install; after the user moved the file aside, the next install printed Cleaned and Kept together. A target the manifest no longer names is now not treated as a --target-narrowed run: the cleanup names the edited copy once with the move-aside remedy, and the next install cleans it with no Kept line. At project scope (J2 S8), a team dropping a non-last harness (claude out of [claude, copilot]) while a teammate's committed edit sat in its skill kept the edited copy's row and folder in apm.lock.yaml with the old hash, so a fresh clone's 'apm install --frozen' and 'apm audit --ci' failed and the printed 'apm install --no-frozen' re-recorded the same rows (CI red forever); the same install rewrote .claude/settings.json and .claude/apm-hooks.json unnamed. The lock now releases a dropped harness's kept edit and its skill folder, and each hook config the dropped-target retirement rewrites is named.",
   "failure_modes": [
