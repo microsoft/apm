@@ -964,12 +964,16 @@ def _package_manifest_path(
 ) -> Path:
     """Resolve a locked package's canonical current manifest path."""
     if dependency.source == "local":
-        package_dir = resolve_local_dep_dir(
-            dependency,
-            lockfile,
-            project_root,
-            parent_index=parent_index,
-            resolved_cache=resolved_cache,
+        from apm_cli.install.local_archive_source import local_source_root
+
+        package_dir = local_source_root(
+            resolve_local_dep_dir(
+                dependency,
+                lockfile,
+                project_root,
+                parent_index=parent_index,
+                resolved_cache=resolved_cache,
+            )
         )
         if package_dir.is_file():
             from tempfile import TemporaryDirectory

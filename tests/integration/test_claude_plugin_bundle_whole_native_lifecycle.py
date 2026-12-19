@@ -182,7 +182,7 @@ def test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry
 
     removed = driver.run(
         _DriverWorld.of(scope),
-        ["uninstall", *scope.flags, str(bundle)],
+        ["uninstall", *scope.flags, str(target)],
         entry_point=(scope.world.binary,),
     )
 
