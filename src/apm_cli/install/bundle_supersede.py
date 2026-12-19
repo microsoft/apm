@@ -107,6 +107,11 @@ def _retire_files(bundle_info: Any, root: Path, lock_dir: Path, user_scope: bool
         for claim in lockfile.local_deployed_files
         if _sealed_at(claim, str(recorded.get(claim) or ""), sealed)
     ]
+    if not user_scope:
+        from apm_cli.install.overlay_pull_risk import cleanup_keeps
+
+        keep = cleanup_keeps(root, proven)  # a personal overlay's file stays
+        proven = [claim for claim in proven if claim not in keep]
     if not proven:
         return [], []
     diagnostics = DiagnosticCollector()
