@@ -579,7 +579,11 @@ def _hook_references(scope: _Scope) -> list[str]:
         rel = path.relative_to(scope.root).as_posix()
         if not path.is_file() or rel.startswith((".git/", "apm_modules/", ".apm-local/")):
             continue
-        if path.name in ("apm.yml", "apm.lock.yaml") and path.parent.resolve() in (
+        if path.name in (
+            "apm.yml",
+            "apm.lock.yaml",
+            ".gitattributes",
+        ) and path.parent.resolve() in (
             scope.root.resolve(),
             scope.manifest.parent.resolve(),
         ):
