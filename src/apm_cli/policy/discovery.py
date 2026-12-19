@@ -863,7 +863,7 @@ def _resolve_and_persist_chain(
         return
 
     # chain_policies is already ordered [root, ..., leaf].
-    merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    merged = _inheritance_mod.resolve_policy_chain(chain_policies, chain_sources)
     # The composition keeps every level's required contract, else the leaf's pin.
     with_policy_contract(merged, *compose_contract(fetch_result.policy, chain_policies))
     fetch_result.warnings[:] = normalize_schema_notices(fetch_result.warnings)

@@ -24,6 +24,7 @@ import re
 import subprocess
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
@@ -794,3 +795,34 @@ def test_project_scope_install_enforces_the_same_selected_source(lifecycle_world
     assert result.returncode == 1, _output(result)
     assert "deny-everything" in _output(result), _output(result)
     assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_a_policy_add_chain_over_discovery_reports_as_before(lifecycle_world: World) -> None:
+    """#7091 control: a --policy-add file with an extends chain, over the discovered
+    policy, keeps audit's header, policy.source ("<discovered> + <file>"), policy.chain
+    and policy_attribution as on main."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    org = world.root / "org.yml"
+    rule = {"action": "deny", "directories": ["secrets"]}
+    org.write_text(yaml.safe_dump({**_ALLOW, "name": "org-file", "unmanaged_files": rule}))
+    child = world.root / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": str(org)}))
+    secret = world.project / "secrets" / "key.txt"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("x\n", encoding="utf-8")
+    argv = ["audit", "--ci", "--no-drift", "--policy-add", str(child)]
+
+    text = _run(world, argv)
+    data = _run(world, [*argv, "-f", "json"])
+
+    assert data.returncode == 1, _output(data)
+    policy = json.loads(data.stdout)["policy"]
+    assert " + " in policy["source"] and policy["source"].endswith("child.yml"), policy
+    assert "org.yml" not in policy["source"], policy
+    assert [Path(ref).name for ref in policy["chain"]][1:] == ["child.yml"], policy
+    header = next(line for line in text.stderr.splitlines() if " Policy: " in line)
+    assert header == f"[i] Policy: {policy['source']} -- enforcement=block", header
+    check = next(c for c in json.loads(data.stdout)["checks"] if c["name"] == "unmanaged-files")
+    rows = check["policy_attribution"]
+    assert rows and all(row["basis"] == "unknown" for row in rows), rows
