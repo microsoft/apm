@@ -2176,6 +2176,31 @@ journeys:
     forbidden_lines: []
     files: []
     oracles: []
+  - n: 19
+    cmd: apm approve -g <bundle> (step 18's printed approval, run as printed)
+    argv:
+    - - apm
+      - approve
+      - -g
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 20
+    cmd: apm install -g (step 19's printed install, run as printed)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery

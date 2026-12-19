@@ -262,10 +262,15 @@ def _point_stdout_fd_at_stderr() -> int | None:
 
 def emit(doc: dict) -> None:
     """Write *doc* to stdout as one ASCII-only JSON document."""
-    from ..utils.credential_rendering import credential_env_values, mask_json_leaves
+    from ..utils.credential_rendering import (
+        _MIN_REDACT_LEN,
+        credential_env_values,
+        mask_json_leaves,
+    )
 
     # Masked leaf by leaf with the stream's full set (no syntax rewrite), then
-    # written through the masking stream like every other output.
-    known = tuple(credential_env_values(os.environ))
+    # written through the masking stream like every other output. A short value
+    # is a JSON token here (a key such as ``status``), so the stream's floor applies.
+    known = tuple(credential_env_values(os.environ, min_len=_MIN_REDACT_LEN))
     text = json.dumps(mask_json_leaves(doc, known), indent=2, ensure_ascii=True)
     click.echo(text)

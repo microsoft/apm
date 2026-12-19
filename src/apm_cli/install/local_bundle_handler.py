@@ -382,7 +382,7 @@ def install_local_bundle(  # noqa: PLR0913
                 user_scope=global_,
                 verbose=getattr(logger, "verbose", False),
                 logger=logger,
-                deps=bundle_lsp_deps,
+                deps=bundle_lsp_deps if targets else [],  # no loose target: retire only
                 owner=_bundle_owner_key(bundle_info),
                 force=force,
             )
