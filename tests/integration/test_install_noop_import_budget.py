@@ -53,6 +53,14 @@ print(json.dumps([snapshot is None, sorted(m for m in sys.modules if m.startswit
 """
 
 
+def _isolated_env(home: Path) -> dict[str, str]:
+    """A child with *home* as its only home: HOME on POSIX, USERPROFILE on Windows."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "USERPROFILE": str(home)}
+    if "SYSTEMROOT" in os.environ:  # a Windows interpreter cannot start without it
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    return env
+
+
 def _probe(source: str, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-c", source, *args],
@@ -106,7 +114,7 @@ def _personal(tmp_path: Path, project: Path) -> subprocess.CompletedProcess[str]
         capture_output=True,
         text=True,
         cwd=project,
-        env={"PATH": os.environ["PATH"], "HOME": str(home)},
+        env=_isolated_env(home),
         timeout=120,
         check=False,
     )
@@ -148,7 +156,7 @@ def test_the_no_op_render_with_nothing_personal_loads_no_harness_overlay(tmp_pat
         capture_output=True,
         text=True,
         cwd=project,
-        env={"PATH": os.environ["PATH"], "HOME": str(home)},
+        env=_isolated_env(home),
         timeout=120,
         check=False,
     )
