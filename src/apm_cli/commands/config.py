@@ -21,23 +21,17 @@ from ..version import get_version
 from . import self_update as self_update_command
 from ._helpers import HIGHLIGHT, RESET, _get_console, _load_apm_config
 
-# An apm.yml the read owner refuses (#7081): True refuses like the other readers
-# (message, exit 1); False keeps printing the table without the project rows.
-_REFUSE_INVALID_MANIFEST = True
-
 
 def _project_manifest(logger: CommandLogger) -> dict | None:
-    """apm.yml for the configuration table, or None after naming why it is not read."""
+    """apm.yml for the configuration table; an apm.yml the read owner refuses (#7081)
+    exits 1 with its message, like the other readers."""
     from ..models.manifest_io import InvalidManifestError
 
     try:
         return _load_apm_config()
     except InvalidManifestError as exc:
-        if _REFUSE_INVALID_MANIFEST:
-            logger.error(render_config_value("apm.yml", exc))
-            sys.exit(1)
-        logger.warning(render_config_value("apm.yml", exc))
-        return None
+        logger.error(render_config_value("apm.yml", exc))
+        sys.exit(1)
 
 
 # Restore builtin since a subcommand is named ``set``
