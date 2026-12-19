@@ -43,6 +43,18 @@ def cuts(releases: list[Release]) -> list[Release]:
     return [release for release in releases if release.get("cut")]
 
 
+def version_key(version: str) -> tuple:
+    """Order versions by MAJOR.MINOR.PATCH, a release candidate before its release."""
+    core, _, candidate = version.lstrip("v").partition("-")
+    numbers = [int(part) for part in core.split(".")] + [0, 0]
+    rc = int(candidate.rsplit(".", 1)[-1]) if candidate else float("inf")
+    return (*numbers[:3], rc)
+
+
+def in_version_order(releases: list[Release]) -> list[Release]:
+    return sorted(cuts(releases), key=lambda release: version_key(str(release["version"])))
+
+
 def members(release: Release, role: str) -> list[str]:
     return [m["path"] for m in release["files"] if m["role"] == role]  # type: ignore[index]
 
@@ -142,33 +154,37 @@ def _requirements(root: Path, release: Release) -> dict[str, dict]:
 
 
 def requirement_id_violations(root: Path, releases: list[Release]) -> list[str]:
-    """T4: IDs keep keyword and class within a major; retired IDs never return."""
+    """T4: IDs keep keyword and class within a major; retired IDs never return.
+
+    Cuts are compared in version order, not ledger order, so a maintenance cut
+    appended after a later major (1.0.0, 2.0.0, 1.1.0) is still checked against
+    its own major. An ID that any cut drops is retired for every later version.
+    """
     violations: list[str] = []
     retired: dict[str, str] = {}
-    previous: tuple[str, dict[str, dict]] | None = None
-    for release in cuts(releases):
+    seen: set[str] = set()
+    previous: dict[int, dict[str, dict]] = {}
+    for release in in_version_order(releases):
         version = str(release["version"])
         current = _requirements(root, release)
         for req in sorted(set(current) & set(retired)):
             violations.append(f"{version}: {req} was retired in {retired[req]} and is reused.")
-        if previous is not None:
-            before_version, before = previous
-            for req in sorted(set(before) - set(current)):
-                retired.setdefault(req, version)
-            if major(before_version) == major(version):
-                for req, entry in sorted(before.items()):
-                    if req not in current:
+        for req in sorted(seen - set(current)):
+            retired.setdefault(req, version)
+        seen |= set(current)
+        if major(version) in previous:
+            before = previous[major(version)]
+            for req, entry in sorted(before.items()):
+                if req not in current:
+                    violations.append(f"{version}: {req} is removed within major {major(version)}.")
+                    continue
+                for field in ("keyword", "conformance_class"):
+                    if current[req].get(field) != entry.get(field):
                         violations.append(
-                            f"{version}: {req} is removed within major {major(version)}."
+                            f"{version}: {req} {field} changed from {entry.get(field)!r} "
+                            f"to {current[req].get(field)!r} within major {major(version)}."
                         )
-                        continue
-                    for field in ("keyword", "conformance_class"):
-                        if current[req].get(field) != entry.get(field):
-                            violations.append(
-                                f"{version}: {req} {field} changed from {entry.get(field)!r} "
-                                f"to {current[req].get(field)!r} within major {major(version)}."
-                            )
-        previous = (version, current)
+        previous[major(version)] = current
     return violations
 
 
@@ -194,12 +210,47 @@ def amendment_block(draft: str, number: str) -> str:
     return rest[: end.start()] if end else rest
 
 
-def amendment_class_violations(draft: str, heading: str, published: set[str]) -> list[str]:
-    """T7: each amendment's declared class against the anchors its text adds."""
+KEYWORD = re.compile(r"\b(MUST NOT|MUST|SHOULD NOT|SHOULD|MAY)\b")
+
+
+def statement_texts(text: str) -> dict[str, str]:
+    """The first paragraph of each bolded ``**[req-...]**`` statement in *text*."""
+    found: dict[str, str] = {}
+    for match in re.finditer(r"\*\*\[(req-[a-z]+-\d+)\]\*\*(.*?)(?=\n\s*\n|\Z)", text, re.S):
+        found.setdefault(match.group(1), match.group(2))
+    return found
+
+
+def keyword_changes(revised: dict[str, str], published: dict[str, str]) -> dict[str, tuple]:
+    """Published statements a block restates with other normative keywords.
+
+    Maps each ID to ``(primary before, primary after, counts differ)``, where the
+    primary keyword is the first one in the statement.
+    """
+    changes: dict[str, tuple] = {}
+    for req, text in revised.items():
+        if req not in published:
+            continue
+        before, after = KEYWORD.findall(published[req]), KEYWORD.findall(text)
+        if sorted(before) != sorted(after):
+            changes[req] = (before[:1] or [None])[0], (after[:1] or [None])[0], True
+    return changes
+
+
+def amendment_class_violations(
+    draft: str, heading: str, published: set[str], statements: dict[str, str] | None = None
+) -> list[str]:
+    """T7: each amendment's declared class against what its text adds and changes.
+
+    *statements* holds the published statement texts; a block that restates one
+    with another primary keyword is a major change (Section 9.2), and a patch or
+    errata restates none with other keywords.
+    """
     violations: list[str] = []
     for cells in amendment_rows(draft, heading):
         number, declared, affected = cells[0], cells[2], cells[3]
-        added = re.findall(r'<a id="(req-[a-z]+-\d+)"></a>', amendment_block(draft, number))
+        block = amendment_block(draft, number)
+        added = re.findall(r'<a id="(req-[a-z]+-\d+)"></a>', block)
         count = re.search(r"\+(\d+)", affected)
         stated = int(count.group(1)) if count else 0
         word = re.match(r"[A-Za-z]+", declared)
@@ -212,6 +263,16 @@ def amendment_class_violations(draft: str, heading: str, published: set[str]) ->
             violations.append(
                 f"{number}: a {kind} adds no requirement, but it adds {', '.join(added)}."
             )
+        for req, (before, after, _) in sorted(
+            keyword_changes(statement_texts(block), statements or {}).items()
+        ):
+            if before != after and kind != "major":
+                violations.append(
+                    f"{number}: revises {req} from {before} to {after}; a keyword change "
+                    "is a major change (Section 9.2)."
+                )
+            elif kind in ("patch", "errata"):
+                violations.append(f"{number}: a {kind} changes the normative keywords of {req}.")
         if kind == "minor":
             reused = [req for req in added if req in published]
             if reused:
@@ -229,10 +290,15 @@ def amendment_class_violations(draft: str, heading: str, published: set[str]) ->
     return violations
 
 
-def coverage_violations(
-    releases: list[Release], spec_path: str, manifest_path: str, attested: str
-) -> list[str]:
-    """T8: each cut of the newest major is the version the suite runs and attests."""
+Run = tuple[str, str, str]
+
+
+def coverage_violations(releases: list[Release], runs: dict[str, Run]) -> list[str]:
+    """T8: each cut of the newest major has its own version-qualified run.
+
+    *runs* maps a version to the run that covers it: the prose and requirements
+    manifest the suite reads, and the version its conformance statement attests.
+    """
     published = cuts(releases)
     if not published:
         return []
@@ -242,15 +308,15 @@ def coverage_violations(
         version = str(release["version"]).lstrip("v")
         if major(version) != current:
             continue
-        runs = (
-            members(release, "prose") == [spec_path]
-            and members(release, "requirements-manifest") == [manifest_path]
-            and attested == f"OpenAPM {version}"
+        run = runs.get(version)
+        expected = (
+            members(release, "prose")[0],
+            members(release, "requirements-manifest")[0],
+            f"OpenAPM {version}",
         )
-        if not runs:
+        if run != expected:
             violations.append(
                 f"{release['version']}: published in major {current}, but no version-qualified "
-                f"run covers it (the suite reads {spec_path} and {manifest_path}; the "
-                f"statement attests {attested!r})."
+                f"run covers it (expected {expected}, found {run})."
             )
     return violations

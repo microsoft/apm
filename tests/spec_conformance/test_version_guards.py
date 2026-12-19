@@ -21,6 +21,7 @@ from tests.spec_conformance.version_guards import (
     coverage_violations,
     requirement_id_violations,
     schema_compat_violations,
+    statement_texts,
     url_violations,
 )
 
@@ -148,6 +149,34 @@ def test_a_retired_id_is_never_reused(tmp_path: Path) -> None:
     ]
 
 
+def test_a_maintenance_cut_after_a_later_major_is_checked_against_its_own_major(
+    tmp_path: Path,
+) -> None:
+    world = _requirements_world(
+        tmp_path, {"1.0.0": [A, B], "2.0.0": [A, B], "1.1.0": [{**A, "keyword": "SHOULD"}, B]}
+    )
+
+    assert requirement_id_violations(tmp_path, world) == [
+        "1.1.0: req-mf-001 keyword changed from 'MUST' to 'SHOULD' within major 1."
+    ]
+
+
+def test_an_id_retired_two_cuts_earlier_is_never_reused(tmp_path: Path) -> None:
+    world = _requirements_world(
+        tmp_path, {"1.0.0": [A, B], "2.0.0": [A], "3.0.0": [A], "3.1.0": [A, B]}
+    )
+
+    assert requirement_id_violations(tmp_path, world) == [
+        "3.1.0: req-mf-002 was retired in 2.0.0 and is reused."
+    ]
+
+
+def test_a_maintenance_cut_may_keep_an_id_a_later_major_retires(tmp_path: Path) -> None:
+    world = _requirements_world(tmp_path, {"1.0.0": [A, B], "2.0.0": [A], "1.1.0": [A, B]})
+
+    assert requirement_id_violations(tmp_path, world) == []
+
+
 TABLE = """## Proposed for OpenAPM 1.1
 
 | Number | Issue | Class | Requirement IDs affected | Status |
@@ -209,23 +238,28 @@ V1_MANIFEST = "docs/public/specs/manifests/openapm-v1.0.0.requirements.yml"
 V1 = _cut("1.0.0", [(PROSE, "prose"), (V1_MANIFEST, "requirements-manifest")])
 
 
+V1_RUN = (PROSE, V1_MANIFEST, "OpenAPM 1.0.0")
+V11 = _cut("1.1.0", [("s/openapm-v1.1.0.md", "prose"), ("m/1.1.0.yml", "requirements-manifest")])
+V11_RUN = ("s/openapm-v1.1.0.md", "m/1.1.0.yml", "OpenAPM 1.1.0")
+
+
 def test_the_run_of_the_one_published_version_covers_it() -> None:
-    assert coverage_violations([V1], PROSE, V1_MANIFEST, "OpenAPM 1.0.0") == []
+    assert coverage_violations([V1], {"1.0.0": V1_RUN}) == []
 
 
-def test_a_published_version_the_suite_does_not_run_is_named() -> None:
-    later = _cut(
-        "1.1.0", [("s/openapm-v1.1.0.md", "prose"), ("m/1.1.0.yml", "requirements-manifest")]
-    )
+def test_two_cuts_of_a_major_pass_with_a_run_each() -> None:
+    assert coverage_violations([V1, V11], {"1.0.0": V1_RUN, "1.1.0": V11_RUN}) == []
 
-    assert coverage_violations([V1, later], PROSE, V1_MANIFEST, "OpenAPM 1.0.0") == [
-        "1.1.0: published in major 1, but no version-qualified run covers it (the suite reads "
-        f"{PROSE} and {V1_MANIFEST}; the statement attests 'OpenAPM 1.0.0')."
+
+def test_a_published_version_without_its_own_run_is_named() -> None:
+    assert coverage_violations([V1, V11], {"1.0.0": V1_RUN}) == [
+        "1.1.0: published in major 1, but no version-qualified run covers it "
+        f"(expected {V11_RUN}, found None)."
     ]
 
 
 def test_a_statement_attesting_another_version_is_named() -> None:
-    assert coverage_violations([V1], PROSE, V1_MANIFEST, "OpenAPM v0.1") != []
+    assert coverage_violations([V1], {"1.0.0": (PROSE, V1_MANIFEST, "OpenAPM v0.1")}) != []
 
 
 # T6, pure checks: the 1.0.0 deprecated forms keep their meaning and horizon.
@@ -244,6 +278,44 @@ def test_a_deprecated_spec_form_is_not_scheduled_before_the_next_major(key: str)
     removal = DEPRECATIONS[key].removal
 
     assert removal is None or int(removal.split(".", 1)[0]) >= 2
+
+
+PUBLISHED_MF_001 = {"req-mf-001": " A producer MUST emit it."}
+
+
+def test_a_patch_that_weakens_a_must_to_a_should_is_named() -> None:
+    draft = _draft(
+        "Patch (errata)", "no count change", "**[req-mf-001]** A producer SHOULD emit it."
+    )
+
+    assert amendment_class_violations(
+        draft, "## Proposed for OpenAPM 1.1", {"req-mf-001"}, PUBLISHED_MF_001
+    ) == [
+        "1.1-01: revises req-mf-001 from MUST to SHOULD; a keyword change is a major change "
+        "(Section 9.2)."
+    ]
+
+
+def test_a_patch_that_adds_a_keyword_clause_is_named() -> None:
+    body = "**[req-mf-001]** A producer MUST emit it and MAY log it."
+    draft = _draft("Patch (errata)", "no count change", body)
+
+    assert amendment_class_violations(
+        draft, "## Proposed for OpenAPM 1.1", {"req-mf-001"}, PUBLISHED_MF_001
+    ) == ["1.1-01: a patch changes the normative keywords of req-mf-001."]
+
+
+def test_a_patch_that_restates_with_the_same_keywords_passes() -> None:
+    draft = _draft(
+        "Patch (errata)", "no count change", "**[req-mf-001]** A producer MUST emit it, typo fixed."
+    )
+
+    assert (
+        amendment_class_violations(
+            draft, "## Proposed for OpenAPM 1.1", {"req-mf-001"}, PUBLISHED_MF_001
+        )
+        == []
+    )
 
 
 @pytest.fixture(scope="module")
@@ -275,7 +347,16 @@ def test_the_repository_amendments_declare_their_class() -> None:
         for entry in yaml.safe_load(manifest.read_text(encoding="utf-8"))["requirements"]
     }
 
-    assert amendment_class_violations(draft, "## Proposed for OpenAPM 1.1", published) == []
+    prose = (REPO_ROOT / "docs/src/content/docs/specs/openapm-v1.0.0.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        amendment_class_violations(
+            draft, "## Proposed for OpenAPM 1.1", published, statement_texts(prose)
+        )
+        == []
+    )
 
 
 def test_the_repository_suite_runs_every_published_version_of_its_major(ledger: list[dict]) -> None:
@@ -284,13 +365,10 @@ def test_the_repository_suite_runs_every_published_version_of_its_major(ledger: 
     attested = json.loads((REPO_ROOT / "CONFORMANCE.json").read_text(encoding="utf-8"))[
         "spec_version"
     ]
-
-    assert (
-        coverage_violations(
-            ledger,
-            SPEC_PATH.relative_to(REPO_ROOT).as_posix(),
-            MANIFEST_PATH.relative_to(REPO_ROOT).as_posix(),
-            attested,
-        )
-        == []
+    run = (
+        SPEC_PATH.relative_to(REPO_ROOT).as_posix(),
+        MANIFEST_PATH.relative_to(REPO_ROOT).as_posix(),
+        attested,
     )
+
+    assert coverage_violations(ledger, {attested.removeprefix("OpenAPM "): run}) == []
