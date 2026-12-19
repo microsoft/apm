@@ -7,7 +7,7 @@ installed or changed, and ``apm audit`` reports the same; the list form behaves 
 before. P-INV-I7 -- nothing is skipped silently and a failed command preserves state.
 OWNER: ``models/manifest_io.py`` (``check_manifest_text``), the read owner every
 ``apm.yml`` read routes through, so every command refuses the same manifest.
-CELL: OP={install, update, audit, audit --ci} SRC=local PRIM={apm, mcp} SCOPE=project
+CELL: OP={install, update, compile, prune, deps list|tree|update, audit, audit --ci} SRC=local PRIM={apm, mcp} SCOPE=project
 SECTION={dependencies, devDependencies} LOCK=converged-from-the-list-form.
 """
 
@@ -84,7 +84,18 @@ def test_a_single_value_dependency_bucket_is_refused_before_any_write(
     before = _snapshot(project)
     field = f"'{section}.{bucket}'"
 
-    for args in (("install",), ("update",), ("audit",), ("audit", "--ci")):
+    # Every command a sweep of the CLI tree finds reading apm.yml through the read owner.
+    for args in (
+        ("install",),
+        ("update",),
+        ("compile",),
+        ("prune",),
+        ("deps", "list"),
+        ("deps", "tree"),
+        ("deps", "update"),
+        ("audit",),
+        ("audit", "--ci"),
+    ):
         result = runner.run(args, cwd=project, env=env)
         # audit --ci wraps its message across table rows: drop the borders, then join.
         output = " ".join((result.stdout + result.stderr).replace("|", " ").split())
@@ -146,3 +157,21 @@ def test_the_mcp_entry_refuses_a_single_value_mcp_bucket_as_a_usage_error(
     assert f"Write it as a list: '{fixes['mcp']}', then retry." in output, output
     assert "Traceback" not in output, output
     assert _snapshot(project) == before
+
+
+def test_deps_tree_roots_a_valid_manifest_at_its_own_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL 15:22 (#7081): ``apm deps tree`` no longer swallows a manifest refusal into
+    the fallback root "my-project"; a valid manifest still roots the tree at its own
+    name."""
+    project, env, runner = _world(tmp_path, apm_binary_path)
+    (project / "apm.yml").write_text(_manifest("dependencies"), encoding="ascii")
+    assert runner.run(("install",), cwd=project, env=env).returncode == 0
+
+    result = runner.run(("deps", "tree"), cwd=project, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "consumer" in output, output
+    assert "my-project" not in output, output
