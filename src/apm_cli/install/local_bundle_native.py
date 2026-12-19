@@ -147,6 +147,7 @@ def _plan_bundle_native(
     if not is_safe_plugin_name(name):
         return None
     _refuse_unvetted_capability(source, manifest, slug, logger)
+    _refuse_case_ambiguous(files, manifest, slug, logger)
     present = _executables(source, files, manifest)
     unmodeled = _native_servers(source, manifest)[1]
     if unmodeled:
@@ -261,6 +262,23 @@ def _refuse_unvetted_capability(source: Path, manifest: dict, slug: str, logger:
             f"nothing was written. {unsupported.step}."
         )
         raise InstallFailureAlreadyRendered(f"unvetted native capability in '{slug}'")
+
+
+def _refuse_case_ambiguous(files: dict[str, str], manifest: dict, slug: str, logger: Any) -> None:
+    """Refuse, before any write, a packed file named like a descriptor in another case."""
+    from apm_cli.install.local_bundle_native_inventory import case_ambiguous_descriptors
+
+    ambiguous = case_ambiguous_descriptors(files, manifest)
+    if ambiguous:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        packed, descriptor = ambiguous[0]
+        logger.error(
+            f"Local bundle '{slug}' cannot be registered for Claude: {packed} differs only in "
+            f"case from {descriptor}, which Claude loads, so it could load unchecked; nothing "
+            f"was written. Rename it to {descriptor} or remove it, then repack the bundle."
+        )
+        raise InstallFailureAlreadyRendered(f"case-ambiguous descriptor in '{slug}'")
 
 
 def uninstall_by_name_remedy(*, user_scope: bool) -> Any:

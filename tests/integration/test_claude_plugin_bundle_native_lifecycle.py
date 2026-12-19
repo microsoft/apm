@@ -1188,6 +1188,38 @@ def test_a_native_refusal_in_a_mixed_target_install_writes_nothing(
     assert sorted(temp.glob("apm-bundle-native-*")) == []
 
 
+@pytest.mark.parametrize("granted", [False, True], ids=["unapproved", "approved"])
+def test_a_descriptor_spelled_in_another_case_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path, granted: bool
+) -> None:
+    """#6826 :607 (trust): the bundle ships its hook file as HOOKS.json while plugin.json
+    names ./hooks.json. Every check matches by exact spelling, so the hook was neither
+    approved nor withheld, and a case-insensitive volume loads it as hooks.json. The
+    case-ambiguous name is refused on every volume, before any write (Law C, driver)."""
+    from tests.lifecycle import driver
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    (bundle / "hooks.json").rename(bundle / "HOOKS.json")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    files = lock["pack"]["bundle_files"]
+    files["HOOKS.json"] = files.pop("hooks.json")
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    if granted:
+        scope.grant(key)
+
+    result = driver.run(
+        _DriverWorld(scope), ("install", "--no-policy", "--target", "claude", str(bundle))
+    )
+
+    assert result.returncode == 1, _evidence(result)
+    text = _text(result)
+    assert "HOOKS.json differs only in case from hooks.json" in text, _evidence(result)
+    assert "nothing was written" in text, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not scope.receipt().exists(), _evidence(result)
+
+
 _CATALOG_WRITE_FAILS = """
 import apm_cli.native_plugins.layout as _layout
 

@@ -230,3 +230,33 @@ def _scripts(document: Any, files: dict[str, str]) -> set[str]:
 def _unshared(script: str, retained: str) -> bool:
     """Whether no retained declaration (an approved server) runs *script*: withhold it."""
     return script not in retained
+
+
+# Descriptors Claude loads from a plugin root by default; the manifest can name more.
+_DESCRIPTORS = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks.json", ".mcp.json")
+_DESCRIPTOR_FIELDS = ("hooks", "mcpServers", "lspServers")
+
+
+def case_ambiguous_descriptors(files: dict[str, str], manifest: dict) -> list[tuple[str, str]]:
+    """``(packed file, descriptor)`` for each bundle file spelled like a descriptor Claude
+    loads but in another case (#6826 :607).
+
+    A case-insensitive volume opens such a file as the descriptor while every check here
+    matches by exact spelling, so its hooks or servers would load unapproved. Judged on
+    every volume: a case-ambiguous name is refused, never guessed.
+    """
+    wanted = set(_DESCRIPTORS)
+    for field in _DESCRIPTOR_FIELDS:
+        value = manifest.get(field) if isinstance(manifest, dict) else None
+        for path in [value] if isinstance(value, str) else value if isinstance(value, list) else []:
+            if (relative := _bundle_relative(path)) is not None:
+                wanted.add(relative)
+    by_fold: dict[str, list[str]] = {}
+    for relative in files:
+        by_fold.setdefault(relative.casefold(), []).append(relative)
+    return sorted(
+        (packed, descriptor)
+        for descriptor in wanted
+        for packed in by_fold.get(descriptor.casefold(), ())
+        if packed != descriptor
+    )

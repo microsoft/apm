@@ -959,3 +959,23 @@ def test_the_verified_copy_never_drops_a_seal_it_did_not_make(tmp_path: Path) ->
         assert sealed_files.seal_of(source, "other") is held
     finally:
         sealed_files.unseal_image(source)
+
+
+def test_a_packed_file_spelled_like_a_descriptor_in_another_case_is_ambiguous() -> None:
+    """#6826 :607: default and manifest-declared descriptors (hooks, MCP, LSP) are matched
+    case-blind; an exact spelling and an unrelated file are not ambiguous."""
+    from apm_cli.install.local_bundle_native_inventory import case_ambiguous_descriptors
+
+    files = dict.fromkeys(
+        ["Hooks/hooks.json", ".MCP.json", "servers/Extra.json", "lsp.json", "skills/a/SKILL.md"],
+        "0" * 64,
+    )
+    manifest = {"mcpServers": ["./servers/extra.json"], "lspServers": "lsp.json"}
+
+    found = case_ambiguous_descriptors(files, manifest)
+
+    assert found == [
+        (".MCP.json", ".mcp.json"),
+        ("Hooks/hooks.json", "hooks/hooks.json"),
+        ("servers/Extra.json", "servers/extra.json"),
+    ]
