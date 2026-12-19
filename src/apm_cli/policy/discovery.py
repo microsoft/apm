@@ -872,9 +872,8 @@ def _resolve_and_persist_chain(
         [_level_origins(result, policy) for policy, _, result in composed]
     )
     chain_refs = [_strip_source_prefix(src) for src in chain_sources if src]
-    # Every composed chain reports its layers, so audit attribution can name one (#7091).
-    fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
     if ancestry is not None:
+        fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
         fetch_result.subgroup_scoped = _gitlab._gitlab_subgroup_scoped(chain_refs)
 
     cache_key = _ref_kind.leaf_cache_key(leaf_source, leaf_cache_ref) if leaf_source else ""

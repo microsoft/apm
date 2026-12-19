@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.audit_ci_schema import audit_ci_schema_errors
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -105,6 +107,20 @@ def test_a_child_exclude_never_widens_the_org_unmanaged_check(
     chained = source != "single"
     assert (_CHILD_EXCLUDE_REMEDY in output) != chained, output
     assert (_CHAIN_REMEDY in output) == chained, output
+    # The remedy names the parent policy's file (audit's human output too).
+    assert ("org.yml) to suppress it" in output) == chained, output
+    if command[0] == "audit":
+        # Served from render records or replayed live, the remedy reads the same (#4940).
+        live = runner.run(
+            argv,
+            scenario_id=f"7084-{source}-live",
+            cwd=project,
+            env={**env, "APM_AUDIT_RECORDS": "0"},
+        )
+        remedy = [line for line in output.splitlines() if "Next: " in line]
+        assert remedy and remedy == [
+            line for line in (live.stdout + live.stderr).splitlines() if "Next: " in line
+        ], (remedy, live.stdout + live.stderr)
     if command[0] == "install":
         # The org policy sets the deny and checks both roots; the child only excludes.
         assert "org.yml (unmanaged-files)" in _blocked_line(output), output
@@ -229,31 +245,6 @@ def test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end(
         assert f"{_DENY_AUTHOR[chain]} (unmanaged-files)" in _blocked_line(output), output
 
 
-@pytest.mark.parametrize("source", ["env", "flag"])
-def test_audit_attributes_a_floor_finding_to_the_parent_policy(
-    tmp_path: Path, apm_binary_path: Path, source: str
-) -> None:
-    """#7091: audit --ci JSON names the org policy's chain position as the author of
-    the deny that flags both files; the child only excludes them."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
-    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=False)
-    argv = _argv(("audit", "--ci", "--no-drift", "-f", "json"), source, env)
-    runner = ApmLifecycleRunner(
-        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
-    )
-
-    result = runner.run(argv, scenario_id=f"7091-audit-json-{source}", cwd=project, env=env)
-
-    assert result.returncode == 1, result.stdout + result.stderr
-    report = json.loads(result.stdout)
-    chain = report["policy"].get("chain") or []
-    assert [Path(entry).name for entry in chain] == ["org.yml", "child.yml"], report["policy"]
-    check = next(c for c in report["checks"] if c["name"] == "unmanaged-files")
-    rows = check["policy_attribution"]
-    assert {row["detail_index"] for row in rows} == {0, 1}, rows
-    assert all(row["basis"] == "direct" and row["sources"] == [0] for row in rows), rows
-
-
 @pytest.mark.parametrize("admin", ["silent", "deny"])
 def test_an_admin_layer_over_the_chain_never_names_the_wrong_policy(
     tmp_path: Path, apm_binary_path: Path, admin: str
@@ -283,3 +274,47 @@ def test_an_admin_layer_over_the_chain_never_names_the_wrong_policy(
     else:
         assert "org.yml (unmanaged-files)" not in blocked, output
         assert "child.yml (unmanaged-files)" in blocked, output
+
+
+@pytest.mark.parametrize("layers", ["single", "chain"])
+def test_audit_reports_a_selected_chain_as_before(
+    tmp_path: Path, apm_binary_path: Path, layers: str
+) -> None:
+    """#7091 control: on env and --policy alike, audit's header, policy.source, the
+    absent policy.chain and the policy_attribution of an env or --policy source stay
+    as on main, for one file and for an extends chain. Each JSON report fits the
+    published schema; ApmLifecycleRunner also replays each audit with records off."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    project, env = _world(tmp_path, isolated.subprocess_env(), deploys=False)
+    selected = Path(env.pop("APM_POLICY_SOURCE"))
+    if layers == "single":
+        selected = selected.with_name("org.yml")
+    runner = ApmLifecycleRunner(
+        (str(apm_binary_path),), timeout_seconds=120, scenario_timeout_seconds=300
+    )
+    seen = {}
+    for route in ("env", "flag"):
+        run_env = {**env, "APM_POLICY_SOURCE": str(selected)} if route == "env" else env
+        base = ("audit", "--ci", "--no-drift")
+        if route == "flag":
+            base = (*base, "--policy", str(selected))
+        text = runner.run(base, scenario_id=f"7091-{route}-{layers}", cwd=project, env=run_env)
+        data = runner.run(
+            (*base, "-f", "json"), scenario_id=f"7091-j-{route}", cwd=project, env=run_env
+        )
+        report = json.loads(data.stdout)
+        assert audit_ci_schema_errors(report) == [], audit_ci_schema_errors(report)
+        header = next(line for line in text.stderr.splitlines() if " Policy: " in line)
+        check = next(c for c in report["checks"] if c["name"] == "unmanaged-files")
+        seen[route] = (header, report["policy"], check.get("policy_attribution"))
+
+    assert seen["env"] == seen["flag"], seen
+    header, policy, rows = seen["env"]
+    name = selected.stem
+    assert re.fullmatch(rf"\[i\] Policy: file:\S*/{name}\.yml -- enforcement=block", header), header
+    assert re.fullmatch(rf"file:\S*/{name}\.yml", policy["source"]), policy
+    assert "chain" not in policy, policy
+    if layers == "single":
+        assert all(row["basis"] == "direct" and row["sources"] == [0] for row in rows), rows
+    else:
+        assert all(row["basis"] == "unknown" and row["sources"] == [] for row in rows), rows

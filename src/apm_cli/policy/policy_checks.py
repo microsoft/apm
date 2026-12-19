@@ -1113,13 +1113,22 @@ _UNMANAGED_NEXT_ACTION = (
     f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
     "or add a glob to unmanaged_files.exclude to suppress it."
 )
+
+
 # When a parent floor flags an entry, a child's exclude cannot suppress it (#7084), so
 # the hint points at the exclude that does (#7091).
 _UNMANAGED_CHAIN_NEXT_ACTION = (
-    f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
-    "or add a glob to unmanaged_files.exclude of the parent policy that checks it "
-    "to suppress it; a child policy's exclude only narrows its own check."
+    f"Next: {UNMANAGED_FILE_TRACK.clause()}, or add a glob to unmanaged_files.exclude "
+    "of the parent policy that checks it{named} to suppress it; a child policy's "
+    "exclude only narrows its own check."
 )
+
+
+def _unmanaged_chain_next_action(origins: list[str | None]) -> str:
+    """The next-action for an entry a parent floor flags, naming that policy's file when
+    every flagging floor's is known (never a guessed one)."""
+    named = f" ({' and '.join(dict.fromkeys(origins))})" if all(origins) else ""
+    return _UNMANAGED_CHAIN_NEXT_ACTION.format(named=named)
 
 
 def _classify_primitive_type(rel_path: str) -> str | None:
@@ -1282,8 +1291,12 @@ def _check_unmanaged_files(
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
     if details:
-        by_floor = floor_only or floors.refused
-        details.append(_UNMANAGED_CHAIN_NEXT_ACTION if by_floor else _UNMANAGED_NEXT_ACTION)
+        by_floor = [
+            floors.origins.get(key) for key in [*floor_only, *(r for r, _ in floors.refused)]
+        ]
+        details.append(
+            _unmanaged_chain_next_action(by_floor) if by_floor else _UNMANAGED_NEXT_ACTION
+        )
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
