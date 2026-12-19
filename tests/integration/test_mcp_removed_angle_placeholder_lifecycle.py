@@ -314,6 +314,98 @@ def test_removing_a_041_angle_server_from_apm_yml_removes_it(scene: HarnessScene
     assert "srv" not in (lock.get("mcp_configs") or {})
 
 
+def test_ci_audit_refuses_a_project_angle_placeholder_as_install_does(
+    scene: HarnessScene,
+) -> None:
+    """I3 (#7082): on a project 0.41 left with <TOKEN> in apm.yml and the lock, 'apm
+    audit --ci' fails with the refusal 'apm install --frozen' prints, and writes
+    nothing. Following that fix ('${TOKEN}', then 'apm install') turns the audit green."""
+    scene.write_manifest([_stdio("srv", "<TOKEN>")], user=False, targets=["copilot"])
+    (scene.project / "apm.lock.yaml").write_text(_LOCK_041, encoding="utf-8")
+    (scene.project / ".mcp.json").write_text(_MCP_JSON, encoding="utf-8")
+    refusal = (
+        f"MCP server 'srv' in apm.yml uses '<TOKEN>' in env.TOK, args[1]; {_REMOVED} "
+        "Write '${TOKEN}' instead."
+    )
+    before = _tree(scene)
+
+    audit = scene.run("audit", "--ci")
+    frozen = scene.run("install", "--frozen")
+
+    audit_output = flat(audit.stdout + " " + audit.stderr)
+    assert audit.returncode == 1, describe(audit)
+    assert refusal in audit_output, describe(audit)
+    assert audit_output.count(_REMOVED) == 1, describe(audit)
+    assert frozen.returncode == 1, describe(frozen)
+    assert refusal in flat(frozen.stdout + " " + frozen.stderr), describe(frozen)
+    # I7: neither command writes.
+    assert _tree(scene) == before
+
+    scene.write_manifest([_stdio("srv", "${TOKEN}")], user=False, targets=["copilot"])
+    fixed = _install(scene)
+    green = scene.run("audit", "--ci")
+
+    assert fixed.returncode == 0, describe(fixed)
+    assert green.returncode == 0, describe(green)
+    assert _REMOVED not in flat(green.stdout + " " + green.stderr), describe(green)
+
+
+_BUNDLE_SKILL = ".claude/skills/s0/SKILL.md"
+# A local-bundle claim whose recorded hash is not one canonical digest: a corrupt lock (R140).
+_CORRUPT_BUNDLE_LOCK = f"""\
+lockfile_version: '4'
+apm_version: 0.37.0
+dependencies: []
+deployments:
+- kind: project-relative
+  target: claude
+  value: {_BUNDLE_SKILL}
+  runtime: null
+  scope: project
+  owners:
+  - local-bundle
+  active_owner: local-bundle
+  content_hash: sha256:not-a-digest
+local_deployed_files:
+- {_BUNDLE_SKILL}
+local_deployed_file_hashes:
+  {_BUNDLE_SKILL}: sha256:not-a-digest
+"""
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "sarif"])
+def test_ci_audit_reports_a_corrupt_lock_beside_an_angle_placeholder(
+    scene: HarnessScene, output_format: str
+) -> None:
+    """#7082 review: the <VAR> refusal stops a fail-fast audit, but a lockfile it has
+    already found unreadable is still reported, so no later step reads the corrupt
+    lock: exit 1, both failures named, a valid JSON or SARIF document, no traceback."""
+    scene.write_manifest([_stdio("srv", "<TOKEN>")], user=False, targets=["copilot"])
+    (scene.project / "apm.lock.yaml").write_text(_CORRUPT_BUNDLE_LOCK, encoding="utf-8")
+    before = _tree(scene)
+
+    args = ("audit", "--ci") + (() if output_format == "text" else ("-f", output_format))
+    result = scene.run(*args)
+
+    assert result.returncode == 1, describe(result)
+    assert "Traceback" not in result.stdout + result.stderr, describe(result)
+    if output_format == "text":
+        text = flat(result.stdout.replace("|", " ") + " " + result.stderr)
+        assert "removed-mcp-placeholders" in text and "lockfile-exists" in text, text
+        assert "local_deployed_file_hashes" in text, text
+    else:
+        document = json.loads(result.stdout)
+        names = (
+            {check["name"] for check in document["checks"] if not check["passed"]}
+            if output_format == "json"
+            else {hit["ruleId"] for run in document["runs"] for hit in run["results"]}
+        )
+        assert {"removed-mcp-placeholders", "lockfile-exists"} <= {
+            name.rsplit("/", 1)[-1] for name in names
+        }, names
+    assert _tree(scene) == before
+
+
 # -- A dependency's <VAR>: that server is held back, the rest installs ----------
 
 

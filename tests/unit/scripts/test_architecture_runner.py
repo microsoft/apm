@@ -793,7 +793,6 @@ install-deployment-trust-policy-skip-callers
 install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
-install-deployment-retained-journal-predicate
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight

@@ -983,6 +983,57 @@ def test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused(tmp_path: Path
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(
+    ("files", "links", "refusal"),
+    [
+        pytest.param(
+            {"other/X.md": b"x\n"},
+            {"other/x.md": "../pkg/sub/apm.yml"},
+            "duplicate entry",
+            id="left-out-link-and-file-case-fold",
+        ),
+        pytest.param(
+            {},
+            {"other/A.md": "../pkg/sub/apm.yml", "other/a.md": "../pkg/sub/apm.yml"},
+            "duplicate entry",
+            id="two-left-out-links-case-fold",
+        ),
+        pytest.param(
+            {"other/d/x.md": b"x\n"},
+            {"other/d": "../pkg/sub"},
+            "conflicting entry",
+            id="left-out-link-over-a-file-below-it",
+        ),
+        pytest.param(
+            {"other/x.md/y.md": b"y\n"},
+            {"other/X.md": "../pkg/sub/apm.yml"},
+            "conflicting entry",
+            id="file-below-a-left-out-link-case-fold",
+        ),
+        pytest.param(
+            {"pkg/sub/d/x.md": b"x\n", "pkg/real/y.md": b"y\n"},
+            {"pkg/sub/d": "../real"},
+            "conflicting entry",
+            id="selected-link-over-a-file-below-it",
+        ),
+    ],
+)
+def test_every_input_member_is_claimed_before_the_first_write(
+    tmp_path: Path, files: dict[str, bytes], links: dict[str, str], refusal: str
+) -> None:
+    """#7078: links left out of a subtree install still take part in the duplicate check."""
+    zf = _linked_zip({"pkg/sub/apm.yml": b"name: sub\n", **files}, links)
+    with pytest.raises(ArchiveError, match=refusal):
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+            materialize_links=True,
+        )
+    assert not (tmp_path / "out").exists()
+
+
 def test_a_tar_link_target_longer_than_the_bound_is_refused_with_a_short_line(
     tmp_path: Path,
 ) -> None:

@@ -21,11 +21,16 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-package-launcher"
 _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 
 
-def _modules_naming(needle: str) -> set[str]:
+def _names(text: str, needle: str | re.Pattern[str]) -> bool:
+    return bool(needle.search(text)) if isinstance(needle, re.Pattern) else needle in text
+
+
+def _modules_naming(needle: str | re.Pattern[str]) -> set[str]:
+    """Modules whose source holds *needle*: a literal, or a pattern searched for."""
     return {
         path.relative_to(_SRC).as_posix()
         for path in _SRC.rglob("*.py")
-        if needle in path.read_text(encoding="utf-8")
+        if _names(path.read_text(encoding="utf-8"), needle)
     }
 
 
@@ -42,9 +47,17 @@ def _modules_naming(needle: str) -> set[str]:
             "_REGISTRY_ANGLE_PLACEHOLDER_RE",
             {"adapters/client/base.py", "adapters/client/vscode.py"},
         ),
+        # The per-server judge (``.removed_placeholder_refusal(`` and
+        # ``authored_removed_placeholder_refusal``), never the aggregate below.
         (
-            "removed_placeholder_refusal",
+            re.compile(r"removed_placeholder_refusal\b"),
             {"models/dependency/mcp.py", "install/removed_placeholders.py"},
+        ),
+        # The aggregate the owner exposes: install's refusal and the audit --ci check
+        # read it, so the rule exists once (#7082).
+        (
+            "removed_placeholder_refusals(",
+            {"install/removed_placeholders.py", "policy/ci_checks_support.py"},
         ),
         (
             "removed_placeholder_hold_back",

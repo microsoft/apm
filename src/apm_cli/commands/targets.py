@@ -363,6 +363,22 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         _rich_info("Saved for this clone; the next install deploys to them")
 
 
+def _warn_left_out(harnesses: list[str]) -> None:
+    """Name the inferred team harnesses a first ``targets:`` leaves out (#7080)."""
+    from apm_cli.core.remediation import TEAM_HARNESS_SHARE
+    from apm_cli.utils.console import _rich_warning
+
+    one = len(harnesses) == 1
+    keep = TEAM_HARNESS_SHARE.bind(harnesses=" ".join(harnesses))
+    _rich_warning(
+        f"{', '.join(harnesses)} {'is an inferred team harness' if one else 'are inferred team harnesses'}"
+        f" not named here, so {'it is' if one else 'they are'} no longer targeted and the next"
+        f" install removes {'its' if one else 'their'} files. To keep {'it' if one else 'them'},"
+        f" {keep.clause()}.",
+        symbol="warning",
+    )
+
+
 def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.team_targets import (
@@ -384,7 +400,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     publish = None
     try:
         if action == "add":
-            team, unchanged = add_team_target(Path.cwd(), names)
+            team, unchanged = add_team_target(Path.cwd(), names, left_out=_warn_left_out)
         else:
             team, unchanged, publish = stage_team_target_removal(Path.cwd(), names)
     except LastTeamTargetError as exc:

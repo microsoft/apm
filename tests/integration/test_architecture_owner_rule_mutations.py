@@ -105,6 +105,12 @@ def _shared_linter_session() -> Iterator[LinterSession]:
             id="archive-links-bypass-the-git-resolver",
         ),
         pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "            claims.check(name, is_dir=False, error_type=error_type)\n",
+            "            pass\n",
+            id="archive-link-inputs-skip-the-member-claims",
+        ),
+        pytest.param(
             "src/apm_cli/deps/download_strategies.py",
             "return read_zip_member(zf, entry, error_type=ArchiveError)",
             "return archive_handle.open(entry).read()",
@@ -4203,14 +4209,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
-        guard_id="install-deployment-retained-journal-predicate",
-        rule_id="install-deployment-retained-journal-predicate",
-        path="src/apm_cli/install/deploy_replay_state.py",
-        old="            retained = is_retained(store, strict=True)\n",
-        new="            retained = status_or_none(store / journal.RETAINED_MARKER) is not None\n",
-        intent="A reader gate tests the kept-store marker itself instead of asking is_retained.",
-    ),
-    MutationCase(
         guard_id="install-deployment-retired-render-stale",
         rule_id="install-deployment-retired-render-stale",
         path="src/apm_cli/install/drift.py",
@@ -5479,10 +5477,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-archive-extraction-limits",
         rule_id="transport-platform-archive-extraction-limits",
-        path="src/apm_cli/deps/download_strategies.py",
-        old="return read_zip_member(zf, entry, error_type=ArchiveError)",
-        new='return zf.open(entry, "r").read()',
-        intent="An archive reader reads a zip member directly instead of through the capped owner reader.",
+        path="src/apm_cli/utils/archive.py",
+        old="        self._inputs.claim(name, is_dir=False, error_type=error_type)\n",
+        new="        pass\n",
+        intent="A link left out of a path: install skips the archive's duplicate-entry claims (#7078).",
     ),
     MutationCase(
         guard_id="transport-platform-artifactory-full-commit-sha",

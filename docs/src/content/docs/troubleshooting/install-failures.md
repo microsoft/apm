@@ -453,21 +453,6 @@ Cleanup after a committed install is different: a warning about committed
 staging leaves the validated new package active; it does not roll back to a
 partially deleted backup.
 
-### Retained install journal
-
-If a recovery could not put every path back, APM keeps its journal under
-`install-snapshots/retained-*` in the APM home (`~/.apm` by default). Each later
-`apm install` or `apm update` warns once:
-
-```text
-[!] Retained install journal: ~/.apm/install-snapshots/retained-<id>. It holds copies of files a recovery could not put back. ...
-```
-
-APM never replays, moves or deletes a retained journal, and it does not change
-exit codes. No `apm` command clears it: review the copies inside, restore any
-file you still need, then delete the directory yourself. A project command such
-as `apm list` mentions it only where an install left the project unfinished.
-
 ## 6. Verbose diagnostics
 
 When the above doesn't pinpoint the failure, raise the noise floor:

@@ -85,8 +85,8 @@ outside-constraint `Latest`.
 
 Same-named skills keep other packages' unique assets and personal files; the
 shallower declaration wins, and at the same depth the first declared package
-wins (one line announces a changed winner) in project and global scope. Same-name agents, prompts and
-instructions follow the same rule on every install (losers are skipped; one `[i]`
+wins (one line announces a changed winner; one `[!]` names two skills whose names differ but deploy as one, such as `Review` and `review`) in project and global scope. Same-name agents, prompts and
+instructions follow the same rule on every install (losers are skipped; one `[!]`
 line per deployed path names them, `--verbose` lists each). Use ordinary `apm install` after source or target changes; `--frozen`
 keeps recorded ownership. Overwrite warnings name the previous owner when known.
 Fix unreadable sources before retrying, not by resetting the lockfile. See

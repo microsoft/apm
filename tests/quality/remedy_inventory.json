@@ -2076,6 +2076,28 @@
       "outcome": "the printed removal, run once the hook settings are fixed, retires the team files: .claude/skills/live/SKILL.md is gone and .claude/settings.json no longer runs echo p-exec"
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_warn_left_out | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:9",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
+    },
+    {
+      "id": "src/apm_cli/commands/targets.py::_warn_left_out | apm targets add {harnesses}",
+      "command": "apm targets add {harnesses}",
+      "placeholders": [
+        "{harnesses}"
+      ],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],

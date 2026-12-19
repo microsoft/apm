@@ -225,3 +225,23 @@ def _audit_trust_provider(
         return resolved[0]
 
     return provide
+
+
+def _check_removed_mcp_placeholders(apm_yml_path: Path, *, user_scope: bool) -> Any:
+    """``removed-mcp-placeholders``: fails on each ``<VAR>`` MCP server apm.yml authors,
+    with install's own refusal lines (one rule, ``install/removed_placeholders.py``);
+    None when there is none, so a clean project reports nothing (#7082)."""
+    from ..install.removed_placeholders import removed_placeholder_refusals
+    from .models import CheckResult
+
+    refusals = removed_placeholder_refusals(apm_yml_path, user_scope=user_scope)
+    if not refusals:
+        return None
+    if len(refusals) == 1:
+        return CheckResult(name="removed-mcp-placeholders", passed=False, message=refusals[0])
+    return CheckResult(
+        name="removed-mcp-placeholders",
+        passed=False,
+        message=f"{len(refusals)} MCP servers use removed <VAR> placeholders; see details",
+        details=refusals,
+    )

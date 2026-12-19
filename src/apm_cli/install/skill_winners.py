@@ -497,6 +497,9 @@ def install_skill_winners(
     skill_integrator.skill_member_writers = member_writers(
         winners, listings, deployment_plans, lockfile, skill_pairings
     )
+    skill_integrator.skill_tied_sources = tied_source_names(
+        winners, listings, lockfile, getattr(ctx, "apm_modules_dir", None)
+    )
     # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
 
@@ -827,6 +830,91 @@ def announce_committed_winners(ctx, committed) -> None:
     if winners is not None and winners.tied:
         prior, diagnostics = getattr(ctx, "existing_lockfile", None), ctx.diagnostics
         announce_winner_changes(winners, prior, diagnostics, committed=committed)
+        sources = getattr(skill, "skill_tied_sources", None) or {}
+        announce_renamed_ties(winners, sources, prior, committed, diagnostics)
+
+
+def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diagnostics) -> None:
+    """One warning per tie of skills whose source names differ but deploy under one
+    folder name (``Review`` and ``review``, #7083): one folder cannot hold both.
+
+    A tie of the same source name stays silent (#6300). "Once" comes from the lock
+    transition: the warning is printed only when a tied package is new to the lock or
+    changed since it, so a repeat install has nothing to say.
+    """
+    if diagnostics is None:
+        return
+    for name in sorted(winners.tied):
+        named = sources.get(name) or {}
+        keys = [key for key in winners.tied[name] if key in named]
+        if len(keys) < 2 or len({named[key] for key in keys}) < 2:
+            continue
+        if not any(_row_changed(prior, committed, key) for key in keys):
+            continue
+        from apm_cli.utils.diagnostics import shown_name
+
+        # Folder names come from package content: one escaped line each (no forged [!]).
+        listed = " and ".join(
+            f"'{shown_name(named[key])}' (from '{package_label(key)}')" for key in keys
+        )
+        diagnostics.warn(
+            f"Skills {listed} both deploy as skill '{name}', so one folder cannot hold "
+            "both. Rename one skill to keep both."
+        )
+
+
+def tied_source_names(winners: SkillWinners, listings, lockfile, apm_modules_dir):
+    """Each tied skill name's source folder name per package (``Review`` for ``review``).
+
+    A package this run lists is read from its listing; one the lock retains (a
+    targeted install of another package) from its installed tree, so the install
+    that creates a tie names it whichever package it installs (#7083).
+    """
+    sources: dict[str, dict[str, str]] = {}
+    for name, keys in winners.tied.items():
+        named = sources[name] = {}
+        for key in keys:
+            if key in listings:
+                source = _skill_source(*listings[key], name)
+                found = source.name if source is not None else None
+            else:
+                found = _retained_source_name(lockfile, apm_modules_dir, key, name)
+            if found is not None:
+                named[key] = found
+    return sources
+
+
+def _retained_source_name(lockfile, apm_modules_dir, key: str, name: str) -> str | None:
+    """The folder a lock-retained package ships as skill *name*: its native root or a
+    child of ``.apm/skills/`` or ``skills/`` (``None`` when it cannot be read)."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if row is None or apm_modules_dir is None:
+        return None
+    try:
+        root = row.to_dependency_ref().get_install_path(Path(apm_modules_dir))
+        if (root / "SKILL.md").is_file() and promoted_skill_name(root.name) == name:
+            return root.name
+        for container in (root / ".apm" / "skills", root / "skills"):
+            for child in sorted(container.iterdir()) if container.is_dir() else ():
+                if promoted_skill_name(child.name) == name and (child / "SKILL.md").is_file():
+                    return child.name
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _row_changed(prior, committed, key: str) -> bool:
+    """Whether *key*'s package is new to the lock or resolved differently since *prior*."""
+    before = prior.get_dependency(key) if prior is not None else None
+    after = committed.get_dependency(key) if committed is not None else None
+    if before is None or after is None:
+        return True
+    return (before.resolved_commit, before.content_hash) != (
+        after.resolved_commit,
+        after.content_hash,
+    )
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):

@@ -283,7 +283,7 @@ SUBSET = "    - git: mattpocock/skills\n      ref: {ref}\n      skills: [grillin
 BY_FOLDER = f"    - git: mattpocock/skills\n      ref: {{ref}}\n      path: {SKILL_DIR}\n"
 
 
-def _skills_archive(ref: str = SHA, *, inner_link: bool = False) -> bytes:
+def _skills_archive(ref: str = SHA, *, inner_link: bool = False, collide: bool = False) -> bytes:
     root = f"skills-{ref}/"
     links = {"AGENTS.md": "CLAUDE.md"}
     if inner_link:
@@ -292,6 +292,9 @@ def _skills_archive(ref: str = SHA, *, inner_link: bool = False) -> bytes:
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(root, "")
         archive.writestr(f"{root}CLAUDE.md", "# agents\n")
+        if collide:
+            # The root link's path, case-folded: one file on macOS and Windows.
+            archive.writestr(f"{root}agents.md", "# shadow\n")
         for name, target in links.items():
             member = zipfile.ZipInfo(f"{root}{name}")
             member.create_system = 3
@@ -390,6 +393,34 @@ def test_escaping_link_in_the_selected_folder_refuses_and_keeps_the_install(
     assert refused.returncode != 0, _text(refused)
     assert LINK_CAUSE.format(member=f"{SKILL_DIR}/alias.md") in flat, _text(refused)
     assert ESCAPE in flat, _text(refused)
+    assert (scenario.project / "apm.lock.yaml").read_bytes() == lock_bytes, _text(refused)
+    assert scenario.snapshot() == before, _text(refused)
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
+
+
+def test_a_left_out_link_that_collides_refuses_a_path_update_and_keeps_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7078: a link outside the selected folder still takes part in the duplicate check."""
+    colliding = "b" * 40
+    scenario = _reporter_scenario(tmp_path, apm_binary_path)
+    scenario.proxy.archives[f"{PREFIX}/mattpocock/skills/archive/{colliding}.zip"] = (
+        _skills_archive(colliding, collide=True)
+    )
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        env = scenario.env(proxy)
+        _write_reporter_manifest(scenario, BY_FOLDER.format(ref=SHA))
+        first = _reporter_install(scenario, env, "1-install-by-folder")
+        assert first.returncode == 0, _text(first)
+        lock_bytes = (scenario.project / "apm.lock.yaml").read_bytes()
+        before = scenario.snapshot()
+        _write_reporter_manifest(scenario, BY_FOLDER.format(ref=colliding))
+        refused = _reporter_install(scenario, env, "2-update-to-a-colliding-left-out-link")
+
+    assert refused.returncode != 0, _text(refused)
+    assert "Refusingtoextractduplicateentry:AGENTS.md" in _flat(refused), _text(refused)
     assert (scenario.project / "apm.lock.yaml").read_bytes() == lock_bytes, _text(refused)
     assert scenario.snapshot() == before, _text(refused)
     assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
