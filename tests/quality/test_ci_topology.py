@@ -2083,6 +2083,10 @@ def _assert_release_plan_gates_tag_runs(release: WorkflowNode) -> None:
     plan = workflow_job(release, RELEASE_PLAN_JOB)
     step = workflow_step(plan, "Decide validation mode")
     assert step["run"] == "python3 scripts/release_plan.py"
+    names = [step.get("name") for step in plan["steps"]]
+    assert names.index("Check the release bar") < names.index("Decide validation mode")
+    bar = workflow_step(plan, "Check the release bar")
+    assert "release-check" in bar["run"] and "continue-on-error" not in bar
     assert "if" not in step and "continue-on-error" not in step
     assert "continue-on-error" not in plan
     exempt: dict[str, tuple[str, ...]] = {}

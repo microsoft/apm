@@ -17,6 +17,9 @@ Commands (run from the repository root, or pass ``--root``):
   CHANGELOG.md under an empty ``## [Unreleased]`` and delete the fragments.
 - ``check-unreleased --base-ref REF``: fail when CHANGELOG.md adds a net-new
   bullet under ``## [Unreleased]`` compared with the merge base with REF.
+- ``release-check --version X.Y.Z [--approved-sha256 HEX] [--max-bullets N]``:
+  check the final ``## [X.Y.Z] - DATE`` block against the release bar and
+  print its sha256, the digest the CEO approves before the tag.
 
 A release reads as breaking only when it is: ``Breaking changes`` holds only
 ``**BREAKING:**`` lines, and every ``**BREAKING:**`` line goes there. Must-act
@@ -27,7 +30,9 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
 
 - a patch release (X.Y.Z with Z > 0) refuses ``Breaking changes``; from
   0.41.0 it carries fixes only, so it also refuses ``Added``, ``Removed``
-  and ``Upgrade notes`` entries;
+  and ``Upgrade notes`` entries; from 1.0.0 (``RELEASE_BAR_START``) it holds
+  only Highlights, Fixed and Security, so it also refuses ``Changed`` and
+  ``Deprecated``: a behaviour change waits for the next minor;
 - a deprecation leaves ``src/apm_cli/core/deprecations.py`` only in a minor
   release at least two minors after the one that first shipped its warning.
   A removal already announced in a release before 0.41.0 is grandfathered.
@@ -35,12 +40,30 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
   ``v*`` tag) and gone from the working tree; deleting the catalog removes
   every entry. A base ref that does not resolve, or a catalog that cannot be
   read there, fails the release instead of skipping the check.
+
+``release-check`` enforces the release bar on the written block:
+
+- no release, of any kind, has a Known issues heading (level 2 to 4, text
+  starting with "known issue", any case): known issues are fixed before the
+  tag, never listed;
+- a patch from ``RELEASE_BAR_START`` has only Highlights, Fixed and Security
+  sections and at most ``--max-bullets`` (default 10) bullet lines, counting
+  every ``- `` line in the block, Highlights included;
+- with ``--approved-sha256``, the block digest must equal the approved one.
+
+The block runs from its ``## [X.Y.Z]`` heading line up to, not including, the
+next ``## [`` heading. Normalization: CRLF becomes LF, trailing blank lines are
+dropped, and exactly one newline (LF) is appended; the digest is the sha256 hex of
+that text encoded UTF-8. The regent skill's guard computes the same digest.
+Without ``--approved-sha256`` a block that meets the bar passes with a
+warning: the tag gate passes the approved digest.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
 import shutil
 import subprocess
@@ -90,6 +113,14 @@ PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added", "Removed")
 DEPRECATIONS = "src/apm_cli/core/deprecations.py"
 # Only removal dates already announced before this minor are grandfathered.
 POLICY_START = (0, 41)
+# From this minor a patch holds only these sections, at most MAX_PATCH_BULLETS bullets.
+RELEASE_BAR_START = (1, 0)
+RELEASE_BAR_SECTIONS = (HIGHLIGHTS, "Fixed", "Security")
+RELEASE_BAR_FORBIDDEN = (*PATCH_FORBIDDEN, "Changed", "Deprecated")
+MAX_PATCH_BULLETS = 10
+_KNOWN_ISSUES = re.compile(r"#{2,4}[ \t]+known issue", re.IGNORECASE)
+_SECTION_HEADING = re.compile(r"### (?P<name>.+?)[ \t]*")
+_BULLET = re.compile(r"[ \t]*- ")
 WARNING_MINORS = 2
 
 
@@ -286,10 +317,9 @@ def release_block(
     _require_version(changelog, version, date)
     problems = [
         f"{version} is a patch release but has {section}; a patch carries fixes only: "
-        f"cut a minor release, or move a fix to Fixed or Changed"
-        for section in PATCH_FORBIDDEN
+        f"move a fix to Fixed (or Security); a behaviour change waits for the next minor"
+        for section in patch_forbidden(version)
         if section in sections
-        and (is_policy_patch(version) or (section == BREAKING and is_patch(version)))
     ]
     problems += removal_problems(root, version, base_ref, date)
     if problems:
@@ -306,6 +336,20 @@ def is_patch(version: str) -> bool:
 def is_policy_patch(version: str) -> bool:
     """Return True for a patch release the release policy governs (0.41.0 on)."""
     return is_patch(version) and minor_of(version) >= POLICY_START
+
+
+def is_release_bar_patch(version: str) -> bool:
+    """Return True for a patch the release bar governs (1.0.0 on): fixes only."""
+    return is_patch(version) and minor_of(version) >= RELEASE_BAR_START
+
+
+def patch_forbidden(version: str) -> tuple[str, ...]:
+    """Return the sections ``version`` may not carry; none for a minor or major."""
+    if is_release_bar_patch(version):
+        return RELEASE_BAR_FORBIDDEN
+    if is_policy_patch(version):
+        return PATCH_FORBIDDEN
+    return (BREAKING,) if is_patch(version) else ()
 
 
 def minor_of(version: str) -> tuple[int, int]:
@@ -539,6 +583,101 @@ def check_unreleased(root: Path, base_ref: str) -> list[str]:
     return new_unreleased_bullets(shown.stdout, head)
 
 
+def version_block(changelog: str, version: str) -> str | None:
+    """Return the normalized ``## [version]`` block, or None when it is missing.
+
+    CRLF becomes LF, trailing blank lines are dropped, one ``\\n`` ends it.
+    """
+    lines = changelog.replace("\r\n", "\n").split("\n")
+    start = next(
+        (index for index, line in enumerate(lines) if line.startswith(f"## [{version}] ")),
+        None,
+    )
+    if start is None:
+        return None
+    end = next(
+        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## [")),
+        len(lines),
+    )
+    block = lines[start:end]
+    while block and not block[-1].strip():
+        block.pop()
+    return "\n".join(block) + "\n"
+
+
+def block_digest(block: str) -> str:
+    """Return the sha256 hex of a normalized block, the digest the CEO approves."""
+    return hashlib.sha256(block.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ReleaseCheck:
+    """The release bar verdict on one version block."""
+
+    digest: str | None
+    sections: tuple[str, ...]
+    bullets: int
+    problems: tuple[str, ...]
+
+
+def release_check(
+    changelog: str,
+    version: str,
+    approved_sha256: str | None = None,
+    max_bullets: int = MAX_PATCH_BULLETS,
+) -> ReleaseCheck:
+    """Check the final ``## [version]`` block against the release bar."""
+    if _VERSION.fullmatch(version) is None:
+        raise ChangelogError(f"version must look like X.Y.Z, got '{version}'")
+    block = version_block(changelog, version)
+    if block is None:
+        return ReleaseCheck(None, (), 0, (f"{CHANGELOG} has no '## [{version}] - DATE' block",))
+    lines = block.splitlines()
+    sections = tuple(match["name"] for line in lines if (match := _SECTION_HEADING.fullmatch(line)))
+    bullets = sum(1 for line in lines if _BULLET.match(line))
+    digest = block_digest(block)
+    problems = []
+    if any(_KNOWN_ISSUES.match(line) for line in lines):
+        problems.append(
+            f"{version} lists known issues: known issues are fixed before the tag, never listed"
+        )
+    if is_release_bar_patch(version):
+        problems += [
+            f"{version} is a patch but has {section}; a patch has only "
+            f"{', '.join(RELEASE_BAR_SECTIONS)}: a behaviour change waits for the next minor"
+            for section in sections
+            if section not in RELEASE_BAR_SECTIONS and not _KNOWN_ISSUES.match(f"### {section}")
+        ]
+        if bullets > max_bullets:
+            problems.append(
+                f"{version} has {bullets} bullets; a patch has at most {max_bullets}: "
+                f"group fixes into user-visible themes"
+            )
+    if approved_sha256 is not None and approved_sha256.strip().lower() != digest:
+        problems.append(
+            f"{version} block sha256 {digest} differs from the approved {approved_sha256}: "
+            f"the CEO approves the exact text"
+        )
+    return ReleaseCheck(digest, sections, bullets, tuple(problems))
+
+
+def _release_check_command(root: Path, args: argparse.Namespace) -> int:
+    changelog = (root / CHANGELOG).read_text(encoding="utf-8")
+    result = release_check(changelog, args.version, args.approved_sha256, args.max_bullets)
+    for problem in result.problems:
+        print(f"[x] {problem}")
+    if not result.problems:
+        print(
+            f"[+] {args.version}: release bar met ({result.bullets} bullets, "
+            f"sections: {', '.join(result.sections) or 'none'})"
+        )
+    if result.digest is not None:
+        print(f"[i] sha256 {result.digest}")
+    if args.approved_sha256 is None:
+        print("[!] no --approved-sha256: the CEO has not approved this exact text")
+    return 1 if result.problems else 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
@@ -554,6 +693,10 @@ def _parser() -> argparse.ArgumentParser:
     assemble_cmd.add_argument("--base-ref", help="previous release for the removal check")
     unreleased = commands.add_parser("check-unreleased", help="reject new [Unreleased] bullets")
     unreleased.add_argument("--base-ref", required=True)
+    bar = commands.add_parser("release-check", help="check a version block against the bar")
+    bar.add_argument("--version", required=True)
+    bar.add_argument("--approved-sha256", help="the block digest the CEO approved")
+    bar.add_argument("--max-bullets", type=int, default=MAX_PATCH_BULLETS)
     return parser
 
 
@@ -572,6 +715,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "assemble":
             removed = assemble(root, args.version, args.date, args.base_ref)
             print(f"[+] wrote [{args.version}] to {CHANGELOG}; removed {len(removed)} fragment(s)")
+        elif args.command == "release-check":
+            return _release_check_command(root, args)
         else:
             added = check_unreleased(root, args.base_ref)
             if added:

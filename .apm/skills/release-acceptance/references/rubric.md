@@ -28,8 +28,11 @@ advisory is published instead of a fix.
 
 - GO: no blocker is open, verified, still-open or changed at the exact
   SHA.
-- A pre-existing security finding counts as an open blocker until it is
-  fixed; a pre-existing non-security one does not.
+- A pre-existing blocker, security or not, counts as an open blocker
+  until it is fixed. A blocker can never take status `known-issue`
+  (`findings.py` refuses it, and counts one from an old ledger as an
+  open blocker). Only a should-fix or nit may be `known-issue`: backlog,
+  never the release notes.
 - NO-GO: at least one such blocker, listed by id.
 
 The row also lists blockers still awaiting verification and every

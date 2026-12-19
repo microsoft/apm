@@ -60,7 +60,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts
+          # Cone mode also checks out root files, so CHANGELOG.md is present.
+          sparse-checkout: |
+            scripts
+            .apm/skills/cut-release/scripts
+
+      # Release bar (CEO, 19 Dec 2026): a stable tag ships only a CHANGELOG
+      # block with no Known issues section and, for a 1.x patch, only
+      # Highlights, Fixed and Security in at most 10 bullets. A failure here
+      # fails the plan, so nothing builds, uploads or publishes.
+      - name: Check the release bar
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "[i] $REF_NAME is not a stable tag; release bar not checked"
+            exit 0
+          fi
+          python3 .apm/skills/cut-release/scripts/changelog_fragments.py \
+            release-check --version "${REF_NAME#v}"
 
       - name: Decide validation mode
         id: plan
