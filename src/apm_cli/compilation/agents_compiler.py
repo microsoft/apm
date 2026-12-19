@@ -48,6 +48,7 @@ from .constants import (
 from .footer import VALID_AGENTS_MD_MODES, build_generation_footer
 from .inventory import CompileInventory
 from .link_resolver import (
+    UnifiedLinkResolver,
     instruction_link_inliner,
     resolve_markdown_links,
     validate_link_targets,
@@ -1369,6 +1370,9 @@ class AgentsCompiler:
             List[str]: List of validation errors.
         """
         errors = []
+        # The compile lookup the run resolves links with: what it resolves is not missing.
+        resolver = UnifiedLinkResolver(self.source_dir)
+        resolver.register_contexts(primitives)
 
         # Validate each primitive
         for primitive in primitives.all_primitives():
@@ -1387,7 +1391,12 @@ class AgentsCompiler:
             # Validate markdown links in each primitive's content using its own directory as base
             if hasattr(primitive, "content") and primitive.content:
                 primitive_dir = primitive.file_path.parent
-                link_errors = validate_link_targets(primitive.content, primitive_dir)
+                link_errors = validate_link_targets(
+                    primitive.content,
+                    primitive_dir,
+                    resolver=resolver,
+                    source_file=primitive.file_path,
+                )
                 if link_errors:
                     file_path = portable_relpath(primitive.file_path, self.source_dir)
 

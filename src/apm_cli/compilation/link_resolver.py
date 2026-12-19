@@ -843,12 +843,21 @@ def _inline_link(original: str, text: str, full_path: Path | None) -> str:
     return original
 
 
-def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:
+def validate_link_targets(
+    content: str,
+    base_path: Path,
+    *,
+    resolver: UnifiedLinkResolver | None = None,
+    source_file: Path | None = None,
+) -> builtins.list[str]:
     """Validate that all referenced files exist.
 
     Args:
         content (str): Content to validate links in.
         base_path (Path): Base directory for resolving relative paths.
+        resolver: The compile resolver with the run's contexts registered; a link its
+            compile lookup resolves (a unique bare name across packages) is found (#7157).
+        source_file: The file *content* comes from, which that lookup resolves against.
 
     Returns:
         List[str]: List of error messages for missing or invalid links.
@@ -875,6 +884,8 @@ def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:
 
         # Resolve and check path
         full_path = _resolve_path(path_part, base_path)
+        if (not full_path or not full_path.exists()) and resolver and source_file:
+            full_path = resolver._resolve_compile_link(path_part, source_file) or full_path
         if not full_path or not full_path.exists():
             errors.append(f"Referenced file not found: {path_part} (in link '{text}')")
         elif not full_path.is_file() and not full_path.is_dir():

@@ -465,3 +465,33 @@ def test_a_nested_local_instruction_may_link_the_project_root_context(
     compiled = project.root / "AGENTS.md"
     link = _link(compiled.read_text(encoding="utf-8"), "Local")
     assert _target(project.root, link, compiled) == ".apm/context/arch.context.md"
+
+
+_NOT_FOUND = "Referenced file not found: arch.context.md (in link 'arch')"
+
+
+@pytest.mark.parametrize(
+    ("shippers", "warns"),
+    [(("only",), False), ((), True), (("first", "second"), True)],
+    ids=["unique", "missing", "ambiguous"],
+)
+def test_a_link_compile_resolves_is_never_reported_missing(
+    tmp_path: Path, apm_binary_path: Path, shippers: tuple[str, ...], warns: bool
+) -> None:
+    """#7157: a bare name exactly one other package ships is rewritten to that file, and
+    compile says nothing about it being missing. Controls: a name no package ships still
+    warns, and a name two packages ship still warns and is named once with both."""
+    project, result = _bare_name_world(tmp_path, apm_binary_path, "arch.context.md", shippers)
+
+    output = result.stdout + result.stderr
+    compiled = project / "AGENTS.md"
+    link = _link(compiled.read_text(encoding="utf-8"), "Local")
+    assert (_NOT_FOUND in " ".join(output.split())) is warns, output
+    if not shippers:
+        assert link == "arch.context.md", link
+    elif len(shippers) == 1:
+        assert _target(project, link, compiled).endswith("/only/.apm/context/arch.context.md")
+    else:
+        assert link == "arch.context.md", link
+        ambiguous = [line for line in output.splitlines() if "is ambiguous" in line]
+        assert len(ambiguous) == 1 and "first" in ambiguous[0] and "second" in ambiguous[0]
