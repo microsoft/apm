@@ -1279,7 +1279,9 @@ def _check_unmanaged_files(
     notes = tuple(scan.notes)
     # Directory refusals happen before exclusion matching. A chain can also
     # have both excluded files and files outside the child's scan.
-    narrowed_dirs = bool(floors.refused) or any(rel not in excluded for rel in floor_only)
+    narrowed_dirs = unmanaged_scan.refuses_outside_scope(project_root, scan, floors) or any(
+        rel not in excluded for rel in floor_only
+    )
     if narrowed_dirs:
         notes += (_DIRECTORIES_FLOOR_NOTE,)
     if not excluded.isdisjoint(floor_only):

@@ -32,6 +32,9 @@ class GovernedScan:
     files: list[tuple[str, Path]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    # refusal line -> the resolved path of the root it refuses (#7100): two layers
+    # may word one refused root differently.
+    refused_roots: dict[str, str] = field(default_factory=dict)
     # The governed entries walked (project-relative), and the harness local
     # files skipped by default, for judging projected writes the same way.
     roots: list[str] = field(default_factory=list)
@@ -256,15 +259,18 @@ def scan_governed_files(project_root: Path, directories: Sequence[str] | None) -
             entries.append(_workspace_entry(project_root, entry))
         except EntryOutsideProject as exc:
             scan.refused.append(str(exc))
+            scan.refused_roots[str(exc)] = root_identity(project_root, entry)
     if not directories:
         from apm_cli.integration.targets import default_governance_dirs
 
         for gov_dir in default_governance_dirs():
             if _symlink_escapes_workspace(project_root / gov_dir, project_root):
-                scan.refused.append(
+                line = (
                     f"governance directory '{gov_dir}' links outside the project; "
                     "replace the link with a directory inside the project"
                 )
+                scan.refused.append(line)
+                scan.refused_roots[line] = root_identity(project_root, gov_dir)
             else:
                 entries.append(gov_dir)
     named = {_walked_label(project_root, project_root / entry) for entry in entries}
@@ -326,6 +332,7 @@ class FloorFindings:
 
     files: dict[str, str] = field(default_factory=dict)  # path -> strictest floor action
     refused: list[tuple[str, str]] = field(default_factory=list)  # (refusal line, action)
+    refused_roots: dict[str, str] = field(default_factory=dict)  # refusal line -> root
 
 
 def floor_flags(
@@ -376,7 +383,37 @@ def floor_flags(
         for line in layer.refused:
             if line in reported:
                 continue
+            if line in layer.refused_roots:
+                found.refused_roots[line] = layer.refused_roots[line]
             if _SEVERITY[action] > _SEVERITY.get(floor_refusals.get(line, ""), 0):
                 floor_refusals[line] = action  # strictest across floors, as for files
     found.refused = list(floor_refusals.items())
     return found
+
+
+def root_identity(project_root: Path, entry: str) -> str:
+    """The resolved path a governance entry names, for comparing roots across layers."""
+    raw = entry.replace("\\", "/")
+    target = Path(raw) if os.path.isabs(raw) else project_root / raw
+    try:
+        return os.path.realpath(target)
+    except OSError:
+        return os.path.normpath(target)
+
+
+def refuses_outside_scope(project_root: Path, scan: GovernedScan, floors: FloorFindings) -> bool:
+    """Whether a floor refuses a root the effective scan neither walks nor refuses (#7100).
+
+    Only such a root shows the child narrowed its directories; the same root worded
+    differently by another layer does not. An unknown root counts as outside.
+    """
+    governed = {root_identity(project_root, root) for root in scan.roots}
+    governed |= set(scan.refused_roots.values())
+
+    def _inside(root: str) -> bool:
+        return any(root == g or root.startswith(g.rstrip(os.sep) + os.sep) for g in governed)
+
+    return any(
+        not floors.refused_roots.get(line) or not _inside(floors.refused_roots[line])
+        for line, _action in floors.refused
+    )

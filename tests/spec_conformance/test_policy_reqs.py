@@ -1390,3 +1390,58 @@ def test_spec_scopes_replacement_rules_and_names_composition():
         "as parent, and the explicit\npolicy, as child",
         "whatever the consumer `policy.fetch_failure_default`",
     )
+
+
+@pytest.mark.req("req-pl-015")
+@pytest.mark.parametrize(
+    ("child_dirs", "note"),
+    [((".claude",), False), (("docs",), True)],
+    ids=["same-root", "other-root"],
+)
+def test_the_directories_note_needs_a_refused_root_the_child_skips(tmp_path, child_dirs, note):
+    """req-pl-015 (c) (#7100): a parent floor refusing a root the child also refuses
+    (each layer words it differently) is no narrowed directory, so no directories
+    note; a refused root outside the child's directories still prints it."""
+    from apm_cli.policy.inheritance import merge_policies
+    from apm_cli.policy.policy_checks import _check_unmanaged_files
+    from apm_cli.policy.schema import ApmPolicy, UnmanagedFilesPolicy
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.md").write_text("x", encoding="utf-8")
+    project = tmp_path / "project"
+    (project / "docs").mkdir(parents=True)
+    try:
+        (project / ".claude").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory links unavailable")
+    parent = ApmPolicy(unmanaged_files=UnmanagedFilesPolicy(action="deny"))
+    child = ApmPolicy(unmanaged_files=UnmanagedFilesPolicy(directories=child_dirs))
+
+    result = _check_unmanaged_files(project, None, merge_policies(parent, child).unmanaged_files)
+
+    assert result.passed is False, result
+    assert any(".claude" in line for line in result.details), result.details
+    assert ("unmanaged_files.directories" in " ".join(result.notes)) == note, result.notes
+
+
+@pytest.mark.req("req-pl-015")
+def test_a_report_without_floors_keeps_its_exclude_advice_byte_identical(tmp_path):
+    """req-pl-015 (#7100): only the narrowed-directories floor case drops the exclude
+    advice; a single-layer report keeps the line exactly."""
+    from apm_cli.policy.policy_checks import _check_unmanaged_files
+    from apm_cli.policy.schema import UnmanagedFilesPolicy
+
+    rule = tmp_path / ".cursor" / "rules" / "x.mdc"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("x", encoding="utf-8")
+
+    result = _check_unmanaged_files(
+        tmp_path, None, UnmanagedFilesPolicy(action="deny", directories=(".cursor",))
+    )
+
+    assert result.passed is False, result
+    assert result.details[-1] == (
+        "Next: run 'apm install <ref>' to track a flagged file, "
+        "or add a glob to unmanaged_files.exclude to suppress it."
+    ), result.details
