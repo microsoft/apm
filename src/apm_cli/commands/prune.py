@@ -822,6 +822,7 @@ def prune(ctx, dry_run):
             rekey = _apply_ledger_and_rekey(
                 reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
             )
+            _repoint_stale_declaring_parents(lockfile)
             _depths_from_recorded_parents(lockfile)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
@@ -1215,6 +1216,29 @@ def _reparent_survivors(lockfile, decision) -> None:
     for key, parent in resolved.items():
         if key in lockfile.dependencies and parent is not None:
             lockfile.dependencies[key].resolved_by = parent
+
+
+def _repoint_stale_declaring_parents(lockfile) -> None:
+    """A local row whose ``declaring_parent`` names a row prune removed records the
+    parent its ``resolved_by`` names, as install records it (#7048, req-mf-016 (h)):
+    the field is dropped when only the root manifest declares the row now.
+
+    Without it the written lock names a parent no row holds, so its anchor cannot be
+    recomputed. A ``resolved_by`` several local rows share (ambiguous) is left alone.
+    """
+    from ..deps.path_anchoring import build_local_parent_index
+
+    parents = build_local_parent_index(lockfile)
+    for row in lockfile.dependencies.values():
+        key = row.declaring_parent
+        if not key or lockfile.get_dependency(key) is not None:
+            continue
+        if not row.resolved_by:
+            row.declaring_parent = None  # root-declared: no local package declares it
+            continue
+        candidates = parents.get(row.resolved_by, ())
+        if len(candidates) == 1:
+            row.declaring_parent = candidates[0].get_unique_key()
 
 
 def _recorded_parent(row, declaring: dict, resolving: dict):
