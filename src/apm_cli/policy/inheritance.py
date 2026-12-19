@@ -84,8 +84,11 @@ def merge_policies(parent: ApmPolicy, child: ApmPolicy) -> ApmPolicy:
     )
 
 
-def resolve_policy_chain(policies: list[ApmPolicy]) -> ApmPolicy:
+def resolve_policy_chain(policies: list[ApmPolicy], sources: list[str] | None = None) -> ApmPolicy:
     """Merge an ordered policy list [root, ..., leaf] left-to-right.
+
+    *sources* (one per policy) name each layer's unmanaged-files rule, so a
+    floor's findings name the policy that flags them (#7091).
 
     Raises ``PolicyInheritanceError`` if the chain exceeds
     ``MAX_CHAIN_DEPTH``.
@@ -95,6 +98,13 @@ def resolve_policy_chain(policies: list[ApmPolicy]) -> ApmPolicy:
 
     chain_refs = [p.extends or p.name or f"<policy-{i}>" for i, p in enumerate(policies)]
     validate_chain_depth(chain_refs)
+    if sources is not None and len(sources) == len(policies):
+        from .discovery_support import _redact_policy_ref
+
+        policies = [
+            replace(p, unmanaged_files=with_origin(p.unmanaged_files, _redact_policy_ref(src)))
+            for p, src in zip(policies, sources, strict=True)
+        ]
 
     result = policies[0]
     for child in policies[1:]:
@@ -329,11 +339,13 @@ def _merge_unmanaged_files(
     # Tighten-only (#7084): the parent stays a floor the checks evaluate on its own.
     floors = parent.floors
     if parent.effective_action in ("warn", "deny"):
-        floors = (*floors, replace(parent))
+        floors = (*floors, with_origin(replace(parent), parent.origin))
     # A child that is itself a resolved chain (an explicit or admin source) keeps its own.
     floors = (*floors, *child.floors)
     merged = UnmanagedFilesPolicy(action=eff_action, directories=eff_dirs_out, exclude=eff_exclude)
-    return with_floors(merged, floors)
+    # The layer whose action wins names the rule (#7091); a tie stays with the parent.
+    sets_action = child.action is not None and child.action == eff_action_raw != parent.action
+    return with_origin(with_floors(merged, floors), child.origin if sets_action else parent.origin)
 
 
 def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPolicy:
@@ -341,6 +353,16 @@ def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPoli
     copy = replace(rule)
     if floors:
         object.__setattr__(copy, "floors", tuple(floors))
+    if rule.origin:
+        object.__setattr__(copy, "origin", rule.origin)
+    return copy
+
+
+def with_origin(rule: UnmanagedFilesPolicy, origin: str | None) -> UnmanagedFilesPolicy:
+    """A copy of *rule* naming the policy layer that set its action (#7091); the one writer."""
+    copy = with_floors(rule, rule.floors)
+    if origin:
+        object.__setattr__(copy, "origin", origin)
     return copy
 
 
@@ -497,7 +519,12 @@ def _extract_ct_allow(content_types: dict | None) -> tuple[str, ...] | None:
 def floors_to_cache(policy: ApmPolicy) -> list[dict]:
     """The unmanaged-files floor chain (#7084) as the cache sidecar records it."""
     return [
-        {"action": f.action, "directories": list(f.directories or ()), "exclude": f.exclude}
+        {
+            "action": f.action,
+            "directories": list(f.directories or ()),
+            "exclude": f.exclude,
+            **({"source": f.origin} if f.origin else {}),
+        }
         for f in policy.unmanaged_files.floors
     ]
 
@@ -507,10 +534,13 @@ def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
     if not isinstance(raw, list) or not raw:
         return policy
     floors = tuple(
-        UnmanagedFilesPolicy(
-            action=entry.get("action"),
-            directories=tuple(entry.get("directories") or ()),
-            exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
+        with_origin(
+            UnmanagedFilesPolicy(
+                action=entry.get("action"),
+                directories=tuple(entry.get("directories") or ()),
+                exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
+            ),
+            entry.get("source") if isinstance(entry.get("source"), str) else None,
         )
         for entry in raw
         if isinstance(entry, dict)

@@ -135,6 +135,28 @@ def test_a_cached_merged_policy_keeps_its_floor(tmp_path: Path) -> None:
     assert result.passed is False, result
 
 
+@pytest.mark.parametrize(
+    ("ent", "org", "author"),
+    [("warn", "deny", "file:/p/org.yml"), ("deny", "warn", "file:/p/ent.yml")],
+    ids=["org-escalates", "enterprise-deny-holds"],
+)
+def test_a_floor_refusal_names_the_layer_that_set_its_deny_even_from_cache(
+    tmp_path: Path, ent: str, org: str, author: str
+) -> None:
+    # #7091: the repo layer only narrows directories; the deny comes from a parent floor.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    layers = [_layer(ent), _layer(org), _layer(directories=("docs",))]
+    sources = ["file:/p/ent.yml", "file:/p/org.yml", "file:/p/repo.yml"]
+    merged = resolve_policy_chain(layers, sources)
+    reread = with_cached_floors(_layer("deny", ("docs",)), floors_to_cache(merged))
+
+    for rule in (merged.unmanaged_files, reread.unmanaged_files):
+        result = _check_unmanaged_files(root, None, rule)
+
+        assert result.passed is False, result
+        assert result.rule_source == author, result
+
+
 def test_a_resolved_child_chain_keeps_its_floor_over_a_ruleless_base(tmp_path: Path) -> None:
     # T1: an explicit (or admin) source is itself a resolved chain; composing it over
     # a discovered policy with no unmanaged rule must keep the chain's floor.

@@ -25,6 +25,14 @@ pytestmark = [
 ]
 
 _ROGUE = (".github/instructions/rogue.instructions.md", "secrets/key.txt")
+# A parent floor's finding never points at a child exclude that no longer suppresses
+# anything, and its refusal names the parent (#7091).
+_CHILD_EXCLUDE_REMEDY = "or add a glob to unmanaged_files.exclude to suppress it"
+_CHAIN_REMEDY = "unmanaged_files.exclude of the parent policy that checks it"
+
+
+def _blocked_line(output: str) -> str:
+    return next(line for line in output.splitlines() if "Blocked by org policy at" in line)
 
 
 def _world(root: Path, env: dict[str, str], *, deploys: bool) -> tuple[Path, dict[str, str]]:
@@ -93,6 +101,12 @@ def test_a_child_exclude_never_widens_the_org_unmanaged_check(
     assert result.returncode == 1, output
     for rel in _ROGUE:
         assert rel in output, (rel, output)
+    chained = source != "single"
+    assert (_CHILD_EXCLUDE_REMEDY in output) != chained, output
+    assert (_CHAIN_REMEDY in output) == chained, output
+    if command[0] == "install":
+        # The org policy sets the deny and checks both roots; the child only excludes.
+        assert "org.yml (unmanaged-files)" in _blocked_line(output), output
 
 
 def test_install_prints_the_parent_warning_a_denying_child_excludes(
@@ -130,6 +144,8 @@ def test_install_prints_the_parent_warning_a_denying_child_excludes(
 # D1 with a real .claude/rules/rogue.md instead of the escaping link; reverse is
 # enterprise deny -> org warn (a parent's deny never relaxes).
 _REFUSAL_CHAINS = {"d1": 1, "control": 1, "warn-only": 0, "d2": 1, "reverse": 1}
+# The policy whose deny refuses: the layer that sets the winning action (#7091).
+_DENY_AUTHOR = {"d1": "org.yml", "control": "org.yml", "d2": "org.yml", "reverse": "enterprise.yml"}
 
 
 def _refusal_world(root: Path, env: dict[str, str], chain: str) -> tuple[Path, Path]:
@@ -208,3 +224,5 @@ def test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end(
     assert result.returncode == _REFUSAL_CHAINS[chain], output
     expected = ".claude/rules/rogue.md" if chain == "d2" else "links outside the project"
     assert expected in output, output
+    if command[0] == "install" and chain in _DENY_AUTHOR:
+        assert f"{_DENY_AUTHOR[chain]} (unmanaged-files)" in _blocked_line(output), output

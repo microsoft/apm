@@ -1113,6 +1113,13 @@ _UNMANAGED_NEXT_ACTION = (
     f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
     "or add a glob to unmanaged_files.exclude to suppress it."
 )
+# When a parent floor flags an entry, a child's exclude cannot suppress it (#7084), so
+# the hint points at the exclude that does (#7091).
+_UNMANAGED_CHAIN_NEXT_ACTION = (
+    f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
+    "or add a glob to unmanaged_files.exclude of the parent policy that checks it "
+    "to suppress it; a child policy's exclude only narrows its own check."
+)
 
 
 def _classify_primitive_type(rel_path: str) -> str | None:
@@ -1275,7 +1282,8 @@ def _check_unmanaged_files(
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
     if details:
-        details.append(_UNMANAGED_NEXT_ACTION)
+        by_floor = floor_only or floors.refused
+        details.append(_UNMANAGED_CHAIN_NEXT_ACTION if by_floor else _UNMANAGED_NEXT_ACTION)
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
@@ -1296,7 +1304,16 @@ def _check_unmanaged_files(
             rule_hits=hits,
         )
 
-    # action == "deny"
+    # action == "deny". Only parent floors deny: the refusal names their policy (#7091).
+    own_deny = policy.effective_action == "deny" and (own_count or scan.refused)
+    floor_deny = [
+        floors.origins.get(key)
+        for key, action in [*floors.refused, *floor_only.items()]
+        if action == "deny"
+    ]
+    rule_source = None
+    if floor_deny and all(floor_deny) and not own_deny:
+        rule_source = " and ".join(dict.fromkeys(floor_deny))
     return CheckResult(
         name="unmanaged-files",
         passed=False,
@@ -1304,6 +1321,7 @@ def _check_unmanaged_files(
         details=details,
         notes=notes,
         rule_hits=hits,
+        rule_source=rule_source,
     )
 
 

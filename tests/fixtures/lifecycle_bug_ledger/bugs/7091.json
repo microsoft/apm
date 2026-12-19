@@ -1,0 +1,18 @@
+{
+  "issue": 7091,
+  "fixed_in": "Unreleased",
+  "summary": "Since #7084 a child policy's unmanaged_files.exclude only narrows its own check, and a parent policy still flags the files it lists. For a file only a parent floor flagged, apm install's refusal named the child (the selected source) as the policy at fault, and install and audit told the user to add a glob to unmanaged_files.exclude, which in the child no longer suppresses anything. Each floor now records the layer that set its action (resolve_policy_chain tags each layer with its redacted source; the floor cache keeps it), a refusal only floors deny names that policy, and a floor finding's next-action points at the exclude of the parent policy that checks it. Verdicts, exit codes and flagged files are unchanged; a single-layer policy prints today's lines.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/policy/test_unmanaged_floor_e2e.py::test_a_child_exclude_never_widens_the_org_unmanaged_check",
+    "tests/integration/policy/test_unmanaged_floor_e2e.py::test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end",
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_floor_refusal_names_the_layer_that_set_its_deny_even_from_cache"
+  ],
+  "why_missed": "The #7084 cells asserted the verdict, exit code and flagged paths of a floor finding, never the policy its refusal names or the remedy it prints; the spec cell pinned the chained details equal to the single-layer ones, remedy line included.",
+  "negative_control": "On main e9848120 the chained [install-env], [install-flag], [audit-ci-env] and [audit-ci-flag] cells and every deny chain's install cell are red (child.yml/repo.yml named, child-exclude remedy printed) while the [*-single] controls pass. Mutation: floors_to_cache drops the floor's source -> the unit cell's cached rule names no policy (rule_source None)."
+}
