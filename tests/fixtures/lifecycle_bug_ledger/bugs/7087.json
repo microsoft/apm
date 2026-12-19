@@ -1,0 +1,19 @@
+{
+  "issue": 7087,
+  "pr": 7179,
+  "fixed_in": "Unreleased",
+  "summary": "A policy selected with APM_POLICY_SOURCE (any local policy file) that used a relative extends: such as ./org.yml had its parent looked up under the working directory, not next to the file, so install and audit failed closed with 'Policy chain incomplete: ./org.yml unreachable'; the admin policy file already resolved such a parent next to itself. The chain walk in policy/discovery.py now passes each extends: through _ref_kind.extends_from, which resolves a ./ or ../ ref in a file: policy against the declaring file's folder with admin_source._resolve_local_extends. URL and repository policies, absolute paths and other refs are unchanged; a missing relative parent still fails closed, naming the resolved path.",
+  "failure_modes": [
+    "outcome",
+    "reference"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_source_selection.py::test_a_relative_extends_resolves_next_to_the_selected_file"
+  ],
+  "why_missed": "The #5547 selected-source cells covered an extends: parent on the source host (a URL) and extends: org, and the admin-file cells covered a relative local parent, but no cell gave a selected local file a relative parent while the working directory differed from the policy's folder.",
+  "negative_control": "On 46038ad6 [install-relative], [audit-relative], [install-missing] and [audit-missing] are red (the chain looks under the working directory and names the parent as written) while [install-absolute] and [audit-absolute] pass. Mutation: _segment keeps current.extends as written (no extends_from) -> the relative and missing cases are red again."
+}
