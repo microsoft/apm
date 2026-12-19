@@ -6277,8 +6277,15 @@ def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path:
         (info / "exclude").chmod(0o644)
 
     args = _args(bob, result)
-    # The personal failure may be named ([!]); it never aborts the team's cleanup.
+    # The personal failure is named once ([!]); it never aborts the team's cleanup.
     assert not _said(result, "cleanup did not finish"), _said(result, "[!]")
+    warned = _said(result, "[!]")
+    named = [line for line in warned if "personal file records" in line]
+    kept = [line for line in warned if line.startswith("[!] Kept ") and "exclude" in line]
+    kept_files = [line.split(":", 1)[0].removeprefix("[!] Kept ") for line in kept]
+    assert len(named) == 1, warned  # the record-save failure, reported once
+    assert sorted(named + kept) == sorted(warned), warned  # else only FXQej kept-file notes
+    assert len(kept_files) == len(set(kept_files)), warned  # no file named twice
     assert result.returncode == 0, args
     assert _said(result, "Uninstall complete"), args
     assert not team_copy.exists(), args
