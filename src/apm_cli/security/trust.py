@@ -1138,7 +1138,7 @@ def recorded_hook_pin_mismatches(
         return []
     from apm_cli.integration.hook_integrator import HookIntegrator
 
-    # A row without an exec status was locked with the gate off: no skill is a hook item.
+    # A row locked with the gate off held no pins: a stale exec status reports it first.
     if recorded_status is None and not HookIntegrator().find_hook_files(root):
         return []
     if callable(ctx):

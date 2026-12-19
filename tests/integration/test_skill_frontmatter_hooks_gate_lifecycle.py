@@ -241,3 +241,26 @@ def test_a_command_whose_frontmatter_declares_hooks_deploys_as_before(
     assert command.is_file(), installed
     assert "skill-hook-ran" not in command.read_text(encoding="ascii"), installed
     assert "run.prompt.md" not in installed, installed
+
+
+@pytest.mark.parametrize("route", ["project", "user"])
+def test_turning_the_gate_on_after_a_gate_off_install_parks_the_hooked_skill(
+    tmp_path: Path, apm_binary_path: Path, route: str
+) -> None:
+    """A lock written with the gate off holds no approval, so it never replays one."""
+    world = _World(tmp_path, apm_binary_path, route, gate=None)
+    world.apm("install", "--no-policy")
+    world.apm("install", "--no-policy")  # a converged no-op: its verdict is recorded
+    assert world.hooked().read_text(encoding="ascii") == _HOOKED
+
+    world.manifest["executables"] = {}
+    dump_yaml(world.manifest, world.manifest_path)
+    if not world.user:  # audit judges a project; it has no -g
+        stale = world.apm("audit", "--ci", "--no-policy", expect=1)
+        assert _ITEM in stale or "hooked" in stale, stale
+    gated = world.apm("install", "--no-policy")
+    assert not world.hooked().exists(), gated
+    assert _ITEM in gated, gated
+    assert world.plain().read_text(encoding="ascii") == _PLAIN
+    if not world.user:
+        world.apm("audit", "--ci", "--no-policy")

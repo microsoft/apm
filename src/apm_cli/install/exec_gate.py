@@ -235,7 +235,7 @@ def current_exec_decision(
     whole: bool = False,
     withheld: tuple[str, ...] = (),
     transitive: bool = False,
-    skill_hooks: bool = False,
+    lock: Any = None,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -251,7 +251,7 @@ def current_exec_decision(
     from apm_cli.security.trust import package_exec_decision
 
     key, install, native, types = _declared_exec_types(
-        package_info, package_name, whole=whole, skill_hooks=skill_hooks
+        package_info, package_name, whole=whole, skill_hooks=trust_ctx_provider, lock=lock
     )
     if not types:
         return None, ()
@@ -541,7 +541,7 @@ def locked_hooks_retired(
             package_info = _build_package_info(dep, install_path)
             row, whole = dep.get_unique_key(), replays_whole(dep, package_info, targets, key)
             status, allowed = current_exec_decision(
-                trust_ctx, package_info, row, whole=whole, skill_hooks=dep.exec_status is not None
+                trust_ctx, package_info, row, whole=whole, lock=dep
             )
         except (ExecPolicyUnavailable, OSError, ValueError):
             continue
