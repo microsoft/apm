@@ -145,6 +145,30 @@ def test_a_packed_plugin_installs_whole_through_the_scope_catalog(
 
 
 @_CELLS
+def test_a_hookless_packed_plugin_starts_its_server_from_the_printed_install(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, form: str
+) -> None:
+    """(i), root-only ``plugin.json``: with ``-g`` the plugin registers whole; at project
+    scope the server Claude starts resolves to the bundle's own script, natively or
+    loose, never through a ``${CLAUDE_PLUGIN_ROOT}`` that only a plugin root sets."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _hookless(scope.world)
+    target = _archive(bundle) if form == "archive" else bundle
+
+    result = scope.install(target)
+
+    assert result.returncode == 0, _evidence(result)
+    if scope.user or _registered(scope.settings) is not None:
+        plugin = _assert_whole_native(scope, result)
+        assert (plugin / "skills" / "s" / "server.js").is_file(), _evidence(result)
+        return
+    (arg,) = _loose_servers(scope)[_SERVER]["args"]
+    assert _VARIABLE not in arg, _evidence(result)
+    script = Path(arg.replace("${CLAUDE_PROJECT_DIR:-.}", str(scope.root)))
+    assert script.read_text(encoding="utf-8") == "// server\n", arg
+
+
+@_CELLS
 def test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, form: str
 ) -> None:

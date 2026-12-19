@@ -24,7 +24,7 @@ from tests.integration.test_claude_plugin_bundle_native_lifecycle import (
     _Scope,
     _World,
 )
-from tests.lifecycle import law_c
+from tests.lifecycle import driver, law_c
 from tests.lifecycle.upgrade.lane import candidate_engine, producer_engine
 
 pytestmark = [
@@ -38,7 +38,7 @@ PREVIOUS = "1.0.0"
 
 
 class _Roots:
-    """The roots Law C watches for one scope: project (or HOME), HOME and APM_HOME."""
+    """The driver world for one scope: project (or HOME), HOME and APM_HOME."""
 
     def __init__(self, scope: _Scope) -> None:
         self.project = scope.cwd
@@ -47,10 +47,24 @@ class _Roots:
         self.env = scope.world.env
 
 
-def _run(scope: _Scope, command: tuple[str, ...], bundle: Path) -> subprocess.CompletedProcess:
-    argv = [*command, "install", *scope.flags, "--no-policy", "--target", "claude", str(bundle)]
+def _install_args(scope: _Scope, bundle: Path) -> list[str]:
+    return ["install", *scope.flags, "--no-policy", "--target", "claude", str(bundle)]
+
+
+def _candidate(scope: _Scope, bundle: Path):
+    """The candidate's ``apm install <bundle>``, judged by the driver's laws."""
+    return driver.run(
+        _Roots(scope),
+        _install_args(scope, bundle),
+        scope="user" if scope.user else "project",
+        entry_point=candidate_engine().command,
+    )
+
+
+def _release(scope: _Scope, bundle: Path) -> subprocess.CompletedProcess:
+    """The previous release's install: the state the candidate starts from."""
     return subprocess.run(
-        argv,
+        [*producer_engine(PREVIOUS).command, *_install_args(scope, bundle)],
         cwd=scope.cwd,
         env=scope.world.env,
         capture_output=True,
@@ -75,12 +89,12 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
-    previous = _run(scope, producer_engine(PREVIOUS).command, bundle)
+    previous = _release(scope, bundle)
     assert previous.returncode == 0, _evidence(previous)
     loose = _loose_servers(scope)
     assert loose[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"], loose
 
-    upgraded = _run(scope, candidate_engine().command, bundle)
+    upgraded = _candidate(scope, bundle)
 
     assert upgraded.returncode == 0, _evidence(upgraded)
     assert _SERVER not in _loose_servers(scope), _evidence(upgraded)
@@ -90,6 +104,6 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert servers[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"]
     roots = law_c.world_roots(_Roots(scope))
     before = law_c.capture(roots)
-    again = _run(scope, candidate_engine().command, bundle)
+    again = _candidate(scope, bundle)
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == before, _evidence(again)

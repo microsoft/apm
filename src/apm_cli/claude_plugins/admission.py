@@ -217,6 +217,11 @@ _EXCLUDE_CLAUDE = "or exclude Claude from this dependency's targets"
 _EXCLUDE_CLAUDE_LOCAL_BUNDLE = "or reinstall with --target listing your harnesses without claude"
 
 
+def _exclusion(route: str) -> str:
+    """The remedy's exclusion step for *route* (``"declared"`` or ``"local-bundle"``)."""
+    return _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
+
+
 def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None:
     """Name a manifest path outside the plugin directory (req-na-002), else ``None``."""
     resolved = root.resolve()
@@ -500,44 +505,52 @@ def refuse_disallowed_carried_native(ctx: Any, dep_key: str, package_info: Any) 
 
 
 def _intact_source(
-    root: Path, skill_subset: tuple[str, ...] | None, *, portable: bool = False
+    root: Path,
+    skill_subset: tuple[str, ...] | None,
+    *,
+    portable: bool = False,
+    route: str = "declared",
 ) -> _Ineligible | tuple[dict[str, Any], str, str]:
-    """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact."""
+    """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact.
+
+    *route* picks the remedy's exclusion step, as in :func:`_unsupported_capability`.
+    """
+    exclude = _exclusion(route)
     manifest_path = claude_manifest_path(root)
     if manifest_path is None:
         return _Ineligible(
             "it has no .claude-plugin/plugin.json, so Claude cannot load it intact",
-            f"Ask the publisher to add .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to add .claude-plugin/plugin.json, {exclude}",
         )
     if has_skill_selection(skill_subset):
         return _Ineligible(
             "Claude loads whole plugins, so its skills: selection cannot be honored",
-            f"Remove the skills: selection to install the complete plugin, {_EXCLUDE_CLAUDE}",
+            f"Remove the skills: selection to install the complete plugin, {exclude}",
         )
     if root.is_symlink() or has_symlink_component(root, manifest_path):
         return _Ineligible(
             "its .claude-plugin/plugin.json path contains a symlink",
-            f"Ask the publisher to ship the manifest as a regular file, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to ship the manifest as a regular file, {exclude}",
         )
     try:
         manifest = parse_plugin_manifest(manifest_path)
     except (OSError, ValueError):
         return _Ineligible(
             "its .claude-plugin/plugin.json cannot be read as a JSON object",
-            f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to fix the manifest, {exclude}",
         )
     name = manifest.get("name")
     if not is_safe_plugin_name(name):
         return _Ineligible(
             f"its plugin name {name!r} is missing or unsafe (letters, digits, '-', '_' and inner '.')",
-            f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {exclude}",
         )
     try:
         fingerprint = fingerprint_native_claude_source(root, portable=portable)
     except ClaudeNativePluginError:
         return _Ineligible(
             "it contains a symlink or an unreadable file, which an intact copy cannot carry",
-            f"Ask the publisher to replace symlinks with regular files, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to replace symlinks with regular files, {exclude}",
             name,
         )
     return manifest, name, fingerprint
@@ -550,7 +563,7 @@ def _unsupported_capability(
 
     *route* picks the remedy's exclusion step: ``"local-bundle"`` names the reinstall.
     """
-    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
+    exclude = _exclusion(route)
     if manifest.get("dependencies"):
         return _Ineligible(
             "it declares plugin dependencies, which APM cannot resolve yet",
@@ -639,13 +652,41 @@ def native_claude_harnesses(
     # other plugin (an `apm pack` bundle with a root plugin.json) and a
     # skills: selection, which a whole-plugin load cannot honor, deploy loose.
     if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope
-        and (
-            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
-        )
+        not user_scope and (not loads_whole_at_project(root) or has_skill_selection(skill_subset))
     ):
         return set()
     return harnesses
+
+
+def loads_whole_at_project(root: Path) -> bool:
+    """Whether a project install loads *root* whole: a complete Claude-format plugin."""
+    return (root / ".claude-plugin/plugin.json").is_file()
+
+
+def local_bundle_native_refusal(
+    root: Path, *, bundle_format: str | None, targets: list[Any], scope: Any
+) -> str | None:
+    """Why the Claude plugin a ``--format claude-plugin`` bundle carries cannot load whole.
+
+    The decision and admission are the declared route's (:func:`native_claude_harnesses`,
+    :func:`_intact_source`, :func:`_unsupported_capability`); where a declared dependency
+    parks with a warning, ``apm install <bundle>`` fails with this reason, because
+    nothing the command named was installed. ``None``: no refusal.
+    """
+    from apm_cli.bundle.formats import BundleFormat
+
+    user_scope = is_user_scope(scope)
+    if bundle_format != BundleFormat.CLAUDE_PLUGIN.value:
+        return None
+    if not plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {t.name for t in targets}:
+        return None
+    if not user_scope and not loads_whole_at_project(root):
+        return None
+    intact = _intact_source(root, None, portable=not user_scope, route="local-bundle")
+    if isinstance(intact, _Ineligible):
+        return f"{intact.why}. {intact.step}."
+    unsupported = _unsupported_capability(root, intact[0], route="local-bundle")
+    return None if unsupported is None else f"{unsupported.why}. {unsupported.step}."
 
 
 def loads_whole(target_names: Collection[str], harnesses: Collection[str]) -> bool:

@@ -175,6 +175,7 @@ def install_local_bundle(  # noqa: PLR0913
             admit_bundle,
             bundle_policy_subjects,
             plugin_bundle_integrity,
+            refuse_unadmittable_native,
             refuse_unmanaged_bundle_files,
         )
 
@@ -282,6 +283,7 @@ def install_local_bundle(  # noqa: PLR0913
             require_lsp_capable_target(
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
+        refuse_unadmittable_native(bundle_info, targets, scope, bundle_arg, logger)
         native, targets = plan_native_route(
             bundle_info,
             targets,
@@ -335,10 +337,9 @@ def install_local_bundle(  # noqa: PLR0913
         # input, never deployment claims (#3705); a compile hint says why AGENTS.md /
         # GEMINI.md do not show them.
         staged_instructions = result.get("staged_files", [])
-        # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
-        # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
-        # A Claude bundle always reconciles its owner, so a reinstall shipping no
-        # approved MCP retires the servers it wired earlier (#3956), as does a native upgrade.
+        # #1207 D2.c: legacy Claude bundle MCP goes through MCPIntegrator.install; native Agent
+        # Plugins fail at deployment. A Claude bundle always reconciles its owner: a reinstall
+        # with no approved MCP retires the servers it wired (#3956), as does a native upgrade.
         bundle_mcp_present = (bool(targets) or (native is not None and not native.declared)) and (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )

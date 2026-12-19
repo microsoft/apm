@@ -80,6 +80,28 @@ def admit_bundle(
     return policy
 
 
+def refuse_unadmittable_native(
+    bundle_info: Any, targets: list[Any], scope: Any, bundle_arg: str, logger: Any
+) -> None:
+    """Fail ``apm install <bundle>`` before any write when the Claude plugin it carries
+    cannot load whole (#6823): the declared route would park it, and here nothing the
+    command named would be installed. The decision is the declared route's own."""
+    from apm_cli.claude_plugins.admission import local_bundle_native_refusal
+
+    source = getattr(bundle_info, "source_dir", None)
+    if source is None:
+        return
+    why = local_bundle_native_refusal(
+        Path(source), bundle_format=bundle_info.format, targets=targets, scope=scope
+    )
+    if why is None:
+        return
+    from .errors import InstallFailureAlreadyRendered
+
+    logger.error(f"Cannot install the Claude plugin in local bundle {bundle_arg}: {why}")
+    raise InstallFailureAlreadyRendered(f"local bundle {bundle_arg} cannot load in Claude")
+
+
 def refuse_unmanaged_bundle_files(
     policy: ApmPolicy | None,
     deploy: partial[Mapping[str, Any]],

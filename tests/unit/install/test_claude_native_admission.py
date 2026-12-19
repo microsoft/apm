@@ -728,6 +728,8 @@ def test_a_packed_hookless_plugin_reads_its_sealed_root_manifest(tmp_path: Path)
     foreign.mkdir()
     (foreign / "plugin.json").write_text('{"name": "x"}', encoding="utf-8")
 
-    assert claude_manifest_path(packed) == packed / "plugin.json"
+    admitted = claude_manifest_path(packed)
+    assert admitted == packed / "plugin.json"
+    assert json.loads(admitted.read_text(encoding="utf-8"))["name"] == "hl-pack"
     assert claude_manifest_path(tampered) is None
     assert claude_manifest_path(foreign) is None
