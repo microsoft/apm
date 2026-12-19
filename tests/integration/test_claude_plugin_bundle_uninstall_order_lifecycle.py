@@ -213,3 +213,52 @@ def test_a_dry_run_refuses_a_receipt_the_real_run_refuses(
     assert kept and all(line in previewed.stdout + previewed.stderr for line in kept)
     assert "Would remove" not in _text(previewed), _evidence(previewed)
     assert law_c.capture(roots) == before, _evidence(previewed)
+
+
+def test_a_mixed_uninstall_retires_the_parked_native_record(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 (uninstall:538): native for Claude, loose hooks for Copilot, MCP parked. Once
+    the loose hooks are gone the native record goes too, so no parked server is offered."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+    installed = scope.apm("install", "--no-policy", "--target", "claude,copilot", str(bundle))
+    assert installed.returncode == 0, _evidence(installed)
+    assert _registered(scope.settings) is not None, _evidence(installed)
+    assert key in _text(scope.apm("approve", "--pending"))
+
+    removed = scope.apm("uninstall", str(bundle))
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _registered(scope.settings) is None, _evidence(removed)
+    pending = scope.apm("approve", "--pending")
+    assert pending.returncode == 0, _evidence(pending)
+    assert key not in _text(pending), _evidence(pending)
+
+
+def test_a_mixed_uninstall_whose_record_update_fails_converges_on_rerun(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The mixed bundle's native retiring note outlives the receipt row, so the rerun the
+    error names still drops every native type, not only the hooks (#6826)."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+    installed = scope.apm("install", "--no-policy", "--target", "claude,copilot", str(bundle))
+    assert installed.returncode == 0, _evidence(installed)
+    record = scope.root / "apm_modules" / ".local-bundle-pending.json"
+
+    failed = _faulted_uninstall(scope, bundle)
+
+    assert failed.returncode != 0, _evidence(failed)
+    assert "could not be updated" in _text(failed), _evidence(failed)
+    assert _registered(scope.settings) is None, _evidence(failed)
+
+    rerun = _uninstall(scope, bundle)
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert not record.exists() or key not in record.read_text(encoding="utf-8")
+    pending = scope.apm("approve", "--pending")
+    assert pending.returncode == 0, _evidence(pending)
+    assert key not in _text(pending), _evidence(pending)

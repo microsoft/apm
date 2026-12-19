@@ -115,7 +115,7 @@ steps:
   # ${CLAUDE_PLUGIN_ROOT}, installed imperatively for copilot, skips the server and
   # names the declared route for the scope that printed it; followed as printed, the
   # server is configured (project: apm.yml + 'apm install'; -g: the user manifest +
-  # 'apm install -g' without the bundle argument).
+  # 'apm install -g' without the bundle argument, then the approval and install it prints).
   - n: 12
     run: ["python -c \"from pathlib import Path as P; r = P('../srvpkg'); d = r / '.apm/skills/s'; d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: s\\ndescription: Serve.\\n---\\n\\nUse s.\\n'); (d / 'server.js').write_text('// server\\n'); (r / 'apm.yml').write_text('name: srvpkg\\nversion: 1.0.0\\nlicense: MIT\\ndescription: d\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n  mcp:\\n    - name: pr-mcp\\n      registry: false\\n      transport: stdio\\n      command: node\\n      args: [\\'$CPR/skills/s/server.js\\']\\n'.replace('$CPR', '$' + '{CLAUDE_PLUGIN_ROOT}'))\""]
     exit: 0
@@ -169,5 +169,33 @@ steps:
     scope: user
     exit: 0
     files: []
-    key_lines: ["[+] ~/srvpkg-1.0.0 (local)"]
+    key_lines:
+      - "[+] ~/srvpkg-1.0.0 (local)"
+      - "Parked MCP server 'pr-mcp' (~/srvpkg-1.0.0): executables not approved"
+  # Steps 19-20 (#6826): the user-scope route continues with the approval step 18
+  # printed and the install it prints; run as printed, the server lands in the
+  # user-scope MCP config.
+  - n: 19
+    hint:
+      from: 18
+      advice: apm approve -g '~/srvpkg-1.0.0'
+      outcome:
+        lacks:
+          $HOME/.copilot/mcp-config.json: [pr-mcp]
+    run: ["apm approve -g '~/srvpkg-1.0.0'"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["Run 'apm install -g' to deploy the approved executables."]
+  - n: 20
+    hint:
+      from: 19
+      advice: apm install -g
+      outcome:
+        has:
+          $HOME/.copilot/mcp-config.json: [pr-mcp]
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
 known_cells:

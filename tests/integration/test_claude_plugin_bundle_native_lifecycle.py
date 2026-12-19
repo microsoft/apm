@@ -1414,3 +1414,30 @@ def test_audit_ci_judges_an_unreadable_or_tampered_native_registration(
 
     assert audit.returncode == 1, _evidence(audit)
     assert named in _text(audit), _evidence(audit)
+
+
+@_SCOPES
+def test_a_claude_only_bundle_with_an_ordinary_lsp_server_registers_natively(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#6826 (handler:296): with no loose target left, an LSP server that does not run
+    from the plugin root reached the loose installer, which refused for want of an LSP
+    target before the plugin was published. The native plugin now ships it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, _key = scope.world.pack()
+    server = {"command": "pyright-langserver", "extensionToLanguage": {".py": "python"}}
+    (bundle / ".lsp.json").write_text(json.dumps({"lspServers": {"py": server}}), "utf-8")
+    _rehash(bundle, ".lsp.json")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    scope.grant(key, types=("hooks", "mcp", "lsp"))
+
+    installed = scope.install(bundle)
+
+    assert installed.returncode == 0, _evidence(installed)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(installed)
+    shipped = json.loads((plugin / ".lsp.json").read_text(encoding="utf-8"))
+    assert "py" in shipped["lspServers"], shipped

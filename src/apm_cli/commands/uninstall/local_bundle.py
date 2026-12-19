@@ -496,12 +496,12 @@ def _refuse_loose(
         sys.exit(1)
 
 
-def _mark_retiring(native_only: list[str], loose: list[str], lock_dir: Path, logger: Any) -> None:
+def _mark_retiring(native: list[str], loose: list[str], lock_dir: Path, logger: Any) -> None:
     """The resume notes, written before anything is removed (#4987, #6826)."""
     from ...install.local_bundle_pending import mark_bundle_retiring, mark_native_retiring
 
     try:
-        mark_native_retiring(lock_dir, native_only)
+        mark_native_retiring(lock_dir, native)
     except (OSError, ValueError) as exc:
         logger.error(
             f"Local bundles were not removed: {_PENDING_RECORD} could not be updated "
@@ -557,7 +557,8 @@ def uninstall_local_bundles(
         for slug in loose:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
-    _mark_retiring(native_only, loose, lock_dir, logger)
+    # A mixed bundle's note too: its record is dropped after its loose hooks (#6826).
+    _mark_retiring([s for s in slugs if s in native], loose, lock_dir, logger)
     _retire_native(registered, native_only, bundle_scope, scope, logger)
     if not loose:
         return
@@ -574,9 +575,13 @@ def uninstall_local_bundles(
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
-    # Pending state goes only for a bundle whose hooks are confirmed gone.
+    # Pending state goes only for a bundle whose hooks are confirmed gone; a mixed
+    # bundle's native plugin is gone too, so its whole record goes (#6826).
+    gone = [slug for slug in slugs if slug not in left]
     record_failed = _finish_records(
-        [slug for slug in slugs if slug not in left], lock_dir, scope=scope, logger=logger
+        [s for s in gone if s not in native], lock_dir, scope=scope, logger=logger
+    ) | _finish_records(
+        [s for s in gone if s in native], lock_dir, scope=scope, logger=logger, native=True
     )
     # Every failure is reported, each with its own recovery step, before exiting.
     failed = [slug for slug in slugs if slug in left]
