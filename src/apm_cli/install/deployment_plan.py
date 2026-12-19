@@ -661,20 +661,25 @@ def _report_parked_skills(
 def _recheck_hook_pins(
     hook_filter: Any, report: Callable[..., None], source: DeployableSourcePlan
 ) -> DeployableSourcePlan:
-    """Drop and name every planned hook file whose bytes no longer match its pin (#6802).
+    """Drop and name every planned hook item (a hook file, or a hooked skill admitted
+    on its pin) whose bytes no longer match its pin (#6802).
 
     Plans are built before any package is written, and a later package's trust
     question holds the run open, so the earlier verdict on read bytes is not
     enough: each hook file is judged again as it is when its package is written.
     """
     selection = source.hook_source_selection
-    if selection is None:
+    skills = [source.source_root / relative for relative in sorted(source.pinned_hooked_skills)]
+    if selection is None and not skills:
         return source
     now = hook_filter.fresh()
     planned = [
-        path for target in selection.descriptor_files for path in selection.descriptors_for(target)
+        path
+        for target in (selection.descriptor_files if selection is not None else ())
+        for path in selection.descriptors_for(target)
     ]
-    if all(now(path) for path in planned):
+    # A hooked skill admitted on its pin is judged again too, on sealed bytes.
+    if all(now(path) for path in [*planned, *skills]):
         return source
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.

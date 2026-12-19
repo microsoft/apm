@@ -91,7 +91,7 @@ def _hooked_skill_admitted(
     source_root: Path,
     approved: bool,
     hook_file_admitted: Callable[[Path], bool] | None,
-    parked: set[str],
+    record: tuple[set[str], set[str]],
 ) -> bool:
     """Whether a skill's frontmatter hooks, if any, may deploy; record it when parked.
 
@@ -104,9 +104,14 @@ def _hooked_skill_admitted(
     skill_file = skill_dir / SKILL_FILE
     if not skill_declares_hooks(skill_file):
         return True
+    parked, pinned = record
+    relative = portable_relpath(skill_file, source_root)
     if approved:
-        return hook_file_admitted is None or hook_file_admitted(skill_file)
-    parked.add(portable_relpath(skill_file, source_root))
+        admitted = hook_file_admitted is None or hook_file_admitted(skill_file)
+        if admitted:
+            pinned.add(relative)
+        return admitted
+    parked.add(relative)
     return False
 
 
@@ -131,6 +136,8 @@ class DeployableSourcePlan:
     # Source-relative SKILL.md files parked because their frontmatter declares
     # hooks the package may not deploy (a pinned item is parked by its admission).
     parked_hooked_skills: frozenset[str] = frozenset()
+    # Source-relative SKILL.md files admitted on their own pin: the write judges them again.
+    pinned_hooked_skills: frozenset[str] = frozenset()
     # Builds this plan again with another hook admission (#6802).
     rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
         default=None, compare=False, repr=False
@@ -167,6 +174,7 @@ class DeployableSourcePlan:
             skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
             skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
             parked_hooked_skills=rebuilt.parked_hooked_skills | self.parked_hooked_skills,
+            pinned_hooked_skills=rebuilt.pinned_hooked_skills & self.pinned_hooked_skills,
         )
 
     def __post_init__(self) -> None:
@@ -224,6 +232,7 @@ class DeployableSourcePlan:
         hook_source_selection = None
         target_primitives = {primitive for target in targets for primitive in target.primitives}
         parked_hooked_skills: set[str] = set()
+        pinned_hooked_skills: set[str] = set()
 
         def skill_admitted(skill_dir: Path) -> bool:
             from apm_cli.security.executables import FIRST_PARTY_PACKAGE
@@ -233,7 +242,7 @@ class DeployableSourcePlan:
                 source_root,
                 hooks_approved or package_name == FIRST_PARTY_PACKAGE,
                 hook_file_admitted,
-                parked_hooked_skills,
+                (parked_hooked_skills, pinned_hooked_skills),
             )
 
         def safe(path: Path, on_symlink: Callable[[Path], None] | None = None) -> bool:
@@ -456,6 +465,7 @@ class DeployableSourcePlan:
             skill_source_roots=frozenset(skill_source_roots),
             skill_source_files=frozenset(skill_source_files),
             parked_hooked_skills=frozenset(parked_hooked_skills),
+            pinned_hooked_skills=frozenset(pinned_hooked_skills),
         )
 
     def primitive_of(self, relative_path: str) -> str | None:

@@ -570,9 +570,10 @@ class HookFileAdmission:
         item = hook_item_key(self._path, hook_file)
         if item not in self._verdicts:
             if self._seal:
-                from .trust_fingerprint import seal_hook_bundle
+                from .trust_fingerprint import seal_hook_bundle, seal_skill_bundle
 
-                seal_hook_bundle(self._path, hook_file)
+                seal = seal_skill_bundle if _is_skill_item(hook_file) else seal_hook_bundle
+                seal(self._path, hook_file)
             verdict = admit(self._ctx, hook_subject(self._keys, self._path, hook_file))
             if not verdict.allowed:
                 self.parked.append((item, str(verdict.reason)))

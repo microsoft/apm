@@ -146,7 +146,16 @@ def _skill_dirs(root: Path) -> list[Path]:
     candidates.extend(receipt_skill_children(root).values())
     candidates.extend(normalized_plugin_skill_sources(root)[0].values())
     if walks_package(root):
-        candidates.extend(root / skill.subpath for skill in package_skills(root).resolve(None))
+        # Every skill a selection can name: the default set, internal ones and
+        # each copy a shallower one shadows or conflicts with.
+        found = package_skills(root)
+        selectable = [
+            *found.skills,
+            *found.internal,
+            *(shadow.copy for shadow in found.shadowed),
+            *(skill for group in found.conflicts for skill in group),
+        ]
+        candidates.extend(root / skill.subpath for skill in selectable)
     return list(dict.fromkeys(candidates))
 
 
@@ -159,9 +168,12 @@ def hooked_skill_files(package_path: Path) -> list[Path]:
     cost: one directory listing per skills root, and one read of each
     ``SKILL.md``, shared with the deploy plan for the command.
     """
+    from ..utils.path_security import has_symlink_component
+
     root = Path(package_path).resolve()
+    # A skill reached through a linked folder never deploys (the source plan's check).
     return sorted(
         skill
         for skill in (directory / SKILL_FILE for directory in _skill_dirs(root))
-        if skill_declares_hooks(skill)
+        if skill_declares_hooks(skill) and not has_symlink_component(root, skill)
     )

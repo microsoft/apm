@@ -295,3 +295,75 @@ def test_an_org_policy_that_turns_the_gate_on_parks_the_hooked_skill(
     assert not world.hooked().exists(), gated
     assert _ITEM in gated, gated
     assert world.plain().read_text(encoding="ascii") == _PLAIN
+
+
+def test_an_approved_hooked_skill_with_a_linked_script_deploys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The pin binds the bytes the skill deploys: a contained link is its target's bytes."""
+    world = _World(tmp_path, apm_binary_path, "project", gate={})
+    skill = world.package / ".apm" / "skills" / "hooked"
+    (skill / "implementation.sh").write_text("#!/bin/sh\necho run\n", encoding="ascii")
+    (skill / "run.sh").symlink_to("implementation.sh")
+
+    world.apm("install")
+    world.apm("approve", str(world.package))
+    approved = world.apm("install")
+    assert world.hooked().read_text(encoding="ascii") == _HOOKED, approved
+    assert "Parked" not in approved, approved
+    world.apm("audit", "--ci")
+
+
+def test_an_approved_hooked_root_skill_in_a_worktree_deploys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Metadata that never deploys (a worktree's .git file, the cache pin) is not pinned."""
+    world = _World(tmp_path, apm_binary_path, "project", gate={})
+    root = world.package.parent / "rootskill"
+    root.mkdir()
+    (root / "SKILL.md").write_text(_HOOKED.replace("name: hooked", "name: rootskill"), "ascii")
+    (root / "apm.yml").write_text("name: rootskill\nversion: 1.0.0\n", encoding="ascii")
+    (root / ".git").write_text("gitdir: /elsewhere/.git/worktrees/rootskill\n", encoding="ascii")
+    (root / ".apm-pin").write_text("pinned\n", encoding="ascii")
+    world.manifest["dependencies"] = {"apm": [str(root)]}
+    dump_yaml(world.manifest, world.manifest_path)
+    deployed = world.skills / "rootskill" / "SKILL.md"
+
+    gated = world.apm("install")
+    assert not deployed.exists(), gated
+    world.apm("approve", str(root))
+    approved = world.apm("install")
+    assert deployed.is_file(), approved
+    assert "Parked" not in approved, approved
+    world.apm("audit", "--ci")
+
+
+def test_an_internal_hooked_skill_named_in_the_selection_can_be_approved(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Every skill a selection can deploy is a hooks item, an internal one included."""
+    world = _World(tmp_path, apm_binary_path, "project", gate={})
+    collection = world.package.parent / "collection"
+    wip = collection / ".claude" / "skills" / "wip"
+    wip.mkdir(parents=True)
+    (wip / "SKILL.md").write_text(
+        _HOOKED.replace("name: hooked", "name: wip").replace(
+            "description:", "metadata:\n  internal: true\ndescription:"
+        ),
+        encoding="ascii",
+    )
+    plain = collection / "skills" / "plain"
+    plain.mkdir(parents=True)
+    (plain / "SKILL.md").write_text(_PLAIN, encoding="ascii")
+    world.manifest["dependencies"] = {"apm": [{"path": str(collection), "skills": ["wip"]}]}
+    dump_yaml(world.manifest, world.manifest_path)
+    deployed = world.skills / "wip" / "SKILL.md"
+
+    gated = world.apm("install")
+    assert not deployed.exists(), gated
+    assert "Parked skill '.claude/skills/wip/SKILL.md'" in gated, gated
+    pending = world.apm("approve", "--pending")
+    assert ".claude/skills/wip/SKILL.md" in pending, pending
+    world.apm("approve", str(collection))
+    approved = world.apm("install")
+    assert deployed.is_file(), approved

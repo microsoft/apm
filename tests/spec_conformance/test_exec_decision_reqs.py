@@ -80,6 +80,21 @@ def test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive(tmp_path:
     assert approvals[0] is False
 
 
+@pytest.mark.req("req-sc-009")
+def test_a_hooked_skill_behind_a_linked_folder_is_no_hooks_item(tmp_path: Path) -> None:
+    outside = tmp_path / "outside" / "linked"
+    outside.mkdir(parents=True)
+    (outside / "SKILL.md").write_text("---\nname: linked\nhooks: {}\n---\n", encoding="ascii")
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n", encoding="ascii")
+    (root / "skills").symlink_to(outside.parent, target_is_directory=True)
+
+    declared = ex.scan_package_executables(root, PKG, "1.0.0", skill_hooks=True)
+
+    assert declared.exec_types == []
+
+
 @pytest.mark.req("req-sc-014")
 @pytest.mark.parametrize(
     ("bin_approved", "trust_bin", "non_interactive", "expected"),

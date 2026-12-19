@@ -37,7 +37,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     ),
     "src/apm_cli/install/deployable_source_plan.py": (
         "if not skill_declares_hooks(skill_file):",
-        "return hook_file_admitted is None or hook_file_admitted(skill_file)",
+        "admitted = hook_file_admitted is None or hook_file_admitted(skill_file)",
     ),
     "src/apm_cli/security/executables.py": ("hooked_skills = hooked_skill_files(install_path)",),
     "src/apm_cli/security/trust.py": (
