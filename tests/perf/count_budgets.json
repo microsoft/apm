@@ -239,6 +239,12 @@
         "measured": 2,
         "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
         "pr": "#5338"
+      },
+      "import.modules": {
+        "budget": 773,
+        "measured": 768,
+        "reason": "#7155: the no-op (attested fast apply) loads no personal-overlay or marketplace owner it does not use; measured on the tree it lands on, T2 a8fe1e7e + #7128 fc0b9ca5 + #7155 72129587: CI Lifecycle Smoke Shard 4 job 155699744436 (run 50460815088), Linux; 779 before (#7128 head, run 50459060123). Budget is measured + 5: below the smallest re-point regression, +6 (reverting service_integration's team_service_decision import through harness_overlay: 771 -> 777, macOS harness), which a 5% band would miss; 5 modules of headroom for unrelated imports. 0.42.0: release PyPI lane no-op 792, 1.0.0 838 (run 50363613551, Linux)",
+        "pr": "#7155"
       }
     },
     "outdated": {
