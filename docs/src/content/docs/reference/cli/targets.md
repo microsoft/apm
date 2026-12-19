@@ -68,6 +68,12 @@ apm targets remove copilot       # remove from apm.yml targets:
   `CLAUDE.md`, `GEMINI.md` or Copilot file); `apm compile --target <harness>`
   writes only your personal file.
 - With no `targets:` declared there is nothing to remove (exit 2).
+- The first `apm targets add` on a git checkout with no `targets:` writes only
+  the harnesses you name. If the team set inferred from git (below) has
+  others, one `[!]` line names them before `apm.yml` is written: the next
+  install no longer targets them and removes their files. To keep them, run
+  `apm targets add <harness>` for each, then `apm install`, and commit
+  `apm.yml` and `apm.lock.yaml`.
 
 ### Team targets and `--target`
 

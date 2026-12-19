@@ -234,6 +234,52 @@ def test_gap3_a_harness_installed_later_is_named_once_and_added_only_on_request(
     oracles.team_lock_stable(lock, world.lock_bytes(dev), who="dev", args=args)
 
 
+@pytest.mark.parametrize("declared", [False, True], ids=["inferred-team", "declared-team"])
+def test_the_first_team_targets_add_names_each_inferred_harness_it_leaves_out(
+    tmp_path: Path, declared: bool
+) -> None:
+    """#7080: the first ``apm targets add`` on an inferred team warns, before it writes,
+    which inferred harness it leaves out and how to keep it; what it records is unchanged."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write(".github/copilot-instructions.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    targets = "targets: [claude, copilot]\n" if declared else ""
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\n{targets}"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    oracles.harness_receives(ana, "copilot", ["review"], args=("setup", setup.stdout[-1500:]))
+    before = {p.relative_to(ana.project).as_posix() for p in ana.project.rglob("review/SKILL.md")}
+
+    added = ana.apm("targets", "add", "claude")
+    out = added.stdout + added.stderr
+    flat = "".join(out.split())
+    after_add = ana.project.joinpath("apm.yml").read_text(encoding="utf-8")
+    install = ana.apm("install")
+    after = {p.relative_to(ana.project).as_posix() for p in ana.project.rglob("review/SKILL.md")}
+
+    args = (declared, out[-2000:], after_add, install.stdout[-1500:], sorted(before - after))
+    assert added.returncode == 0 and install.returncode == 0, args
+    if declared:
+        assert "[!]" not in out, args
+        assert before == after, args
+        return
+    assert out.count("[!]") == 1, args
+    assert "copilotisaninferredteamharnessnotnamedhere" in flat, args
+    assert "'apmtargetsaddcopilot'" in flat, args
+    assert "targets:" in after_add and "copilot" not in after_add, args
+    oracles.harness_receives(ana, "claude", ["review"], args=args)
+    # As in 1.0.0: the next install no longer deploys to copilot (.agents/skills).
+    assert before - after == {".agents/skills/review/SKILL.md"}, args
+
+
 @pytest.mark.parametrize(
     "lock",
     [
