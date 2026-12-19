@@ -621,6 +621,46 @@ def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
     assert scope.user or _ours(copilot) == _ours(scope.settings), _evidence(loaded)
 
 
+def _unapproved_scripts(scope: _Scope) -> list[str]:
+    """The hooked skill's script anywhere under the scope root outside APM's stores
+    and the bundle source: none may exist while the plugin waits for approval."""
+    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    return [
+        path.relative_to(scope.root).as_posix()
+        for path in sorted(scope.root.rglob("run.sh"))
+        if "apm_modules" not in path.relative_to(scope.root).parts
+        and not any(path.resolve().is_relative_to(root) for root in skip)
+    ]
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_parked_native_hooked_skill_stays_parked_when_its_script_changes(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 with #7197: a bundle parked for approval and then re-sealed with a changed
+    script stays parked on the next install: not registered, no loose copy of the
+    skill, and none of its unapproved bytes outside APM's own store."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+    scope.install(bundle)
+    (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
+    _rehash(bundle, "skills/s/run.sh")
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    loose = [
+        rel
+        for rel in (".agents/skills/s", ".claude/skills/s", ".github/skills/s")
+        if (scope.root / rel).exists()
+    ]
+    assert loose == [], _evidence(result)
+    assert _unapproved_scripts(scope) == [], _evidence(result)
+    assert _hook_references(scope) == [], _evidence(result)
+
+
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_again(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
