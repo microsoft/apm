@@ -13,8 +13,9 @@
   ],
   "regression_tests": [
     "tests/integration/test_manifest_dependency_bucket_shape_lifecycle.py::test_a_single_value_dependency_bucket_is_refused_before_any_write",
+    "tests/integration/test_manifest_dependency_bucket_shape_lifecycle.py::test_an_empty_dependency_bucket_installs_and_audits_as_before",
     "tests/unit/models/test_manifest_dependency_list_shape.py::test_a_mapping_bucket_is_refused_with_its_line"
   ],
   "why_missed": "The manifest read cells refused duplicate keys, anchors and unknown targets, and the dependency schema cases checked each entry's form, but no cell wrote a bucket whose value was not a list; the parser's 'not a list -> skip' branch had no observable outcome to assert (law: nothing is skipped silently).",
-  "negative_control": "On 46038ad6 all four cells [{dependencies,devDependencies}-{apm,mcp}] are red: apm install accepts the manifest and exits 0. Mutation: check_manifest_text stops calling _reject_single_value_buckets -> all four cells are red again. Control in the same cell: the list form installs before and after."
+  "negative_control": "On 46038ad6 all eight refused cells [{dependencies,devDependencies}-{apm,mcp}-{single,mapping}] are red: apm install accepts the manifest and exits 0; the four empty/null controls pass there and here. Mutation: check_manifest_text stops calling _reject_single_value_buckets -> all eight are red again. Control in each refused cell: the list form installs before and after."
 }

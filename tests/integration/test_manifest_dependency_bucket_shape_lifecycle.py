@@ -31,35 +31,56 @@ pytestmark = [
 
 _MCP_ENTRY = "{name: srv, registry: false, transport: stdio, command: echo}"
 _LISTS = {"apm": "[./pkgs/alpha]", "mcp": f"[{_MCP_ENTRY}]"}
-_SCALARS = {"apm": "./pkgs/alpha", "mcp": "srv"}
+# Each refused shape: the bucket's value, how the message names it, and the fix it prints.
+_SHAPES = {
+    "single": (
+        {"apm": "./pkgs/alpha", "mcp": "srv"},
+        "a single value",
+        {"apm": "apm: [./pkgs/alpha]", "mcp": "mcp: [srv]"},
+    ),
+    "mapping": (
+        {"apm": "{path: ./pkgs/alpha}", "mcp": _MCP_ENTRY},
+        "a mapping",
+        {"apm": "apm: [...]", "mcp": "mcp: [...]"},
+    ),
+}
 
 
-def _manifest(section: str, scalar: str | None) -> str:
+def _manifest(section: str, bucket: str | None = None, value: str = "") -> str:
     buckets = "".join(
-        f"  {bucket}: {_SCALARS[bucket] if bucket == scalar else value}\n"
-        for bucket, value in _LISTS.items()
+        f"  {name}: {value if name == bucket else listed}\n" for name, listed in _LISTS.items()
     )
     return f"name: consumer\nversion: 0.1.0\ntargets: [copilot]\n{section}:\n{buckets}"
 
 
-@pytest.mark.parametrize("bucket", ["apm", "mcp"])
-@pytest.mark.parametrize("section", ["dependencies", "devDependencies"])
-def test_a_single_value_dependency_bucket_is_refused_before_any_write(
-    tmp_path: Path, apm_binary_path: Path, section: str, bucket: str
-) -> None:
+def _world(tmp_path: Path, apm_binary_path: Path):
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = dict(isolated.subprocess_env())
     env.pop("CI", None)
     project = isolated.work_root / "consumer"
     _package(project / "pkgs" / "alpha", "alpha")
-    manifest = project / "apm.yml"
-    manifest.write_text(_manifest(section, None), encoding="ascii")
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    return project, env, runner
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+@pytest.mark.parametrize("bucket", ["apm", "mcp"])
+@pytest.mark.parametrize("section", ["dependencies", "devDependencies"])
+def test_a_single_value_dependency_bucket_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path, section: str, bucket: str, shape: str
+) -> None:
+    """A bucket written as one value, or as a mapping, is refused by every command
+    that reads apm.yml, naming the field, its line and the list fix; nothing changes.
+    QL 14:35 accepted the devDependencies and mapping forms: the same two fields."""
+    values, kind, fixes = _SHAPES[shape]
+    project, env, runner = _world(tmp_path, apm_binary_path)
+    manifest = project / "apm.yml"
+    manifest.write_text(_manifest(section), encoding="ascii")
     first = runner.run(("install",), cwd=project, env=env)
     assert first.returncode == 0, first.stdout + first.stderr
     assert (project / ".github" / "instructions" / "alpha.instructions.md").is_file()
 
-    manifest.write_text(_manifest(section, bucket), encoding="ascii")
+    manifest.write_text(_manifest(section, bucket, values[bucket]), encoding="ascii")
     before = _snapshot(project)
     field = f"'{section}.{bucket}'"
 
@@ -70,12 +91,33 @@ def test_a_single_value_dependency_bucket_is_refused_before_any_write(
         assert result.returncode != 0, f"apm {' '.join(args)} accepted the manifest\n{output}"
         line = 5 if bucket == "apm" else 6
         assert "apm.yml" in output, output
-        assert f"{field} on line {line} must be a list, but it is a single value" in output
-        assert f"Write it as a list: '{bucket}: [{_SCALARS[bucket]}]', then retry." in output
+        assert f"{field} on line {line} must be a list, but it is {kind}" in output
+        assert f"Write it as a list: '{fixes[bucket]}', then retry." in output
         assert "Traceback" not in output, output
         assert _snapshot(project) == before, f"apm {' '.join(args)} changed the project"
 
     # Writing the bucket as a list, as the message says, installs as before.
-    manifest.write_text(_manifest(section, None), encoding="ascii")
+    manifest.write_text(_manifest(section), encoding="ascii")
     again = runner.run(("install",), cwd=project, env=env)
     assert again.returncode == 0, again.stdout + again.stderr
+
+
+@pytest.mark.parametrize("value", ["", "~"], ids=["empty", "null"])
+@pytest.mark.parametrize("bucket", ["apm", "mcp"])
+def test_an_empty_dependency_bucket_installs_and_audits_as_before(
+    tmp_path: Path, apm_binary_path: Path, bucket: str, value: str
+) -> None:
+    """Control (#7081): an empty or null bucket is still an empty list: install and
+    audit --ci pass, and only the other bucket's dependency deploys."""
+    project, env, runner = _world(tmp_path, apm_binary_path)
+    (project / "apm.yml").write_text(_manifest("dependencies", bucket, value), encoding="ascii")
+
+    installed = runner.run(("install",), cwd=project, env=env)
+    audited = runner.run(("audit", "--ci"), cwd=project, env=env)
+
+    output = installed.stdout + installed.stderr + audited.stdout + audited.stderr
+    assert installed.returncode == 0, output
+    assert audited.returncode == 0, output
+    assert "must be a list" not in output, output
+    deployed = (project / ".github" / "instructions" / "alpha.instructions.md").is_file()
+    assert deployed == (bucket == "mcp"), output
