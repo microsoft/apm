@@ -580,25 +580,18 @@ class TestAutoInstallVirtualPackage:
 
         with (
             patch("apm_cli.models.apm_package.DependencyReference.parse", return_value=mock_dep),
-            patch(
-                "apm_cli.core.script_runner.ScriptRunner._auto_install_virtual_package.__wrapped__",
-                return_value=True,
-                create=True,
-            ),
+            patch.object(runner, "_require_dependency_policy"),
             patch(
                 "apm_cli.deps.github_downloader.GitHubPackageDownloader",
                 return_value=mock_downloader,
             ),
+            patch.object(runner, "_add_dependency_to_config") as mock_add_dep,
         ):
-            # Patch at the import-time location used by the method
-            with patch("apm_cli.core.script_runner.ScriptRunner._add_dependency_to_config"):
-                with patch(
-                    "apm_cli.core.script_runner.ScriptRunner._auto_install_virtual_package",
-                    return_value=True,
-                ):
-                    result = runner._auto_install_virtual_package("owner/repo/file.prompt.md")
-                    # When patched, just verify the method doesn't raise
-                    _ = result  # either real or patched
+            result = runner._auto_install_virtual_package("owner/repo/file.prompt.md")
+
+        assert result is True
+        mock_downloader.download_virtual_file_package.assert_called_once_with(mock_dep, target)
+        mock_add_dep.assert_called_once_with("owner/repo/file.prompt.md")
 
     def test_returns_false_on_exception(self) -> None:
         runner = ScriptRunner()
