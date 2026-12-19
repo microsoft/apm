@@ -855,8 +855,8 @@ def validate_link_targets(
     Args:
         content (str): Content to validate links in.
         base_path (Path): Base directory for resolving relative paths.
-        resolver: The compile resolver with the run's contexts registered; a link its
-            compile lookup resolves (a unique bare name across packages) is found (#7157).
+        resolver: The compile resolver with the run's contexts registered; a context link
+            its compile lookup resolves (a unique bare name across packages) is found (#7157).
         source_file: The file *content* comes from, which that lookup resolves against.
 
     Returns:
@@ -884,7 +884,11 @@ def validate_link_targets(
 
         # Resolve and check path
         full_path = _resolve_path(path_part, base_path)
-        if (not full_path or not full_path.exists()) and resolver and source_file:
+        # Only a context link takes the compile lookup, as the rewriter does (#7157).
+        context = "\x00" not in path_part and path_part.endswith(
+            tuple(UnifiedLinkResolver.CONTEXT_EXTENSIONS)
+        )
+        if (not full_path or not full_path.exists()) and resolver and source_file and context:
             full_path = resolver._resolve_compile_link(path_part, source_file) or full_path
         if not full_path or not full_path.exists():
             errors.append(f"Referenced file not found: {path_part} (in link '{text}')")

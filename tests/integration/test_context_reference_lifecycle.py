@@ -467,31 +467,50 @@ def test_a_nested_local_instruction_may_link_the_project_root_context(
     assert _target(project.root, link, compiled) == ".apm/context/arch.context.md"
 
 
-_NOT_FOUND = "Referenced file not found: arch.context.md (in link 'arch')"
+def _non_context_world(tmp_path: Path, binary: Path):
+    """A project instruction links ``docs/guide.md``: not beside the instruction, only at
+    the project root. Compile's lookup is for context links only, so it is not rewritten."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_instruction(
+        project, "local-rules", "---\napplyTo: '**'\n---\nLocal rules: [arch](docs/guide.md).\n"
+    )
+    (project.root / "docs").mkdir()
+    (project.root / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    result = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return project.root, result
 
 
-@pytest.mark.parametrize(
-    ("shippers", "warns"),
-    [(("only",), False), ((), True), (("first", "second"), True)],
-    ids=["unique", "missing", "ambiguous"],
-)
+@pytest.mark.parametrize("world", ["unique", "missing", "ambiguous", "non-context"])
 def test_a_link_compile_resolves_is_never_reported_missing(
-    tmp_path: Path, apm_binary_path: Path, shippers: tuple[str, ...], warns: bool
+    tmp_path: Path, apm_binary_path: Path, world: str
 ) -> None:
     """#7157: a bare name exactly one other package ships is rewritten to that file, and
     compile says nothing about it being missing. Controls: a name no package ships still
-    warns, and a name two packages ship still warns and is named once with both."""
-    project, result = _bare_name_world(tmp_path, apm_binary_path, "arch.context.md", shippers)
+    warns; a name two packages ship still warns and is named once with both; a non-context
+    link compile never rewrites (here present only at the project root) still warns."""
+    if world == "non-context":
+        project, result = _non_context_world(tmp_path, apm_binary_path)
+        missing = "Referenced file not found: docs/guide.md (in link 'arch')"
+    else:
+        shippers = {"unique": ("only",), "missing": (), "ambiguous": ("first", "second")}[world]
+        project, result = _bare_name_world(tmp_path, apm_binary_path, "arch.context.md", shippers)
+        missing = "Referenced file not found: arch.context.md (in link 'arch')"
 
     output = result.stdout + result.stderr
     compiled = project / "AGENTS.md"
     link = _link(compiled.read_text(encoding="utf-8"), "Local")
-    assert (_NOT_FOUND in " ".join(output.split())) is warns, output
-    if not shippers:
-        assert link == "arch.context.md", link
-    elif len(shippers) == 1:
+    assert (missing in " ".join(output.split())) is (world != "unique"), output
+    if world == "unique":
         assert _target(project, link, compiled).endswith("/only/.apm/context/arch.context.md")
+    elif world == "non-context":
+        assert link == "docs/guide.md", link
     else:
         assert link == "arch.context.md", link
+    if world == "ambiguous":
         ambiguous = [line for line in output.splitlines() if "is ambiguous" in line]
         assert len(ambiguous) == 1 and "first" in ambiguous[0] and "second" in ambiguous[0]
