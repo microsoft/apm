@@ -1818,8 +1818,10 @@ def run_baseline_checks(
     if removed_placeholders is not None:
         result.checks.append(removed_placeholders)
     stop = removed_placeholders is not None and fail_fast
-    lockfile_check = (
-        None if stop else (unreadable or _check_lockfile_exists(project_root, manifest))
+    # A lockfile already found unreadable is always reported: later steps (drift) skip
+    # an unreadable lock only when this check says so.
+    lockfile_check = unreadable or (
+        None if stop else _check_lockfile_exists(project_root, manifest)
     )
     if lockfile_check is not None:
         result.checks.append(lockfile_check)
