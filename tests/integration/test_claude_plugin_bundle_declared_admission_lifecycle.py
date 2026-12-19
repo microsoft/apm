@@ -90,3 +90,31 @@ def test_a_bundle_edited_after_packing_is_refused_before_it_is_declared(
     assert result.returncode == 1, _evidence(result)
     assert "integrity" in (result.stdout + result.stderr).lower(), _evidence(result)
     _unchanged(scope, manifest, result)
+
+
+@pytest.mark.parametrize("form", ["folder", "archive"])
+def test_a_bundle_named_without_a_leading_dot_installs_declared(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    """Copilot #7186 install.py:1297: `build/x` is a local folder, never `owner/repo`,
+    and a bare `x.zip` is a bundle archive, never a single-file primitive."""
+    import shutil
+    import zipfile
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    local = scope.root / "build" / bundle.name
+    shutil.copytree(bundle, local)
+    argument = f"build/{bundle.name}"
+    if form == "archive":
+        archive = scope.root / f"{bundle.name}.zip"
+        with zipfile.ZipFile(archive, "w") as handle:
+            for path in sorted(local.rglob("*")):
+                handle.write(path, Path(bundle.name) / path.relative_to(local))
+        argument = archive.name
+
+    result = scope.apm("install", "--no-policy", "--target", "claude", argument)
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve()
+    assert f"./{argument}" in scope.manifest.read_text(encoding="utf-8"), _evidence(result)
