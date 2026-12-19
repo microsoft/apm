@@ -189,17 +189,15 @@ def test_reload_hint_matches_native_declarations(
     assert result.returncode == 0, _evidence(result)
     output = " ".join((result.stdout + result.stderr).split())
     assert "1 native plugin(s) deployed" in output, _evidence(result)
-    summary = next(
-        line for line in result.stdout.splitlines() if "native plugin(s) deployed" in line
-    )
-    for path, label, expected in (
-        (project / ".claude/settings.json", "Claude Code", claude),
-        (project / ".github/copilot/settings.json", "GitHub Copilot", copilot),
+    for path, expected in (
+        (project / ".claude/settings.json", claude),
+        (project / ".github/copilot/settings.json", copilot),
     ):
         settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         assert any(settings.get("enabledPlugins", {}).values()) == expected, _evidence(result)
-        assert (label in summary) == expected, _evidence(result)
+        if path.exists():
+            assert path.relative_to(project).as_posix() in output, _evidence(result)
     assert ("/reload-plugins" in output) == claude, _evidence(result)
-    assert ("Start a new session in GitHub Copilot" in summary) == copilot, _evidence(result)
-    if claude and not copilot:
-        assert "Start a new session, or run /reload-plugins in Claude, to load them." in summary
+    assert ("Start a new session in GitHub Copilot" in output) == copilot, _evidence(result)
+    if claude:
+        assert "Start a new session, or run /reload-plugins in Claude, to load them." in output

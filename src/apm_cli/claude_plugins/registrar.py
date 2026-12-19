@@ -1059,17 +1059,14 @@ def _report(
         files = " and ".join(
             f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
             for h in HARNESSES
-            if h in settings_changed and h in enabled
+            if h in settings_changed
         )
-        where = f" in {files}" if files else ""
-        hint = ""
+        updated = f" Updated {files}." if files else ""
+        logger.tree_item(f"{len(harnesses)} native plugin(s) deployed to {root}/.{updated}")
         if COPILOT in enabled:
-            hint = " Start a new session in GitHub Copilot."
+            logger.tree_item("Start a new session in GitHub Copilot to load them.")
         if CLAUDE in enabled:
-            hint += " Start a new session, or run /reload-plugins in Claude, to load them."
-        logger.tree_item(
-            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
-        )
+            logger.tree_item("Start a new session, or run /reload-plugins in Claude, to load them.")
 
 
 def native_deployed_drift(deploy_root: Path, lockfile: Any) -> list[Any]:
