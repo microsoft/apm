@@ -497,14 +497,9 @@ def install_skill_winners(
     skill_integrator.skill_member_writers = member_writers(
         winners, listings, deployment_plans, lockfile, skill_pairings
     )
-    skill_integrator.skill_tied_sources = {
-        name: {
-            key: source.name
-            for key in keys
-            if key in listings and (source := _skill_source(*listings[key], name)) is not None
-        }
-        for name, keys in winners.tied.items()
-    }
+    skill_integrator.skill_tied_sources = tied_source_names(
+        winners, listings, lockfile, getattr(ctx, "apm_modules_dir", None)
+    )
     # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
 
@@ -841,7 +836,7 @@ def announce_committed_winners(ctx, committed) -> None:
 
 def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diagnostics) -> None:
     """One warning per tie of skills whose source names differ but deploy under one
-    folder name (``Review`` and ``review``, #7083): only the first declared is deployed.
+    folder name (``Review`` and ``review``, #7083): one folder cannot hold both.
 
     A tie of the same source name stays silent (#6300). "Once" comes from the lock
     transition: the warning is printed only when a tied package is new to the lock or
@@ -857,11 +852,52 @@ def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diag
         if not any(_row_changed(prior, committed, key) for key in keys):
             continue
         listed = " and ".join(f"'{named[key]}' (from '{package_label(key)}')" for key in keys)
-        skipped = ", ".join(f"'{package_label(key)}'" for key in keys[1:])
         diagnostics.warn(
-            f"Skills {listed} both deploy as skill '{name}': only '{package_label(keys[0])}' "
-            f"(declared first) is deployed, not {skipped}. Rename one skill to keep both."
+            f"Skills {listed} both deploy as skill '{name}', so one folder cannot hold "
+            "both. Rename one skill to keep both."
         )
+
+
+def tied_source_names(winners: SkillWinners, listings, lockfile, apm_modules_dir):
+    """Each tied skill name's source folder name per package (``Review`` for ``review``).
+
+    A package this run lists is read from its listing; one the lock retains (a
+    targeted install of another package) from its installed tree, so the install
+    that creates a tie names it whichever package it installs (#7083).
+    """
+    sources: dict[str, dict[str, str]] = {}
+    for name, keys in winners.tied.items():
+        named = sources[name] = {}
+        for key in keys:
+            if key in listings:
+                source = _skill_source(*listings[key], name)
+                found = source.name if source is not None else None
+            else:
+                found = _retained_source_name(lockfile, apm_modules_dir, key, name)
+            if found is not None:
+                named[key] = found
+    return sources
+
+
+def _retained_source_name(lockfile, apm_modules_dir, key: str, name: str) -> str | None:
+    """The folder a lock-retained package ships as skill *name*: its native root or a
+    child of ``.apm/skills/`` or ``skills/`` (``None`` when it cannot be read)."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if row is None or apm_modules_dir is None:
+        return None
+    try:
+        root = row.to_dependency_ref().get_install_path(Path(apm_modules_dir))
+        if (root / "SKILL.md").is_file() and promoted_skill_name(root.name) == name:
+            return root.name
+        for container in (root / ".apm" / "skills", root / "skills"):
+            for child in sorted(container.iterdir()) if container.is_dir() else ():
+                if promoted_skill_name(child.name) == name and (child / "SKILL.md").is_file():
+                    return child.name
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def _row_changed(prior, committed, key: str) -> bool:

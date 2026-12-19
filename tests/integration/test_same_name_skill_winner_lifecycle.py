@@ -522,9 +522,7 @@ def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins
         alpha_label, beta_label = f"{HOST}/acme/alpha", f"{HOST}/acme/beta"
         for fact in (f"'Review' (from '{alpha_label}')", f"'review' (from '{beta_label}')"):
             assert fact in line, line
-        assert f"only '{alpha_label}' (declared first) is deployed, not '{beta_label}'" in line, (
-            line
-        )
+        assert "both deploy as skill 'review', so one folder cannot hold both" in line, line
     copies = _review_copies(consumer)
     assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
     assert all("from alpha" in body for body in copies.values()), (copies, text)
@@ -555,3 +553,37 @@ def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins
     assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, output(removed)
     assert all("from beta" in body for body in copies.values()), (copies, output(removed))
     assert _RENAMED_TIE not in removed.stdout, output(removed)
+
+
+def test_installing_a_package_whose_skill_deploys_under_an_installed_name_warns_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7083: alpha (`Review`) is installed; `apm install <beta>` adds beta (`review`).
+
+    That targeted install creates the tie, so it prints the one [!] line naming both
+    source names and packages, though alpha is not reinstalled; alpha's copy stays.
+    A later full install says nothing.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    alpha = _publish_skill(world, "alpha", "Review")
+    beta = _publish_skill(world, "beta", "review")
+    consumer = world.consumer(
+        "consumer", targets=_TARGETS, deps=({"git": remote_url("alpha"), "ref": alpha},)
+    )
+    first = world.apm(consumer, "install")
+    assert "[!]" not in first.stdout, output(first)
+
+    added = world.apm(consumer, "install", f"{remote_url('beta')}#{beta}")
+
+    text = output(added)
+    bangs = [" ".join(line.split()) for line in added.stdout.splitlines() if "[!]" in line]
+    assert len(bangs) == 1 and _RENAMED_TIE in bangs[0], text
+    for fact in (f"'Review' (from '{HOST}/acme/alpha')", f"'review' (from '{HOST}/acme/beta')"):
+        assert fact in bangs[0], bangs
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
+    assert not lock_dep(world.lock(consumer), "acme/beta").get("deployed_files"), text
+
+    again = world.apm(consumer, "install")
+    assert "[!]" not in again.stdout, output(again)

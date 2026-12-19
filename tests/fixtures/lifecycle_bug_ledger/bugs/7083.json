@@ -2,7 +2,7 @@
   "issue": 7083,
   "pr": 7181,
   "fixed_in": "Unreleased",
-  "summary": "Two packages shipping skills whose names differ but normalise to one folder name (Review and review) formed a silent equal-depth tie: promoted_skill_name normalised Review to review before deploy, select_skill_winners gave the name to the first declared package (req-pr-003), and #6300 ties announce nothing, so the other skill was lost with no word. announce_renamed_ties (install/skill_winners.py, after the lock commits) now prints one [!] warning naming both source names, both packages, the kept one and the fix (rename one skill), only for a tie whose source names differ and only when a tied package is new to the lock or resolved differently. A same-name tie stays silent and the winner is unchanged.",
+  "summary": "Two packages shipping skills whose names differ but normalise to one folder name (Review and review) formed a silent equal-depth tie: promoted_skill_name normalised Review to review before deploy, select_skill_winners gave the name to the first declared package (req-pr-003), and #6300 ties announce nothing, so the other skill was lost with no word. announce_renamed_ties (install/skill_winners.py, after the lock commits) now prints one [!] warning naming both source names, both packages and the fix (rename one skill); a package the lock retains (a targeted install of the other) is named from its installed tree, only for a tie whose source names differ and only when a tied package is new to the lock or resolved differently. A same-name tie stays silent and the winner is unchanged.",
   "failure_modes": [
     "outcome"
   ],
@@ -11,8 +11,9 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins"
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_installing_a_package_whose_skill_deploys_under_an_installed_name_warns_once"
   ],
   "why_missed": "The #6300 cells pinned that an equal-depth tie of one skill name is silent, but no cell shipped two source names that normalise to one folder name, so the silent tie also swallowed a skill the user never saw deployed (law: a skipped copy is named).",
-  "negative_control": "src at main 13fe45d6: [case-variant] fails (assert 0 == 1, no warning) while [same-name] and [distinct] (Review + other: both deploy, no [!]) pass. Mutation: announce_renamed_ties without the source-name check -> only [same-name] fails (an exact tie warns). Mutation: without the _row_changed lock-transition gate -> only [case-variant] fails (adding an unrelated dependency warns again). [case-variant] also asserts the tie prints exactly one [!] line in total: the grouped same-name line comes only from deeper (shadowed) claims, never an equal-depth tie."
+  "negative_control": "src at main 13fe45d6: [case-variant] fails (assert 0 == 1, no warning) while [same-name] and [distinct] (Review + other: both deploy, no [!]) pass. Mutation: announce_renamed_ties without the source-name check -> only [same-name] fails (an exact tie warns). Mutation: without the _row_changed lock-transition gate -> only [case-variant] fails (adding an unrelated dependency warns again). [case-variant] also asserts the tie prints exactly one [!] line in total: the grouped same-name line comes only from deeper (shadowed) claims, never an equal-depth tie. The targeted-install cell (alpha installed, then apm install <beta>) fails on main 13fe45d6 and on 0fedc164, where only this run's listings named source names (assert 0 == 1): the retained alpha had no source name."
 }
