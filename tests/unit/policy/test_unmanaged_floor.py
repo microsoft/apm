@@ -11,12 +11,15 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.command_logger import InstallLogger
 from apm_cli.policy.inheritance import (
     floors_to_cache,
     merge_policies,
     resolve_policy_chain,
     with_cached_floors,
 )
+from apm_cli.policy.install_preflight import emit_check_violations
+from apm_cli.policy.models import CheckResult, CIAuditResult
 from apm_cli.policy.policy_checks import _check_unmanaged_files
 from apm_cli.policy.schema import ApmPolicy, UnmanagedFilesPolicy
 
@@ -355,3 +358,42 @@ def test_a_child_excluded_floor_entry_keeps_the_parent_exclude_line(
         ), result.details
     else:
         assert result.details[-1] == "Next: run 'apm install <ref>' to track a flagged file."
+
+
+_MOVE = "Move or delete each listed file, or ask your policy admin to exclude it."
+
+
+@pytest.mark.parametrize("world", ["single-layer", "parent-exclude", "track-only"])
+def test_the_refusal_line_joins_the_next_action_with_one_period(tmp_path: Path, world: str) -> None:
+    # The install refusal appends the field fix to the details, whose next-action line
+    # already ends in a period (#7091, #7100): one period between them, never "..".
+    # The audit JSON and SARIF carry the details, not the joined line.
+    root = _world(tmp_path, ".cursor/rules/x.mdc")
+    chain = {
+        "single-layer": [_layer("deny")],
+        "parent-exclude": [_layer("deny"), _layer(exclude=(".cursor/**",))],
+        "track-only": [_layer("deny"), _layer(directories=("docs",))],
+    }[world]
+    sources = ["file:/p/org.yml", "file:/p/repo.yml"][: len(chain)]
+    policy = resolve_policy_chain(chain, sources)
+
+    result = _check_unmanaged_files(root, None, policy.unmanaged_files)
+
+    (subject,) = result.violation_subjects()
+    assert subject.reason.endswith(f"{result.details[-1]} {_MOVE}"), subject.reason
+    assert ".." not in subject.reason, subject.reason
+    report = CIAuditResult(checks=[result])
+    for rendered in (str(report.to_json()), str(report.to_sarif())):
+        assert _MOVE not in rendered, rendered
+        assert ".." not in rendered, rendered
+
+
+@pytest.mark.parametrize("ending", ["is it?", "a file (b)", "ends here."])
+def test_the_printed_refusal_keeps_exactly_one_separator(capsys, ending: str) -> None:
+    # Only a duplicate period is dropped; "?" and ")" keep their ". " separator.
+    check = CheckResult(name="unmanaged-files", passed=False, message="m", details=[ending])
+
+    emit_check_violations(InstallLogger(verbose=False), check, severity="block", source=None)
+
+    sep = " " if ending.endswith(".") else ". "
+    assert f"-- m: {ending}{sep}{_MOVE}" in capsys.readouterr().err

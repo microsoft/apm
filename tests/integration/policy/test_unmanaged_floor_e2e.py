@@ -324,7 +324,7 @@ _FLAGGED = (
     "2 unmanaged file(s) in governance directories: .github/instructions/rogue.instructions.md "
     "[type: instruction] -- not tracked in apm.lock.yaml, secrets/key.txt -- not tracked in "
     "apm.lock.yaml, Next: run 'apm install <ref>' to track a flagged file, or add a glob to "
-    "unmanaged_files.exclude{remedy} to suppress it{tail}. Move or delete each listed file, or ask "
+    "unmanaged_files.exclude{remedy} to suppress it{tail} Move or delete each listed file, or ask "
     "your policy admin to exclude it."
 )
 _MAIN_FLAGGED = _FLAGGED.format(remedy="", tail=".")

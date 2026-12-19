@@ -198,10 +198,17 @@ class CheckResult:
             reason = f"{self.message}: {', '.join(self.details[:5])}"
         remedy = None
         if self.next_step:  # the install gate names the remedy audit prints (#6968)
-            reason, remedy = f"{reason}. {self.next_step}", PolicyRemedy.DECLARE
+            reason, remedy = _sentences(reason, self.next_step), PolicyRemedy.DECLARE
         if field_fix is None:
             return (PolicySubject(ref=self.name, reason=reason, remedy=remedy),)
-        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=remedy),)
+        return (
+            PolicySubject(ref=field_fix[0], reason=_sentences(reason, field_fix[1]), remedy=remedy),
+        )
+
+
+def _sentences(text: str, tail: str) -> str:
+    """*text* then *tail* as the next sentence: one period between them, never two."""
+    return f"{text} {tail}" if text.endswith(".") else f"{text}. {tail}"
 
 
 def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
