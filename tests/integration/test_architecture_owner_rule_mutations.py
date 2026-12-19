@@ -106,12 +106,6 @@ def _shared_linter_session() -> Iterator[LinterSession]:
         ),
         pytest.param(
             "src/apm_cli/utils/archive.py",
-            "        self._inputs.claim(name, is_dir=False, error_type=error_type)\n",
-            "",
-            id="archive-link-inputs-skip-the-collision-claim",
-        ),
-        pytest.param(
-            "src/apm_cli/utils/archive.py",
             "            claims.check(name, is_dir=False, error_type=error_type)\n",
             "            pass\n",
             id="archive-link-inputs-skip-the-member-claims",
@@ -5483,10 +5477,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-archive-extraction-limits",
         rule_id="transport-platform-archive-extraction-limits",
-        path="src/apm_cli/deps/download_strategies.py",
-        old="return read_zip_member(zf, entry, error_type=ArchiveError)",
-        new='return zf.open(entry, "r").read()',
-        intent="An archive reader reads a zip member directly instead of through the capped owner reader.",
+        path="src/apm_cli/utils/archive.py",
+        old="        self._inputs.claim(name, is_dir=False, error_type=error_type)\n",
+        new="        pass\n",
+        intent="A link left out of a path: install skips the archive's duplicate-entry claims (#7078).",
     ),
     MutationCase(
         guard_id="transport-platform-artifactory-full-commit-sha",
