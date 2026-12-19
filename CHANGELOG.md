@@ -7,50 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-19
-
-### Highlights
-
-- **1.0.0 known issues fixed:** MCP servers of deselected runtimes are retired (#6655, #7136), `target: agents` uninstall removes MCP servers (#7120), team cleanup survives an unwritable personal record (#7150).
-- **Policy:** an enterprise `warn` no longer masks an org `deny` for the same harness folder (#7104).
-- **Faster no-op install:** an unchanged project skips policy, personal-overlay and marketplace loading (#7128, #7155).
-
-### Changed
-
-- Docs: new pages for mixed-tool teams, personal setup and policy on every developer machine; about 40 claims that were false for 1.0 corrected. (#7073)
-- `CONFORMANCE.md` reports APM against OpenAPM 1.0.0 (req-mf-016 clause (h) stays a named gap), and OpenAPM's release ledger records the 1.0.0 files with sha256 digests. (#7113, #7141)
-
-### Fixed
-
-- `apm install` keeps the lock fingerprint of an MCP entry you edited for a deselected runtime, so a later complete install removes it once it matches again. (#6655)
-- A refused MCP retirement under a narrowed `--target` is now retired by a later complete install on another machine, instead of being kept forever. (#7136)
-- `apm audit --ci` reports a refused MCP retirement as pending, and no longer promises a removal `apm install` refuses when no selected target accepts MCP configuration. (#6655, #7145)
-- `apm uninstall` under the deprecated `target: agents` now removes a package's MCP server, and a failed MCP cleanup exits non-zero. (#7120)
-- `apm uninstall` and `apm prune` finish the team cleanup in one run, exit 0, when this clone's personal records cannot be written. (#7150)
-- `apm prune` records a shared local package's parent as `apm install` does, and re-points it to a surviving package when that parent is removed. (#6900, #7151)
-- `apm install` and `apm update` now warn once about an install journal an earlier recovery kept, naming its path and the manual next step. (#6700)
-- A second `apm install` that rewrites `apm.lock.yaml` (for example 0.42's legacy MCP values) now reports "Updated apm.lock.yaml" instead of "No changes". (#7115)
-- `apm install` on an unchanged project is faster: it no longer loads the policy parser, personal-overlay or marketplace code when nothing needs checking. (#7128, #7155)
-- `apm install` reports a primitive several dependencies ship to one path once, as an `[i]` line naming kept and skipped packages. (#7140)
-- `apm install -g` names an edited kept skill copy of a dropped harness as a kept edit to move aside, not a never-converging refresh. (#7149)
-- Kiro hooks declared on Copilot's `userPromptSubmitted` event now get the `UserPromptSubmit` trigger, without a "may not be recognized" warning -- by @Shizoqua (#7135)
-- `apm compile` no longer warns "Referenced file not found" for a bare-name context link it resolved from one package. (#7158)
-
-### Security
-
-- When two parent policies refuse the same harness folder, `apm audit --ci` and `apm install` now apply the stricter action, so an enterprise warning no longer masks an org deny. (#7104)
-
-### Known issues
-
-- `apm install <bundle>` deploys a packed Claude plugin bundle file by file instead of registering it as a native plugin, and drops a hook-less bundle's MCP server without a warning. Workaround: list the bundle directory under `dependencies: apm:` in `apm.yml` (for example `apm: [./path/to/bundle]`) and run `apm install`. (#6823)
-- That workaround does not cover a hook-less bundle at user scope (`apm install -g`): it is parked with a 'Parked native plugin' warning, nothing is deployed, and the command exits 0. There is no workaround in 1.0.1. (#6823, #7152)
-- When a registry dependency selects a subdirectory (`path:`), an archive entry outside that subdirectory that duplicates another entry's path is not yet refused as OpenAPM 1.0.0 req-sc-004 requires; nothing outside the package is written. (#7078)
-- Two packages that ship skills whose names differ only by letter case deploy only the first; rename one of them. (#7083)
-- `apm audit --ci` does not yet flag the removed `<VAR>` MCP placeholders; `apm install` refuses them with the fix to use `${VAR}`. (#7082)
-- A `dependencies.apm:` or `mcp:` value written as a single string instead of a list is ignored without an error; write it as a list. (#7081)
-- When you first record team targets with `apm targets add`, list every harness the team uses; harnesses left out are cleaned on the next install. (#7080)
-- A relative `extends:` path in a policy selected with `APM_POLICY_SOURCE` is not resolved next to the policy file; use an absolute path. (#7087)
-
 ## [1.0.0] - 2026-12-18
 
 ### Highlights
