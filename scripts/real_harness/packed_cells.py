@@ -144,12 +144,22 @@ class PackedCell(probe.Cell):
         return super().apm_install(plugin)
 
     def verdict(self, sig: dict) -> tuple[str, str]:
-        """A packed Claude plugin loads only when its skill loaded too (#5752).
+        """A packed Claude plugin loads only when its skill loaded too (#5752), and at
+        project scope only when ``claude plugin details`` lists it (#7186).
 
         The base cell requires the TUI skill signal only for the normal and
-        worktree envs; a packed bundle proves all three: skill, hook and MCP.
+        worktree envs; a packed bundle proves all three: skill, hook and MCP. User
+        scope is not listed by ``claude plugin details`` for any APM plugin, so the
+        listing gates the project cells only.
         """
         verdict, reason = super().verdict(sig)
         if verdict == "LOADS" and self.harness == "claude" and not sig.get("tui_skill"):
             return "PARTIAL", "missing: tui_skill (the packed skill did not load)"
+        if (
+            verdict == "LOADS"
+            and self.harness == "claude"
+            and self.scope == "project"
+            and not sig.get("details_listed")
+        ):
+            return "PARTIAL", "missing: details_listed (claude plugin details does not list it)"
         return verdict, reason

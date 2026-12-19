@@ -627,6 +627,7 @@ def _packed_signals(**overrides: bool) -> dict:
         "mcp_tools_listed": True,
         "list_mcp_spawned": True,
         "tui_skill": True,
+        "details_listed": True,
     }
     return {**sig, **overrides}
 
@@ -639,6 +640,25 @@ def test_a_packed_claude_cell_without_its_skill_never_loads(tmp_path: Path) -> N
     verdict, reason = cell.verdict(_packed_signals(tui_skill=False))
     assert verdict == "PARTIAL"
     assert "tui_skill" in reason
+
+
+@pytest.mark.parametrize("env", ["packed", "packed-declared"])
+@pytest.mark.parametrize(
+    ("scope", "listed", "verdict"),
+    [("project", True, "LOADS"), ("project", False, "PARTIAL"), ("user", False, "LOADS")],
+    ids=["project-listed", "project-unlisted", "user-unlisted"],
+)
+def test_a_packed_claude_project_cell_loads_only_when_plugin_details_lists_it(
+    tmp_path: Path, env: str, scope: str, listed: bool, verdict: str
+) -> None:
+    """#7186 (QL): at project scope `claude plugin details` must list the packed plugin
+    for LOADS, else PARTIAL. User scope lists no APM plugin, so it never gates there."""
+    cell = packed_cells.PackedCell(tmp_path / "rh", "claude", env, scope)
+
+    got, reason = cell.verdict(_packed_signals(details_listed=listed))
+
+    assert got == verdict, reason
+    assert ("missing: details_listed" in reason) is (verdict == "PARTIAL"), reason
 
 
 def test_the_bundle_tar_is_byte_identical_across_copies_and_clocks(tmp_path: Path) -> None:
