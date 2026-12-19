@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 873,
+  "unmapped_ceiling": 872,
   "ceiling_history": [
     {
       "from": 848,
@@ -4839,7 +4839,9 @@
     {
       "id": "src/apm_cli/integration/base_integrator.py::kept_edit_message | apm install -g",
       "command": "apm install -g",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J37:14",
+      "outcome": "the edited claude skill copy is moved aside, then 'apm install -g' restores APM's copy there and the note survives aside; the next --target codex run names nothing (#6979)"
     },
     {
       "id": "src/apm_cli/integration/base_integrator.py::kept_entry_message | apm install",

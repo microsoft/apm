@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -148,23 +147,7 @@ def _remedies(result) -> list[str]:
     return [part.split("'", 1)[0] for part in out.split(_REMEDY)[1:]]
 
 
-# Released (v0.42.0 identical): without targets: the narrowed run's refresh remedy points
-# at an edited copy no refresh rewrites, so it recurs. Edit kept; the 1.0.1 fix.
-_OMITTED_RECURS = KnownFailure(
-    "#6979",
-    "without targets:, a --target run's refresh remedy for an edited copy recurs",
-    r"a followed remedy is printed again",
-)
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "empty",
-        "explicit",
-        pytest.param("omitted", marks=_OMITTED_RECURS.mark()),
-    ],
-)
+@pytest.mark.parametrize("shape", ["empty", "explicit", "omitted"])
 def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_converges(
     tmp_path: Path, lifecycle_world, shape: str
 ) -> None:
