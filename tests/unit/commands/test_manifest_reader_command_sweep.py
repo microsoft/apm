@@ -101,10 +101,10 @@ def _own_home(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
     monkeypatch.delenv("APM_HOME", raising=False)
 
 
-def _documented() -> set[str]:
+def _documented(lead: str = "refuse such a value before they write anything") -> set[str]:
     text = " ".join(_DOCS.read_text(encoding="utf-8").split())
-    listed = re.search(r"refuse such a value before they write anything:([^.]*)\.", text)
-    assert listed is not None, "manifest-schema.md lost the refusing-command list"
+    listed = re.search(re.escape(lead) + r":([^.;]*)[.;]", text)
+    assert listed is not None, f"manifest-schema.md lost the list after {lead!r}"
     return set(re.findall(r"`apm ([a-z][a-z ]*[a-z])`", listed.group(1)))
 
 
@@ -138,7 +138,7 @@ def test_the_documented_readers_are_exactly_the_commands_that_refuse(
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     from apm_cli import config
 
-    refused: set[str] = set()
+    refused: dict[str, int] = {}
     crashed: dict[str, str] = {}
     for path in _leaves(cli):
         if path in _NOT_RUN:
@@ -154,10 +154,13 @@ def test_the_documented_readers_are_exactly_the_commands_that_refuse(
             crashed[" ".join(path)] = repr(result.exception)  # a traceback, not a refusal
         output = " ".join(result.output.replace("|", " ").split())
         if result.exit_code != 0 and _REFUSAL in output:
-            refused.add(" ".join(path))
+            refused[" ".join(path)] = result.exit_code
 
     assert not crashed, crashed
-    assert refused == _documented()
+    assert set(refused) == _documented()
+    usage_errors = {name for name, code in refused.items() if code == 2}
+    assert usage_errors == _documented("exit 2 through their usage-error path")
+    assert {code for name, code in refused.items() if name not in usage_errors} == {1}
 
 
 def test_config_refuses_a_misshapen_manifest_without_a_traceback(
