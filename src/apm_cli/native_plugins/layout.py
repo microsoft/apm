@@ -54,16 +54,29 @@ def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
 
     A catalog APM did not generate yields nothing; it is never adopted.
     """
+    return frozenset(catalog_sources(root, marketplace))
+
+
+def catalog_sources(root: Path, marketplace: str) -> dict[str, object]:
+    """``{plugin name: source}`` APM's own generated catalog binds (#6826).
+
+    A catalog APM did not generate yields nothing. A name listed twice binds to
+    ``None``: which copy Claude loads is ambiguous, so no binding is proven.
+    """
     catalog = _checked(root, root / CATALOG_RELATIVE)
     if not catalog.is_file():
-        return frozenset()
+        return {}
     try:
         data = json.loads(catalog.read_text(encoding="utf-8"))
         if data.get("name") != marketplace or data.get("owner") != {"name": CATALOG_OWNER}:
-            return frozenset()
-        return frozenset(entry["name"] for entry in data["plugins"])
+            return {}
+        sources: dict[str, object] = {}
+        for entry in data["plugins"]:
+            name = entry["name"]
+            sources[name] = None if name in sources else entry.get("source")
+        return sources
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return frozenset()
+        return {}
 
 
 def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned: bool) -> None:

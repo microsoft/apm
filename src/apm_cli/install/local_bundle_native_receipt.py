@@ -50,7 +50,9 @@ class _Receipt:
         """The receipt bound to *deploy_root*'s real path and scope; empty when there is none.
 
         Read without following a link and only as a regular file. A receipt that
-        cannot be read, or that names another root, raises: nothing is removed.
+        cannot be read, names another root, or is not this version's shape (a
+        ``plugins`` object of record objects) raises: nothing is removed, and audit
+        and revocation never read a malformed receipt as "none registered" (#6826).
         """
         from apm_cli.core.scope import get_apm_home
         from apm_cli.utils.path_security import read_regular_file
@@ -69,32 +71,43 @@ class _Receipt:
             raise BundleNativeError(f"Cannot read {path}: {exc}") from exc
         if not isinstance(data, dict) or data.get("root") != root:
             raise BundleNativeError(f"{path} does not record {root}")
+        plugins = data.get("plugins")
+        if (
+            data.get("version") != _RECEIPT_VERSION
+            or not isinstance(plugins, dict)
+            or not all(isinstance(record, dict) for record in plugins.values())
+        ):
+            raise BundleNativeError(f"{path} is not a version {_RECEIPT_VERSION} receipt")
         receipt.marketplace = str(data.get("marketplace") or "")
         receipt.marketplace_path = str(data.get("marketplace_path") or "")
         receipt.settings = str(data.get("settings") or "")
-        plugins = data.get("plugins")
-        receipt.plugins = dict(plugins) if isinstance(plugins, dict) else {}
+        receipt.plugins = dict(plugins)
         return receipt
 
     def verify(self, deploy_root: Path, *, user_scope: bool) -> None:
         """Refuse a receipt that names anything this route did not write here.
 
         Its binding, settings file and every plugin name must be the ones this
-        route derives for *deploy_root* and lists in its own generated catalog.
+        route derives for *deploy_root*, and its own generated catalog must bind each
+        name to that plugin's folder (``./<name>``), the copy audit hashes (#6826).
+        A receipt that records a registration also refuses a settings file this
+        route writes that is reached through a link (#6826); a first publication
+        asks :func:`refuse_linked_settings` itself.
         """
-        from apm_cli.native_plugins.layout import catalog_plugins
+        from apm_cli.native_plugins.layout import catalog_sources
 
         if not self.plugins:
             return
+        refuse_linked_settings(deploy_root, user_scope=user_scope)
         root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
         expected_path = _binding(deploy_root, user_scope=user_scope)[1]
         settings = _settings_file(deploy_root, user_scope=user_scope)
-        listed = catalog_plugins(root, self.marketplace)
+        sources = catalog_sources(root, self.marketplace)
         if (
             not self.marketplace.startswith(_PROJECT_PREFIX if not user_scope else _USER_PREFIX)
             or self.marketplace_path != expected_path
             or Path(self.settings) != settings
-            or not self.names() <= listed
+            or any(sources.get(name) != f"./{name}" for name in self.names())
         ):
             raise BundleNativeError(f"{self.path} names entries APM did not write here")
 
@@ -146,6 +159,35 @@ def _settings_file(deploy_root: Path, *, user_scope: bool) -> Path:
     from apm_cli.native_plugins.scopes import settings_path
 
     return settings_path(_CLAUDE, user_scope=user_scope, project_root=Path(deploy_root))
+
+
+def refuse_linked_settings(deploy_root: Path, *, user_scope: bool) -> None:
+    """Refuse a settings file this route writes that is reached through a link (#6826).
+
+    The install's scope-aware link policy: at project scope no link below the
+    project, so a project's bundle never writes Claude or Copilot settings outside
+    it; under ``-g``, no link the user does not own (a dotfiles link stays usable).
+
+    cost: one ``lstat`` per path component under the deploy root, per settings file.
+    """
+    from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, settings_path
+    from apm_cli.utils.path_security import first_symlink_component, foreign_user_link
+
+    for harness in (CLAUDE,) if user_scope else (CLAUDE, COPILOT):
+        path = settings_path(harness, user_scope=user_scope, project_root=Path(deploy_root))
+        try:
+            link = (
+                foreign_user_link(path)
+                if user_scope
+                else first_symlink_component(Path(deploy_root), path)
+            )
+        except OSError:
+            link = path
+        if link is not None:
+            raise BundleNativeError(
+                f"{path} is reached through a link ({link}); APM does not write plugin "
+                "settings through it. Replace the link with a regular file, then retry."
+            )
 
 
 def _suppress_copilot(
