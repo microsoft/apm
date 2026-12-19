@@ -15,6 +15,7 @@ one actionable error before any command touches the project.
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -47,18 +48,26 @@ class DuplicateManifestKeyError(InvalidManifestError):
         )
 
 
-def reject_duplicate_manifest_keys(path: Path, text: str) -> None:
-    """Raise :class:`DuplicateManifestKeyError` for a repeated top-level key.
+@functools.lru_cache(maxsize=1)
+def _compose_root(text: str) -> yaml.MappingNode | None:
+    """The manifest's top-level mapping node, built without expanding aliases or merge
+    keys; None for malformed or over-deep YAML, which the bounded loader reports.
 
-    Composing builds the node graph without expanding aliases or merge keys.
-    Malformed or over-deep YAML is left to the bounded manifest loader, which
-    reports it.
-    """
+    One entry: the duplicate-key and bucket checks of one text share one compose."""
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError):
-        return
-    if not isinstance(root, yaml.MappingNode):
+        return None
+    return root if isinstance(root, yaml.MappingNode) else None
+
+
+def reject_duplicate_manifest_keys(path: Path, text: str) -> None:
+    """Raise :class:`DuplicateManifestKeyError` for a repeated top-level key."""
+    _reject_duplicate_keys(path, _compose_root(text))
+
+
+def _reject_duplicate_keys(path: Path, root: yaml.MappingNode | None) -> None:
+    if root is None:
         return
     first_lines: dict[str, int] = {}
     for key_node, _value_node in root.value:
@@ -69,6 +78,51 @@ def reject_duplicate_manifest_keys(path: Path, text: str) -> None:
         if first is not None:
             raise DuplicateManifestKeyError(path, key_node.value, first, line)
         first_lines[key_node.value] = line
+
+
+class DependencyListShapeError(InvalidManifestError):
+    """Raised when ``dependencies.apm`` or ``.mcp`` is not a list (#7081).
+
+    Such a value was skipped, so nothing in that bucket installed and nothing said
+    so. A single value is never read as a one-item list: the fix is the list.
+    """
+
+    def __init__(self, path: Path, field: str, line: int, kind: str, fix: str) -> None:
+        self.path = path
+        self.field = field
+        self.line = line
+        super().__init__(
+            f"{path}: '{field}' on line {line} must be a list, but it is a {kind}, so "
+            f"nothing in it would install. Write it as a list: '{fix}', then retry."
+        )
+
+
+_LIST_SECTIONS = ("dependencies", "devDependencies")
+_LIST_BUCKETS = frozenset({"mcp", "apm"})
+_NULL_TAG = "tag:yaml.org,2002:null"
+
+
+def _reject_single_value_buckets(path: Path, root: yaml.MappingNode | None) -> None:
+    """Raise :class:`DependencyListShapeError` for an ``apm:`` or ``mcp:`` bucket that is
+    a single value or a mapping; an empty bucket stays empty, as before."""
+    for key_node, section_node in root.value if root is not None else ():
+        if key_node.value not in _LIST_SECTIONS or not isinstance(section_node, yaml.MappingNode):
+            continue
+        for bucket_node, value_node in section_node.value:
+            bucket = bucket_node.value
+            if bucket not in _LIST_BUCKETS or isinstance(value_node, yaml.SequenceNode):
+                continue
+            if isinstance(value_node, yaml.ScalarNode):
+                if value_node.tag == _NULL_TAG:
+                    continue
+                from ..utils.credential_rendering import redact_source_echo
+
+                shown = redact_source_echo(value_node.value, value_node.value)
+                kind, fix = "single value", f"{bucket}: [{ascii(shown)[1:-1]}]"
+            else:
+                kind, fix = "mapping", f"{bucket}: [...]"
+            line = bucket_node.start_mark.line + 1
+            raise DependencyListShapeError(path, f"{key_node.value}.{bucket}", line, kind, fix)
 
 
 class ManifestAnchorError(InvalidManifestError):
@@ -158,6 +212,7 @@ def check_manifest_text(path: str | Path, text: str) -> str:
         manifest_path = Path(path)
         reject_duplicate_manifest_keys(manifest_path, text)
         reject_manifest_anchors(manifest_path, text)
+        _reject_single_value_buckets(manifest_path, _compose_root(text))
         _checked_texts.put(text, True)
     return text
 

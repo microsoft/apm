@@ -2,6 +2,8 @@
 
 ## String forms (in apm.yml `dependencies.apm`)
 
+`dependencies.apm` and `dependencies.mcp` (and their `devDependencies` twins) are lists. A single value such as `apm: ./pkg` is refused with the fix: write `apm: [./pkg]`.
+
 ```yaml
 dependencies:
   apm:
