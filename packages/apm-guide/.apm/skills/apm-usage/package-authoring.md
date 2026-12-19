@@ -606,7 +606,8 @@ Reference files that instructions link to, kept in `.apm/context/` (or
 from its own instruction: the instruction's own package wins over a same-name
 file elsewhere. Exception: if a package links a context file by path and also
 registers one with the same file name, install points the link at the
-registered copy. A bare name resolves only when exactly one package ships it;
+registered copy (a link with a `#fragment` or `?query` keeps the linked file).
+A bare name resolves only when exactly one package ships it;
 otherwise compile warns and leaves the link as written. A path that names no
 file never falls back to another package's copy. A link that leaves its
 package (`../` or a symlink) is left as written and named. Qualified
