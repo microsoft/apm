@@ -14,8 +14,7 @@
   "why_missed": "the #6826 plugin-root skip covered hook JSON files and MCP servers only; no cell put a ${CLAUDE_PLUGIN_ROOT} hook in a packed Markdown frontmatter, and the share-line cell ran only against a manifest with no dependencies: key",
   "regression_tests": [
     "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written",
-    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_root_reference_to_a_shipped_folder_keeps_the_native_route",
-    "tests/unit/commands/test_pack.py::TestRenderBundleResult::test_the_share_line_says_how_to_merge_into_existing_dependencies"
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_root_reference_to_a_shipped_folder_keeps_the_native_route"
   ],
   "negative_control": "#6826 5e2f760d src: test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written fails for both command and skill (the file is deployed with the unresolved ${CLAUDE_PLUGIN_ROOT} hook and no skip line prints)"
 }
