@@ -80,16 +80,14 @@ def install_local_bundle(  # noqa: PLR0913
     legacy_skill_paths: bool = False,
     rejected_flags: dict[str, object],
     allow_executables: dict | None = None,
+    trust_bin: bool | None = None,
     create_config: bool = True,
     policy_fetch_result=None,
     before_deploy=lambda: None,
 ) -> None:
-    """Deploy a local bundle into project / user scope.
-
-    Validates rejected flags, verifies bundle integrity, resolves install
-    targets, deploys files, and persists ``local_deployed_files`` to the
-    (project or user) lockfile.  Cleans up tarball extraction on exit.
-    """
+    """Deploy a local bundle into project / user scope: validate rejected flags, verify
+    bundle integrity, resolve targets, deploy files, persist ``local_deployed_files`` to
+    the (project or user) lockfile, and clean up tarball extraction on exit."""
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -293,6 +291,7 @@ def install_local_bundle(  # noqa: PLR0913
             user_scope=global_,
             logger=logger,
             deploy_root=project_root,
+            trust_bin=trust_bin,
         )
 
         deploy = functools.partial(
