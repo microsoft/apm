@@ -485,20 +485,21 @@ def _non_context_world(tmp_path: Path, binary: Path):
     return project.root, result
 
 
-@pytest.mark.parametrize("world", ["unique", "missing", "ambiguous", "non-context"])
+@pytest.mark.parametrize("world", ["unique", "missing", "ambiguous", "non-context", "fragment"])
 def test_a_link_compile_resolves_is_never_reported_missing(
     tmp_path: Path, apm_binary_path: Path, world: str
 ) -> None:
     """#7157: a bare name exactly one other package ships is rewritten to that file, and
     compile says nothing about it being missing. Controls: a name no package ships still
     warns; a name two packages ship still warns and is named once with both; a non-context
-    link compile never rewrites (here present only at the project root) still warns."""
+    link and a context link with a #fragment, which compile never rewrites, still warn."""
     if world == "non-context":
         project, result = _non_context_world(tmp_path, apm_binary_path)
         missing = "Referenced file not found: docs/guide.md (in link 'arch')"
     else:
-        shippers = {"unique": ("only",), "missing": (), "ambiguous": ("first", "second")}[world]
-        project, result = _bare_name_world(tmp_path, apm_binary_path, "arch.context.md", shippers)
+        shippers = {"missing": (), "ambiguous": ("first", "second")}.get(world, ("only",))
+        written = "arch.context.md#intro" if world == "fragment" else "arch.context.md"
+        project, result = _bare_name_world(tmp_path, apm_binary_path, written, shippers)
         missing = "Referenced file not found: arch.context.md (in link 'arch')"
 
     output = result.stdout + result.stderr
@@ -509,6 +510,8 @@ def test_a_link_compile_resolves_is_never_reported_missing(
         assert _target(project, link, compiled).endswith("/only/.apm/context/arch.context.md")
     elif world == "non-context":
         assert link == "docs/guide.md", link
+    elif world == "fragment":  # the rewriter takes no context link with a #fragment
+        assert link == "arch.context.md#intro", link
     else:
         assert link == "arch.context.md", link
     if world == "ambiguous":
