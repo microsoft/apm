@@ -50,7 +50,7 @@ def test_detector_script_passes_bash_syntax_check():
     )
 
 
-def test_critical_paths_file_lists_known_directories():
+def test_critical_paths_file_lists_known_paths():
     assert PATHS_FILE.is_file(), f"critical_paths.txt missing at {PATHS_FILE}"
     paths = [
         line.strip()
@@ -58,11 +58,11 @@ def test_critical_paths_file_lists_known_directories():
         if line.strip() and not line.strip().startswith("#")
     ]
     assert paths, "critical_paths.txt MUST list at least one path"
-    # Every listed path MUST resolve to a real directory in the repo.
+    # Every listed path MUST resolve to a real directory or file in the repo.
     for p in paths:
         resolved = REPO_ROOT / p
-        assert resolved.is_dir(), (
-            f"critical_paths.txt references {p!r} but {resolved} "
+        assert resolved.is_dir() or resolved.is_file(), (
+            f"critical_paths.txt references path {p!r} but {resolved} "
             f"does not exist. Either fix the typo or remove the entry."
         )
     # Sanity: must include the four critical paths named by the
@@ -167,6 +167,27 @@ def test_detector_fires_on_substantive_critical_path_add(tmp_path):
     )
     assert "Mode B detector" in out.stdout
     assert "apm-spec-waiver" in out.stdout
+
+
+@pytest.mark.parametrize("cited", [False, True], ids=["uncited-fires", "cited-passes"])
+def test_detector_covers_the_target_vocabulary_file(tmp_path, cited):
+    """A change to the target vocabulary (core/target_catalog.py) needs a spec citation."""
+    repo = _make_repo(tmp_path)
+    target = repo / "src" / "apm_cli" / "core" / "target_catalog.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(f"ALIAS_{i} = 'agy{i}'" for i in range(40)) + "\n")
+    if cited:
+        (repo / "tests" / "spec_conformance" / "test_new_citation.py").write_text(
+            'import pytest\n\n\n@pytest.mark.req("req-tg-008")\ndef test_cited():\n    assert True\n'
+        )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "target vocabulary change")
+    out = _run_detector(repo)
+    expected = 0 if cited else 1
+    assert out.returncode == expected, (
+        f"target_catalog.py change (cited={cited}) MUST exit {expected}; got "
+        f"{out.returncode}\nstdout: {out.stdout}\nstderr: {out.stderr}"
+    )
 
 
 def test_detector_respects_waiver_trailer(tmp_path):
