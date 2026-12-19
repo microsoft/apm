@@ -548,7 +548,7 @@ The value MUST be a bare hostname: no scheme, port, or path. Each manifest uses 
 
 Contains three OPTIONAL lists: `apm` for agent primitive packages, `mcp` for MCP servers, and `lsp` for LSP servers. Each list entry is either a string shorthand or a typed object. Additional keys MAY be present for future dependency types; conforming resolvers MUST ignore unknown keys for resolution but MUST preserve them when reading and rewriting manifests.
 
-An `apm` or `mcp` value that is not a list, such as a single string (`apm: ./pkg`) or a mapping, is refused by every command that reads `apm.yml`, naming the field, its line and the fix: write it as a list (`apm: [./pkg]`). An empty value is an empty list.
+An `apm` or `mcp` value that is not a list, such as a single string (`apm: ./pkg`) or a mapping, is refused by `apm install`, `apm update` and `apm audit`, naming the field, its line and the fix: write it as a list (`apm: ["./pkg"]`). An empty value is an empty list.
 
 ---
 

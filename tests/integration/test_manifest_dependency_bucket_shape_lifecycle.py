@@ -7,7 +7,7 @@ installed or changed, and ``apm audit`` reports the same; the list form behaves 
 before. P-INV-I7 -- nothing is skipped silently and a failed command preserves state.
 OWNER: ``models/manifest_io.py`` (``check_manifest_text``), the read owner every
 ``apm.yml`` read routes through, so every command refuses the same manifest.
-CELL: OP={install, audit, audit --ci} SRC=local PRIM={apm, mcp} SCOPE=project
+CELL: OP={install, update, audit, audit --ci} SRC=local PRIM={apm, mcp} SCOPE=project
 SECTION={dependencies, devDependencies} LOCK=converged-from-the-list-form.
 """
 
@@ -36,7 +36,7 @@ _SHAPES = {
     "single": (
         {"apm": "./pkgs/alpha", "mcp": "srv"},
         "a single value",
-        {"apm": "apm: [./pkgs/alpha]", "mcp": "mcp: [srv]"},
+        {"apm": 'apm: ["./pkgs/alpha"]', "mcp": 'mcp: ["srv"]'},
     ),
     "mapping": (
         {"apm": "{path: ./pkgs/alpha}", "mcp": _MCP_ENTRY},
@@ -84,7 +84,7 @@ def test_a_single_value_dependency_bucket_is_refused_before_any_write(
     before = _snapshot(project)
     field = f"'{section}.{bucket}'"
 
-    for args in (("install",), ("audit",), ("audit", "--ci")):
+    for args in (("install",), ("update",), ("audit",), ("audit", "--ci")):
         result = runner.run(args, cwd=project, env=env)
         # audit --ci wraps its message across table rows: drop the borders, then join.
         output = " ".join((result.stdout + result.stderr).replace("|", " ").split())

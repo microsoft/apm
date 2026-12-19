@@ -15,7 +15,7 @@ one actionable error before any command touches the project.
 
 from __future__ import annotations
 
-import functools
+import json
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -48,17 +48,21 @@ class DuplicateManifestKeyError(InvalidManifestError):
         )
 
 
-@functools.lru_cache(maxsize=1)
 def _compose_root(text: str) -> yaml.MappingNode | None:
     """The manifest's top-level mapping node, built without expanding aliases or merge
     keys; None for malformed or over-deep YAML, which the bounded loader reports.
 
-    One entry: the duplicate-key and bucket checks of one text share one compose."""
-    try:
-        root = yaml.compose(text, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):
-        return None
-    return root if isinstance(root, yaml.MappingNode) else None
+    The duplicate-key and bucket checks of one text share one compose, through a
+    one-entry memo that, like the others, never keeps an oversized text."""
+    root = _composed_roots.get(text)
+    if root is _TextMemo._MISS:
+        try:
+            root = yaml.compose(text, Loader=yaml.SafeLoader)
+        except (yaml.YAMLError, RecursionError):
+            root = None
+        root = root if isinstance(root, yaml.MappingNode) else None
+        _composed_roots.put(text, root)
+    return root
 
 
 def reject_duplicate_manifest_keys(path: Path, text: str) -> None:
@@ -102,14 +106,36 @@ _LIST_BUCKETS = frozenset({"mcp", "apm"})
 _NULL_TAG = "tag:yaml.org,2002:null"
 
 
+def _effective_items(node: yaml.MappingNode) -> list[tuple[str, yaml.ScalarNode, yaml.Node]]:
+    """``(key, key node, value node)`` for each scalar key *node* holds once its ``<<``
+    merges are applied: an explicit key wins, then earlier merged mappings win over
+    later ones, as the loader merges them. A non-scalar key is left to the loader."""
+    items: dict[str, tuple[yaml.ScalarNode, yaml.Node]] = {}
+    pending = [node]
+    while pending:
+        mapping = pending.pop(0)
+        merged: list[yaml.MappingNode] = []
+        for key_node, value_node in mapping.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            if key_node.tag == _MERGE_TAG:
+                sources = (
+                    value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
+                )
+                merged.extend(source for source in sources if isinstance(source, yaml.MappingNode))
+                continue
+            items.setdefault(key_node.value, (key_node, value_node))
+        pending[:0] = merged
+    return [(key, key_node, value_node) for key, (key_node, value_node) in items.items()]
+
+
 def _reject_single_value_buckets(path: Path, root: yaml.MappingNode | None) -> None:
     """Raise :class:`DependencyListShapeError` for an ``apm:`` or ``mcp:`` bucket that is
     a single value or a mapping; an empty bucket stays empty, as before."""
-    for key_node, section_node in root.value if root is not None else ():
-        if key_node.value not in _LIST_SECTIONS or not isinstance(section_node, yaml.MappingNode):
+    for section, _key_node, section_node in _effective_items(root) if root is not None else ():
+        if section not in _LIST_SECTIONS or not isinstance(section_node, yaml.MappingNode):
             continue
-        for bucket_node, value_node in section_node.value:
-            bucket = bucket_node.value
+        for bucket, bucket_node, value_node in _effective_items(section_node):
             if bucket not in _LIST_BUCKETS or isinstance(value_node, yaml.SequenceNode):
                 continue
             if isinstance(value_node, yaml.ScalarNode):
@@ -118,11 +144,12 @@ def _reject_single_value_buckets(path: Path, root: yaml.MappingNode | None) -> N
                 from ..utils.credential_rendering import redact_source_echo
 
                 shown = redact_source_echo(value_node.value, value_node.value)
-                kind, fix = "single value", f"{bucket}: [{ascii(shown)[1:-1]}]"
+                # A quoted string: the fix keeps one string (no YAML retyping, no split).
+                kind, fix = "single value", f"{bucket}: [{json.dumps(shown)}]"
             else:
                 kind, fix = "mapping", f"{bucket}: [...]"
             line = bucket_node.start_mark.line + 1
-            raise DependencyListShapeError(path, f"{key_node.value}.{bucket}", line, kind, fix)
+            raise DependencyListShapeError(path, f"{section}.{bucket}", line, kind, fix)
 
 
 class ManifestAnchorError(InvalidManifestError):
@@ -203,6 +230,7 @@ class _TextMemo:
 
 
 _checked_texts = _TextMemo(256)
+_composed_roots = _TextMemo(1)
 _parsed_texts = _TextMemo(256)
 
 
