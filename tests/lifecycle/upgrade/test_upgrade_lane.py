@@ -114,12 +114,21 @@ WINDOWS_RECREATED_ROOT = KnownFailure(
 )
 
 
-def _producer_reruns() -> list[pytest.MarkDecorator]:
-    return [WINDOWS_RECREATED_ROOT.mark()] if sys.platform == "win32" else []
+# 0.42.0 shipped the Windows recreated-root fix (#6594): its producers rerun clean.
+_FIXED_6332 = producers.version_key("0.42.0")
+
+
+def _refuses_recreated_root(producer: str) -> bool:
+    """Whether *producer* is a release that refuses its recreated root on Windows."""
+    return sys.platform == "win32" and producers.version_key(producer) < _FIXED_6332
+
+
+def _producer_reruns(producer: str) -> list[pytest.MarkDecorator]:
+    return [WINDOWS_RECREATED_ROOT.mark()] if _refuses_recreated_root(producer) else []
 
 
 _ON_WINDOWS_PRODUCER_RERUNS = (
-    WINDOWS_RECREATED_ROOT.mark() if sys.platform == "win32" else (lambda test: test)
+    WINDOWS_RECREATED_ROOT.mark() if _refuses_recreated_root(N_1) else (lambda test: test)
 )
 # The kept 0.40.x pair runs released builds in every phase, candidates included; on
 # Windows each refuses the recreated root (#6332). Pinned to those versions, so the
@@ -142,7 +151,7 @@ WINDOWS_FAULT_BASELINE = KnownFailure(
     r"(?s)producer baseline 'install' by \S+ exit 1:.*appears to have been recreated",
 )
 _ON_WINDOWS_FAULT_AS_U2 = (
-    WINDOWS_FAULT_BASELINE.mark() if sys.platform == "win32" else (lambda test: test)
+    WINDOWS_FAULT_BASELINE.mark() if _refuses_recreated_root(N_1) else (lambda test: test)
 )
 
 
@@ -151,7 +160,7 @@ def _matrix() -> list:
     for producer in producers.producers(CANDIDATE):
         for world in sorted(BUILDERS):
             known = KNOWN_RED.get((producer, world))
-            marks = [known.mark()] if known else _producer_reruns()
+            marks = [known.mark()] if known else _producer_reruns(producer)
             cells.append(pytest.param(producer, world, marks=marks, id=f"{producer}-{world}"))
     return cells
 
