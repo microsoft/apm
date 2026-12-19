@@ -21,6 +21,14 @@ UNKNOWN_RUNTIMES: Any = object()
 UNRESOLVED_RUNTIMES: Any = object()
 
 
+class _NoMcpRuntime(tuple):
+    """No selected target takes MCP config: an empty selection, which a run that declares
+    MCP refuses before any cleanup (#7092). Outside this module it reads as ``()``."""
+
+
+NO_MCP_RUNTIME: Any = _NoMcpRuntime()
+
+
 def mcp_destination_file(path: str) -> str:
     """The canonical form of an MCP config file path: resolved, normcased (#6655)."""
     return os.path.normcase(os.path.realpath(path))
@@ -208,6 +216,7 @@ def mcp_runtime_selection(
     manifest: Any = None,
     exclude: str | None = None,
     recorded: bool = False,
+    declares_mcp: bool = False,
 ) -> Any:
     """The runtimes a run writes MCP config to: the one source install and audit read (#6655).
 
@@ -217,7 +226,8 @@ def mcp_runtime_selection(
     Audit resolves from :func:`audit_mcp_write_inputs` of *manifest* at the
     deployment root. Resolution here is read only and quiet. When the chain cannot
     decide, that install stops before any cleanup: :data:`UNRESOLVED_RUNTIMES`,
-    which holds on every runtime and earns no removal promise.
+    which holds on every runtime and earns no removal promise. So does a run that
+    *declares_mcp* while no selected target takes MCP config (#7092).
     """
     inputs = None
     if recorded:
@@ -230,7 +240,9 @@ def mcp_runtime_selection(
     if inputs is None:
         inputs = audit_mcp_write_inputs(manifest, project_root, user_scope)
     runtimes = None if inputs is None else _resolve_quietly(inputs, exclude)
-    return UNRESOLVED_RUNTIMES if runtimes is None else runtimes
+    if runtimes is None or (runtimes is NO_MCP_RUNTIME and declares_mcp):
+        return UNRESOLVED_RUNTIMES
+    return runtimes
 
 
 class _Silent:
@@ -242,7 +254,10 @@ class _Silent:
 
 def _resolve_quietly(inputs: McpWriteInputs, exclude: str | None) -> tuple[str, ...] | None:
     from apm_cli.core.scope import InstallScope
-    from apm_cli.integration.mcp_integrator_install import resolve_mcp_targets
+    from apm_cli.integration.mcp_integrator_install import (
+        refuses_without_mcp_runtime,
+        resolve_mcp_targets,
+    )
 
     try:
         with quiet_resolution():
@@ -262,6 +277,8 @@ def _resolve_quietly(inputs: McpWriteInputs, exclude: str | None) -> tuple[str, 
             )
     except Exception:  # an unloadable configuration: that install stops too
         return None
+    if targets.runtimes is None and refuses_without_mcp_runtime(inputs.decision):
+        return NO_MCP_RUNTIME
     return tuple(targets.runtimes or ())
 
 
