@@ -946,6 +946,29 @@ def test_prune_rewrites_a_removed_declaring_parent_as_install_records_it(
     }
     assert frozen.exit_code == 0, frozen.output
     assert (project / "apm.lock.yaml").read_bytes() == pruned
+    # A fresh resolve re-spells only the alias identity prune keeps on purpose (the
+    # #5386 blocker: re-keying would move the copy); every other byte is unchanged.
+    resolved = _run(project, "install", "--no-frozen")
+    monkeypatch.chdir(tmp_path)
+    assert resolved.exit_code == 0, resolved.output
+    after = (project / "apm.lock.yaml").read_bytes()
+    fresh = {row["name"]: row for row in _rows(project)}
+    changed = {
+        (name, field)
+        for name in rows.keys() | fresh.keys()
+        for field in (rows.get(name) or {}).keys() | (fresh.get(name) or {}).keys()
+        if (rows.get(name) or {}).get(field) != (fresh.get(name) or {}).get(field)
+    }
+    assert changed == {("p2", "repo_url"), ("p2", "local_path"), ("p3", "resolved_by")}
+    respelled = pruned
+    for line, fresh_line in (
+        (b"- repo_url: _local/p2-link\n", b"- repo_url: _local/p2\n"),
+        (b"  local_path: ../p2-link\n", b"  local_path: ../p2\n"),
+        (b"  resolved_by: _local/p2-link\n", b"  resolved_by: _local/p2\n"),
+    ):
+        assert respelled.count(line) == 1, line
+        respelled = respelled.replace(line, fresh_line)
+    assert after == respelled
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
