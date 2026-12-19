@@ -30,7 +30,7 @@
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_the_declared_route_writes_or_names_a_root_mcp_json_server",
     "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_an_approved_plugin_root_lsp_server_is_skipped_and_named",
-    "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_a_bundle_mcp_server_the_route_cannot_read_is_named",
+    "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_a_type_less_command_server_in_a_bundle_installs_as_stdio",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_credential_in_its_path",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_literal_credential_the_command_hid",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_label_never_prints_on_the_skip_line",
