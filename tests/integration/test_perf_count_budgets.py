@@ -514,6 +514,41 @@ def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _newest_change_ns(root: Path) -> int:
+    """The latest mtime or ctime of any entry under *root* (never following a link)."""
+    newest = 0
+    for folder, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            info = os.lstat(os.path.join(folder, name))
+            newest = max(newest, info.st_mtime_ns, info.st_ctime_ns)
+    return newest
+
+
+def _wait_until_settled(root: Path) -> None:
+    """Start the re-pass only once every input it reads is past the racy grain.
+
+    A no-op re-pass records its verdict, and the read set keys a file the run
+    opened by its stat tuple unless it changed within ``RACY_GRAIN_NS`` before
+    the record is issued; then it also hashes the file (the git-index rule,
+    install/read_set.py). Back to back, how much of the previous journey is
+    still racy depends on the runner's speed, so apm.lock.yaml was read 25 or 26
+    times. A real re-pass comes later: the world waits out the grain (polled
+    against the owner's constants), so the count is the settled one.
+    """
+    from apm_cli.install.read_set import RACY_GRAIN_NS, TICK_LAG_NS
+
+    newest = _newest_change_ns(root)
+    deadline = time.time_ns() + 10 * (RACY_GRAIN_NS + TICK_LAG_NS)
+    while time.time_ns() - newest <= RACY_GRAIN_NS + TICK_LAG_NS:
+        now = time.time_ns()
+        if now > deadline:
+            pytest.fail(
+                f"inputs under {root} never settled: newest change {newest} ns, now {now} ns "
+                "(clock skew or a future timestamp)"
+            )
+        time.sleep(TICK_LAG_NS / 1e9)
+
+
 def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     with serve_offline((), work / "world") as world:
         isolated = world.isolated
@@ -536,6 +571,8 @@ def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             ("install-g-14-plugins", plugins.new),
             ("install-g-23-plugins-repass", (*plugins.pre, *plugins.new)),
         ):
+            if journey == "install-g-23-plugins-repass":
+                _wait_until_settled(work / "world")
             world.reset_traffic()
             result, counts = run_counted(
                 [*install, *map(str, paths)],

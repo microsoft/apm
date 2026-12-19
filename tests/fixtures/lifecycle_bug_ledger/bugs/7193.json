@@ -1,0 +1,19 @@
+{
+  "issue": 7193,
+  "pr": 7196,
+  "fixed_in": "Unreleased",
+  "summary": "On Debian and Ubuntu system Python 3.12, tempfile binds _rmtree = shutil.rmtree at import and cleans every TemporaryDirectory through that reference. The read set wraps shutil.rmtree only when a run starts, so the cleanup of plugin_parser's normalization scratch in the resolve threads looked like an fd-relative listing and removal; snapshot() refused, and a converged apm install -g re-pass never wrote its verdict record, so the documented replay never happened. read_set.start() now also swaps tempfile's bound reference for its rmtree wrapper (install/read_set_rmtree.py), and stop() restores it.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "CI and the release binary run upstream CPython, whose tempfile calls shutil.rmtree at run time, so the wrapper always saw the cleanup; no cell ran the re-pass record with a tempfile that bound rmtree before the read set started.",
+  "regression_tests": [
+    "tests/integration/test_repass_record_bound_tempfile.py::test_a_re_pass_records_its_verdict_when_tempfile_binds_rmtree",
+    "tests/integration/test_read_set.py::test_a_tempfile_cleanup_through_a_bound_rmtree_is_judged_as_rmtree"
+  ],
+  "negative_control": "tests/integration/test_read_set.py::test_a_listing_by_fd_outside_an_rmtree_still_makes_no_snapshot: an fd listing outside any rmtree still refuses the record. The journey cell's upstream leg keys exactly the same multiset of paths as the bound leg, with only the named world-derived name families normalized. Mutation: removing the tempfile._rmtree swap in read_set_rmtree.install() turns both regression cells red (no record, listed a directory by fd).",
+  "component_only": "oracle: the journey cell already drives the shipped apm command through the plugin world with the distro build simulated by a sitecustomize; a lifecycle replay would need a Debian interpreter in CI and would model nothing more"
+}
