@@ -319,8 +319,15 @@ def transitive_local_identity(
     return replace(
         sub_dep,
         declaring_parent=declaring_parent,
-        anchored_local_path=portable_anchor_identity(anchored, root),
+        anchored_local_path=anchored_identity(anchored, root),
     )
+
+
+def anchored_identity(anchored: Path, root: Path | None) -> str:
+    """The anchor of record for the resolved directory *anchored*: its stored spelling,
+    then :func:`portable_anchor_identity`. The one derivation install writes and a
+    frozen install recomputes (req-mf-016 (h), #7048)."""
+    return portable_anchor_identity(stored_directory(anchored, root), root)
 
 
 def declared_dir(base: Path, local_path: str) -> Path:

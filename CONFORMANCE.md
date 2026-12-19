@@ -102,7 +102,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-mf-013](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-013) | MUST | 4.5 | consumer | active | 7 / 8 | - |
 | [req-mf-014](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-014) | MUST | 4.2.3 | producer | active | 1 / 2 | - |
 | [req-mf-015](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-015) | MUST | 4.2.3 | producer | active | 2 / 3 | - |
-| [req-mf-016](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-016) | MUST | 4.3.5 | consumer | partial | 3 / 3 | - |
+| [req-mf-016](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-016) | MUST | 4.3.5 | consumer | partial | 5 / 5 | - |
 | [req-mf-017](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-017) | MUST | 4.7 | producer | active | 11 / 12 | - |
 | [req-mf-018](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-018) | MUST | 4.6.1 | consumer | active | 5 / 6 | - |
 | [req-mf-019](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-019) | MUST | 4.2.4 | consumer | active | 1 / 2 | - |
@@ -220,7 +220,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 - amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, which v0.1 requires rejecting; every other unregistered value is rejected
 
 ### req-mf-016
-- amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))
+- amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, the clause (h) disclosure and the clause (h) frozen anchor recompute (#6781; (e)(2) #6818; (h) recompute #7048); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3))
 
 ### req-pl-001
 - amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py

@@ -300,3 +300,93 @@ def _find_parents(
             f"(local_path={dep.local_path!r}) is not a local dependency in the lockfile"
         )
     return matches
+
+
+def frozen_anchor_mismatches(lockfile: LockFile, project_root: Path) -> list[str]:
+    """One reason per local entry whose recorded anchor a frozen install cannot confirm.
+
+    OpenAPM req-mf-016 (h), amendment 0.1.93: a frozen install recomputes each
+    local entry's anchor from its ``local_path`` and the source directory of its
+    ``declaring_parent`` (the project root when that field is absent) and fails
+    closed, naming the entry, when it cannot be recomputed or differs from the
+    recorded ``anchored_local_path``. An entry that lacks both fields (written
+    before them, or root-declared) is not judged for their absence alone; a
+    replacement anchors on the consumer root and is not a declared edge. Older
+    locks keep working: a row written before ``declaring_parent`` existed anchors
+    through its ``resolved_by`` parent, and a legacy anchor spelling (absolute, pre-#5418;
+    another case, pre-#5424) that names the same directory is the same anchor.
+    Cost: one ``resolve`` per local entry and declaring ancestor; no read.
+    """
+    from apm_cli.deps.local_identity import anchored_identity
+
+    root = project_root.resolve()
+    cache: dict[str, Path] = {}
+    reasons: list[str] = []
+    for dep in lockfile.get_package_dependencies():
+        if not dep.is_local_source or dep.replacement is not None:
+            continue
+        if not dep.anchored_local_path and not dep.declaring_parent:
+            continue
+        key = dep.get_unique_key()
+        if not dep.anchored_local_path:
+            reasons.append(
+                f"{key}: apm.lock.yaml records declaring_parent {dep.declaring_parent} "
+                "but no anchored_local_path to confirm"
+            )
+            continue
+        try:
+            anchored = _declared_anchor(dep, lockfile, root, cache, seen=set())
+        except LocalResolutionError as exc:
+            reasons.append(f"{key}: its anchor cannot be recomputed ({exc})")
+            continue
+        recomputed = anchored_identity(anchored, root)
+        if not _same_anchor(dep.anchored_local_path, recomputed, anchored, root):
+            reasons.append(
+                f"{key}: its anchor recomputes to {recomputed}, but apm.lock.yaml "
+                f"records anchored_local_path {dep.anchored_local_path}"
+            )
+    return sorted(reasons)
+
+
+def _declared_anchor(
+    dep: LockedDependency,
+    lockfile: LockFile,
+    root: Path,
+    cache: dict[str, Path],
+    *,
+    seen: set[str],
+) -> Path:
+    """The real directory *dep* names: its ``local_path`` under its ``declaring_parent``'s."""
+    key = dep.get_unique_key()
+    if key in cache:
+        return cache[key]
+    if key in seen:
+        raise LocalResolutionError(f"declaring_parent chain of {key} is cyclic")
+    seen.add(key)
+    if dep.replacement is not None and dep.is_local_source:
+        anchored = dep.replacement.local_source_path(root)
+    elif not dep.is_local_source or not dep.local_path:
+        raise LocalResolutionError(f"{key} is not a local entry with a local_path")
+    elif dep.declaring_parent:
+        parent = lockfile.get_dependency(dep.declaring_parent)
+        if parent is None:  # a dangling parent never falls back (req-mf-016 (h))
+            raise LocalResolutionError(
+                f"declaring_parent {dep.declaring_parent} is not an entry of apm.lock.yaml"
+            )
+        anchored = _join(_declared_anchor(parent, lockfile, root, cache, seen=seen), dep.local_path)
+    else:  # root-declared (the project root), or written before declaring_parent existed
+        anchored = resolve_local_dep_dir(dep, lockfile, root)
+    cache[key] = anchored
+    return anchored
+
+
+def _same_anchor(recorded: str, recomputed: str, anchored: Path, root: Path) -> bool:
+    """Whether the recorded anchor names the recomputed directory: the same spelling, or a
+    legacy spelling of the same directory (an absolute anchor, another case)."""
+    if recorded == recomputed:
+        return True
+    named = Path(recorded) if Path(recorded).is_absolute() else root / recorded
+    try:
+        return os.path.samefile(named, anchored)
+    except OSError:
+        return False

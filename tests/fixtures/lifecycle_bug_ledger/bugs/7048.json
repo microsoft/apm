@@ -1,0 +1,19 @@
+{
+  "issue": 7048,
+  "fixed_in": "Unreleased",
+  "summary": "A frozen install never recomputed a local dependency's anchor (OpenAPM req-mf-016 (h)): a lock row whose declaring_parent named another local package, so its anchor recomputes to another directory, still installed with exit 0. apm install --frozen now recomputes each local row's anchored_local_path from its local_path and its declaring_parent's directory (the project root without one) and fails closed, naming the row and writing nothing.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "why_missed": "The frozen local-content verdict walks local edges by their resolved_by chain and compares lock keys and content hashes, never the recorded declaring_parent or anchored_local_path, so no cell built a lock whose recorded anchor fields disagree while its keys and content still match; the conformance statement listed clause (h) as unevidenced but no cell pinned the gap.",
+  "regression_tests": [
+    "tests/integration/test_frozen_local_anchor_lifecycle.py::test_a_frozen_install_recomputes_each_local_anchor_and_fails_closed[declaring-parent-elsewhere]",
+    "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_recomputes_from_the_declaring_parent_or_the_project_root",
+    "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_never_fails_an_entry_that_predates_both_fields"
+  ],
+  "negative_control": "tests/integration/test_frozen_local_anchor_lifecycle.py::test_a_frozen_install_recomputes_each_local_anchor_and_fails_closed[matching-anchor] and [stale-declaring-parent] (a declaring_parent naming a row a 1.0.0 prune removed, resolved_by intact) install with exit 0 before and after the fix; a row lacking both fields, a root-declared row with a matching anchor and a row with no declaring_parent whose anchor recomputes from the project root are not refused (the two spec cells). Mutation: frozen_anchor_mismatches returning [] (main's behaviour) turns the refusal cell red."
+}

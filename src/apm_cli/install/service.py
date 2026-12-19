@@ -655,6 +655,10 @@ class InstallService:
         refuse_frozen_retirements(request, lockfile, lockfile_path.parent)
         InstallService._refuse_frozen_dropped_targets(request, lockfile, lockfile_path)
         InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)
+        from apm_cli.install.frozen_anchor import frozen_anchor_refusal
+
+        if (anchor_refusal := frozen_anchor_refusal(request, lockfile, lockfile_path)) is not None:
+            raise anchor_refusal  # req-mf-016 (h): a local anchor that no longer recomputes
 
     @staticmethod
     def _refuse_frozen_dropped_targets(

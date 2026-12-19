@@ -365,7 +365,10 @@ Otherwise the path is absolute: a package in another repository, or sharing only
 drive. `apm install` prints one `[i]` line for each such absolute path (in CI, a
 `[local-path]` label instead of the path). Lockfiles written before this rule
 keep working with `--frozen`; the next `apm install` re-keys those rows in
-place, keeping their owners. Entries for non-default hosts prefix the key with the lowercased
+place, keeping their owners. `apm install --frozen` recomputes each such anchor
+from the row's `local_path` and the directory of its `declaring_parent` (the
+project root when the row has none). If the anchor differs or cannot be
+recomputed, the install stops, names the row and writes nothing. Entries for non-default hosts prefix the key with the lowercased
 host (`host/owner/repo`), so `github.com/team/skills` and
 `gitea.myorg.com/team/skills` can coexist without overwriting each other, and
 host casing cannot create duplicate keys. A non-default `port` names another

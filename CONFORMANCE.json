@@ -1161,6 +1161,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_never_fails_an_entry_that_predates_both_fields",
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_recomputes_from_the_declaring_parent_or_the_project_root",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
@@ -1168,11 +1170,13 @@
       "conformance_class": "consumer",
       "id": "req-mf-016",
       "keyword": "MUST",
-      "partial": "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))",
+      "partial": "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, the clause (h) disclosure and the clause (h) frozen anchor recompute (#6781; (e)(2) #6818; (h) recompute #7048); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3))",
       "section": "4.3.5",
       "status": "partial",
-      "test_count": 3,
+      "test_count": 5,
       "tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_never_fails_an_entry_that_predates_both_fields",
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_frozen_anchor_recomputes_from_the_declaring_parent_or_the_project_root",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"

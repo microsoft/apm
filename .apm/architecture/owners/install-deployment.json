@@ -156,6 +156,7 @@
       "selectors": [
         "src/apm_cli/install/service.py",
         "src/apm_cli/install/ci_frozen.py",
+        "src/apm_cli/install/frozen_anchor.py",
         "src/apm_cli/install/frozen_mcp_drift.py",
         "src/apm_cli/install/frozen_retirement.py",
         "src/apm_cli/install/frozen_selection.py",
