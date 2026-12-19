@@ -129,13 +129,14 @@ def declared_route_targets(
         return None
     if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
         return None
+    root = Path.home() if global_ else Path.cwd()
+    _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
+    if not any(getattr(resolved, "name", None) == CLAUDE for resolved in targets):
+        return None  # no Claude target: nothing of the bundle is read for routing
     manifest = claude_manifest_path(Path(source))
     if manifest is None or not _routes_declared(Path(source), manifest, bundle_info, global_):
         return None
-    root = Path.home() if global_ else Path.cwd()
-    _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
-    claude = any(getattr(resolved, "name", None) == CLAUDE for resolved in targets)
-    return targets if claude else None
+    return targets
 
 
 # D6 = B (QL 00:05): a Claude plugin bundle with a manifest installs the same shape

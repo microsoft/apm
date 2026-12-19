@@ -913,6 +913,11 @@ def integrate_local_bundle(
     )
     # A frontmatter hook needs the plugin loaded whole, which only -g does for this bundle.
     _md_fix = _root_fix if user_scope else FRONTMATTER_ROOT_FIX
+    # Only a Claude plugin bundle's Markdown can name ${CLAUDE_PLUGIN_ROOT}; each file
+    # is read once for every target (cost: one frontmatter read per such .md file).
+    _md_roots: dict[str, str | None] | None = (
+        {} if getattr(bundle_info, "format", None) == "claude-plugin" else None
+    )
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -1015,8 +1020,17 @@ def integrate_local_bundle(
                 ):
                     _skips.append((_rel_norm, _skip_warning))
                 continue
-            if _hooks_approved_bundle and (
-                _root_skip := markdown_plugin_root_skip(_rel_norm, src, _md_fix)
+            if (
+                _hooks_approved_bundle
+                and _md_roots is not None
+                and _rel_norm.endswith(".md")
+                and (
+                    _root_skip := _md_roots.setdefault(
+                        _rel_norm, markdown_plugin_root_skip(_rel_norm, src, _md_fix)
+                    )
+                    if _rel_norm not in _md_roots
+                    else _md_roots[_rel_norm]
+                )
             ):
                 _skips.append((_rel_norm, _root_skip))  # FU-6826a: never written broken
                 continue

@@ -795,6 +795,13 @@ def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
             found[exec_type] = None
     if _publisher_skill_bins(root):
         found["bin"] = None
+    if EXEC_TYPE_HOOKS not in found:
+        from .frontmatter_hooks import hooked_skill_files
+
+        # A skill frontmatter hook is a hooks item of the plugin (hook_item_files):
+        # a native plugin carrying one is gated, and parked, like one with hook files.
+        if hooked_skill_files(root):
+            found[EXEC_TYPE_HOOKS] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
