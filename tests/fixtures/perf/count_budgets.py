@@ -27,6 +27,8 @@ TREE_JOURNEYS = (
     "install-cold",
     "install-warm",
     "install-noop",
+    # The repeat no-op (#3+): it replays install-noop's verified-state record (#7116).
+    "install-noop-replay",
     "outdated",
     "update",
     "install-cold-auth",
@@ -151,6 +153,12 @@ def slack(measured: int, jitter: int = 0) -> int:
     return max(1, math.ceil(measured * 0.05), jitter + 1 if jitter else 0)
 
 
+# Budgeted only on a journey that carries its row; on any other journey it is
+# reported (a note on every run), never an unbudgeted overage (#7116).
+IMPORT_MODULES = "import.modules"
+_ROW_OPT_IN = frozenset({IMPORT_MODULES})
+
+
 def counter_slack(counter: str, measured: int) -> int:
     """*counter*'s headroom over *measured*: :func:`slack` with its ``AA_JITTER`` entry."""
     return slack(measured, AA_JITTER.get(counter, 0))
@@ -165,6 +173,8 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> FlatCou
     # Engine invariants, present only when a journey counts them (#5838).
     calls = counts.get("calls") or {}
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
+    # The most modules one apm process imported: a startup's fixed cost (#7116).
+    flat[IMPORT_MODULES] = int(counts.get("modules", 0))
     observed = FlatCounts(sorted(flat.items()))
     observed.readers = readers(counts)
     # apm's own dist-info RECORD bytes the build identity hashes: reported, not budgeted.
@@ -212,6 +222,8 @@ def compare(
     for counter in sorted(set(observed) | set(rows)):
         value = observed.get(counter, 0)
         row = rows.get(counter)
+        if row is None and counter in _ROW_OPT_IN:
+            continue
         budget = int(row["budget"]) if row else 0
         if counter == POOLED_CONNECTS and row is not None:
             over += _pooled_connects(journey, value, budget, observed.get("http.requests", 0))

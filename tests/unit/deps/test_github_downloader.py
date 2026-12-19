@@ -607,10 +607,33 @@ class TestEnterpriseHostHandling:
 class TestErrorHandling:
     """Test error handling scenarios."""
 
-    def test_network_timeout_handling(self):
-        """Test handling of network timeouts."""
-        # Would require mocking network timeouts
-        pass
+    def test_network_timeout_handling(self, tmp_path):
+        """A clone rejected for a network timeout raises RuntimeError with the git error cause."""
+        from git.exc import GitCommandError
+
+        with patch.dict(os.environ, {}, clear=True), _CRED_FILL_PATCH:
+            downloader = GitHubPackageDownloader()
+        resolved = ResolvedReference(
+            original_ref="owner/timeout-repo#main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        )
+        git_error = GitCommandError(
+            ["git", "clone"],
+            128,
+            stderr="fatal: unable to access 'https://github.com/owner/timeout-repo.git/': Connection timed out",
+        )
+
+        with (
+            patch.object(downloader, "resolve_git_reference", return_value=resolved),
+            patch.object(downloader, "_clone_with_fallback", side_effect=git_error),
+            pytest.raises(RuntimeError) as exc_info,
+        ):
+            downloader.download_package("owner/timeout-repo", tmp_path / "pkg")
+
+        assert "Failed to clone repository owner/timeout-repo:" in str(exc_info.value)
+        assert exc_info.value.__cause__ is git_error
 
     def test_authentication_failure_handling(self, tmp_path):
         """A clone rejected for bad credentials surfaces the auth guidance, not raw git output."""

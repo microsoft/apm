@@ -165,23 +165,25 @@ def _committed_lockfile(apm_dir: Path) -> str | None:
 def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: Path) -> None:
     """Replay the deploy journal and manifest record a killed install left (#4863, #5454).
 
-    The one recovery owner: every install entry that mutates deployed state
-    calls it under the lifecycle lock, before it changes anything. A journal
-    that cannot be proven against the deployment ledger, or a path that
-    cannot be restored, keeps the journal, names each path and raises
-    ``InstallFailureAlreadyRendered``.
+    The one recovery owner: every install entry that mutates deployed state calls it
+    under the lifecycle lock, first. A journal it cannot prove against the ledger, or
+    a path it cannot restore, keeps the journal, names each path and raises
+    ``InstallFailureAlreadyRendered``; a store kept earlier is named once (#6470).
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.deploy_replay_state import PRIOR_LOCK, ledger_hashes
     from apm_cli.install.deploy_snapshot import JournalReplayError, replay_abandoned_journals
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
+    from apm_cli.install.retained_journal import is_retained, name_retained
     from apm_cli.install.transaction_journal import _deploy_root_of, _receipts_directory
 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
-        stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        listed = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        # A kept store is never replayed, so it never orders replay before apm.yml (#6470).
+        stores = [store for store in listed if not is_retained(store)]
         from apm_cli.install.deploy_replay_state import recall_settled_commit, settle_commit_marker
 
         recall_settled_commit(apm_dir)  # a recovery killed before it published (#7007)
@@ -228,6 +230,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
         if sys.exc_info()[0] is None:
             settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
+            name_retained()
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:

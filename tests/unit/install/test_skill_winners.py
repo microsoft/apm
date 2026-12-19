@@ -951,6 +951,35 @@ def test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target(t
     assert list(_CLAIMS[run]) == [(real.resolve() / "style.instructions.md").as_posix()]
 
 
+def test_two_losers_whose_names_print_alike_are_counted_apart(tmp_path) -> None:
+    """#7075 review: the same-name line groups skipped packages by their raw owner key,
+    never by sanitized text, so two non-ASCII owners that print alike count as two."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.integration.same_name_winners import claim
+    from apm_cli.utils.diagnostics import CATEGORY_SAME_NAME, DiagnosticCollector
+
+    class _Run:
+        pass
+
+    run = _Run()
+    target = tmp_path / ".github" / "agents" / "reviewer.agent.md"
+    target.parent.mkdir(parents=True)
+    claim(run, target, "acme/lead")
+    diagnostics = DiagnosticCollector()
+    for owner in ("acme/caf\u00e9", "acme/caf\u00e8"):
+        integrator = SimpleNamespace(_overwrite_gate=SimpleNamespace(session=run, owner=owner))
+        BaseIntegrator._lost_same_name_claim(
+            integrator, target, ".github/agents/reviewer.agent.md", diagnostics, contested=True
+        )
+
+    lines = [d.message for d in diagnostics.by_category().get(CATEGORY_SAME_NAME, [])]
+    assert len(lines) == 1, lines
+    assert "3 packages ship this file" in lines[0], lines
+    assert lines[0].endswith("skipped acme/caf?, acme/caf?."), lines
+
+
 def test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands(
     tmp_path, monkeypatch
 ) -> None:

@@ -1,0 +1,18 @@
+{
+  "issue": 7126,
+  "pr": 7136,
+  "fixed_in": "Unreleased",
+  "summary": "An edited Claude registry MCP server, redeclared self-defined for codex only and installed with --target claude, refused its retirement and left the server listed beside an empty mcp_target_servers map, the shape an authored-empty map has. pending_mcp_rows read it as hands-off, so on a machine without the write receipt a complete install never retired the restored entry and kept an edited one silently. An authored empty map is now hands-off only where the lock's recorded declaration (mcp_configs) still deploys to the row's runtime (kept_verdict.declares_runtime); a runtime it no longer selects holds the refused deselection's pending retirement (#4864). No lock field changes.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.diagnostics_match_lock",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refusal_under_a_narrowed_target_stays_pending_on_another_machine"
+  ],
+  "why_missed": "Every refused-deselection cell installed with the full target set, which kept the other runtime's claim in the map, so the writer never produced an empty map beside a listed server; the #6655 hands-off rule was proven only against authored-empty maps whose declaration still selected the runtime, and no cell combined a narrowed --target refusal with a second machine (law: the lock's ownership state means one thing whoever wrote it).",
+  "negative_control": "On 03fe83c2 all four cells are red: the restored entry stays in the claude config after the complete install, and the edited one is kept with no 'Kept MCP server' remedy. Mutation: _deployment_legacy._authored_hands_off ignores the recorded declaration (returns True for every listed server) -> only the four new cells fail; test_an_authored_empty_ownership_map_is_hands_off_for_audit_and_install, test_an_empty_map_still_retires_a_fingerprinted_row_the_lock_no_longer_lists and test_install_without_mcp_respects_explicit_empty_ownership stay green (4 failed, 7 passed)."
+}

@@ -519,3 +519,20 @@ def workspace_marked(workspace: Path) -> bool:
         return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
     except OSError:
         return True  # it cannot be ruled out: the reader stops on what it can read
+
+
+def invocation_user_scope() -> bool:
+    """Whether the running ``apm`` command was invoked at user scope (``-g``).
+
+    Read from the Click invocation, so a refusal raised below a command that
+    does not thread its scope still renders the remedy for that scope. Outside
+    a Click invocation (library use) the scope is the project.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    while ctx is not None:
+        if ctx.params.get("global_"):
+            return True
+        ctx = ctx.parent
+    return False

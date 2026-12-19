@@ -20,7 +20,7 @@ from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.console import _rich_warning
+from apm_cli.utils.console import _rich_info, _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -212,24 +212,30 @@ def untrusted_baseline_message(
     )
 
 
-def kept_edit_message(entry: str, *, user_scope: bool, proven_edit: bool) -> str:
+def kept_edit_message(
+    entry: str, *, user_scope: bool, proven_edit: bool, command: str | None = None
+) -> str:
     """Name a managed file install kept, and the runnable way past it.
 
     *proven_edit* means the file differs from the bytes APM recorded deploying;
     otherwise no receipt or locked render proves APM wrote it (#4360).
+    *command* is the install that restores this file when a plain one would
+    not (a copy in a target or layout outside this run, #6979).
     """
     from apm_cli.core import remediation
 
     # Restore, or keep the edit by exporting it; never a --force overwrite,
     # which would also deploy despite critical security findings (RA-008).
+    restore = remediation.KEPT_FILE_RESTORE.with_command(
+        command or ("apm install -g" if user_scope else remediation.KEPT_FILE_RESTORE.command)
+    )
     if user_scope:
         # export-patch reads the project lock only; user scope can only restore.
-        restore = remediation.KEPT_FILE_RESTORE.with_command("apm install -g")
         return remediation.kept_file_message(entry, _kept_reason(proven_edit), restore)
     return remediation.kept_file_message(
         entry,
         _kept_reason(proven_edit),
-        remediation.KEPT_FILE_RESTORE,
+        restore,
         remediation.LOCAL_EDITS_EXPORT,
     )
 
@@ -1084,7 +1090,7 @@ class BaseIntegrator:
         already match the file (not *contested*) loses it silently: it never reports a
         path the winner holds, so a named install never moves the recorded owner (#6693).
         """
-        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claims_message
         from apm_cli.utils.diagnostics import printable_ascii_text
 
         gate = getattr(self, "_overwrite_gate", None)
@@ -1096,15 +1102,17 @@ class BaseIntegrator:
             return False
         if not contested:
             return True
-        message = lost_claim_message(
-            printable_ascii_text(rel_path),
-            printable_ascii_text(winner),
-            printable_ascii_text(gate.owner),
-        )
+        # Group on the raw path and owner keys; sanitized text is for display only, so two
+        # owners that print alike stay two skipped packages (#7075 review).
+        path = printable_ascii_text(rel_path)
         if diagnostics is not None:
-            diagnostics.warn(message)
+            diagnostics.same_name_grouped(
+                f"same-name:{rel_path}",
+                gate.owner,
+                lambda losers: lost_claims_message(path, winner, losers),
+            )
         else:
-            _rich_warning(message)
+            _rich_info(lost_claims_message(path, winner, [gate.owner])[0])
         return True
 
     def _check_adopt_or_skip(

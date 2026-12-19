@@ -445,6 +445,7 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
+        self._lockfile_watch: tuple[object, int] | None = None  # (lock path, publishes)
         self._personal_changed = 0  # personal (receipted) files written or retired
         self._kept_edited: set[str] = set()  # edited files kept in place, each named once
         self._kept_unverified: set[str] = set()  # kept because APM could not read them
@@ -637,6 +638,30 @@ class InstallLogger(CommandLogger):
     def record_lockfile_write(self) -> None:
         """Keep metadata-only persistence out of the unchanged summary."""
         self._lockfile_written = True
+
+    def watching_lockfile(self, apm_dir):
+        """Watch the scope's apm.lock.yaml for the summary; returns *apm_dir* (#7112).
+
+        The summary asks the lockfile's one write owner whether this command
+        published, staged or removed it since, so a lock any writer rewrote (an MCP
+        config, a team-harness record) never reads as "No changes". Nothing is read.
+        """
+        from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_write_authority import lockfile_publishes
+
+        path = get_lockfile_path(apm_dir)
+        self._lockfile_watch = (path, lockfile_publishes(path))
+        return apm_dir
+
+    def _lockfile_changed(self) -> bool:
+        if self._lockfile_written:
+            return True
+        if self._lockfile_watch is None:
+            return False
+        from apm_cli.deps.lockfile_write_authority import has_staged_lockfile, lockfile_publishes
+
+        path, publishes = self._lockfile_watch
+        return lockfile_publishes(path) != publishes or has_staged_lockfile(path) is not None
 
     def record_personal_changes(self, count: int) -> None:
         """Personal-harness files this run wrote or retired: never an unchanged run."""
@@ -1466,7 +1491,7 @@ class InstallLogger(CommandLogger):
                 f"Removed {count} stale MCP {noun}{timing_suffix}.",
                 symbol="sparkles",
             )
-        elif self._lockfile_written:
+        elif self._lockfile_changed():
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
         elif self._personal_changed:
             count = self._personal_changed

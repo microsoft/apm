@@ -26,10 +26,13 @@ import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.invocation_memo import memoized_per_invocation
 
-from .discovery_support import PolicyFetchResult
+if TYPE_CHECKING:
+    from .discovery_support import PolicyFetchResult
+
 
 SEAM_ENV = "APM_TEST_ADMIN_POLICY_FILE"
 _REQUIRED_KEY = "required"
@@ -556,8 +559,6 @@ def _read_layers() -> tuple[_AdminRead, ...]:
 
 def _layers_snapshot() -> tuple[_AdminRead, ...]:
     """The admin layers read now, silently: :func:`_read_layers` without its notice."""
-    import yaml
-
     reads = []
     try:
         candidates = _candidates()
@@ -566,6 +567,8 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
     for path, label, system in candidates:
         try:
             raw = read_trusted(path, system=system)
+            import yaml  # only a layer file read pays the parser (#7116)
+
             document = _parse(path, raw, yaml)
         except AdminFileAbsent:
             if system:
@@ -583,6 +586,14 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
         required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
         reads.append(_AdminRead(AdminPolicyFile(path, label, required, system), raw, None))
     return tuple(reads)
+
+
+def _fetch_result(**fields: Any) -> PolicyFetchResult:
+    """A discovery result; its module (YAML, the policy schema) loads only when a layer
+    needs one, so a run with no admin file never imports it (#7116)."""
+    from .discovery_support import PolicyFetchResult
+
+    return PolicyFetchResult(**fields)
 
 
 def _labelled(exc: AdminPolicyRefused, label: str) -> AdminPolicyRefused:
@@ -716,7 +727,7 @@ def admin_layer_for(
     if refusal is not None:
         from .selected_source import selected_source_failure
 
-        refused = PolicyFetchResult(error=refusal, outcome="cache_miss_fetch_fail")
+        refused = _fetch_result(error=refusal, outcome="cache_miss_fetch_fail")
         return None, selected_source_failure(refused, "", label=ADMIN_FILE_LABEL)
     return discover_admin_layer(project_root, no_cache=no_cache, cache_only=cache_only, rows=rows)
 
@@ -830,7 +841,7 @@ def discover_admin_layer(
     composed: PolicyFetchResult | None = None
     for read in _read_layers():
         if read.refused is not None:
-            failed = PolicyFetchResult(error=str(read.refused), outcome="cache_miss_fetch_fail")
+            failed = _fetch_result(error=str(read.refused), outcome="cache_miss_fetch_fail")
             label = read.refused.label or ADMIN_FILE_LABEL
             rows.append(layer_row(label, failed))
             return None, selected_source_failure(failed, "", label=label)
@@ -838,7 +849,7 @@ def discover_admin_layer(
         try:
             result = _admin_chain(layer, read.raw)
         except AdminPolicyRefused as exc:
-            failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+            failed = _fetch_result(error=str(exc), outcome="cache_miss_fetch_fail")
             rows.append(layer_row(layer.label, failed))
             return None, selected_source_failure(failed, "", label=refused_label(layer.label))
         rows.append(layer_row(layer.label, result))
@@ -883,7 +894,7 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
             policy, warnings = load_policy_text(raw.decode("utf-8"))
         except (UnicodeDecodeError, PolicyValidationError) as exc:
             error = f"Invalid policy file {path}: {exc}"
-            raise _ChainStop(PolicyFetchResult(error=error, outcome="malformed")) from exc
+            raise _ChainStop(_fetch_result(error=error, outcome="malformed")) from exc
         yield path, raw, policy, warnings
         if not policy.extends:
             return
@@ -891,14 +902,14 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
         target = _resolve_local_extends(path, policy.extends)
         loop = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
         if len(visited) + 1 >= MAX_CHAIN_DEPTH:
-            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
+            raise _ChainStop(_fetch_result(error=loop, outcome="incomplete_chain"))
         try:
             raw, identity = read_trusted_file(target, system=layer.system)
         except AdminFileAbsent as exc:
             error = f"Policy chain incomplete: {target} does not exist"
-            raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain")) from exc
+            raise _ChainStop(_fetch_result(error=error, outcome="incomplete_chain")) from exc
         if identity in visited:
-            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
+            raise _ChainStop(_fetch_result(error=loop, outcome="incomplete_chain"))
         visited.add(identity)
         path = target
 
@@ -940,7 +951,7 @@ def _admin_chain(layer: AdminPolicyFile, raw: bytes) -> PolicyFetchResult:
     policies = [policy for _path, _raw, policy, _found in chain.files]
     warnings = [line for *_rest, found in chain.files for line in found]
     merged = resolve_policy_chain(list(reversed(policies)))
-    return PolicyFetchResult(
+    return _fetch_result(
         policy=merged,
         source=layer.label,
         outcome=merged_outcome(merged, ()),

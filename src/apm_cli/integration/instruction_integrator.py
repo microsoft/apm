@@ -124,6 +124,7 @@ class InstructionIntegrator(BaseIntegrator):
         # Claude rule path -> (identity, label, content) the first package wrote
         # this install; install order is declaration order, so it wins (#5343).
         self._claude_rule_writers: dict[Path, tuple[str, str, str]] = {}
+        self._claude_rule_loser_labels: dict[str, str] = {}
         # One compiled-coverage snapshot per project root for this install.
         self._compiled_coverage: dict[Path, Any] = {}
         # Routing verdicts per root and directory for this install (#4787).
@@ -696,12 +697,16 @@ class InstructionIntegrator(BaseIntegrator):
         if winner is None or winner[0] == identity or winner[2] == content:
             return False
         if diagnostics is not None and winner[0] != ".":
-            name = source_file.name.removesuffix(".instructions.md")
-            kept, skipped = printable_ascii_text(winner[1]), printable_ascii_text(package)
-            diagnostics.warn(
-                f"{printable_ascii_text(rel_path)}: {kept} and {skipped} both ship an "
-                f"instruction named '{printable_ascii_text(name)}'; kept {kept}'s (declared "
-                f"first), skipped {skipped}'s. Rename one of the instruction files."
+            name = printable_ascii_text(source_file.name.removesuffix(".instructions.md"))
+            kept, path = printable_ascii_text(winner[1]), printable_ascii_text(rel_path)
+            # Group on the package identity, never its display name: two packages that
+            # share a name stay two skipped packages (#7075 review).
+            labels = self._claude_rule_loser_labels
+            labels[identity] = printable_ascii_text(package)
+            diagnostics.same_name_grouped(
+                f"same-name:{rel_path}",
+                identity,
+                lambda losers: _lost_rule_message(path, name, kept, [labels[x] for x in losers]),
             )
         return True
 
@@ -1374,3 +1379,17 @@ def _require_locked_source(lockfile, dep, install_path: Path, project_root: Path
             "hash recorded in apm.lock.yaml, so its Claude rules cannot be rendered. "
             f"{PACK_INSTALLED_FILE_TAMPERED.bind(path=cached).sentence()}"
         )
+
+
+def _lost_rule_message(rel_path: str, name: str, kept: str, losers: list[str]) -> tuple[str, str]:
+    """The one line for a Claude rule path several packages ship, and its detail (#7075)."""
+    message = (
+        f"{rel_path}: {len(losers) + 1} packages ship an instruction named '{name}'; "
+        f"kept {kept}'s (declared first), skipped {', '.join(losers)}."
+    )
+    detail = "\n".join(
+        f"{loser}'s copy is not deployed: {kept}'s wins. Rename one of the instruction "
+        "files to deploy both."
+        for loser in losers
+    )
+    return message, detail

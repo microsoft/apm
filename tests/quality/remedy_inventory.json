@@ -3950,6 +3950,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_bundle_native.py::_bin_untrusted | apm install --trust-bin {package}",
+      "command": "apm install --trust-bin {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "bin-executables-untrusted"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_bundle_native.py::uninstall_by_name_remedy | apm uninstall -g <installed-name>",
       "command": "apm uninstall -g <installed-name>",
       "placeholders": [
@@ -3988,11 +3998,6 @@
       ],
       "step": "J12:1",
       "outcome": "the edited deployed skill is restored to its locked content (SKILL.md lacks the local note); apm audit --ci then exits 0"
-    },
-    {
-      "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install <bundle-path>",
@@ -4237,7 +4242,7 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4245,7 +4250,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install -g",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
@@ -5238,12 +5243,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{flags}{...}",
-      "command": "apm install{flags}{...}",
+      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{...} --target {names}{...}",
+      "command": "apm install{...} --target {names}{...}",
       "placeholders": [
         "{...}",
-        "{flags}"
-      ]
+        "{names}"
+      ],
+      "step": "J37:14",
+      "outcome": "the edited claude skill copy is moved aside, then the printed 'apm install -g --target codex,claude' restores APM's copy into claude and the note survives aside; the next --target codex run names nothing (#6979)"
     },
     {
       "id": "src/apm_cli/integration/skill_discovery.py::SkillDiscovery.add_hint | apm install {package} {selection}",
@@ -6399,6 +6406,14 @@
       "placeholders": [],
       "catalog": [
         "kept-mcp-entries"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/kept_mcp_audit.py::pending_mcp_retirements.checked | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-row-unclaimed"
       ]
     },
     {

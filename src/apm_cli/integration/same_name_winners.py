@@ -239,12 +239,24 @@ def claim(scope: Any, path: Path, owner: str) -> str:
     return held[0]
 
 
-def lost_claim_message(rel_path: str, winner: str, loser: str) -> str:
-    """The one warning for a same-name primitive a later package does not deploy."""
-    from apm_cli.install.skill_winners import package_label
+def lost_claims_message(rel_path: str, winner: str, losers: list[str]) -> tuple[str, str]:
+    """The one line for a deployed path several packages ship, and its verbose detail (#7075).
 
-    winner, loser = package_label(winner), package_label(loser)
-    return (
-        f"{rel_path}: {winner} and {loser} both ship this file; kept {winner}'s "
-        f"(shallower, or declared first), skipped {loser}'s. Rename one of the files."
+    Keeping the shallower or first-declared copy is the expected dedup, so the line
+    counts the packages and names the kept and skipped ones; the per-package remedy
+    is the detail.
+    """
+    from apm_cli.install.skill_winners import package_label
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    winner = printable_ascii_text(package_label(winner))
+    skipped = [printable_ascii_text(package_label(loser)) for loser in losers]
+    message = (
+        f"{rel_path}: {len(skipped) + 1} packages ship this file; kept {winner}'s "
+        f"(shallower, or declared first), skipped {', '.join(skipped)}."
     )
+    detail = "\n".join(
+        f"{loser}'s copy is not deployed: {winner}'s wins. Rename one of the files to deploy both."
+        for loser in skipped
+    )
+    return message, detail

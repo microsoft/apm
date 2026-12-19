@@ -2170,7 +2170,7 @@ def _collisions(diagnostics) -> list[str]:
         item.message
         for items in diagnostics.by_category().values()
         for item in items
-        if "both ship an instruction named 'style'" in item.message
+        if "packages ship an instruction named 'style'" in item.message
     ]
 
 
@@ -2207,6 +2207,23 @@ def test_two_dependencies_sharing_a_display_name_still_collide(tmp_path: Path, c
 
     assert "Use tabs." in rule and "Use spaces." not in rule
     assert len(_collisions(diagnostics)) == 1
+
+
+def test_two_skipped_dependencies_sharing_a_display_name_are_counted_apart(
+    tmp_path: Path, claude_rules
+):
+    """#7075 review: the grouped line keys losers by package identity, never by display
+    name, so two skipped packages both named 'kit' count as two."""
+    integrate, diagnostics = claude_rules
+    integrate(_make_package_info(_style_package(tmp_path, "a", "**/*.py", "Use tabs."), "lead"))
+    for folder, body in (("b", "Use spaces."), ("c", "Use both.")):
+        integrate(_make_package_info(_style_package(tmp_path, folder, "**/*.ts", body), "kit"))
+
+    lines = _collisions(diagnostics)
+
+    assert len(lines) == 1, lines
+    assert "3 packages ship an instruction named 'style'" in lines[0], lines
+    assert lines[0].endswith("skipped kit, kit."), lines
 
 
 @pytest.mark.parametrize("local_first", [False, True], ids=["install-order", "replay-order"])

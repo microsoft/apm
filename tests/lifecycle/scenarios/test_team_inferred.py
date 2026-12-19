@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -625,14 +624,6 @@ def test_an_empty_team_gives_a_personal_harness_no_shared_mcp_file(
     assert "Targeting specific" not in result.stdout, args
 
 
-_NO_CHANGES_ON_PROMOTION = KnownFailure(
-    "#6609",
-    "a git-tracking promotion adds a team lock row yet prints 'No changes'",
-    r"No changes -- install state already up to date",
-)
-
-
-@_NO_CHANGES_ON_PROMOTION.mark()
 def test_a_promotion_by_git_tracking_names_the_lock_update(tmp_path: Path) -> None:
     """D7 (QL): committing a harness folder makes it the team's, so the next install adds
     its lock row. The summary must name that change, never 'No changes' (I9)."""

@@ -1831,6 +1831,9 @@ def run_mcp_install(  # noqa: PLR0913
             console=console,
         )
     ).runtime_list()
+    from apm_cli.install.mcp.mcp_destinations import record_mcp_write_set
+
+    record_mcp_write_set(target_runtimes)  # the held-entry guard reads this one resolution
     if target_runtimes is None:
         return _no_mcp_runtime(target_decision, fail_on_write_error)
 
@@ -2064,10 +2067,16 @@ def run_mcp_install(  # noqa: PLR0913
     return configured_count
 
 
+def refuses_without_mcp_runtime(target_decision) -> bool:
+    """Whether a run that declares MCP and resolves no MCP runtime refuses: every run but
+    the empty team, which configures nothing (D4). Install and audit read this one rule."""
+    return not (target_decision is not None and target_decision.value == [])
+
+
 def _no_mcp_runtime(target_decision, fail_on_write_error: bool) -> int:
     """No MCP runtime resolved: an empty team configures nothing (the run's [i] line says
     so, D4); otherwise a strict run refuses, as before."""
-    if target_decision is not None and target_decision.value == []:
+    if not refuses_without_mcp_runtime(target_decision):
         return 0
     if fail_on_write_error:
         raise RequiredIntegrationError(

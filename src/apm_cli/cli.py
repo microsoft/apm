@@ -782,6 +782,10 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
     candidates = candidate_workspaces(invocation.path, invocation.params, Path(cwd), discovered)
     # One stat per workspace: APM home is read only where an install left its marker.
     candidates = [c for c in candidates if workspace_marked(c[0], c[1])]
+    if candidates:  # this reader reads the journal store: it names a kept one too (#6470)
+        from apm_cli.install.retained_journal import name_retained
+
+        name_retained()
     return next(
         (
             found

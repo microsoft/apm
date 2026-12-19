@@ -329,7 +329,7 @@ def _retire_journaled(
         }
     )
     persist_retired_lockfile(lock, path)  # raises: the journal puts every file back
-    release_tracked_personal(project_root)  # a personal claim on a tracked path drops (t5a)
+    release_tracked_personal(project_root, logger)  # a tracked path's claim drops (t5a)
     if ownership:
         reconcile_after_uninstall(
             deploy_root=project_root,

@@ -197,11 +197,18 @@ entries added PR by PR drift into duplicates and paragraphs:
    themed lines as stay clear; related PRs share one line.
 5. Drop INTERNAL PRs entirely (the script flagged most of them;
    the rubric in entry-sanitizer.md confirms).
+   Fixed lists only bugs present in a published release: a fix for
+   a bug introduced and fixed inside this cycle (a feature that never
+   shipped before this version) is dropped; the feature's Added line
+   keeps its PRs discoverable. Keep every community-reported fix.
 6. Remove any `### Highlights` a PR added, then write 2-4 short
    Highlights pointers last. Highlights are the only allowed
    repeat of a change and exist only in released versions.
 7. Check that every user-facing `#NNNN` ref and `@user` credit in
-   the old block survives in the new one.
+   the old block survives in the new one. The only exemptions are
+   internal PRs (rule 5) and fixes dropped as in-cycle bugs (rule 5's
+   published-release rule); list each dropped in-cycle ref for the
+   operator at checkpoint 2.
 
 Rewrite the new version block in place; the result is:
 

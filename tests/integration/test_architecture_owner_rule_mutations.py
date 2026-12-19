@@ -33,7 +33,7 @@ Design notes:
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -47,7 +47,7 @@ from scripts.architecture_linter.models import Rule
 from scripts.architecture_linter.registry import load_registry
 from scripts.architecture_linter.runner import registered_rules, run_selected_rules
 from scripts.architecture_linter.session_cache import LinterSession, linter_session
-from tests.utils.xdist_shared import shared_session_value, sources_digest
+from tests.utils.xdist_shared import shared_per_key, sources_digest
 
 pytestmark = [
     pytest.mark.component,
@@ -4203,6 +4203,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-retained-journal-predicate",
+        rule_id="install-deployment-retained-journal-predicate",
+        path="src/apm_cli/install/deploy_replay_state.py",
+        old="            retained = is_retained(store, strict=True)\n",
+        new="            retained = status_or_none(store / journal.RETAINED_MARKER) is not None\n",
+        intent="A reader gate tests the kept-store marker itself instead of asking is_retained.",
+    ),
+    MutationCase(
         guard_id="install-deployment-retired-render-stale",
         rule_id="install-deployment-retired-render-stale",
         path="src/apm_cli/install/drift.py",
@@ -7317,21 +7325,27 @@ def _mutate(case: MutationCase) -> str:
     return original.replace(case.old, case.new, -1 if case.replace_all else 1)
 
 
+OWNER_RULE_IDS: tuple[str, ...] = tuple(sorted({case.rule_id for case in MUTATIONS}))
+
+
 @pytest.fixture(scope="module")
-def baseline_violated_rule_ids(tmp_path_factory: pytest.TempPathFactory) -> frozenset[str]:
-    """Run every owner rule once per session, unmutated, so each case can prove attribution.
+def baseline_violations(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], list[str]]:
+    """Each owner rule's violations at HEAD, run once per session, unmutated, so each case
+    can prove attribution.
 
-    The cases spread across xdist workers; the first worker computes the
-    baseline and the others reuse it, keyed by the rule set and source hash.
+    Keyed per rule, so a worker holds the shared lock for one rule's run, never for the
+    whole set: one compute over every rule (about 500 s on a busy shard) made every
+    waiting worker's setup count toward faulthandler_timeout (#7122). The combined run
+    of every rule at HEAD stays proven by the entrypoint's clean full lint
+    (``clean_shell_run``).
     """
-    rule_ids = tuple(sorted({case.rule_id for case in MUTATIONS}))
 
-    def compute() -> list[str]:
-        report = run_selected_rules(ROOT, rule_ids)
+    def compute(rule_id: str) -> list[str]:
+        report = run_selected_rules(ROOT, (rule_id,))
         return sorted({violation.rule_id for violation in report.violations})
 
-    key = sources_digest(ROOT, ARCHITECTURE_SOURCE_ROOTS, rule_ids)
-    return frozenset(shared_session_value(tmp_path_factory, "owner-baseline", key, compute))
+    digest = sources_digest(ROOT, ARCHITECTURE_SOURCE_ROOTS, OWNER_RULE_IDS)
+    return shared_per_key(tmp_path_factory, "owner-baseline", digest, compute)
 
 
 def test_matrix_covers_every_registry_guard_exactly_once() -> None:
@@ -7342,6 +7356,11 @@ def test_matrix_covers_every_registry_guard_exactly_once() -> None:
     assert not duplicates, f"guards covered by more than one mutation case: {duplicates}"
     assert frozenset(matrix_guard_ids) == _registry_guard_ids()
     assert len(MUTATIONS) == len(_registry_guard_ids())
+    # #7122: every rule owning a registry guard gets its own clean-at-HEAD baseline.
+    owner_rules = {
+        rule.id for rule in registered_rules() if set(rule.guard_ids) & _registry_guard_ids()
+    }
+    assert frozenset(OWNER_RULE_IDS) == owner_rules
 
 
 def test_matrix_case_order_is_deterministic() -> None:
@@ -7382,11 +7401,12 @@ def test_owner_guard_mutation_is_surgical_and_meaningful(case: MutationCase) -> 
         ast.parse(mutated, filename=case.path)
 
 
+@pytest.mark.parametrize("rule_id", OWNER_RULE_IDS)
 def test_owner_rules_report_nothing_before_mutation(
-    baseline_violated_rule_ids: frozenset[str],
+    rule_id: str, baseline_violations: Callable[[str], list[str]]
 ) -> None:
     """Every owner rule is clean at HEAD, so any violation below is the mutation."""
-    assert baseline_violated_rule_ids == frozenset()
+    assert baseline_violations(rule_id) == []
 
 
 @pytest.mark.parametrize(
@@ -8517,7 +8537,7 @@ def test_marketplace_check_guard_rejects_default_host_auth_bypass(old: str, new:
 
 @pytest.mark.parametrize("case", EXECUTABLE_MUTATIONS, ids=EXECUTABLE_CASE_IDS)
 def test_owner_rule_catches_its_guard_mutation(
-    case: MutationCase, baseline_violated_rule_ids: frozenset[str]
+    case: MutationCase, baseline_violations: Callable[[str], list[str]]
 ) -> None:
     """The rule owning each guard must report a Violation for its mutation.
 
@@ -8525,7 +8545,7 @@ def test_owner_rule_catches_its_guard_mutation(
     a non-zero exit code from unrelated startup, registry, or read failures is
     explicitly not accepted as proof that the guard has teeth.
     """
-    assert case.rule_id not in baseline_violated_rule_ids, (
+    assert case.rule_id not in baseline_violations(case.rule_id), (
         f"{case.guard_id}: {case.rule_id} already violates unmutated"
     )
 

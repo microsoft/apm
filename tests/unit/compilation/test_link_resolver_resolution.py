@@ -194,6 +194,22 @@ class TestValidateLinkTargetsSuffixes:
         assert errors == ["Referenced file not found: missing.md (in link 'Standards')"]
 
 
+class TestValidateLinkTargetsWithTheCompileLookup:
+    """#7157: only a link the compile rewriter resolves takes the compile lookup."""
+
+    @pytest.mark.parametrize("link", ["file\x00.md", "arch\x00.context.md"])
+    def test_a_nul_in_a_link_is_reported_never_raised(self, tmp_path: Path, link: str) -> None:
+        source = tmp_path / ".apm" / "instructions" / "rules.instructions.md"
+        source.parent.mkdir(parents=True)
+        resolver = UnifiedLinkResolver(tmp_path)
+
+        errors = validate_link_targets(
+            f"[bad]({link})", source.parent, resolver=resolver, source_file=source
+        )
+
+        assert errors == [f"Referenced file not found: {link} (in link 'bad')"]
+
+
 class TestDeployedLinkTargets:
     """A sibling the same install deploys is linked at its deployed copy (#5523, #5782)."""
 

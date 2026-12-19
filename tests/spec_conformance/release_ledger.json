@@ -1,0 +1,265 @@
+{
+  "doc": "Append-only release ledger of OpenAPM (#6299): every published version and the sha256 of each member of its immutable file set (prose, schema resources, requirements manifest, seed fixtures; OpenAPM 1.0.0 Section 9.1). A release is never edited or removed; a corrected file set is a new version. The schema part is also listed in published_schema_digests.json. Guarded by tests/spec_conformance/release_ledger.py.",
+  "releases": [
+    {
+      "version": "v0.1",
+      "cut": true,
+      "status": "working-draft",
+      "note": "The OpenAPM v0.1 Working Draft; it keeps its bytes. Digests recorded at the 1.0.0 cut (v1.0.0).",
+      "files": [
+        {
+          "path": "docs/src/content/docs/specs/openapm-v0.1.md",
+          "role": "prose",
+          "sha256": "0cd1b668853b8699fdc4be776b0eeb6148548905c56050c094388eda86d2629a"
+        },
+        {
+          "path": "docs/public/specs/schemas/lockfile-source-replacements-v1.schema.json",
+          "role": "schema",
+          "sha256": "af71397a4982b6748603df8732ebf91ed0638f97cb3a0c238d665d844dfcb35b"
+        },
+        {
+          "path": "docs/public/specs/schemas/lockfile-v0.1.68.schema.json",
+          "role": "schema",
+          "sha256": "3f0f2f562d1ec457ecc701599bd9542327b333a53c6be46149601c5f2e9f04ea"
+        },
+        {
+          "path": "docs/public/specs/schemas/manifest-source-replacements-v1.schema.json",
+          "role": "schema",
+          "sha256": "2c49cd2f1663d2a3d3c71fd21bd82300d61b1ac276a7c721bdfd33bc4129f4bc"
+        },
+        {
+          "path": "docs/public/specs/schemas/manifest-v0.1.48.schema.json",
+          "role": "schema",
+          "sha256": "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066"
+        },
+        {
+          "path": "docs/public/specs/schemas/policy-v0.1.schema.json",
+          "role": "schema",
+          "sha256": "577d7ef2aa1f84d280074f1713258afdd3f8bfb96c4b3b7e5b8ac58e0bb724bb"
+        },
+        {
+          "path": "docs/public/specs/manifests/openapm-v0.1.requirements.yml",
+          "role": "requirements-manifest",
+          "sha256": "9f614decb7b17b0b34bdc0349d89ff2713d9b8e2fb183c380238ef000ac48950"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/README.md",
+          "role": "seed-fixture",
+          "sha256": "96cc50ee72b48853818a7230ada42905cfc1b9957f89468dd5df2840d8e7c86e"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/materialization-sort-exclusion.yml",
+          "role": "seed-fixture",
+          "sha256": "1c22c649b576d4d3f4b98c0ad130e6e6cbdf9c2f54128fdcc2ddc5187d91a627"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/round-trip-unknown-fields.yml",
+          "role": "seed-fixture",
+          "sha256": "c921272a044735da7dc50e96166df52a0cd7785813ca15ca8fee2c028b9a98cb"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/v1-git-only.yml",
+          "role": "seed-fixture",
+          "sha256": "f7b3c0c3562ea360e4bcd2453eca7d8389245d1e0ef5bc2846336445f5a21cb0"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/v2-with-registry.yml",
+          "role": "seed-fixture",
+          "sha256": "aacba986fc92fc8da507ef4c354f10d31d82890754e7adae5e1759f3c58dbd89"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/invalid-missing-name.yml",
+          "role": "seed-fixture",
+          "sha256": "33a09d4d428061267660dd389f9e5fe880bc7273db1ace12e19fa2d0727f3502"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/invalid-no-source-key.yml",
+          "role": "seed-fixture",
+          "sha256": "7ec1c4a23cbc7b617322792e4d11a462a6c8ec26a4232b7fe4b69b7689a49821"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/valid-minimal.yml",
+          "role": "seed-fixture",
+          "sha256": "26f0a6bc57da726f9614032290ef9feaa7984ea97f388cf5029d5c3da3c54b17"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/x-extension-roundtrip.yml",
+          "role": "seed-fixture",
+          "sha256": "257dbf98fb179955f46862393fadfe685c0675d40badc35187136ecb70a8bda7"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/native-activation/req-na-004.json",
+          "role": "seed-fixture",
+          "sha256": "03f82bb576326927f6627494fdd67148b228043afa6a7ed0bc10e2e64ff83dc4"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/policy/invalid-extends-cycle.yml",
+          "role": "seed-fixture",
+          "sha256": "35199c80ddf4988bc96422759085962f0b2753f44ab3be842eba2d2408b27216"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/policy/valid-extends.yml",
+          "role": "seed-fixture",
+          "sha256": "91618cc5805e319d7c4ae1f3a3a6d89802f7019c02e99d321bae789ce51cbf8b"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/resolution/semver-dialect.json",
+          "role": "seed-fixture",
+          "sha256": "7b0373fdff188f19d776875a02c4136323a14576fecb915124f9963e7ce06f9e"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/source-plan/req-sc-015.json",
+          "role": "seed-fixture",
+          "sha256": "af19a1b028cf67c285eba0cc2e2c86b65b9d92a8d1c23ac3b3940dd46a46f6f5"
+        }
+      ]
+    },
+    {
+      "version": "1.0.0-rc.1",
+      "cut": false,
+      "status": "candidate-not-cut",
+      "note": "No rc.1 cut shipped (#6299 ruling 7762143608). Its one published member stays readable as an earlier candidate of major 1; its $id is never reassigned.",
+      "files": [
+        {
+          "path": "docs/public/specs/schemas/manifest-1.0.0-rc.1.schema.json",
+          "role": "schema",
+          "sha256": "42087788bafeb9ee0628cfca82eab7434cf8e6b3b4a0d47f9ae8d1caf401c767"
+        }
+      ]
+    },
+    {
+      "version": "1.0.0-rc.2",
+      "cut": false,
+      "status": "candidate-not-cut",
+      "note": "No rc.2 prose was published. Its one published member is also a member of 1.0.0.",
+      "files": [
+        {
+          "path": "docs/public/specs/schemas/policy-1.0.0-rc.2.schema.json",
+          "role": "schema",
+          "sha256": "0868c66ed3dd2e87d039dcf3e78c8de9ef3fc4625f13a09984e9d4c72dd1ebe4"
+        }
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "cut": true,
+      "status": "release",
+      "published": "2026-12-18",
+      "tag": "v1.0.0",
+      "commit": "0bed940a8fc4319254c7b32b29ef09de7eed03cc",
+      "note": "First version with the compatibility guarantee (Section 9.1).",
+      "files": [
+        {
+          "path": "docs/src/content/docs/specs/openapm-v1.0.0.md",
+          "role": "prose",
+          "sha256": "bd7936d58c9ffe57ffd6a5b8f8cddf0f2f237b514e84a0504676f510ec393b18"
+        },
+        {
+          "path": "docs/public/specs/schemas/lockfile-source-replacements-v1.schema.json",
+          "role": "schema",
+          "sha256": "af71397a4982b6748603df8732ebf91ed0638f97cb3a0c238d665d844dfcb35b"
+        },
+        {
+          "path": "docs/public/specs/schemas/lockfile-v0.1.68.schema.json",
+          "role": "schema",
+          "sha256": "3f0f2f562d1ec457ecc701599bd9542327b333a53c6be46149601c5f2e9f04ea"
+        },
+        {
+          "path": "docs/public/specs/schemas/manifest-source-replacements-v1.schema.json",
+          "role": "schema",
+          "sha256": "2c49cd2f1663d2a3d3c71fd21bd82300d61b1ac276a7c721bdfd33bc4129f4bc"
+        },
+        {
+          "path": "docs/public/specs/schemas/manifest-v0.1.89.schema.json",
+          "role": "schema",
+          "sha256": "1d140312ee25f2f0aaca65d2fdf2fdc372632e5f547ed3e5b9d5bf217ce9d151"
+        },
+        {
+          "path": "docs/public/specs/schemas/policy-1.0.0-rc.2.schema.json",
+          "role": "schema",
+          "sha256": "0868c66ed3dd2e87d039dcf3e78c8de9ef3fc4625f13a09984e9d4c72dd1ebe4"
+        },
+        {
+          "path": "docs/public/specs/schemas/requirements-v0.1.schema.json",
+          "role": "schema",
+          "sha256": "5e294eef59498538efbe3b5f9ba54423f5d21dd07dc174d9588e6f15cb8b5d6f"
+        },
+        {
+          "path": "docs/public/specs/manifests/openapm-v1.0.0.requirements.yml",
+          "role": "requirements-manifest",
+          "sha256": "0086c2c1a6a318c8b9ca2d3d2f811d0de0c4ecd27a581571ec46425d7bbdd54f"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/README.md",
+          "role": "seed-fixture",
+          "sha256": "96cc50ee72b48853818a7230ada42905cfc1b9957f89468dd5df2840d8e7c86e"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/materialization-sort-exclusion.yml",
+          "role": "seed-fixture",
+          "sha256": "1c22c649b576d4d3f4b98c0ad130e6e6cbdf9c2f54128fdcc2ddc5187d91a627"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/round-trip-unknown-fields.yml",
+          "role": "seed-fixture",
+          "sha256": "c921272a044735da7dc50e96166df52a0cd7785813ca15ca8fee2c028b9a98cb"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/v1-git-only.yml",
+          "role": "seed-fixture",
+          "sha256": "f7b3c0c3562ea360e4bcd2453eca7d8389245d1e0ef5bc2846336445f5a21cb0"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/lockfile/v2-with-registry.yml",
+          "role": "seed-fixture",
+          "sha256": "aacba986fc92fc8da507ef4c354f10d31d82890754e7adae5e1759f3c58dbd89"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/invalid-missing-name.yml",
+          "role": "seed-fixture",
+          "sha256": "33a09d4d428061267660dd389f9e5fe880bc7273db1ace12e19fa2d0727f3502"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/invalid-no-source-key.yml",
+          "role": "seed-fixture",
+          "sha256": "7ec1c4a23cbc7b617322792e4d11a462a6c8ec26a4232b7fe4b69b7689a49821"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/valid-minimal.yml",
+          "role": "seed-fixture",
+          "sha256": "26f0a6bc57da726f9614032290ef9feaa7984ea97f388cf5029d5c3da3c54b17"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/manifest/x-extension-roundtrip.yml",
+          "role": "seed-fixture",
+          "sha256": "257dbf98fb179955f46862393fadfe685c0675d40badc35187136ecb70a8bda7"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/native-activation/req-na-004.json",
+          "role": "seed-fixture",
+          "sha256": "03f82bb576326927f6627494fdd67148b228043afa6a7ed0bc10e2e64ff83dc4"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/policy/invalid-extends-cycle.yml",
+          "role": "seed-fixture",
+          "sha256": "35199c80ddf4988bc96422759085962f0b2753f44ab3be842eba2d2408b27216"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/policy/valid-extends.yml",
+          "role": "seed-fixture",
+          "sha256": "91618cc5805e319d7c4ae1f3a3a6d89802f7019c02e99d321bae789ce51cbf8b"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/resolution/semver-dialect.json",
+          "role": "seed-fixture",
+          "sha256": "7b0373fdff188f19d776875a02c4136323a14576fecb915124f9963e7ce06f9e"
+        },
+        {
+          "path": "tests/fixtures/spec-conformance/source-plan/req-sc-015.json",
+          "role": "seed-fixture",
+          "sha256": "af19a1b028cf67c285eba0cc2e2c86b65b9d92a8d1c23ac3b3940dd46a46f6f5"
+        }
+      ]
+    }
+  ]
+}

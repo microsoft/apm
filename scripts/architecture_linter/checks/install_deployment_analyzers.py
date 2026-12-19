@@ -270,6 +270,10 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_retained_journal_predicate import (
+    GUARD_RETAINED_JOURNAL_PREDICATE,
+    check_retained_journal_predicate,
+)
 from scripts.architecture_linter.checks.install_same_name_precedence import (
     GUARD_SAME_NAME_CLAIM_SEED,
     GUARD_SAME_NAME_PRECEDENCE,
@@ -466,6 +470,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
         "Every mutating install refuses an unwritable lockfile before it deploys.",
         check_install_lockfile_preflight,
+    ),
+    _rule(
+        GUARD_RETAINED_JOURNAL_PREDICATE,
+        "Replay and the reader gate ask one predicate, is_retained, whether a store was kept.",
+        check_retained_journal_predicate,
     ),
     _rule(
         GUARD_UNFINISHED_GATE_LIVENESS,

@@ -350,6 +350,7 @@ class RetireResult:
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
     kept_denied: tuple[str, ...] = ()  # the OS refused the delete (FU-6865a)
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
+    unsaved: OSError | None = None  # settled: the files retired, the receipt not saved (#7029)
 
     def unknown_lines(self) -> list[str]:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
@@ -822,7 +823,9 @@ def exclude_kept_on_failure(project_root: Path):
         raise
 
 
-def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
+def retire_personal(
+    project_root: Path, keep: Iterable[str], *, settled: bool = False
+) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
     A missing file leaves the receipt; an edited one is kept, named once and stays
@@ -830,7 +833,10 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     team's: it leaves the receipt; a git-tracked one (force-added) keeps its claim
     (#6886). Neither is deleted. Nothing behind a link is read or deleted, nor anything
     when git cannot say what it tracks or the exclude block cannot be saved (FXQej): a
-    personal failure never half-applies.
+    personal failure never half-applies. *settled* (a committed command that exits 0):
+    a receipt the state folder refuses is returned as ``unsaved`` and the exclude block
+    keeps only the surviving entries, so the next run has nothing left to change (#7029);
+    otherwise the block is restored byte for byte (Law C, a refused command).
     """
     from apm_cli.install.overlay_withhold import establish_exclude
 
@@ -878,10 +884,21 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    with exclude_kept_on_failure(project_root):  # Law C: a failed save keeps the block
-        save_receipt(project_root, remaining)
+    unsaved = None
+    if settled:  # no refusal: the deleted files' lines go, every survivor's line stays
+        try:
+            save_receipt(project_root, remaining)
+        except OSError as error:
+            unsaved = error
+    else:
+        with exclude_kept_on_failure(project_root):  # Law C: a failed save keeps the block
+            save_receipt(project_root, remaining)
     return RetireResult(
-        tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
+        tuple(deleted),
+        tuple(edited),
+        kept_moved=tuple(moved),
+        kept_denied=tuple(denied),
+        unsaved=unsaved,
     )
 
 

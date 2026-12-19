@@ -1487,7 +1487,7 @@ def install(  # noqa: PLR0913
         # Scope-aware paths
         manifest_path = get_manifest_path(scope)
         manifest_dir = manifest_path.parent  # Dry runs may redirect the manifest to a temp file.
-        apm_dir = get_apm_dir(scope)
+        apm_dir = logger.watching_lockfile(get_apm_dir(scope))
         # Display name for messages (short for project scope, full for user scope)
         manifest_display = str(manifest_path) if scope is InstallScope.USER else APM_YML_FILENAME
         manifest_path, dry_run_manifest_tmp = _prepare_dry_run_manifest_path(

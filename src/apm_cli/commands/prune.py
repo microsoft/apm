@@ -598,7 +598,7 @@ def prune(ctx, dry_run):
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
             project_root, lockfile, unclaimed_targets
         )
-        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
+        dry_run or release_tracked_personal(project_root, logger)  # a tracked path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
@@ -822,6 +822,7 @@ def prune(ctx, dry_run):
             rekey = _apply_ledger_and_rekey(
                 reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
             )
+            _repoint_stale_declaring_parents(lockfile, project_root)
             _depths_from_recorded_parents(lockfile)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
@@ -1019,7 +1020,9 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool
     try:
         notes = unfailing_state_write(
             project_root,
-            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            lambda: retire_uninstalled(
+                project_root, lockfile, named=logger.progress, noted=logger.warning
+            ),
             logger,
             what="this clone's personal file records",
             after="APM will retry on the next command",
@@ -1215,6 +1218,42 @@ def _reparent_survivors(lockfile, decision) -> None:
     for key, parent in resolved.items():
         if key in lockfile.dependencies and parent is not None:
             lockfile.dependencies[key].resolved_by = parent
+
+
+def _repoint_stale_declaring_parents(lockfile, project_root: Path) -> None:
+    """A local row whose ``declaring_parent`` names a row prune removed records the
+    parent its ``resolved_by`` names, as install records it (#7048, req-mf-016 (h)):
+    the field is dropped when only the root manifest declares the row now.
+
+    Without it the written lock names a parent no row holds, so its anchor cannot be
+    recomputed. A ``resolved_by`` several local rows share (ambiguous) is left alone.
+    """
+    from ..deps.path_anchoring import build_local_parent_index, locked_parents
+
+    index = build_local_parent_index(lockfile)
+    for row in list(lockfile.dependencies.values()):
+        key = row.declaring_parent
+        if not key or lockfile.get_dependency(key) is not None:
+            continue
+        parents = locked_parents(lockfile, row, parent_index=index) if row.resolved_by else (None,)
+        if len(parents) == 1:
+            _record_declarer(lockfile, row, parents[0], project_root)
+
+
+def _record_declarer(lockfile, row, parent, project_root: Path) -> None:
+    """Record *parent* (None: the root manifest) as *row*'s declarer and spell its
+    ``local_path`` from that parent's directory, so ``anchored_local_path`` (and the
+    row's key) stays the directory the recorded parent and path recompute to."""
+    from ..deps.path_anchoring import LocalResolutionError, resolve_local_dep_dir, spell_local_path
+
+    root = project_root.resolve()
+    try:
+        base = root if parent is None else resolve_local_dep_dir(parent, lockfile, root)
+    except LocalResolutionError:
+        return  # an unresolvable parent chain keeps the row as recorded
+    row.declaring_parent = None if parent is None else parent.get_unique_key()
+    if row.anchored_local_path and row.local_path and row.replacement is None:
+        row.local_path = spell_local_path(base, row.local_path, root / row.anchored_local_path)
 
 
 def _recorded_parent(row, declaring: dict, resolving: dict):

@@ -11,6 +11,8 @@ on:
     paths:
       - 'src/apm_cli/**'
       - 'tests/lifecycle/**'
+      # A credited law's test outside tests/lifecycle (#7127): an edit there replays its fault.
+      - 'tests/integration/test_update_json_bin_admission_lifecycle.py'
       - 'tests/fixtures/lifecycle_bug_ledger/**'
       - '.github/workflows/list-law-faults.yml'
   workflow_dispatch:
@@ -42,7 +44,7 @@ jobs:
 
       - name: Install uv
         timeout-minutes: 5
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 

@@ -147,6 +147,21 @@ def test_flatten_names_git_verbs_http_and_fs_counters() -> None:
     assert "http.round_trips" not in flat
 
 
+def test_import_modules_is_budgeted_only_where_a_journey_carries_its_row() -> None:
+    """``import.modules`` (#7116): flattened from the counters' ``modules``; a journey
+    without its row reports it, one with a row is judged like any counter."""
+    observed = flatten({"modules": 290}, {})
+    row = {"budget": 280, "measured": 270, "reason": "r", "pr": "#7116"}
+
+    assert observed["import.modules"] == 290
+    assert compare("install-cold", observed, {}) == ([], [])
+    over, _ = compare("install-noop-replay", observed, {"import.modules": row})
+    assert over == [
+        "install-noop-replay import.modules: budget 280, observed 290 (+10); a regression, "
+        "or a justified change that needs a budget row with reason and pr"
+    ]
+
+
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
 @pytest.mark.parametrize("counter", ["fs.stat_calls", "fs.lstat_calls"])
 def test_six_percent_over_v0_39_2_path_calls_fails_the_skill_budget(

@@ -434,12 +434,5 @@
       ]
     }
   ],
-  "suspects": [
-    {
-      "id": "19-lock-write-uninstall-prune",
-      "issue": "#6966",
-      "summary": "uninstall/prune with a lockfile write failure: changes kept, no remedy named, completion line printed",
-      "notes": "SUSPECT ONLY, not a seed yet: bound as a known failure (KNOWN in tests/lifecycle/generator/test_team_shape_rows.py, TS|TEAM=explicit|OP=uninstall|NAMED=none|FAULT=lock-write); QL ruled prune's partial progress as designed"
-    }
-  ]
+  "suspects": []
 }

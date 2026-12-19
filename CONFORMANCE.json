@@ -4,11 +4,11 @@
     "manifest_location": "~/.apm/apm.yml",
     "target_capability_declaration": "MCPClientAdapter.supports_user_scope (OpenAPM Target Registry v0.1 implementation profile)"
   },
-  "generator": "gen_statement.py v2",
+  "generator": "gen_statement.py v3",
   "optional_features": {
-    "additive-audit-policy": "APM implements the proposed audit extension to req-pl-022. Each --policy-add tightens the discovered or explicitly selected base in order. A named source that cannot load fails the audit. This extension is not adopted.",
-    "deployed-prompt-audit": "APM claims the proposed deployed-prompt-audit capability (req-pl-019, req-pl-020), subject to the pending Section 9.3 amendment process, not adopted-spec approval. APM's own Consumer deployment implementation supplies the definitions: project and user scopes follow TargetProfile deployment roots and PrimitiveMapping formats, including shared native hook settings via native_hook_config. The target-by-target locations, supported formats, prompt applicability and exclusions are published in docs/src/content/docs/reference/cli/audit.md. ContentScanner checks hidden or suspicious Unicode code points that may conceal instructions, not semantic prompt-injection detection; a clean result is not a guarantee that prompt text is safe. App SQLite state and unrelated transcripts are excluded. Detection does not grant execution, ownership or remediation authority.",
-    "staged-replacement-recovery": "APM implements the proposed staged-replacement recovery capability (req-lk-023). Section 9.3 review and public comment remain pending; this source statement does not establish specification adoption or released CLI support. The conformance oracles exercise real filesystem state with injected operation denials. Actual non-admin Windows acceptance is established separately by the native lifecycle job, not inferred from collection or portable tests."
+    "additive-audit-policy": "APM implements an audit extension beyond OpenAPM 1.0.0: each --policy-add tightens the discovered or explicitly selected base in order (req-pl-022 rules), and a named source that cannot load fails the audit. OpenAPM 1.0.0 does not specify it.",
+    "deployed-prompt-audit": "APM claims the optional deployed-prompt-audit capability (req-pl-019, req-pl-020), adopted in OpenAPM 1.0.0 (amendment 0.1.42). APM's own Consumer deployment implementation supplies the definitions: project and user scopes follow TargetProfile deployment roots and PrimitiveMapping formats, including shared native hook settings via native_hook_config. The target-by-target locations, supported formats, prompt applicability and exclusions are published in docs/src/content/docs/reference/cli/audit.md. ContentScanner checks hidden or suspicious Unicode code points that may conceal instructions, not semantic prompt-injection detection; a clean result is not a guarantee that prompt text is safe. App SQLite state and unrelated transcripts are excluded. Detection does not grant execution, ownership or remediation authority.",
+    "staged-replacement-recovery": "APM implements the optional staged-replacement recovery capability (req-lk-023), adopted in OpenAPM 1.0.0 (amendment 0.1.52). The conformance oracles exercise real filesystem state with injected operation denials. Actual non-admin Windows acceptance is established separately by the native lifecycle job, not inferred from collection or portable tests."
   },
   "requirements": [
     {
@@ -914,9 +914,8 @@
       "conformance_class": "producer",
       "id": "req-mf-005",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, which v0.1 requires rejecting; every other unregistered value is rejected",
       "section": "4.2.1",
-      "status": "partial",
+      "status": "active",
       "test_count": 2,
       "tests": [
         "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
@@ -1161,6 +1160,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
@@ -1168,11 +1168,12 @@
       "conformance_class": "consumer",
       "id": "req-mf-016",
       "keyword": "MUST",
-      "partial": "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))",
+      "partial": "Under `apm install --frozen`, APM does not read a locked local entry's `declaring_parent`: it recomputes each anchor from the manifest that declares the entry in the current dependency walk. A `declaring_parent` that names a row no longer in the lockfile therefore does not fail a frozen install, where OpenAPM 1.0.0 req-mf-016 (h) requires it to fail closed. Such lockfiles are written only by `apm prune` in APM 1.0.0; from 1.0.1 `apm prune` no longer writes them (#7151). A strict reader is tracked in #7048. No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace classification through marketplace resolution (clause (e)(3)).",
       "section": "4.3.5",
       "status": "partial",
-      "test_count": 3,
+      "test_count": 4,
       "tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_a_pruned_lock_records_a_declaring_parent_that_names_a_row",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
@@ -1480,6 +1481,35 @@
       ]
     },
     {
+      "behavioral_tests": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_locks_the_graph_and_no_harness_output",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_natively_activates_nothing",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_compile_global_rejects_an_empty_user_target_list"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-mf-030",
+      "keyword": "MUST",
+      "section": "4.2.1",
+      "status": "active",
+      "test_count": 9,
+      "tests": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_locks_the_graph_and_no_harness_output",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_natively_activates_nothing",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_compile_global_rejects_an_empty_user_target_list",
+        "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema"
+      ]
+    },
+    {
       "behavioral_tests": [],
       "conformance_class": "consumer",
       "id": "req-na-001",
@@ -1626,9 +1656,8 @@
       "conformance_class": "governance",
       "id": "req-pl-001",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py",
       "section": "6.1",
-      "status": "partial",
+      "status": "active",
       "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key",
@@ -1780,9 +1809,8 @@
       "conformance_class": "governance",
       "id": "req-pl-009",
       "keyword": "MUST",
-      "partial": "unknown keys warn and never fail parsing, except in a policy that sets schema_required: true with an accepted $schema pin, which fails closed on any unknown top-level or nested key (vendor-extension keys excepted) and is refused when $schema names a newer policy schema version than APM reads; schema_required without $schema is invalid. A malformed, foreign-kind, unknown-major or null $schema, a major-1 identity with a v prefix or without PATCH whatever its order (req-sid-002 (a)), and a published-form major-1 identity that is not published and orders at or below the newest version APM reads (req-sid-002 (b)) fail closed whether or not schema_required is set; any other well-formed pin, including major 0 and a later major-1 identity in the published form, is accepted (amendment ahead: proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by tests/unit/policy/test_policy_schema_pin.py and tests/unit/policy/test_policy_schema_id_owner.py)",
       "section": "6.6",
-      "status": "partial",
+      "status": "active",
       "test_count": 3,
       "tests": [
         "tests/integration/test_policy_vendor_keys_lifecycle.py::test_policy_vendor_key_loads_without_warning",
@@ -2716,9 +2744,8 @@
       "conformance_class": "consumer",
       "id": "req-rs-015",
       "keyword": "MUST",
-      "partial": "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual",
       "section": "7.5",
-      "status": "partial",
+      "status": "active",
       "test_count": 9,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_a_replayed_commit_no_origin_branch_or_tag_reaches_is_refused[repo-cached]",
@@ -3223,6 +3250,64 @@
     },
     {
       "behavioral_tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.2.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-beta.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.0.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-v01.1.schema.json]"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-sid-001",
+      "keyword": "MUST",
+      "section": "9.6",
+      "status": "active",
+      "test_count": 4,
+      "tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.2.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-beta.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.0.schema.json]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses[https://microsoft.github.io/apm/specs/schemas/policy-v01.1.schema.json]"
+      ]
+    },
+    {
+      "behavioral_tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[below-reader]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[no-patch-rc]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[no-patch]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[v-prefix-later]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[v-prefix-published]"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-sid-002",
+      "keyword": "MUST",
+      "section": "9.6",
+      "status": "active",
+      "test_count": 5,
+      "tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[below-reader]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[no-patch-rc]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[no-patch]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[v-prefix-later]",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published[v-prefix-published]"
+      ]
+    },
+    {
+      "behavioral_tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_newer_notice_names_the_major_1_pin",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_not_published_refusal_names_the_published_pins"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-sid-003",
+      "keyword": "SHOULD",
+      "section": "9.6",
+      "status": "active",
+      "test_count": 2,
+      "tests": [
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_newer_notice_names_the_major_1_pin",
+        "tests/unit/policy/test_policy_schema_id_owner.py::test_a_not_published_refusal_names_the_published_pins"
+      ]
+    },
+    {
+      "behavioral_tests": [
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[claude]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[codex]",
@@ -3239,9 +3324,8 @@
       "conformance_class": "consumer",
       "id": "req-tg-001",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the team target set comes from the committed lockfile and git-tracked root markers, not detection (0.1.103); its clauses that a marker git does not track never adds a team target and that an empty derived set is authoritative are pending #6607 (an untracked harness folder still counts as a root marker, and several root harnesses select their union)",
       "section": "8.4",
-      "status": "partial",
+      "status": "active",
       "test_count": 13,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
@@ -3407,7 +3491,7 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_accepted_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
@@ -3427,12 +3511,11 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction), where v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected",
       "section": "8.5.3",
-      "status": "partial",
+      "status": "active",
       "test_count": 16,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_accepted_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
@@ -3668,29 +3751,83 @@
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_maps_cursor_universal_instruction_to_always_apply[scalar]",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_maps_cursor_universal_instruction_to_always_apply[scoped]"
       ]
+    },
+    {
+      "behavioral_tests": [
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_force_added_personal_file_is_unmanaged_under_deny[False]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_force_added_personal_file_is_unmanaged_under_deny[True]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_home_codex_with_no_saved_choice_is_a_personal_target",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_harness_never_puts_the_projects_own_outputs_in_the_team_lock",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_mcp_only_target_never_enters_the_team_lock",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named[git]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named[local]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_output_equal_to_the_teams_file_stays_the_teams",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_output_never_overwrites_a_tracked_file",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[deny]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[none]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[warn]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_target_flag_outside_the_team_set_deploys_personally",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_tracked_shared_config_withholds_only_that_output",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[force-added]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[gitignore-negation]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[plain-exclude]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_outside_git_a_home_harness_is_no_personal_target_and_apm_home_is_untouched",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_personal_outputs_are_kept_out_of_git_by_one_managed_block",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_removing_a_personal_harness_cleans_only_its_files",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-tg-019",
+      "keyword": "MUST",
+      "section": "8.4",
+      "status": "active",
+      "test_count": 21,
+      "tests": [
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_force_added_personal_file_is_unmanaged_under_deny[False]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_force_added_personal_file_is_unmanaged_under_deny[True]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_home_codex_with_no_saved_choice_is_a_personal_target",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_harness_never_puts_the_projects_own_outputs_in_the_team_lock",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_mcp_only_target_never_enters_the_team_lock",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named[git]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named[local]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_output_equal_to_the_teams_file_stays_the_teams",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_output_never_overwrites_a_tracked_file",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[deny]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[none]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named[warn]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_target_flag_outside_the_team_set_deploys_personally",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_tracked_shared_config_withholds_only_that_output",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[force-added]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[gitignore-negation]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_audit_suppresses_a_personal_file_only_when_git_ignores_it[plain-exclude]",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_outside_git_a_home_harness_is_no_personal_target_and_apm_home_is_untouched",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_personal_outputs_are_kept_out_of_git_by_one_managed_block",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_removing_a_personal_harness_cleans_only_its_files",
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one"
+      ]
     }
   ],
-  "spec_version": "v0.1.1",
+  "spec_version": "OpenAPM 1.0.0",
   "summary_by_class": {
     "consumer": {
-      "active": 108,
-      "partial": 5,
+      "active": 116,
+      "partial": 2,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
       "xfail": 0
     },
     "governance": {
-      "active": 20,
-      "partial": 2,
+      "active": 22,
+      "partial": 0,
       "skipped": 0,
       "text-only": 0,
       "unbound": 0,
       "xfail": 0
     },
     "producer": {
-      "active": 8,
-      "partial": 1,
+      "active": 9,
+      "partial": 0,
       "skipped": 0,
       "text-only": 3,
       "unbound": 0,
@@ -3705,5 +3842,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 153
+  "total_requirements": 158
 }

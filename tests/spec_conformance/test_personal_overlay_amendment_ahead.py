@@ -18,7 +18,7 @@ from apm_cli.install.harness_overlay import (
     detected_choice,
     personal_targets,
 )
-from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, SPEC_PATH
+from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, V01_SPEC_PATH
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
 
@@ -32,7 +32,7 @@ def _home_with_claude(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_v01_still_forbids_augmenting_detection_and_the_draft_proposes_0194() -> None:
-    spec = " ".join(SPEC_PATH.read_text(encoding="utf-8").split())
+    spec = " ".join(V01_SPEC_PATH.read_text(encoding="utf-8").split())
     draft = EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
 
     assert "no other filesystem signal MAY substitute for, or augment" in spec

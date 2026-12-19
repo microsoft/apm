@@ -225,7 +225,8 @@ def stop_live_credential_children() -> None:
     APM's SIGINT/SIGTERM handlers call this on the main thread before the
     interrupt unwinds, so executor shutdown never waits out a worker's helper.
     A child that already exited (``poll()`` set) is skipped, so a reused pid is
-    never signalled. Idempotent; the runner that started each child reaps it.
+    never signalled unless a worker reaps it concurrently. Idempotent; the
+    runner that started each child reaps it.
     """
     with _LIVE_CREDENTIAL_LOCK:
         live = list(_LIVE_CREDENTIAL_CHILDREN)

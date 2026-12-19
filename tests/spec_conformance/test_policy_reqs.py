@@ -1419,7 +1419,7 @@ def test_audit_missing_addition_blocks_even_without_discovery(
 @pytest.mark.req("req-pl-022")
 def test_spec_scopes_replacement_rules_and_names_composition():
     assert_spec_contains(
-        "composes it with the discovered policy under\n[req-pl-022](#req-pl-022)",
+        "composes it with the\ndiscovered or operator-selected policy under [req-pl-022](#req-pl-022)",
         "as parent, and the explicit\npolicy, as child",
         "whatever the consumer `policy.fetch_failure_default`",
     )

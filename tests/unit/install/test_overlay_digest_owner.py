@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from apm_cli.install import overlay_state, overlay_withhold
+from apm_cli.install import overlay_notes, overlay_state
 from apm_cli.lens import overlay_layer
 from apm_cli.utils.content_hash import compute_file_hash
 
@@ -54,6 +54,6 @@ def test_a_kept_render_of_crlf_bytes_is_recorded_as_the_ledger_hash(tmp_path: Pa
     ctx = SimpleNamespace(promoted_render={})
     conflict = SimpleNamespace(planned=lambda: _CRLF, path=".agents/skills/review/SKILL.md")
 
-    overlay_withhold.kept_render(ctx, conflict)
+    overlay_notes.kept_render(ctx, conflict)
 
     assert ctx.promoted_render[conflict.path] == compute_file_hash(path)

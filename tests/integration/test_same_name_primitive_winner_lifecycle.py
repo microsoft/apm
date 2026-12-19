@@ -12,6 +12,7 @@ TGT=opencode+claude+copilot DEPTH=equal|declared-vs-transitive ORDER=alpha-first
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -82,8 +83,15 @@ def _install(world: MarketplacePackWorld, consumer: Path) -> tuple[str, dict, by
     return text, _sources(consumer), lock, tree_bytes(consumer)
 
 
+def _local_label_folder(label: str) -> str:
+    """The folder a local package label names, in either printed form (package_label):
+    the path as written, or in CI ``[local-path] <folder> #<6 hex>``."""
+    shown = re.fullmatch(r"\[local-path\] (\S+) #[0-9a-f]{6}", label)
+    return shown.group(1) if shown else label.rsplit("/", 1)[-1]
+
+
 def _collision_lines(text: str, path: str) -> list[str]:
-    return [line for line in text.splitlines() if f"{path}:" in line and "both ship" in line]
+    return [line for line in text.splitlines() if f"{path}:" in line and "packages ship" in line]
 
 
 def _assert_one_stable_winner(world: MarketplacePackWorld, consumer: Path) -> tuple[str, str]:
@@ -169,10 +177,10 @@ def test_distinct_names_from_two_packages_deploy_both_without_a_warning(
     for name in ("alpha", "beta"):
         own = [path for path, source in sources.items() if source == name]
         assert all(f"{name}-" in path for path in own), (name, own)
-    assert "both ship" not in text and _UNMANAGED not in text and "skipped" not in text, text
+    assert "packages ship" not in text and _UNMANAGED not in text and "skipped" not in text, text
     again_text, again, again_lock, again_tree = _install(world, consumer)
     assert (again, again_lock, again_tree) == (sources, lock, tree), again_text
-    assert "both ship" not in again_text, again_text
+    assert "packages ship" not in again_text, again_text
 
 
 @pytest.mark.parametrize("alpha_first", [True, False], ids=["alpha-first", "beta-first"])
@@ -445,7 +453,7 @@ def test_a_same_name_warning_in_ci_never_names_an_absolute_local_parent(
     installed = world.apm("install")
 
     said = installed.stdout + installed.stderr
-    named = [line for line in said.splitlines() if "both ship this file" in line]
+    named = [line for line in said.splitlines() if "packages ship this file" in line]
     assert len(named) == 1, said
     assert "private-parent-dir" not in said, said
     assert str(private) not in said, said
@@ -579,3 +587,53 @@ def test_a_named_user_install_keeps_the_winner_under_a_symlinked_claude_folder(
     assert _UNMANAGED not in said, said
     assert agent.read_text(encoding="utf-8").endswith("SOURCE=alpha\n"), said
     assert (home / ".apm" / "apm.lock.yaml").read_bytes() == lock, said
+
+
+def test_four_packages_shipping_one_agent_print_one_grouped_info_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7075 (record 7854087338): four declared packages ship the same agent file. The
+    first declared copy is deployed and the rest are skipped, as before; install tells
+    the user once for that path, as one [i] line with the count, the kept package and
+    the skipped ones. The per-package detail and the rename remedy appear only with
+    --verbose. Control: the deployed bytes and the lockfile are the same either way."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    names = ("a", "b", "c", "d")
+    deps = []
+    for name in names:
+        root = world.isolated.work_root / "packages" / name
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(
+            root / ".apm/agents/reviewer.agent.md",
+            f"---\nname: reviewer\ndescription: R\n---\nSOURCE={name}\n",
+        )
+        deps.append(str(root))
+    manifest = {"name": "proj", "version": "1.0.0", "targets": ["copilot"]}
+    dump_yaml({**manifest, "dependencies": {"apm": deps}}, world.project / "apm.yml")
+    deployed = world.project / ".github" / "agents" / "reviewer.agent.md"
+
+    installed = world.apm("install")
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    about = [line for line in said.splitlines() if "reviewer.agent.md" in line]
+    assert len(about) == 1, said
+    assert about[0].lstrip().startswith("[i] "), said
+    assert "4 packages ship this file" in about[0], said
+    kept = about[0].split("kept ", 1)[1].split("'s", 1)[0]
+    skipped = about[0].split("skipped ", 1)[1].rstrip(".").split(", ")
+    # A local package's label: its path, or in CI "[local-path] <folder> #<6 hex>".
+    assert _local_label_folder(kept) == "a", said
+    assert [_local_label_folder(label) for label in skipped] == ["b", "c", "d"], said
+    assert "[!]" not in said, said
+    assert "Rename one of the files" not in said, said
+    assert deployed.read_text(encoding="utf-8").endswith("SOURCE=a\n"), said
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+
+    verbose = world.apm("install", "--verbose")
+
+    told = verbose.stdout + verbose.stderr
+    assert verbose.returncode == 0, told
+    assert len([line for line in told.splitlines() if "Rename one of the files" in line]) == 3
+    assert deployed.read_text(encoding="utf-8").endswith("SOURCE=a\n"), told
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock, told

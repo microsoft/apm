@@ -1,0 +1,20 @@
+{
+  "issue": 7116,
+  "pr": 7128,
+  "fixed_in": "Unreleased",
+  "summary": "An unchanged apm install (a verified-state replay) cost 1.0.0 about 23% more CPU than 0.42.0 (Linux binary; +31% on the PyPI lane): every hit imported 57 more modules for two checks with nothing to judge. The admin policy key (verdict_policy._key_admin_policy, #6724) imported policy.admin_source, whose module-level PolicyFetchResult import loaded discovery_support, yaml, yaml_io (frontmatter, toml) and policy.schema with no admin file; the personal overlay check (overlay_withhold.personal_replay_refusal, #6616) imported harness_overlay, overlay_pull_risk and team_inputs -> team_inference with no personal state. Both now load those modules only when there is something to read; every check, keyed input and refusal is unchanged (replay p50 0.167 -> 0.145 s, macOS source, n=30; 0.42.0 = 0.136 s). The no-op and cold deltas are #7130.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the count budget counted fs, git, http and engine calls but never imported modules, and had no install-noop-replay journey, so a replay that loaded the YAML stack and the overlay owners on every hit passed every row; the release budget saw it only as an ungated signal.",
+  "regression_tests": [
+    "tests/integration/test_replay_import_budget.py::test_the_admin_policy_key_without_an_admin_file_loads_no_parser",
+    "tests/integration/test_replay_import_budget.py::test_the_personal_check_without_personal_state_loads_no_overlay_owner",
+    "tests/unit/test_perf_count_budgets.py::test_import_modules_is_budgeted_only_where_a_journey_carries_its_row",
+    "tests/integration/test_perf_count_budgets.py::test_journey_stays_within_its_count_budget[install-noop-replay]"
+  ],
+  "negative_control": "on main 70c58c85 both import probes fail (the admin key loads discovery_support, policy.schema, frontmatter, toml and yaml; the personal check loads the overlay owners). Mutation: put back the eager `from .discovery_support import PolicyFetchResult` in policy/admin_source.py -> the admin-key probe fails again, and install-noop-replay import.modules rises 290 -> 320 (macOS harness), past its committed budget of 308 (measured 293 on Linux, CI run 50459060123)."
+}

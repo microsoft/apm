@@ -1,0 +1,19 @@
+{
+  "issue": 7157,
+  "pr": 7158,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile rewrote a bare-name context link that exactly one package ships (#6035) and, in the same run, warned 'Referenced file not found' for it: validate_link_targets checked a link only against the linking file's own folder and never asked the compile lookup. validate_link_targets now takes the compile resolver (AgentsCompiler.validate_primitives registers the run's contexts once) and treats a context link UnifiedLinkResolver._resolve_compile_link resolves as found, looked up by the same whole destination the rewriter uses (the same context-extension gate the rewriter uses, so a non-context link compile never rewrites still warns). A missing target and an ambiguous bare name still warn as documented; resolution and the generated output are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_a_link_compile_resolves_is_never_reported_missing",
+    "tests/unit/compilation/test_link_resolver_resolution.py::TestValidateLinkTargetsWithTheCompileLookup::test_a_nul_in_a_link_is_reported_never_raised"
+  ],
+  "why_missed": "The #6035 cells asserted that a unique bare name is rewritten and that an ambiguous one is named once, but none asserted the absence of the separate validator's 'Referenced file not found' line for the rewritten link; the validator and the compile lookup were two decisions about the same link with no cell comparing them (law: a diagnostic matches what the command did).",
+  "negative_control": "On 03fe83c2 test_a_link_compile_resolves_is_never_reported_missing[unique] is red (the warning prints for the rewritten link) while [missing], [ambiguous], [non-context], [fragment] and [fragment-context-anchor] pass. Mutation: validate_link_targets drops the resolver lookup -> only [unique] fails. Mutation: the fallback ignores the rewriter's eligibility (any missing link, as at bcec62fe) -> [non-context] and [fragment] fail and a NUL in a link raises ValueError (test_a_nul_in_a_link_is_reported_never_raised). Mutation: the gate tests the fragment-stripped path instead of the whole destination (as at f05a79a9) -> only [fragment] fails. Mutation: the lookup takes the fragment-stripped path while the gate checks the whole destination (as at 515ffdc7 and a8fe1e7e, where arch.context.md#other.context.md stopped warning though the rewriter leaves it as written) -> only [fragment-context-anchor] fails."
+}

@@ -15,6 +15,7 @@ import contextlib
 import os
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from apm_cli.install.post_commit_state import _unfailing
 
@@ -130,7 +131,7 @@ def warn_personal_at_risk(ctx) -> None:
         if name not in changed and file_digest(root / name) != recorded[name]
     }
     if tracked_if_known(root, present - changed - lost):  # adopted by a team commit
-        _after_commit(ctx, lambda: release_tracked_personal(root))
+        _after_commit(ctx, lambda: release_tracked_personal(root, ctx.logger))
     if not changed and not lost and not recorded:
         return
     replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
@@ -200,14 +201,17 @@ def warned_pending(project_root: Path, receipt, state: dict) -> bool:
     return any(key.startswith(prefix) and key[len(prefix) :] in receipt for key in every)
 
 
-def release_tracked_personal(project_root: Path) -> frozenset[str]:
+def release_tracked_personal(project_root: Path, logger: Any = None) -> frozenset[str]:
     """Drop this clone's personal claims on paths git now tracks, and APM's deployment
     records of them: ownership passes to git and no deleter retires them (t5a, QL rule:
     a PERSONAL record now tracked, bytes equal or not, drops its record, never deletes).
-    An unreadable record or git that cannot say drops nothing (fail closed)."""
+    An unreadable record or git that cannot say drops nothing (fail closed). A personal
+    record that cannot be written keeps the claim, is named once through *logger*, and
+    never stops the team's command (#7029)."""
     from apm_cli.core.receipt_orphans import release_team_replaced
     from apm_cli.install.overlay_state import load_receipt, save_receipt, tracked_if_known
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+    from apm_cli.install.post_commit_state import unfailing_state_write
 
     try:
         receipt = load_receipt(project_root)
@@ -218,8 +222,16 @@ def release_tracked_personal(project_root: Path) -> frozenset[str]:
         return frozenset()
     # Records first; only what that freed drops its claim (an unreadable lock: none).
     freed = release_team_replaced(project_root, sorted(tracked))
-    if freed:
-        save_receipt(project_root, {k: v for k, v in receipt.items() if k not in freed})
+    if freed and not unfailing_state_write(
+        project_root,
+        lambda: (
+            save_receipt(project_root, {k: v for k, v in receipt.items() if k not in freed}) or True
+        ),
+        logger,
+        what="this clone's personal file records",
+        after="the personal claim is kept and APM will retry on the next command",
+    ):
+        return frozenset()
     return freed
 
 

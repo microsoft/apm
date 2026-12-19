@@ -93,11 +93,10 @@ def run_service_integrations(  # noqa: PLR0913
             user_scope=ctx.scope is InstallScope.USER,
         )
 
-    from apm_cli.install.harness_overlay import team_service_decision
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
     # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
-    from apm_cli.install.overlay_services import team_service_runtime
+    from apm_cli.install.overlay_services import team_service_decision, team_service_runtime
 
     requested = target_decision
     target_decision = team_service_decision(ctx, target_decision, apm_package)

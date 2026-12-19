@@ -155,10 +155,12 @@ steps:
       - apm compile --target claude
     exit: 0
     git_clean: true
+    key_lines: [Claude Code stops reading AGENTS.md once CLAUDE.local.md exists]
     forbidden_lines: [Orphaned AGENTS.md]
     note: >-
       catalog step 7 (i), A recompiles with each target; the team's AGENTS.md bytes never
-      move (O9: AGENTS.md is not in files) and it is never called orphaned
+      move (O9: AGENTS.md is not in files) and it is never called orphaned. The claude
+      compile withholds CLAUDE.local.md and its [i] line says why (docs: targets.md)
   - n: 15
     files: []
     run: [apm compile --clean]
@@ -243,8 +245,11 @@ steps:
     files: []
     run: [apm compile --target codex, apm compile --target claude]
     exit: 0
+    key_lines: [Claude Code stops reading AGENTS.md once CLAUDE.local.md exists]
     file_lines: {AGENTS.md: [Hand-written by the team.]}
-    note: A recompiles after the bump; the hand-written AGENTS.md is untouched
+    note: >-
+      A recompiles after the bump; the hand-written AGENTS.md is untouched, and the
+      withheld CLAUDE.local.md's [i] line says why (docs: targets.md)
   - n: 25
     run: [git -C ../ci pull -q ../project main]
     exit: 0

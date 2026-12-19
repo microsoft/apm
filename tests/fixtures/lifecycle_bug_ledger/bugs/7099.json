@@ -1,0 +1,18 @@
+{
+  "issue": 7099,
+  "pr": 7104,
+  "fixed_in": "Unreleased",
+  "summary": "With an enterprise policy that warns and an org policy that denies unmanaged files over the default roots, and a repository policy narrowing directories to docs, a .claude linked outside the project was refused by both ancestor floors with the same message; floor_flags kept the first (warn) floor's action for that refusal, so apm audit --ci and apm install exited 0. Refusal lines now keep the strictest floor action, as per-file findings do (req-pl-015 (c)).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "why_missed": "the #7088 floor cells covered one ancestor floor per refusal; no cell stacked a warn floor and a deny floor over the same default root, and refusals were deduplicated by message, unlike per-file findings.",
+  "regression_tests": [
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_refusal_two_floors_share_keeps_the_strictest_action",
+    "tests/integration/policy/test_unmanaged_floor_e2e.py::test_a_refusal_two_floors_share_keeps_the_strictest_action_end_to_end"
+  ],
+  "negative_control": "mutation: floor_flags keeps the first floor's action for a refusal line -> the unit cell and the D1 cells [audit-ci-env-d1], [audit-ci-flag-d1], [install-env-d1], [install-flag-d1] fail; the no-enterprise control and the regular-file D2 control stay rc 1 and the warn-only chain stays rc 0 with and without the fix."
+}
