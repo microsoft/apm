@@ -391,7 +391,10 @@ def _load_file_data(path: Path, source: str) -> object:
         from apm_cli.utils.yaml_io import load_yaml
 
         return load_yaml(path)
-    return _json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return _json.loads(path.read_text(encoding="utf-8"))
+    except _json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON in {path}: {e}") from e
 
 
 def _safe_token(value: object) -> str:
