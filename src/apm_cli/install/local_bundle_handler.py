@@ -173,7 +173,6 @@ def install_local_bundle(  # noqa: PLR0913
             admit_bundle,
             bundle_policy_subjects,
             plugin_bundle_integrity,
-            refuse_unadmittable_native,
             refuse_unmanaged_bundle_files,
         )
 
@@ -280,7 +279,6 @@ def install_local_bundle(  # noqa: PLR0913
             require_lsp_capable_target(
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
-        refuse_unadmittable_native(bundle_info, targets, scope, bundle_arg, logger)
 
         deploy = functools.partial(
             integrate_local_bundle,

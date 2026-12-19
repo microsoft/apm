@@ -55,11 +55,6 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
-from apm_cli.install.local_archive_source import (
-    extracted_archive_root,
-    is_local_archive,
-    local_source_root,
-)
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
@@ -178,6 +173,7 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
     *framed* is the lock row's stream (``content_hash_framed``).
     """
     from apm_cli.config import get_apm_temp_dir
+    from apm_cli.install.local_archive_source import local_source_root
     from apm_cli.utils.content_hash import compute_package_hash
 
     source = local_source_root(source)
@@ -283,6 +279,8 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 f"Local single-file dependency is a symlink: {dep_ref.local_path}. "
                 "Select a real file or use a directory package with in-package symlinks."
             )
+        from apm_cli.install.local_archive_source import extracted_archive_root, is_local_archive
+
         if is_local_archive(local):  # an `apm pack` bundle archive (#6823)
             try:
                 return LocalPackageSource(extracted_archive_root(local))

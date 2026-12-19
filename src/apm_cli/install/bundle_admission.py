@@ -80,29 +80,48 @@ def admit_bundle(
     return policy
 
 
-def refuse_unadmittable_native(
-    bundle_info: Any, targets: list[Any], scope: Any, bundle_arg: str, logger: Any
+def admit_declared_bundle(
+    bundle_info: Any, targets: list[Any], *, user_scope: bool, logger: Any, flags: Mapping
 ) -> None:
-    """Fail ``apm install <bundle>`` before any write when the Claude plugin it carries
-    cannot load whole (#6823): the declared route would park it, and here nothing the
-    command named would be installed. The decision is the declared route's own."""
-    from apm_cli.claude_plugins.admission import local_bundle_native_refusal
+    """The admission ``apm install <bundle>`` gives a bundle the declared route installs.
 
-    source = getattr(bundle_info, "source_dir", None)
-    if source is None:
-        return
-    why = local_bundle_native_refusal(
-        Path(source), bundle_format=bundle_info.format, targets=targets, scope=scope
-    )
-    if why is None:
-        return
-    from .errors import InstallFailureAlreadyRendered
+    The same integrity check (``pack.bundle_files``) and org policy preflight, with the
+    packages the bundle records as policy subjects, that the local-bundle route runs,
+    before the bundle is declared or anything is written (#6823): a tampered bundle or
+    one recording a denied package is refused on either route. *flags* holds the
+    command's ``no_policy`` and ``dry_run``.
 
-    logger.error(
-        f"Local bundle {bundle_arg}: nothing was written, because its Claude plugin "
-        f"cannot load whole: {why}"
+    cost: one hash of each packed file and one policy discovery, which the declared
+    route's own preflight repeats from its cache.
+    """
+    from ..core.scope import InstallScope, get_source_root, manifest_root
+    from ..core.target_detection import EffectiveTargetDecision
+
+    verify = plugin_bundle_integrity(bundle_info, logger)
+    verified = False
+
+    def integrity_check(require_hashes: bool) -> None:
+        nonlocal verified
+        if not verified:
+            verify(require_hashes)
+            verified = bundle_info.lockfile is not None
+
+    if bundle_info.lockfile is not None:
+        integrity_check(False)
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    admit_bundle(
+        policy_root=manifest_root(get_source_root(scope), user_scope=user_scope),
+        apm_deps=(),
+        mcp_deps=(),
+        target_decision=EffectiveTargetDecision(
+            [resolved.name for resolved in targets], "bundle deployment targets"
+        ),
+        integrity_check=integrity_check,
+        no_policy=bool(flags.get("no_policy")),
+        logger=logger,
+        dry_run=bool(flags.get("dry_run")),
+        bundled_deps=bundle_policy_subjects(bundle_info),
     )
-    raise InstallFailureAlreadyRendered(f"local bundle {bundle_arg} cannot load in Claude")
 
 
 def refuse_unmanaged_bundle_files(

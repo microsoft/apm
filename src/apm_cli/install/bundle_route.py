@@ -12,20 +12,22 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
+from ..bundle.local_bundle import clean_up_on_exit
 
 
-def detect_bundle_route(
-    ctx: Any, path: Path, alias: Any, target: Any, global_: bool
+def route_bundle(
+    ctx: Any, bundle_info: Any, path: Path, target: Any, logger: Any
 ) -> tuple[Any, bool]:
-    """``(local bundle the local-bundle route deploys, or None; declared)`` for *path*.
+    """``(the bundle the local-bundle route deploys, or None; declared)`` for *path*.
 
     *declared*: a Claude plugin bundle that :func:`declared_route_targets` sends to
     the install pipeline, which declares and installs it by its path like any local
     folder, an archive included (#6823). An ``--as`` alias names a local-bundle
-    install, so it keeps that route.
+    install, so it keeps that route. A declared bundle passes the local-bundle route's
+    admission first (integrity and org policy, :func:`admit_declared_bundle`).
     """
-    bundle_info = detect_local_bundle(path)
+    params = ctx.params
+    alias, global_ = params["alias"], bool(params["global_"])
     if bundle_info is None or alias:
         return bundle_info, False
     targets = declared_route_targets(bundle_info, path, target=target, global_=global_)
@@ -33,7 +35,25 @@ def detect_bundle_route(
         return bundle_info, False
     clean_up_on_exit(ctx, bundle_info)
     _refuse_unloadable(bundle_info, path, targets, global_)
+    from .bundle_admission import admit_declared_bundle
+
+    admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
     return None, True
+
+
+_LOCAL_PREFIXES = ("./", "../", "/", "~/", ".\\", "..\\", "~\\")
+
+
+def declared_package(packages: tuple[str, ...], declared: bool) -> tuple[str, ...]:
+    """The package argument the install pipeline receives for a declared bundle: its
+    path spelled as a local path, so ``build/x`` is never read as ``owner/repo`` and a
+    bare ``x.zip`` is never a single-file primitive (#6823)."""
+    if not declared:
+        return packages
+    (argument,) = packages
+    if argument.startswith(_LOCAL_PREFIXES) or Path(argument).is_absolute():
+        return packages
+    return (f"./{argument}",)
 
 
 def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_: bool) -> None:

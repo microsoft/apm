@@ -1291,14 +1291,16 @@ def install(  # noqa: PLR0913
         prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := _source_root / packages[0]).exists():
-            from ..install.bundle_route import clean_up_on_exit, detect_bundle_route
+            from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
+            from ..install import bundle_route as _route
 
             try:
-                _bundle_info, _declared = detect_bundle_route(ctx, _probe, alias, target, global_)
+                _bundle_info = detect_local_bundle(_probe)
             except AgentPluginError:
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
+            _bundle_info, _declared = _route.route_bundle(ctx, _bundle_info, _probe, target, logger)
             if _bundle_info is not None:
                 clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
@@ -1378,12 +1380,9 @@ def install(  # noqa: PLR0913
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            # IM7: path exists but isn't a recognised bundle.  For archive
-            # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
-            # instead of falling through to the registry clone path.
-            # For bare directories we still fall through, because
-            # ``apm install ./packages/source-pkg`` is a supported local-path
-            # install that goes through the dependency-resolver pipeline.
+            # IM7: no recognised bundle. An archive (.zip / .tar.gz / .tgz) gets a targeted
+            # UsageError, never the registry clone path; a bare directory falls through, as
+            # ``apm install ./packages/source-pkg`` is a supported local-path install.
             _suffix = _probe.name.lower()
             if not _declared and _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
                 # Distinguish legacy --format apm bundles (apm.lock.yaml
@@ -1402,6 +1401,7 @@ def install(  # noqa: PLR0913
                     "(no plugin.json found at the bundle root). "
                     f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
                 )
+            packages = _route.declared_package(packages, _declared)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
         # silently ignoring it.
