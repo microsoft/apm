@@ -47,6 +47,7 @@
     "P-DOC-json-output-shapes": "JSON output contract: every JSON document the CLI prints (--json, --format json, -o json), success and error payloads alike, keeps its top-level type, its keys and their value types, as the compatibility guarantees page promises",
     "P-DOC-policy-mcp-require-pinned-version": "reference/policy-schema.md: with mcp.require_pinned_version true, every registry MCP server the root apm.yml declares must name an exact version; missing, empty, latest, ranges and wildcards are violations at apm install, apm update and apm audit --ci, the default judges nothing and a child policy cannot turn it off (#5542)",
     "P-DOC-policy-schema-pin": "apm-policy.yml may name the OpenAPM policy schema it targets in $schema: unpinned and known pins enforce exactly as before, a later minor enforces with one notice, an unknown major blocks naming the supported major, and apm policy status shows the pin (#6626)",
+    "P-DOC-published-docs-never-roll-back": "published docs site: a release deploy builds main HEAD, not the tag, so the live docs never roll back past a docs fix that landed after the tag commit, and every Pages deploy shares one queue (#7167)",
     "P-INV-C": "cross-cutting lifecycle law C: a refusal writes nothing, at any exit code",
     "P-INV-I1": "cross-cutting lifecycle invariant I1: lock-deployed consistency",
     "P-INV-I10": "cross-cutting lifecycle invariant I10: no removal through a link (removing a link itself is allowed)",
