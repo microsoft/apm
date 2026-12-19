@@ -953,7 +953,7 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
     deployed = scenario.project.root / ".github/instructions/renamed.instructions.md"
     assert deployed.read_bytes() == renamed.read_bytes()
     out = aliased.stdout + aliased.stderr
-    lost = [line for line in out.splitlines() if "both ship this file" in line]
+    lost = [line for line in out.splitlines() if "packages ship this file" in line]
     assert len(lost) == 1, out
     assert "./ai/renamed.instructions.md" in lost[0], lost
     assert "skipped ./second/renamed.instructions.md" in lost[0], lost
