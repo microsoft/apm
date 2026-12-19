@@ -1159,3 +1159,51 @@ def test_a_non_directory_at_the_probe_scratch_proves_nothing_and_is_left_alone(
     assert device is None
     assert scratch.is_symlink() if planted != "file" else scratch.read_bytes() == b"keep"
     assert not (tmp_path / "nowhere").exists()
+
+
+_OPENED: list[object] | None = None
+_HOOKED: list[bool] = []
+
+
+def _note_open(event: str, args: tuple) -> None:
+    if event == "open" and _OPENED is not None:
+        _OPENED.append(args[0])
+
+
+@contextlib.contextmanager
+def _counting_opens(path: Path):
+    """The opens of *path* in this block, counted at the I/O boundary (the open audit event)."""
+    global _OPENED
+    if not _HOOKED:
+        sys.addaudithook(_note_open)
+        _HOOKED.append(True)
+    seen: list[object] = []
+    _OPENED = seen
+    try:
+        yield lambda: sum(
+            1 for opened in seen if not isinstance(opened, int) and os.fsdecode(opened) == str(path)
+        )
+    finally:
+        _OPENED = None
+
+
+def test_a_racy_lockfile_costs_one_open_at_the_snapshot_and_a_settled_one_none(tmp_path) -> None:
+    """#5838 repass: apm.lock.yaml written within RACY_GRAIN_NS of the record's issue is
+    hashed (one more open); settled past the grain it is keyed by its stat tuple alone."""
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text("lockfile_version: '2'\ndependencies: []\n", encoding="utf-8")
+    reads = _captured(lock.read_text)
+    info = os.lstat(lock)
+    changed = max(info.st_mtime_ns, info.st_ctime_ns)
+
+    with _counting_opens(lock) as racy_opens:
+        racy = read_set.snapshot(reads, changed + read_set.TICK_LAG_NS)
+        racy_count = racy_opens()
+    with _counting_opens(lock) as settled_opens:
+        settled = read_set.snapshot(reads, changed + read_set.RACY_GRAIN_NS + read_set.TICK_LAG_NS)
+        settled_count = settled_opens()
+
+    assert "sha256" in racy["paths"][str(lock)]
+    assert racy_count == 1
+    assert "sha256" not in settled["paths"][str(lock)]
+    assert settled_count == 0
