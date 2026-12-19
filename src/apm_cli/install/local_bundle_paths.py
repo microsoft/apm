@@ -611,10 +611,8 @@ def declared_bundle_exec_types(
     if not files and root is not None:
         files = [path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()]
     declared = []
-    if (
-        any(is_plugin_hook_path(path) for path in files)
-        or _manifest_declares_hooks(root, files)
-        or (root is not None and any(markdown_declares_hooks(root / path) for path in files))
+    if any(is_plugin_hook_path(path) for path in files) or (
+        root is not None and any(markdown_declares_hooks(root / path) for path in files)
     ):
         declared.append("hooks")
     if mcp_deps:
@@ -625,28 +623,7 @@ def declared_bundle_exec_types(
         "canvas", create_config=create_config
     ):
         declared.append("canvas")
-    from ..bundle.formats import BundleFormat
-    from .local_bundle_inventory import _bin_files
-
-    # Only a Claude plugin bundle goes native, where Claude puts bin/ on PATH (#6826).
-    if getattr(bundle_info, "format", None) == BundleFormat.CLAUDE_PLUGIN.value and _bin_files(
-        dict.fromkeys(files)
-    ):
-        declared.append("bin")
     return tuple(declared)
-
-
-def _manifest_declares_hooks(root: Path | None, files: list[str]) -> bool:
-    """plugin.json hooks Claude loads: inline, or the hook files it names (#6847)."""
-    if root is None or ".claude-plugin/plugin.json" not in files:
-        return False
-    from .local_bundle_inventory import _hook_files, _json
-
-    manifest = _json(root / ".claude-plugin" / "plugin.json")
-    if not isinstance(manifest, dict):
-        return False
-    inline = manifest.get("hooks")
-    return bool(inline if isinstance(inline, dict) else _hook_files(dict.fromkeys(files), manifest))
 
 
 def home_relative_claims(
