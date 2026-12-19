@@ -32,16 +32,26 @@ on:
 permissions:
   contents: read
 
+# One queue for every Pages deploy, whatever ref started it: a release-tag run
+# and a manual main run must never deploy concurrently or out of order (S131).
+# queue: max keeps every pending run; the default queue would let a third
+# arrival (say a build-only prerelease) replace a waiting stable deploy.
 concurrency:
-  group: "pages-${{ github.ref }}"
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || 'pages-deploy' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # A release (tag push or published release) builds main HEAD, not the tag:
+      # a docs fix that landed after the tag commit stays live (S131). The tag
+      # is always cut from main, so main HEAD covers the released binary.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ ((github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'release') && 'main' || '' }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
