@@ -438,6 +438,98 @@ def test_uninstalling_a_project_native_bundle_leaves_only_what_a_plugin_folder_l
     assert _tree(scope.world.home) == home, _evidence(removed)
 
 
+_APPROVE = re.compile(r"(apm approve (?:-g )?\S+)")
+
+
+def _hook_references(scope: _Scope) -> list[str]:
+    """Paths under *scope*'s root that Claude or Copilot read and that name the hook:
+    APM's own stores (apm_modules, .apm-local, APM_HOME) and the bundle's source aside."""
+    found = []
+    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root).as_posix()
+        if not path.is_file() or rel.startswith((".git/", "apm_modules/", ".apm-local/")):
+            continue
+        if any(path.resolve().is_relative_to(root) for root in skip):
+            continue
+        if "skills/s/run.sh" in path.read_text(encoding="utf-8", errors="replace"):
+            found.append(rel)
+    return found
+
+
+def _gated(scope: _Scope) -> None:
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 with the executables gate (#7197): a packed bundle whose only hook is its
+    skill's frontmatter hook installs as a native plugin, at project scope (D6=B) and
+    with -g, and is parked whole until approved, like a bundle with hook files: not
+    registered in Claude's or Copilot's settings, and nothing Claude or Copilot reads
+    names the hook. The printed `apm approve` then `apm install` registers it, with the
+    hooked skill inside the plugin root."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+
+    parked = scope.install(bundle)
+
+    text = " ".join((parked.stdout + parked.stderr).split())
+    assert parked.returncode == 0, _evidence(parked)
+    assert _registered(scope.settings) is None, _evidence(parked)
+    copilot = scope.root / _COPILOT
+    assert not copilot.is_file() or _ours(copilot) == [], copilot.read_text(encoding="utf-8")
+    assert not scope.settings.is_file() or _ours(scope.settings) == [], _evidence(parked)
+    assert _hook_references(scope) == [], _evidence(parked)
+    (hint,) = _APPROVE.findall(text)
+    approved = scope.apm(*hint.split()[1:])
+    assert approved.returncode == 0, _evidence(approved)
+    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    assert loaded.returncode == 0, _evidence(loaded)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(loaded)
+    skill = (plugin / "skills" / "s" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"{_VARIABLE}/skills/s/run.sh" in skill, skill
+    assert (plugin / "skills" / "s" / "run.sh").read_bytes() == b"#!/bin/sh\necho hi\n"
+    assert scope.user or _ours(copilot) == _ours(scope.settings), _evidence(loaded)
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_again(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 with #7197: the approval binds the hooked skill's supporting script.
+    A re-sealed bundle whose run.sh changed after approval is not served from the
+    approved state: the next install parks the plugin again and unregisters it, so the
+    changed script never runs from the plugin root."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+    parked = scope.install(bundle)
+    (hint,) = _APPROVE.findall(" ".join((parked.stdout + parked.stderr).split()))
+    assert scope.apm(*hint.split()[1:]).returncode == 0
+    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    assert _registered(scope.settings) is not None, _evidence(loaded)
+    (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
+    _rehash(bundle, "skills/s/run.sh")
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    plugin = scope.root / ".agents" / "plugins" / _PLUGIN
+    copilot = scope.root / _COPILOT
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not copilot.is_file() or _ours(copilot) == [], _evidence(result)
+    changed = [p for p in plugin.rglob("run.sh") if b"changed" in p.read_bytes()]
+    assert changed == [], _evidence(result)
+    assert _hook_references(scope) == [], _evidence(result)
+    assert _APPROVE.search(" ".join((result.stdout + result.stderr).split())), _evidence(result)
+
+
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_bundle_that_cannot_be_admitted_exits_non_zero(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
