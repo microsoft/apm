@@ -11,7 +11,9 @@ before APM starts.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -38,12 +40,35 @@ def _bound_cleanup(cls, name, ignore_errors=False, repeated=False):
 _tempfile.TemporaryDirectory._rmtree = classmethod(_bound_cleanup)
 """
 _RECORDED = "[i] verdict record: recorded ("
+# Names APM derives from each world's own temp paths or picks at random: a deploy
+# record's two-hex shard directory, hex digests (deploy records, normalized images,
+# install snapshots, resolution staging) and mkdtemp suffixes. The same entry has
+# another name in another world, so those names are normalized.
+_WORLD_NAMES = (
+    (re.compile(r"/deploy_v1/records/[0-9a-f]{2}(?=/|$)"), "/deploy_v1/records/<shard>"),
+    (re.compile(r"[0-9a-f]{8,}"), "<hex>"),
+    (re.compile(r"(/apm-[a-z]+-)[a-z0-9_]{8}(?=/|$)"), r"\1<tmp>"),
+)
+
+
+def _recorded_paths(config_root: Path, leg: Path) -> set[str]:
+    """The set of paths the re-pass record keys, relative to the leg, hash names normalized."""
+    (record,) = config_root.glob("verdicts/repass-*.rec")
+    body = json.loads(record.read_bytes().partition(b"\n")[2])
+    keyed = set()
+    for path in body["reads"]["paths"]:
+        normalized = path.replace(str(leg), "<leg>", 1)
+        for pattern, name in _WORLD_NAMES:
+            normalized = pattern.sub(name, normalized)
+        keyed.add(normalized)
+    return keyed
 
 
 def _repass(
     root: Path, apm: tuple[str, ...], preamble: str | None
-) -> subprocess.CompletedProcess[str]:
-    """Install 9 plugins, add 14, then pass all 23 again; the re-pass's result."""
+) -> tuple[subprocess.CompletedProcess[str], set[str]]:
+    """Install 9 plugins, add 14, then pass all 23 again; the re-pass and the paths its
+    record keys."""
     with serve_offline((), root / "world") as world:
         isolated = world.isolated
         plugins = build_plugin_world(isolated.package_root / "plugins")
@@ -72,17 +97,20 @@ def _repass(
             text=True,
         )
         assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
-        return repass
+        recorded = (
+            _recorded_paths(isolated.config_root, root) if _RECORDED in repass.stderr else set()
+        )
+        return repass, recorded
 
 
 def test_a_re_pass_records_its_verdict_when_tempfile_binds_rmtree(
     tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    bound = _repass(tmp_path / "bound", apm_engine_command, _BOUND_TEMPFILE)
-    upstream = _repass(tmp_path / "upstream", apm_engine_command, None)
+    bound, bound_paths = _repass(tmp_path / "bound", apm_engine_command, _BOUND_TEMPFILE)
+    upstream, upstream_paths = _repass(tmp_path / "upstream", apm_engine_command, None)
 
     assert _RECORDED in bound.stderr, bound.stderr[-3000:]
-    # Control: upstream tempfile records as before. Path counts are not compared:
-    # deploy-cache record shards are named by hashes of each world's own temp
-    # paths, so two worlds key one or two directories more or fewer.
+    # Control: upstream tempfile records as before, keying exactly the same paths
+    # (names derived from the world's temp paths normalized, see _WORLD_NAMES).
     assert _RECORDED in upstream.stderr, upstream.stderr[-3000:]
+    assert bound_paths == upstream_paths
