@@ -325,12 +325,13 @@ The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `
 
 #### Credential stripping (Claude `mcpServers`)
 
-`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. Stripping is recursive and applies at any nesting depth:
+`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. The same stripping applies to the `.mcp.json` a Claude plugin bundle carries. Stripping is recursive and applies at any nesting depth:
 
 - Credential-bearing keys are dropped: `env`/`environment`/`headers`/`authorization` blocks, plus any key whose name contains `token`, `secret`, `password`, `credential`, `apikey`, or `key`.
-- Secret-shaped values are redacted even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- Secret-shaped values are redacted (replaced with `***REDACTED***`) even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- A pure reference (`${MY_TOKEN}`, `$MY_TOKEN`, `${env:MY_TOKEN}`) names a value held elsewhere, so it is kept wherever a redaction would apply: as the value after `--token`, in `--token=${MY_TOKEN}` and `MY_TOKEN=${MY_TOKEN}`, and as the value of a credential-named key. Of an `env` or `headers` block only its pure-reference entries are kept. A reference with a default (`${MY_TOKEN:-value}`) or inside other text (`Bearer ${MY_TOKEN}`) is not pure and is stripped as before.
 
-A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit).
+A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit). A bundle packed by APM 1.0.0 may carry `***REDACTED***` in place of a pure reference; `apm install` of such a bundle prints one warning naming each server and field that deploys it.
 
 #### Overwrite and dry-run
 

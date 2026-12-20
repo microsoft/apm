@@ -839,13 +839,13 @@ def _wire_legacy_bundle_mcp_servers(
     deps: list[MCPDependency],
     owner: str | None = None,
 ) -> int:
-    """Wire legacy bundle MCP servers through ``MCPIntegrator.install``.
-
-    Returns the count of newly configured/updated MCP servers.
-    """
+    """Wire bundle MCP servers (warning on pack sentinels); return the count configured."""
     _require_legacy_bundle_mcp_format(bundle_format)
     if not deps and owner is None:
         return 0
+    from apm_cli.models.dependency.mcp import warn_pack_redacted
+
+    warn_pack_redacted(deps, logger)
 
     target_names = [t.name for t in targets]
     if owner is None:

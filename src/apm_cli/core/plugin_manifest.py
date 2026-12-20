@@ -35,7 +35,12 @@ from apm_cli.core.scope import manifest_file
 
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_info, _rich_success, _rich_warning
-from ..utils.credential_rendering import gitlab_token_pattern, mask_text_userinfo
+from ..utils.credential_rendering import (
+    PACK_REDACTED,
+    gitlab_token_pattern,
+    is_pure_reference,
+    mask_text_userinfo,
+)
 from ..utils.path_security import ensure_path_within
 from .remediation import PLUGIN_MCP_OWNERSHIP_UNKNOWN
 
@@ -200,7 +205,7 @@ _SECRET_FLAG_NAME_RE = re.compile(
     r"^--?[\w.-]*(?:token|secret|password|credential|apikey|api-key|key)[\w.-]*$",
     re.IGNORECASE,
 )
-_REDACTED = "***REDACTED***"
+_REDACTED = PACK_REDACTED
 
 
 def _is_sensitive_mcp_key(key: str) -> bool:
@@ -211,12 +216,19 @@ def _is_sensitive_mcp_key(key: str) -> bool:
     return any(token in normalized for token in _SENSITIVE_MCP_KEY_SUBSTRINGS)
 
 
+def _redact_unless_reference(match: re.Match[str]) -> str:
+    """A flag's or assignment's value, redacted unless it is a pure ``${VAR}`` reference."""
+    if is_pure_reference(match.group(2)):
+        return match.group(0)
+    return f"{match.group(1)}{_REDACTED}"
+
+
 def _redact_secret_values(text: str) -> tuple[str, bool]:
     """Return (*scrubbed text*, *changed?*) with embedded secrets redacted."""
     scrubbed = mask_text_userinfo(text, _REDACTED)
-    scrubbed = _INLINE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
-    scrubbed = _SPACE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
-    scrubbed = _ENV_ASSIGN_SECRET_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
+    scrubbed = _INLINE_SECRET_ARG_RE.sub(_redact_unless_reference, scrubbed)
+    scrubbed = _SPACE_SECRET_ARG_RE.sub(_redact_unless_reference, scrubbed)
+    scrubbed = _ENV_ASSIGN_SECRET_RE.sub(_redact_unless_reference, scrubbed)
     scrubbed = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} {_REDACTED}", scrubbed)
     scrubbed = _KNOWN_SECRET_TOKEN_RE.sub(_REDACTED, scrubbed)
     return scrubbed, scrubbed != text
@@ -230,13 +242,21 @@ def _sanitize_value(value: Any, path: str, dropped: list[str]) -> Any:
     array -- so a single top-level pass is insufficient. Every dropped key or
     redacted value is recorded in *dropped* (dotted/indexed path) for the
     consequence-led warning.
+
+    A pure reference (``${VAR}``, ``$VAR``) names a secret held elsewhere and is
+    never one, so it is kept wherever a redaction would fire: under a
+    credential-named key, as the value after a secret flag, and as the value of
+    ``--token=`` or ``TOKEN=``. Of a credential-named block (``env``, ``headers``)
+    only its pure-reference entries are kept (#7314).
     """
     if isinstance(value, dict):
         cleaned: dict = {}
         for key, val in value.items():
             child = f"{path}.{key}" if path else str(key)
             if _is_sensitive_mcp_key(str(key)):
-                dropped.append(child)
+                kept = _kept_references(val, child, dropped)
+                if kept is not None:
+                    cleaned[key] = kept
                 continue
             cleaned[key] = _sanitize_value(val, child, dropped)
         return cleaned
@@ -246,7 +266,12 @@ def _sanitize_value(value: Any, path: str, dropped: list[str]) -> Any:
         for i, item in enumerate(value):
             child = f"{path}[{i}]"
             is_flag = isinstance(item, str) and bool(_SECRET_FLAG_NAME_RE.match(item))
-            if redact_next and isinstance(item, str) and not is_flag:
+            if (
+                redact_next
+                and isinstance(item, str)
+                and not is_flag
+                and not is_pure_reference(item)
+            ):
                 # Previous element was a bare secret flag (e.g. "--token"); this
                 # element is its space-separated value -- scrub it whole.
                 cleaned_list.append(_REDACTED)
@@ -262,6 +287,25 @@ def _sanitize_value(value: Any, path: str, dropped: list[str]) -> Any:
             dropped.append(path)
         return scrubbed
     return value
+
+
+def _kept_references(value: Any, path: str, dropped: list[str]) -> Any:
+    """What survives of a credential-named key's *value*: its pure references only.
+
+    A pure-reference string is kept whole. A mapping (``env``, ``headers``) keeps
+    its pure-reference entries and drops every other entry, each recorded in
+    *dropped*; with none kept, the key is dropped and recorded as one path, as
+    before. Any other value is dropped. Returns ``None`` when the key is dropped.
+    """
+    if is_pure_reference(value):
+        return value
+    if isinstance(value, dict):
+        kept = {k: v for k, v in value.items() if is_pure_reference(v)}
+        if kept:
+            dropped.extend(f"{path}.{k}" for k in value if k not in kept)
+            return kept
+    dropped.append(path)
+    return None
 
 
 # ---------------------------------------------------------------------------
