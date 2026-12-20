@@ -165,6 +165,18 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
     ),
     ("src/apm_cli/deps/transport_selection.py", "TransportSelector.select", "_fence_ssh_port"),
     ("src/apm_cli/install/validation.py", "_validate_ado_git_package", "attempt_git_env"),
+    # Every requests-based send asks at send time, on each hop (#7269 G4).
+    ("src/apm_cli/utils/http_credentials.py", "_anonymous_for_ssh_origin", "is_ssh_origin"),
+    (
+        "src/apm_cli/utils/http_credentials.py",
+        "CredentialScopedSession.send",
+        "_anonymous_for_ssh_origin",
+    ),
+    (
+        "src/apm_cli/utils/http_credentials.py",
+        "origin_bounded_request",
+        "_anonymous_for_ssh_origin",
+    ),
 )
 # Every consumer of a marked attempt (G2) or noted origin: an ``if`` on the exact
 # guard whose body returns or assigns the one anonymous environment (C7), or, with
@@ -229,18 +241,6 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
         "_validate_ado_git_package",
         "is_ado and _scheme_of(probe_url) == 'https' and (not attempt.anonymous)",
         None,
-    ),
-    # Every requests-based send asks at send time, on each hop (#7269 G4).
-    ("src/apm_cli/utils/http_credentials.py", "_anonymous_for_ssh_origin", "is_ssh_origin"),
-    (
-        "src/apm_cli/utils/http_credentials.py",
-        "CredentialScopedSession.send",
-        "_anonymous_for_ssh_origin",
-    ),
-    (
-        "src/apm_cli/utils/http_credentials.py",
-        "origin_bounded_request",
-        "_anonymous_for_ssh_origin",
     ),
 )
 
