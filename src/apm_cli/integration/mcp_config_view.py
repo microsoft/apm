@@ -965,18 +965,20 @@ def _package_manifest_path(
 ) -> Path:
     """Resolve a locked package's canonical current manifest path."""
     if dependency.source == "local":
-        from apm_cli.install.local_archive_source import local_source_root
+        from apm_cli.install.local_archive_source import extracted_archive_root, is_local_archive
 
-        package_dir = local_source_root(
-            resolve_local_dep_dir(
-                dependency,
-                lockfile,
-                project_root,
-                parent_index=parent_index,
-                resolved_cache=resolved_cache,
-            )
+        package_dir = resolve_local_dep_dir(
+            dependency,
+            lockfile,
+            project_root,
+            parent_index=parent_index,
+            resolved_cache=resolved_cache,
         )
-        if package_dir.is_file():
+        # One stat answers both questions: a bundle archive reads from its extracted root.
+        single_file = package_dir.is_file()
+        if single_file and is_local_archive(package_dir):
+            package_dir, single_file = extracted_archive_root(package_dir), False
+        if single_file:
             from tempfile import TemporaryDirectory
 
             from apm_cli.config import get_apm_temp_dir
@@ -1319,8 +1321,12 @@ def _collect_locked_dependencies(
         plugin_dirs = [manifest_path.parent]
         if dependency.source == "local" and dependency.local_path:
             plugin_dirs.append(project_root / dependency.local_path)
-        local_bundle = _explicit_local_bundle(dependency, manifest_path.parent)
-        for mcp_dependency in package.get_mcp_dependencies():
+        mcp_dependencies = package.get_mcp_dependencies()
+        # Only a package that declares MCP servers asks whether it is a packed bundle.
+        local_bundle = bool(mcp_dependencies) and _explicit_local_bundle(
+            dependency, manifest_path.parent
+        )
+        for mcp_dependency in mcp_dependencies:
             if _hold_back_removed_placeholder(
                 authored_declarations.get(mcp_dependency.name, mcp_dependency),
                 declarer,
