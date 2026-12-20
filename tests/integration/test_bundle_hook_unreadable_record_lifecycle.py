@@ -18,12 +18,17 @@ OWNER: integration/hook_merge_keeps.py ``withhold_beside_unproven_copy``.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
 
+from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
 from tests.integration.test_local_bundle_hooks_lifecycle import (
     _allow,
@@ -57,8 +62,11 @@ def _scope_root(world: MarketplacePackWorld, user: bool) -> Path:
     return world.isolated.home if user else world.isolated.work_root / "consumer"
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, target: str, user: bool):
-    """A packed v1 bundle and its v2 (a second matcher), both approved, *target* selected."""
+def _world(tmp_path: Path, apm_binary_path: Path, target: str, user: bool, mixed: bool = False):
+    """A packed v1 bundle and its v2 (a second matcher), both approved, *target* selected.
+
+    *mixed*: v1 has two matcher groups, and v2 keeps one unchanged and changes the other.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
     manifest = (producer / "apm.yml").read_text(encoding="utf-8")
@@ -66,8 +74,14 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, user: bool):
     # hooks beside a Claude import, and each extra merged target repeats its retire line.
     write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
     hooks = producer / ".apm" / "hooks" / "hooks.json"
+    if mixed:
+        document = json.loads(hooks.read_text(encoding="utf-8"))
+        groups = document["hooks"]["PreToolUse"]
+        groups.append({**groups[0], "matcher": "Grep"})
+        write(hooks, json.dumps(document))
     v1, key1 = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v1\n")
-    write(hooks, hooks.read_text(encoding="utf-8").replace('"Bash"', '"Read"'))
+    changed = '"Grep"' if mixed else '"Bash"'
+    write(hooks, hooks.read_text(encoding="utf-8").replace(changed, '"Read"'))
     v2, key2 = _repack(world, producer, tmp_path, "2.0.0", "#!/bin/sh\necho v2\n")
     root = _scope_root(world, user)
     manifest_dir = root / ".apm" if user else root
@@ -84,6 +98,15 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, user: bool):
     world.env["APM_POLICY_SOURCE"] = str(policy)
     config = root / profile.root_dir / _MERGE_HOOK_TARGETS[target].config_filename
     return world, root, config, v1, v2
+
+
+def _run_printed(world: MarketplacePackWorld, root: Path, line: str):
+    """Run the command the [!] line prints, exactly as printed (hints-executed rule)."""
+    match = re.search(r"run '(.+)' again", line)
+    assert match, line
+    argv = shlex.split(match.group(1))
+    assert argv[0] == "apm", line
+    return argv, world.apm(root, *argv[1:], expect=None)
 
 
 def _install(world: MarketplacePackWorld, root: Path, bundle: Path, user: bool):
@@ -166,8 +189,8 @@ def test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges(
     assert len(named) == 1, evidence(upgraded)
     assert f"apm-hooks.json is {record_state}" in named[0], named
     assert config.name in named[0], named
-    rerun = "apm install -g" if user else "apm install"
-    assert f"run '{rerun}' again" in named[0], named
+    # A bare `apm install` never reinstalls a local bundle: the fix names its path.
+    rerun = ["apm", "install", *(["-g"] if user else []), str(v2)]
     assert _package_entries(config) == old, evidence(upgraded)  # one live copy, the kept one
     assert _scripts(config) == old_scripts, evidence(upgraded)  # no v2 script bytes either
     if record_state == "unreadable":  # nothing recorded for v2
@@ -179,8 +202,9 @@ def test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges(
     data = json.loads(config.read_text(encoding="utf-8"))
     _drop_package_entries(data)
     config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    fixed = _install(world, root, v2, user)
+    printed, fixed = _run_printed(world, root, named[0])
 
+    assert printed == rerun, named
     assert fixed.returncode == 0, evidence(fixed)
     assert _WITHHELD not in fixed.stdout + fixed.stderr, evidence(fixed)
     entries = _package_entries(config)
@@ -236,3 +260,78 @@ def test_a_first_install_without_a_record_installs_normally(
     assert _WITHHELD not in installed.stdout + installed.stderr, evidence(installed)
     assert len(_package_entries(config)) == 1, evidence(installed)
     assert "hookpkg" in (config.parent / "apm-hooks.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("target", _user_merged_targets())
+def test_a_mixed_upgrade_beside_an_unproven_record_loses_no_entry(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """v1 has two entries; v2 keeps one unchanged and changes the other. With the
+    record missing, the withheld upgrade keeps BOTH v1 entries byte for byte: no twin
+    is adopted, and so dropped, before the decision (#7320 review)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, target, True, mixed=True)
+    first = _install(world, root, v1, True)
+    assert first.returncode == 0, evidence(first)
+    assert len(_package_entries(config)) == 2, evidence(first)
+    before = config.read_bytes()
+    record = config.parent / "apm-hooks.json"
+    record.unlink()
+
+    upgraded = _install(world, root, v2, True)
+
+    output = upgraded.stdout + upgraded.stderr
+    assert upgraded.returncode == 0, evidence(upgraded)
+    named = [line for line in output.splitlines() if _WITHHELD in line]
+    assert len(named) == 1, evidence(upgraded)
+    assert config.read_bytes() == before, evidence(upgraded)  # every v1 entry, unchanged
+    assert not record.exists()
+    data = json.loads(config.read_text(encoding="utf-8"))
+    _drop_package_entries(data)
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _printed, fixed = _run_printed(world, root, named[0])
+    assert fixed.returncode == 0, evidence(fixed)
+    assert len(_package_entries(config)) == 2, evidence(fixed)  # v2's two entries
+
+
+_SCHEMA_STRICT = [n for n in _user_merged_targets() if _MERGE_HOOK_TARGETS[n].schema_strict]
+
+
+@pytest.mark.parametrize("target", _SCHEMA_STRICT)
+def test_a_withheld_upgrade_writes_no_owner_marker_into_the_native_config(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A readable record of a SIBLING bundle only: the withheld upgrade leaves the
+    record's bytes alone and puts no ``_apm_source`` marker in the schema-strict config
+    (#7320 review)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, target, True)
+    sibling = _hooked_package(world.isolated.work_root / "sibpkg", "sibpkg", "Grep", "ss")
+    manifest = (sibling / "apm.yml").read_text(encoding="utf-8")
+    write(sibling / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
+    policy = world.env.pop("APM_POLICY_SOURCE")  # the producer builds as _world's does
+    world.apm(sibling, "install", "--no-policy")
+    world.apm(sibling, "pack", "-o", str(tmp_path / "sib"))
+    world.env["APM_POLICY_SOURCE"] = policy
+    sib_bundle = tmp_path / "sib" / "sibpkg-1.0.0"
+    info = detect_local_bundle(sib_bundle)
+    sib_key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    consumer = root / ".apm" / "apm.yml"
+    manifest_doc = load_yaml(consumer)
+    manifest_doc["executables"]["allow"][sib_key] = {"hooks": True}
+    dump_yaml(manifest_doc, consumer)
+    record = config.parent / "apm-hooks.json"
+    assert _install(world, root, sib_bundle, True).returncode == 0
+    sibling_only = record.read_bytes()
+    first = _install(world, root, v1, True)
+    assert first.returncode == 0, evidence(first)
+    record.write_bytes(sibling_only)  # readable, and records the sibling alone
+
+    upgraded = _install(world, root, v2, True)
+
+    output = upgraded.stdout + upgraded.stderr
+    assert upgraded.returncode == 0, evidence(upgraded)
+    assert len([line for line in output.splitlines() if _WITHHELD in line]) == 1, output
+    assert "_apm_source" not in config.read_text(encoding="utf-8"), evidence(upgraded)
+    assert record.read_bytes() == sibling_only, evidence(upgraded)
+    assert "sibpkg" in config.read_text(encoding="utf-8")

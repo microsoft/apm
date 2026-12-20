@@ -492,7 +492,15 @@ class _WarningSink:
 
 
 def withhold_beside_unproven_copy(
-    hooks, markers, name, json_path: Path, target, config, user_scope: bool, diagnostics
+    hooks,
+    markers,
+    name,
+    json_path: Path,
+    target,
+    config,
+    user_scope: bool,
+    diagnostics,
+    bundle_source: str | None = None,
 ) -> bool:
     """Whether a merge adds nothing to this config because an earlier copy is unproven (#7320).
 
@@ -520,12 +528,20 @@ def withhold_beside_unproven_copy(
     ):
         return False
     sink = diagnostics if diagnostics is not None else _WarningSink()
-    _name_withheld(sink, name, json_path, target, config, user_scope)
+    _name_withheld(sink, name, json_path, target, config, user_scope, bundle_source)
     return True
 
 
-def _name_withheld(sink, name: str, json_path: Path, target, config, user_scope: bool) -> None:
-    """The ONE [!] line for a config whose new entries were withheld, once per command."""
+def _name_withheld(
+    sink, name: str, json_path: Path, target, config, user_scope: bool, bundle_source=None
+) -> None:
+    """The ONE [!] line for a config whose new entries were withheld, once per command.
+
+    Its fix repeats the install: a local bundle is named by its path, which a bare
+    ``apm install`` never reinstalls.
+    """
+    import shlex
+
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.remediation import kept_note
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -541,6 +557,8 @@ def _name_withheld(sink, name: str, json_path: Path, target, config, user_scope:
         sidecar, unreadable = {}, True
     state = _ho._record_state(json_path, sidecar, unreadable)
     rerun = "apm install -g" if user_scope else "apm install"
+    if bundle_source:
+        rerun += f" {shlex.quote(printable_ascii_text(bundle_source))}"
     line = kept_note(
         f"the hook entries in {shown}",
         f"{target.root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries "

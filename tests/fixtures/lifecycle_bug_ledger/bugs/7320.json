@@ -14,6 +14,8 @@
   "regression_tests": [
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges",
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_readable_record_upgrades_to_one_copy",
-    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_first_install_without_a_record_installs_normally"
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_first_install_without_a_record_installs_normally",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_mixed_upgrade_beside_an_unproven_record_loses_no_entry",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_withheld_upgrade_writes_no_owner_marker_into_the_native_config"
   ]
 }

@@ -1355,7 +1355,7 @@ class HookIntegrator(BaseIntegrator):
         owned_markers = frozenset({source_marker, *legacy_source_markers})  # legacy leaf too, #3665
         from apm_cli.integration.hook_merge_keeps import withhold_beside_unproven_copy as withhold
 
-        if withhold(json_config[container], owned_markers, package_name, json_path, target, config, user_scope, diagnostics):  # fmt: skip
+        if withhold(json_config[container], owned_markers, package_name, json_path, target, config, user_scope, diagnostics, getattr(package_info, "local_bundle_source", None)):  # fmt: skip
             return _empty  # nothing, scripts included, beside an unproven earlier copy (#7320)
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)

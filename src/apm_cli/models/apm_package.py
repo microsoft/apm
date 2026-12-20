@@ -1256,6 +1256,7 @@ class PackageInfo:
     replay_recorded_files: frozenset[str] = frozenset()
     local_bundle_id: str | None = None  # Set only for a local bundle's hook view (#3700)
     local_bundle_approval: str | None = None  # The key that admitted those hooks (#4027)
+    local_bundle_source: str | None = None  # The path that install ran from (#7320)
     # Verbatim licence copies APM added after materialization (#3556); see
     # apm_cli.deps.carried_license. Empty when nothing was carried.
     carried_licenses: tuple[Any, ...] = ()

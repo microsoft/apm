@@ -690,6 +690,7 @@ def _bundle_hook_package(bundle_info: Any, verified_files: dict[str, str], stage
         install_path=stage,
         package_type=PackageType.MARKETPLACE_PLUGIN,
         local_bundle_id=slug,
+        local_bundle_source=getattr(bundle_info, "source_arg", None),
     )
 
 
