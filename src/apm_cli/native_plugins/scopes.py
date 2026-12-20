@@ -226,11 +226,21 @@ def carried_native_row(
 
 
 def settings_path(harness: str, *, user_scope: bool, project_root: Path) -> Path:
-    """The settings file *harness* documents for this scope (criterion A1)."""
-    if user_scope:
-        from apm_cli.integration.targets import resolve_user_root
+    """The settings file *harness* documents for this scope (criterion A1).
 
-        return resolve_user_root(harness) / "settings.json"
+    At user scope the harness home a variable relocated is contained by the
+    one owner the bundle route asks (``hook_containment_root``): a home at
+    the filesystem root or holding HOME is refused before anything is written.
+    """
+    if user_scope:
+        from apm_cli.integration.hook_bundle import hook_containment_root
+        from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+        from apm_cli.utils.path_security import ensure_path_within
+
+        path = resolve_user_root(harness) / "settings.json"
+        target = KNOWN_TARGETS[harness].for_scope(user_scope=True)
+        ensure_path_within(path, hook_containment_root(target, Path.home()))
+        return path
     return Path(project_root) / PROJECT_SETTINGS_RELATIVE[harness]
 
 
