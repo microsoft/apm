@@ -3989,3 +3989,149 @@ def test_a_script_that_forgets_memos_cannot_strand_the_settled_marker(
     with invocation_scope():
         recall_settled_commit(project)
         assert not settled_interrupted_commit()
+
+
+def _failing_bundle_deploy(project: Path, *, stage=None):
+    """A local-bundle install that writes two paths and then fails (#7229)."""
+
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(project / ".github" / "new.md", "new\n")
+            write_seam.write_text_lf(project / ".github" / "kept.md", "changed\n")
+            if stage is not None:
+                stage(project / "apm.lock.yaml")
+            raise RuntimeError("refused")
+
+    return install
+
+
+def test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_back(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / ".github" / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+    before = _tree(project)
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(_failing_bundle_deploy(project))(global_=False)
+
+    assert _tree(project) == before
+
+
+def test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A staged removal is a recorded change, like a staged write: nothing is put back."""
+    from apm_cli.deps.lockfile_write_authority import remove_lockfile
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / ".github" / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+    install = _failing_bundle_deploy(project, stage=remove_lockfile)
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(install)(global_=False)
+
+    assert (project / ".github" / "new.md").read_text() == "new\n"
+    assert (project / ".github" / "kept.md").read_text() == "changed\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX directory modes")
+def test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    github = project / ".github"
+    github.mkdir(parents=True)
+    (github / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(github / "kept.md", "changed\n")
+            github.chmod(0o500)  # the folder turns read-only: the restore cannot finish
+            raise RuntimeError("refused")
+
+    try:
+        with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+            journaled_local_bundle(install)(global_=False)
+    finally:
+        github.chmod(0o700)
+
+    stores = list((apm_home / "install-snapshots").iterdir())
+    assert len(stores) == 1 and stores[0].name.startswith("retained-"), stores
+    copies = [p.read_bytes() for p in stores[0].rglob("*") if p.is_file()]
+    assert b"user\n" in copies, copies
+
+
+def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the deploy itself is put back; a later step's failure keeps its files."""
+    from apm_cli.install.transaction import journaled_local_bundle
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    monkeypatch.chdir(project)
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(project / ".github" / "new.md", "new\n")
+        raise RuntimeError("a later step failed")
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(install)(global_=False)
+
+    assert (project / ".github" / "new.md").read_text() == "new\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")
+def test_a_rollback_restores_only_inside_the_resolved_root(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A folder that changed between the write and the failure is never restored through."""
+    from apm_cli.install.transaction import journaled_local_bundle
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+    from apm_cli.utils.path_security import following_user_links
+
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    profile = tmp_path / "copilot-profile"
+    (profile / "hooks").mkdir(parents=True)
+    (profile / "hooks" / "kept.json").write_bytes(b"user\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "kept.json").write_bytes(b"elsewhere\n")
+    outside_before = _tree(elsewhere)
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(profile / "hooks" / "kept.json", "changed\n")
+            write_seam.write_text_lf(profile / "hooks" / "new.json", "new\n")
+            # The hooks folder is replaced before the failure.
+            (profile / "hooks").rename(tmp_path / "moved-hooks")
+            os.symlink(elsewhere, profile / "hooks")
+            raise RuntimeError("refused")
+
+    with following_user_links([profile]), pytest.raises(RuntimeError):
+        with lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+            journaled_local_bundle(install)(global_=True)
+
+    assert _tree(elsewhere) == outside_before
+    captured = capsys.readouterr()
+    shown = " ".join((captured.out + captured.err).split())
+    assert str(profile / "hooks" / "kept.json") in shown, shown

@@ -186,6 +186,12 @@ def integrate_local_bundle_hooks(
         package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
+        # Only here may a hook file a refused earlier install left be adopted (#7229).
+        integrator.relocated_hook_roots = tuple(
+            Path(target.root_dir)
+            for target in hook_targets
+            if user_scope and target.name == "copilot" and Path(target.root_dir).is_absolute()
+        )
         # Refuse hooks no target can render before retiring the installed ones (#5551).
         integrator.select_deployable_hook_sources(
             package_info.install_path, tuple(target.name for target in hook_targets)
@@ -245,6 +251,23 @@ def integrate_local_bundle_hooks(
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def decide_hook_folders(
+    pack_files: Any, targets: Any, project_root: Path, slug: str, approved: bool
+) -> None:
+    """Decide where approved bundle hooks land before the bundle writes anything (#7229).
+
+    A hook root an absolute variable relocated is judged up front
+    (``decide_relocated_hook_folders``), so a refused root leaves every path as it was.
+    """
+    if not approved or not any(is_plugin_hook_path(rel) for rel in pack_files):
+        return
+    from ..integration.hook_bundle import decide_relocated_hook_folders
+
+    for target in targets:
+        if target.supports("hooks"):
+            decide_relocated_hook_folders(target, project_root, slug)
 
 
 def _warn_antigravity_refusals(integrator: Any, package_info: Any, project_root: Path) -> None:
