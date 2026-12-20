@@ -1692,12 +1692,17 @@ def test_a_path_a_local_claim_shares_does_not_refuse_the_uninstall(
 def test_a_reanchored_child_is_shown_audited_and_removed_truthfully(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Pins the user-visible outcome after a re-anchor (1.1 card on the recorded
-    declaring parent): deps tree shows the child under the surviving parent,
+    """After a re-anchor the child's row names the surviving parent, as a fresh
+    install records it (#7244): resolved_by and declaring_parent both, so the
+    next install rewrites nothing; deps tree shows the child under that parent,
     audit is clean, and uninstalling that parent removes the child too."""
     world = _doc_world(tmp_path, apm_binary_path)
     world.apm("uninstall", "./vendor/p")
-    assert _rows(world)["_local/c"]["resolved_by"] == "_local/p2"
+    child = _rows(world)["_local/c"]
+    assert (child["resolved_by"], child["declaring_parent"]) == ("_local/p2", "./vendor/p2")
+    lock = lock_bytes(world.project)
+    world.apm("install")
+    assert lock_bytes(world.project) == lock
 
     tree = world.apm("deps", "tree").stdout
     assert "./vendor/p2@1.0.0" in tree and "../c@1.0.0" in tree, tree

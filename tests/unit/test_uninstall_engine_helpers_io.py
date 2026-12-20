@@ -184,7 +184,7 @@ def test_orphan_containment_refusal_has_no_fallback(tmp_path: Path, at_resolutio
     with (
         patch(
             "apm_cli.commands.uninstall.engine._project_transitive_orphans",
-            return_value=({"org/orphan"}, {}),
+            return_value=({"org/orphan"}, {}, None),
         ),
         patch(
             "apm_cli.commands.uninstall.engine.safe_rmtree",
@@ -232,7 +232,7 @@ def test_partial_failure_cleans_deleted_package_parents_for_retry(
     with (
         patch(
             "apm_cli.commands.uninstall.engine._project_transitive_orphans",
-            return_value=(packages, {}),
+            return_value=(packages, {}, None),
         ),
         patch(
             "apm_cli.commands.uninstall.engine.safe_rmtree",
@@ -247,7 +247,7 @@ def test_partial_failure_cleans_deleted_package_parents_for_retry(
 
     with patch(
         "apm_cli.commands.uninstall.engine._project_transitive_orphans",
-        return_value=(packages, {}),
+        return_value=(packages, {}, None),
     ):
         remove()
 

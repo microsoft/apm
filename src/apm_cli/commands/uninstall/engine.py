@@ -896,7 +896,7 @@ def _dry_run_uninstall(
     if lockfile:
         # Resolved-by repairs are intentionally discarded: --dry-run's preview
         # stays strictly read-only.
-        actual_orphans, _resolved_by_repairs = _project_transitive_orphans(
+        actual_orphans, _resolved_by_repairs, _walk = _project_transitive_orphans(
             lockfile,
             packages_to_remove,
             apm_modules_dir,
@@ -999,7 +999,7 @@ def _cleanup_transitive_orphans(
     if not lockfile or not apm_modules_dir.exists():
         return 0, builtins.set()
 
-    actual_orphans, resolved_by_repairs = _project_transitive_orphans(
+    actual_orphans, resolved_by_repairs, walk = _project_transitive_orphans(
         lockfile,
         packages_to_remove,
         apm_modules_dir,
@@ -1023,6 +1023,7 @@ def _cleanup_transitive_orphans(
         rescued_dep.is_dev = dev_only
         if new_local_path is not None:
             rescued_dep.local_path = new_local_path
+    _record_rescued_declaring_parents(lockfile, walk, resolved_by_repairs)
 
     if not actual_orphans:
         return 0, builtins.set()
@@ -1120,9 +1121,9 @@ def _project_transitive_orphans(
     *,
     warn_on_incomplete: bool = True,
 ):
-    """Return the post-uninstall ``(orphan keys, repairs)`` without mutating state."""
+    """Return the post-uninstall ``(orphan keys, repairs, walk)`` without mutating state."""
     if not lockfile:
-        return builtins.frozenset(), {}
+        return builtins.frozenset(), {}, None
     decision = _uninstall_orphan_decision(
         lockfile,
         packages_to_remove,
@@ -1131,7 +1132,24 @@ def _project_transitive_orphans(
         logger,
         warn_on_incomplete=warn_on_incomplete,
     )
-    return decision.removed_keys, dict(decision.repairs)
+    return decision.removed_keys, dict(decision.repairs), decision.reachability
+
+
+def _record_rescued_declaring_parents(lockfile, walk, rescued) -> None:
+    """A rescued row records the declaring parent install records (#7244).
+
+    Its ``resolved_by`` already names the surviving parent; ``declaring_parent``
+    takes that parent's edge through the one re-parent rule uninstall and prune
+    share (``reparent_rows``, #5161), so the lock names a live row and the next
+    install rewrites nothing. Only a complete walk proves the edge.
+    """
+    keys = [key for key in rescued if key in lockfile.dependencies]
+    if walk is None or not walk.complete or not keys:
+        return
+    from .local_reanchor import LocalReanchorPlan, apply_local_reanchor, reparent_rows
+
+    declaring, _resolved_by = reparent_rows(lockfile, walk, keys)
+    apply_local_reanchor(lockfile, LocalReanchorPlan(declaring_parents=declaring))
 
 
 def _preflight_uninstall_survivors(
