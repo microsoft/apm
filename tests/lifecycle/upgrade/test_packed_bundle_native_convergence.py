@@ -184,7 +184,9 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
 ) -> None:
     """QL (3)(e): with the executables gate on the plugin parks, unregistered, so
     the loose skill stays as 1.0.0 left it (the gate itself withdraws the loose
-    hooks, as on any install that turns it on)."""
+    hooks, as on any install that turns it on). Narrowed under rule (e) (I4, QL
+    02:51): this skill declares no frontmatter hooks; a hooked skill folder the gate
+    parks retires instead (test_a_parked_plugin_retires_the_hooked_skill_folders_the_gate_parks)."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
