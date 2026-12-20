@@ -229,10 +229,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
         if sys.exc_info()[0] is None:
             settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
-            # Then the staging files an interrupted write left at the project root (#7223);
-            # never APM home (-g), which a recorded no-op must not list (read set).
-            if Path(manifest_path).parent.resolve() != get_apm_home().resolve():
-                discard_staging_leftovers(manifest_path.parent)
+            # Then the project root's staging leftovers; never APM home (-g) (#7223).
+            discard_staging_leftovers(manifest_path.parent, unless=get_apm_home())
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
