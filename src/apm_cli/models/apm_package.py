@@ -1254,6 +1254,10 @@ class PackageInfo:
     deployment_frame: tuple[Path, Path] | None = None
     # The lockfile's deployed files for a replayed dependency (#5343).
     replay_recorded_files: frozenset[str] = frozenset()
+    # Audit replay of a lock that records no native plugin for this dependency, and
+    # whether the native route was withheld for it (Regent A, #7186).
+    replay_recorded_loose: bool = False
+    replay_route_switch: bool = False
     local_bundle_id: str | None = None  # Set only for a local bundle's hook view (#3700)
     local_bundle_approval: str | None = None  # The key that admitted those hooks (#4027)
     # Verbatim licence copies APM added after materialization (#3556); see

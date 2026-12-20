@@ -152,7 +152,11 @@ def _declared_exec_types(
     install = Path(package_info.install_path)
     native = whole or native_install(package_info)
     if native:
-        exec_types = native_plugin_exec_types(install)
+        # As below: a skill frontmatter hook is asked for only when it can matter now.
+        asks = skill_hooks is None or (
+            (lock is None or lock_row_may_hold_hooked_skill(lock)) and _gate_on_now(skill_hooks)
+        )
+        exec_types = native_plugin_exec_types(install, skill_hooks=asks)
     else:
         exec_types = scan_package_executables(
             install, package_name, "", approval_identity=pkg_key

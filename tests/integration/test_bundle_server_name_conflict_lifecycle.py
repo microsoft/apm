@@ -153,3 +153,57 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     frozen = _apm(world, "install", "--frozen")
     assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
     assert _tree(world.project) == before
+
+
+def _other_bundle(world: World) -> str:
+    """p-exec repacked as ``p-other``: another package declaring the same MCP server name."""
+    source = world.root / "authored-p-other"
+    shutil.copytree(world.root / "packages" / "p-exec", source)
+    manifest = source / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["name"] = "p-other"
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return _pack_bundle(source, world.root / "bundles-p-other", world.env).as_posix()
+
+
+@pytest.mark.parametrize(
+    ("package", "variant"),
+    [("p-exec", "same-name"), ("p-exec", "other-name"), ("p-lsp", "same-name")],
+    ids=["mcp-same-name", "mcp-other-name", "lsp-same-name"],
+)
+def test_a_native_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
+    lifecycle_world: World,  # noqa: F811
+    package: str,
+    variant: str,
+) -> None:
+    """With a Claude target the bundle loads natively (#7186); the same owners refuse it first.
+
+    Nothing is declared to Claude or written: the git dependency keeps its MCP
+    or LSP server entry, the lock and apm.yml are unchanged, and audit and
+    --frozen agree.
+    """
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = ["claude", "copilot"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _trust(world, world.packages[f"{package}:git"].spec)
+    bundle = (
+        world.packages[f"{package}:bundle"].spec if variant == "same-name" else _other_bundle(world)
+    )
+    before = _tree(world.project)
+    server = _CONFLICT[package].rsplit(": ", 1)[1]
+    assert server in before["apm.lock.yaml"].decode("utf-8"), sorted(before)
+
+    result = _apm(world, "install", bundle)
+
+    assert result.returncode == 1, _evidence(result)
+    assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
+    after = _tree(world.project)
+    assert after == before, sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    audit = _apm(world, "audit", "--ci")
+    frozen = _apm(world, "install", "--frozen")
+    assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
+    assert _tree(world.project) == before

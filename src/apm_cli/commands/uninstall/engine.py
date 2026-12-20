@@ -1982,7 +1982,11 @@ def _cleanup_stale_mcp(
             for claims in (*target_servers.values(), *retired.names.values())
             for server in claims
         }
-        retained_unowned = stale_servers - owned_servers
+        # A stale server no runtime claims is retained while ownership is unknown; with
+        # recorded ownership it was written nowhere (a native plugin's), so it goes.
+        retained_unowned = (
+            set() if lockfile._mcp_target_servers_present else stale_servers - owned_servers
+        )
     contracted_claims = {
         runtime: servers.intersection(new_mcp_servers)
         for runtime, servers in target_servers.items()

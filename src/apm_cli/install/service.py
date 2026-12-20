@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import invocation_memo, remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
+from apm_cli.install.bundle_route import superseded_bundle_keys
 from apm_cli.install.ci_frozen import ci_freezes_lockfile, ci_selects_frozen
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
@@ -400,7 +401,7 @@ class InstallService:
             allow_insecure=request.allow_insecure,
             allow_insecure_hosts=request.allow_insecure_hosts,
             marketplace_provenance=request.marketplace_provenance,
-            retired_dep_keys=request.retired_dep_keys,
+            retired_dep_keys=request.retired_dep_keys | superseded_bundle_keys(),
             protocol_pref=request.protocol_pref,
             allow_protocol_fallback=request.allow_protocol_fallback,
             no_policy=request.no_policy,

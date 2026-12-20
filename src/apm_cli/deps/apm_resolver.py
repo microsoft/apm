@@ -705,6 +705,7 @@ class APMDependencyResolver:
         )
         if decision.reference is not None:
             _logger.debug("Replaying %s from apm.lock.yaml", dep_ref.get_display_name())
+            decision.reference.marketplace_resolved = True
             return decision.reference
         refusal = frozen_marketplace_refusal(decision) if self._frozen else None
         if refusal is not None:
@@ -739,6 +740,7 @@ class APMDependencyResolver:
             if resolution.dependency_reference is not None
             else DependencyReference.parse(resolution.canonical)
         )
+        resolved.marketplace_resolved = True
         # A cold server-owning row reads the catalog for server metadata only;
         # the lock row still pins the download (#3989). A frozen local catalog
         # must still select its lock row (#4639).

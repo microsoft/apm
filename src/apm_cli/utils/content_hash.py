@@ -31,7 +31,12 @@ _EXCLUDED_DIRS = {".git", "__pycache__"}
 # install, falsely tripping the supply-chain content-hash mismatch
 # check. Scoped to root paths only so a package cannot slip a
 # ``subdir/.apm-pin`` past the integrity hash.
-_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER}
+# APM's native copy of an ``apm pack`` bundle whose manifest is its root plugin.json
+# also carries ``.claude-plugin/plugin.json``, a byte copy APM wrote (D6 = B); this
+# root marker names it, so the copy adds nothing to the plugin's fingerprint.
+MATERIALIZED_MANIFEST_MARKER = ".apm-claude-manifest"
+_MATERIALIZED_MANIFEST = PurePosixPath(".claude-plugin/plugin.json")
+_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER, MATERIALIZED_MANIFEST_MARKER}
 
 # Well-known hash for empty/missing packages
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
@@ -398,9 +403,28 @@ def native_plugin_files(plugin_root: Path) -> list[Path]:
     """Relative paths of the native plugin file set a harness loads.
 
     The native bundle files minus APM's root ``apm.yml`` and root ``.apm/``,
-    which legacy-plugin normalization synthesizes under ``apm_modules``.
+    which legacy-plugin normalization synthesizes under ``apm_modules``, and the
+    manifest copy APM materialized (:data:`MATERIALIZED_MANIFEST_MARKER`) while it
+    still equals the root ``plugin.json`` it was copied from.
     """
-    return _package_files(plugin_root, native=True, skip_roots=_APM_NORMALIZATION_ROOTS)
+    files = _package_files(plugin_root, native=True, skip_roots=_APM_NORMALIZATION_ROOTS)
+    if PurePosixPath("plugin.json") in files and _MATERIALIZED_MANIFEST in files:
+        root = Path(plugin_root)
+        if _materialized(root):
+            files = [rel for rel in files if PurePosixPath(rel) != _MATERIALIZED_MANIFEST]
+    return files
+
+
+def _materialized(root: Path) -> bool:
+    """Whether *root*'s ``.claude-plugin/plugin.json`` is APM's unchanged manifest copy."""
+    marker = root / MATERIALIZED_MANIFEST_MARKER
+    copy = root / _MATERIALIZED_MANIFEST
+    try:
+        if marker.is_symlink() or not marker.is_file() or copy.is_symlink():
+            return False
+        return copy.read_bytes() == (root / "plugin.json").read_bytes()
+    except OSError:
+        return False
 
 
 def in_native_plugin_files(rel: PurePath) -> bool:
