@@ -215,22 +215,34 @@ def _legacy_bundle(world: World) -> None:
     assert (world.home / _PACK_OPENCODE).is_file(), earlier.stdout
 
 
+@pytest.mark.parametrize(
+    "reinstall_targets",
+    ["copilot,cursor,opencode", "claude,cursor,opencode"],
+    ids=["loose", "native"],
+)
 def test_a_user_bundle_reinstall_keeps_a_legacy_folder_holding_a_user_file(
-    lifecycle_world: World,
+    lifecycle_world: World, reinstall_targets: str
 ) -> None:
+    """The same legacy folder keeps the same whole-folder rule on both install routes.
+
+    With a Claude target the bundle reinstalls as a native plugin (#7186); the
+    legacy copy it leaves behind is retired by the same per-folder rule.
+    """
     world = lifecycle_world
     _legacy_bundle(world)
     before = (world.home / _PACK_OPENCODE).read_bytes()
     (world.home / _PACK_FOLDER / "my-notes.md").write_text("mine\n", encoding="utf-8")
 
-    result = _install_bundle(world)
+    bundle = world.packages["p-pack:bundle"].spec
+    result = _install(world, bundle, "--target", reinstall_targets)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert (world.home / _PACK_OPENCODE).read_bytes() == before, output
     assert (world.home / _PACK_FOLDER / "my-notes.md").read_text(encoding="utf-8") == "mine\n"
     said = " ".join(output.split())
-    assert f"Kept {world.home / _PACK_FOLDER}: it holds files APM did not write there." in said
+    kept = f"Kept {world.home / _PACK_FOLDER}: it holds files APM did not write there."
+    assert said.count(kept) == 1, output
 
 
 def test_a_user_bundle_reinstall_never_removes_through_a_linked_legacy_folder(
