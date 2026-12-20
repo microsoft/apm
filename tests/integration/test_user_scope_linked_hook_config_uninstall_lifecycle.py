@@ -37,6 +37,11 @@ pytestmark = [
 ]
 
 _COMPLETE = "Uninstall complete"
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+_POLICY_APPLIED = "enforcement=block"
 
 
 def _user_hook_targets() -> list[str]:
@@ -86,7 +91,12 @@ def _installed(tmp_path: Path, apm_binary_path: Path, target: str):
         },
         world.isolated.config_root / "apm.yml",
     )
-    world.apm("install", "-g", str(package), cwd=home)
+    # Policy ON: a block-mode org policy is the user scope's selected policy source.
+    policy = world.isolated.work_root / "org-policy.yml"
+    write(policy, _POLICY)
+    world.apm("config", "set", "policy-source", str(policy), cwd=home)
+    installed = world.apm("install", "-g", str(package), cwd=home)
+    assert _POLICY_APPLIED in installed.stdout + installed.stderr, installed.stdout
     config = root / _MERGE_HOOK_TARGETS[target].config_filename
     assert "echo hk" in config.read_text(encoding="utf-8"), "the hook was not merged"
     return world, home, package, config
