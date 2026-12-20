@@ -676,6 +676,11 @@ class SourceMachine(MachineBase):
         # converged compiles I2 judged: the negative control.
         self.compile_pending = False
         self.noop_compiles = 0
+        # Each install of a bundle whose server another declared package also ships:
+        # (route, outcome). The discriminator the spine records: main admits the loose
+        # install while that package's server is parked and refuses it once written; the
+        # native route refuses at the first conflicting step (_SERVER_TWINS).
+        self.twin_installs: list[tuple[str, str]] = []
 
     def instruction_set(self) -> frozenset[tuple[str, bytes]]:
         """Every instruction file compile reads: project sources and installed packages."""
@@ -1163,6 +1168,14 @@ class SourceMachine(MachineBase):
         )
         if refused:
             self.assert_owner_refusal(step, choice)
+        twin = _SERVER_TWINS.get(choice.package)
+        if twin is not None and twin[0] in self.slots and not dry_run:
+            route = "native" if "claude" in self.model.targets else "loose"
+            outcome = "refused" if refused else "admitted"
+            self.twin_installs.append((route, outcome))
+            if not refused:
+                # The loose admission, as on main: the bundle installs and records itself.
+                assert step.result.returncode == 0, step.result.stderr
         if step.result.returncode != 0:
             if choice.form == "bundle":
                 self.bundle_targets.pop(choice.slot)
@@ -1750,6 +1763,10 @@ def test_source_spine_covers_every_form_and_op(lifecycle_template, tmp_path: Pat
     # Negative control: a compile after an install that left the instruction set unchanged
     # stays converged, so I2 still judges it a byte no-op.
     assert machine.noop_compiles >= 1, machine.noop_compiles
+    # The co-declared pair: loose admitted while the declared server is parked, loose
+    # refused once it is written (main's refusal), native refused at the first conflict.
+    expected_twins = {("loose", "admitted"), ("loose", "refused"), ("native", "refused")}
+    assert expected_twins <= set(machine.twin_installs), machine.twin_installs
     strict = {cell.label for cell in machine.known}
     assert machine.expected_seen == strict, sorted(strict - machine.expected_seen)
     earned = earned_cells(current_node(), "T") | earned_cells(current_node(), "X|")
