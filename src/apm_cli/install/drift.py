@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
+from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
 from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
@@ -748,8 +749,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     except AgentPluginTargetExcludedError:
                         continue
                     if getattr(package_info, "replay_route_switch", False):
-                        from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
-
                         name = lock_dep.local_path or dep_key
                         logger.route_switch(NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
                     finish_replayed_package(
