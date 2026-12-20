@@ -105,7 +105,7 @@ def _top_index(index: TreeIndex, function: ast.FunctionDef, node: ast.AST) -> in
     return -1
 
 
-_ANONYMOUS = "attempt.anonymous"
+_ANONYMOUS = "attempt.anonymous is True"
 _ANONYMOUS_ENV = "anonymous_git_env(resolver, None)"
 
 

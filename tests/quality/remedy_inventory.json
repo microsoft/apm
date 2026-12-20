@@ -6331,19 +6331,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/ci_checks.py::run_baseline_checks | apm audit --ci",
-      "command": "apm audit --ci",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/policy/ci_checks.py::run_baseline_checks | apm init --yes",
-      "command": "apm init --yes",
-      "placeholders": [],
-      "catalog": [
-        "project-manifest-missing"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add <harness>",
       "command": "apm targets add <harness>",
       "placeholders": [
@@ -6446,6 +6433,19 @@
       ],
       "step": "J12:12",
       "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/manifest_missing_check.py::<module> | apm audit --ci",
+      "command": "apm audit --ci",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/policy/manifest_missing_check.py::manifest_missing_check | apm init --yes",
+      "command": "apm init --yes",
+      "placeholders": [],
+      "catalog": [
+        "project-manifest-missing"
+      ]
     },
     {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",

@@ -596,12 +596,46 @@ def _copilot_keys_to_gemini(hook: dict) -> None:
     hook.update(rendered)
 
 
-def _to_gemini_hook_entries(entries: list) -> list:
+_GEMINI_TOOL_EVENTS: frozenset[str] = frozenset({"BeforeTool", "AfterTool"})
+
+# Claude tool names mapped to Gemini CLI tools, as Gemini CLI's own hook migration maps them
+# (TOOL_NAME_MAPPING and transformMatcher):
+#   https://github.com/google-gemini/gemini-cli/blob/v0.70.0/packages/cli/src/commands/hooks/migrate.ts
+_GEMINI_CLAUDE_TOOLS: dict[str, str] = {
+    "Bash": "run_shell_command",
+    "Edit": "replace",
+    "Read": "read_file",
+    "Write": "write_file",
+    "Glob": "glob",
+    "Grep": "grep",
+    "LS": "ls",
+}
+
+
+def _gemini_matcher(matcher: object) -> object:
+    """Translate Claude tool-name alternatives to Gemini CLI names; keep every other one.
+
+    Each alternative is translated in place and none is dropped, so a matcher
+    outside the mapping is written exactly as authored.
+    """
+    if not isinstance(matcher, str):
+        return matcher
+    return "|".join(_GEMINI_CLAUDE_TOOLS.get(name, name) for name in matcher.split("|"))
+
+
+def _to_gemini_hook_entries(entries: list, event_name: str = "") -> list:
     """Render portable bindings in Gemini's nested millisecond schema."""
-    return _render_nested_document(
-        _entries_to_ir(entries),
-        timeout_milliseconds=True,
-    )
+    document = _entries_to_ir(entries, event_name)
+    if event_name in _GEMINI_TOOL_EVENTS:
+        document = HookDocument(
+            tuple(
+                binding
+                if "raw_entry" in binding.metadata
+                else replace(binding, matcher=_gemini_matcher(binding.matcher))
+                for binding in document.bindings
+            )
+        )
+    return _render_nested_document(document, timeout_milliseconds=True)
 
 
 def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
@@ -611,6 +645,9 @@ def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
         return _render_nested_document(
             _entries_to_ir(entries, event), timeout_milliseconds=False, default_matcher="*"
         )
+    if target == "gemini":
+        # Through 1.0.0 Gemini matchers kept the Claude tool names untranslated (#7270).
+        return _render_nested_document(_entries_to_ir(entries), timeout_milliseconds=True)
     if target == "claude":
         return _to_claude_hook_entries(entries, default_handler_type=False)
     if target == "codex":
@@ -984,6 +1021,20 @@ def representable_hooks(
         if kept or not entries:
             result[raw_event] = kept
     return result, dropped
+
+
+def copilot_hook_text(payload: dict, event_map: dict[str, str]) -> str:
+    """The text a Copilot hook file holds for *payload*, rendered without diagnostics.
+
+    The same steps ``HookIntegrator.integrate_package_hooks`` applies before it
+    writes the file, on a copy of *payload* (#7229).
+    """
+    document = copy.deepcopy(payload)
+    hooks, _ = representable_hooks(document, "copilot", event_map)
+    if isinstance(hooks, dict):
+        document["hooks"] = copilot_events(hooks, event_map, [])
+    document.setdefault("version", 1)
+    return json.dumps(document, indent=2) + "\n"
 
 
 def copilot_events(

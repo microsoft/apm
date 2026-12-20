@@ -21,11 +21,13 @@ _CONFIG = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
 _CURSOR = ".cursor/hooks.json"
 
 
-def _deployed(tmp_path: Path, names: tuple[str, ...]) -> tuple[SimpleNamespace, Path, list]:
+def _deployed(
+    tmp_path: Path, names: tuple[str, ...], hook: dict = _HOOK
+) -> tuple[SimpleNamespace, Path, list]:
     """Merge the package's hook with the real integrator, as an earlier install did."""
     package = tmp_path / "modules" / "h-hook"
     (package / "hooks").mkdir(parents=True)
-    (package / "hooks" / "session.json").write_text(json.dumps(_HOOK), encoding="utf-8")
+    (package / "hooks" / "session.json").write_text(json.dumps(hook), encoding="utf-8")
     info = SimpleNamespace(install_path=package, package=SimpleNamespace(name="h-hook"))
     project = tmp_path / "project"
     targets = [KNOWN_TARGETS[name] for name in names]
@@ -58,6 +60,29 @@ def test_an_entry_matching_the_withheld_hook_is_named(
 
     assert found == ([] if sidecar else sorted(expected))
     assert {path: path.read_bytes() for path in project.rglob("*.json")} == before
+
+
+_TOOL_HOOK = {
+    "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]}
+}
+
+
+@pytest.mark.parametrize("written_by", ["install", "1.0.0"])
+def test_a_gemini_tool_entry_is_named_as_install_wrote_it(tmp_path: Path, written_by: str) -> None:
+    """#7270: the scan renders a Gemini matcher exactly as install writes it
+    (run_shell_command), and still names the entry 1.0.0 wrote with 'Bash'."""
+    info, project, targets = _deployed(tmp_path, ("gemini",), _TOOL_HOOK)
+    for path in project.rglob("apm-hooks.json"):
+        path.unlink()
+    settings = project / ".gemini" / "settings.json"
+    text = settings.read_text(encoding="utf-8")
+    assert '"matcher": "run_shell_command"' in text
+    if written_by == "1.0.0":
+        settings.write_text(text.replace('"run_shell_command"', '"Bash"'), encoding="utf-8")
+
+    found = withheld_merged_hook_entries(info, project, targets)
+
+    assert found == [".gemini/settings.json: BeforeTool"]
 
 
 def test_a_users_own_or_another_sources_entry_is_not_named(tmp_path: Path) -> None:

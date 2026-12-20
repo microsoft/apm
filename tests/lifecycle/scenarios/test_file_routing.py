@@ -713,6 +713,121 @@ def test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes(
     scenario.finish()
 
 
+# #7270: authored matcher -> the matcher .gemini/settings.json carries. The mapping is
+# Gemini CLI's own Claude migration (TOOL_NAME_MAPPING in its hooks/migrate.ts);
+# '*', an unknown name and an empty matcher (null, as on main) render as authored.
+_GEMINI_MATCHERS = {
+    "Bash": "run_shell_command",
+    "Edit": "replace",
+    "Read": "read_file",
+    "Write": "write_file",
+    "Glob": "glob",
+    "Grep": "grep",
+    "LS": "ls",
+    "Bash|Edit": "run_shell_command|replace",
+    "*": "*",
+    "": None,
+    "NotebookEdit": "NotebookEdit",
+}
+_HOOK_TARGETS = tuple(sorted(n for n, t in KNOWN_TARGETS.items() if "hooks" in t.primitives))
+# Each other hook target's files for the f-match package, as main (162f34ac) wrote them.
+# Regenerate: run the control cell on main with APM_REGENERATE_GEMINI_CONTROL=1.
+_GEMINI_CONTROL_GOLDENS = Path(__file__).resolve().parents[2] / "fixtures" / "gemini_tool_matchers"
+
+
+def _matcher_package(world, name: str, matchers=tuple(_GEMINI_MATCHERS)) -> Path:
+    command = {"type": "command", "command": "./scripts/check.sh"}
+    return _hook_package(
+        world,
+        name,
+        {
+            "PreToolUse": [{"matcher": m, "hooks": [command]} for m in matchers],
+            "PostToolUse": [{"matcher": "Write|Edit", "hooks": [command]}],
+        },
+    )
+
+
+def test_gemini_translates_claude_tool_matchers(lifecycle_world) -> None:
+    """#7270: a Claude tool matcher becomes Gemini CLI's tool name in BeforeTool and
+    AfterTool, part by part in an alternation; the rerun changes no bytes (I2) and
+    uninstall removes every entry."""
+    use_policy(lifecycle_world, "allow")
+    root = _matcher_package(lifecycle_world, "f-gem")
+    (lifecycle_world.project / ".gemini").mkdir(parents=True, exist_ok=True)
+    scenario = _approved_scenario(lifecycle_world, "f-gem", root, ("gemini",))
+    settings = lifecycle_world.project / ".gemini" / "settings.json"
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        before = [entry.get("matcher") for entry in hooks["BeforeTool"]]
+        assert before == list(_GEMINI_MATCHERS.values()), before
+        assert [entry["matcher"] for entry in hooks["AfterTool"]] == ["write_file|replace"]
+        outputs.append(settings.read_bytes())
+    assert outputs[0] == outputs[1]
+    # A settings.json APM 1.0.0 wrote carries the Claude names, in the file and in its
+    # apm-hooks.json ownership sidecar; the next install rewrites each entry in place,
+    # with no duplicate (I2, I9).
+    for written in (settings, settings.with_name("apm-hooks.json")):
+        text = written.read_text(encoding="utf-8")
+        for claude, gemini in _GEMINI_MATCHERS.items():
+            if gemini and claude != gemini:
+                text = text.replace(f'"matcher": "{gemini}"', f'"matcher": "{claude}"')
+        written.write_text(text.replace('"write_file|replace"', '"Write|Edit"'), encoding="utf-8")
+    assert '"matcher": "Bash"' in settings.read_text(encoding="utf-8")
+    scenario.source_moved()  # the 1.0.0 bytes drift the APM-owned entries
+    upgraded = scenario.run("install")
+    assert upgraded.result.returncode == 0, upgraded.output
+    assert settings.read_bytes() == outputs[0], upgraded.output
+    paired = scenario.pair()  # I3: audit --ci agrees with install --frozen on the result
+    assert paired.result.returncode == 0, paired.output
+    rerun = scenario.run("install")
+    assert rerun.result.returncode == 0, rerun.output
+    assert settings.read_bytes() == outputs[0], rerun.output  # I2 after the upgrade
+    step = scenario.run("uninstall f-gem")
+    assert step.result.returncode == 0, step.output
+    left = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    assert not set(left.get("hooks") or {}) & {"BeforeTool", "AfterTool"}, left
+    assert "check.sh" not in (settings.read_text(encoding="utf-8") if settings.exists() else "")
+    scenario.finish()
+
+
+@pytest.mark.parametrize("target", [name for name in _HOOK_TARGETS if name != "gemini"])
+def test_gemini_matcher_translation_leaves_other_hook_targets_as_on_main(
+    lifecycle_world, target
+) -> None:
+    """#7270 control: every other hook target writes exactly the files main wrote for
+    the same package. Cursor refuses a whole package holding a matcher it cannot
+    express (Glob, LS, Edit without Write), so the control ships matchers every hook
+    target installs."""
+    use_policy(lifecycle_world, "allow")
+    root = _matcher_package(
+        lifecycle_world, "f-match", ("Bash", "Read", "Grep", "Edit|Write", "*", "")
+    )
+    project = lifecycle_world.project
+    tree = project / KNOWN_TARGETS[target].root_dir
+    tree.mkdir(parents=True, exist_ok=True)
+    scenario = _approved_scenario(lifecycle_world, "f-match", root, (target,))
+    step = scenario.run("install")
+    assert step.result.returncode == 0, step.output
+    observed = {
+        path.relative_to(project).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(p for p in tree.rglob("*") if p.is_file())
+    }
+    golden_path = _GEMINI_CONTROL_GOLDENS / f"{target}.main-162f34ac.json"
+    if os.environ.get("APM_REGENERATE_GEMINI_CONTROL") == "1":
+        golden_path.parent.mkdir(parents=True, exist_ok=True)
+        golden_path.write_text(
+            json.dumps(observed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    golden = json.loads(golden_path.read_text(encoding="utf-8"))
+    assert sorted(observed) == sorted(golden), step.output
+    for path, text in golden.items():
+        assert observed[path] == text, path
+    scenario.finish()
+
+
 CREDITS = credits(
     __file__,
     {

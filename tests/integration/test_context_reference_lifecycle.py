@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -926,3 +927,265 @@ def test_a_bare_suffixed_link_in_a_global_instruction_is_named_missing(
     ], said
     rendered = (project / ".github" / "copilot-instructions.md").read_text("utf-8")
     assert "[bare](arch.context.md#intro)" in rendered, rendered
+
+
+# A block-mode policy, so every install below runs with policy enforcement on.
+_POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
+
+
+def _install(runner: ApmLifecycleRunner, project: LocalPackage, env: dict) -> CommandResult:
+    policy = project.root.parent / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    return runner.run(("install", "--policy", str(policy)), cwd=project.root, env=env)
+
+
+def _deployed_copies(project: Path, name: str) -> dict[str, str]:
+    """Every deployed copy of instruction *name*, keyed by its project-relative path."""
+    return {
+        path.relative_to(project).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(project.rglob(f"{name}.*"))
+        if not {"apm_modules", ".apm"} & set(path.relative_to(project).parts)
+    }
+
+
+# A fragment that ends like a context file name and that no filesystem can hold (#7211).
+_LONG_FRAGMENT = "a" * 290 + ".context.md"
+# Captured from main edcf0b0b: what install deploys for the links without a suffix.
+_PLAIN_PROJECT_RULES = (
+    "---\napplyTo: '**'\n---\nSee [b](arch.context.md) and [p](../context/arch.context.md) now.\n"
+)
+_PLAIN_PROJECT_DEPLOYED_ON_MAIN = (
+    "---\napplyTo: '**'\n---\n"
+    "See [b](../../.apm/context/arch.context.md) and [p](../../.apm/context/arch.context.md) now.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("link", "deployed"),
+    [
+        (f"arch.context.md#{_LONG_FRAGMENT}", f"arch.context.md#{_LONG_FRAGMENT}"),
+        (
+            f"../context/arch.context.md#{_LONG_FRAGMENT}",
+            f"../../.apm/context/arch.context.md#{_LONG_FRAGMENT}",
+        ),
+    ],
+    ids=["bare", "path"],
+)
+def test_install_continues_past_a_long_fragment_that_ends_in_a_context_file_name(
+    tmp_path: Path, apm_binary_path: Path, link: str, deployed: str
+) -> None:
+    """#7211: a project instruction links ``arch.context.md#<290 chars>.context.md``. Main
+    takes the whole link for a file name and fails the install (Errno 63 on macOS, 36 on
+    Linux, exit 1). A fragment never names a file: install, under a block policy, exits 0,
+    deploys the bare link as written and the path link resolved by its path part with its
+    fragment kept, and the links without a suffix deploy byte-equal to main. A second
+    install changes no bytes."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_instruction(
+        project, "long-rules", f"---\napplyTo: '**'\n---\nSee [x]({link}) now.\n"
+    )
+    packages.add_instruction(project, "plain-rules", _PLAIN_PROJECT_RULES)
+    _context(project, "arch", "# Architecture\n")
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    assert "Errno" not in said and "name too long" not in said, said
+    assert said.isascii(), said
+    rules = project.root / ".github" / "instructions"
+    long_rules = (rules / "long-rules.instructions.md").read_text(encoding="utf-8")
+    assert long_rules == f"---\napplyTo: '**'\n---\nSee [x]({deployed}) now.\n", long_rules
+    plain = (rules / "plain-rules.instructions.md").read_text(encoding="utf-8")
+    assert plain == _PLAIN_PROJECT_DEPLOYED_ON_MAIN, plain
+    lock = (project.root / "apm.lock.yaml").read_bytes()
+
+    again = _install(runner, project, env)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (rules / "long-rules.instructions.md").read_text(encoding="utf-8") == long_rules
+    assert (project.root / "apm.lock.yaml").read_bytes() == lock
+
+
+# Every target that deploys instructions as files (derived, never hardcoded).
+_INSTRUCTION_TARGETS = tuple(
+    sorted(
+        name for name, profile in KNOWN_TARGETS.items() if profile.primitives.get("instructions")
+    )
+)
+_FRAGMENT_RULES = (
+    "---\ndescription: rules\napplyTo: '**'\n---\n"
+    "- [missing-frag](../context/missing.context.md#sub/other.context.md)\n"
+    "- [kept-frag](../context/other.context.md#sub/other.context.md)\n"
+)
+_FRAGMENT_DEPLOYED = (
+    "- [missing-frag](../context/missing.context.md#sub/other.context.md)\n"
+    "- [kept-frag](../../apm_modules/_local/shared/.apm/context/other.context.md"
+    "#sub/other.context.md)\n"
+)
+_PLAIN_RULES = (
+    "---\ndescription: rules\napplyTo: '**'\n---\n"
+    "- [plain](../context/other.context.md)\n- [same-name](../../standards/arch.context.md)\n"
+)
+# Captured from main edcf0b0b: the body every target deploys for the links without a
+# suffix (the same-name link takes the registered file, #7208).
+_PLAIN_DEPLOYED_ON_MAIN = (
+    "- [plain](../../apm_modules/_local/shared/.apm/context/other.context.md)\n"
+    "- [same-name](../../apm_modules/_local/shared/.apm/context/arch.context.md)\n"
+)
+
+
+def test_install_never_lets_a_fragment_select_a_context_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7220: a dependency links ``missing.context.md#sub/other.context.md`` and
+    ``other.context.md#sub/other.context.md``. Main takes ``other.context.md`` for both
+    and drops the fragment. Install, under a block policy, resolves only the path part,
+    for every target that deploys instructions: the missing link stays as written, the
+    other keeps its fragment, and links without a suffix deploy byte-equal to main. The
+    printed ``apm compile`` hint runs and treats the same links the same way (#7162):
+    the same file, the same fragment, the missing link named missing."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    shared = packages.create("shared")
+    _context(shared, "arch", "# Shared architecture\n")
+    _context(shared, "other", "# Other shared\n")
+    (shared.root / "standards").mkdir()
+    (shared.root / "standards" / "arch.context.md").write_text("# Linked\n", encoding="ascii")
+    packages.add_instruction(shared, "shared-rules", _FRAGMENT_RULES)
+    packages.add_instruction(shared, "plain-rules", _PLAIN_RULES)
+    project = packages.create("consumer", targets=_INSTRUCTION_TARGETS)
+    packages.add_relative_dependency(project, shared)
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    assert said.isascii(), said
+    fragment_copies = _deployed_copies(project.root, "shared-rules")
+    plain_copies = _deployed_copies(project.root, "plain-rules")
+    assert len(fragment_copies) == len(plain_copies) == len(_INSTRUCTION_TARGETS), fragment_copies
+    lock = (project.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    for path in {**fragment_copies, **plain_copies}:
+        assert path in lock, path
+    for path, text in fragment_copies.items():
+        assert text.endswith(_FRAGMENT_DEPLOYED), (path, text)
+    for path, text in plain_copies.items():
+        assert text.endswith(_PLAIN_DEPLOYED_ON_MAIN), (path, text)
+
+    hint = "Run 'apm compile' to update AGENTS.md / CLAUDE.md."
+    assert hint in said, said
+    compiled = runner.run(("compile",), cwd=project.root, env=env)
+
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    assert (project.root / "CLAUDE.md").read_text(encoding="utf-8").count("@AGENTS.md") == 1
+    agents = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "- [missing-frag](../context/missing.context.md#sub/other.context.md)\n" in agents
+    assert (
+        "- [kept-frag](apm_modules/_local/shared/.apm/context/other.context.md"
+        "#sub/other.context.md)\n" in agents
+    ), agents
+    assert "Other shared" not in agents, agents
+    missing = [ln for ln in _said(compiled) if "not found" in ln]
+    assert missing == [
+        "[!]   .github/instructions/shared-rules.instructions.md: Referenced file not found: "
+        "../context/missing.context.md (in link 'missing-frag')"
+    ], missing
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+def test_install_leaves_a_suffixed_link_through_a_symlink_loop_as_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7220 review: a project instruction's suffixed link whose path runs through a
+    self-referencing ``loop`` directory, next to a registered ``other.context.md``, stays
+    as written and install
+    exits 0. On Python 3.11 and 3.12 resolving the loop raises RuntimeError, which the
+    asset probe now treats as not found, as compile does since #7228."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    _context(project, "other", "# Other\n")
+    (project.root / ".apm" / "context" / "loop").symlink_to("loop")
+    line = "- [x](../context/loop/missing.context.md#sub/other.context.md)\n"
+    packages.add_instruction(
+        project, "loop-rules", "---\ndescription: rules\napplyTo: '**'\n---\n" + line
+    )
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    deployed = project.root / ".github" / "instructions" / "loop-rules.instructions.md"
+    assert line in deployed.read_text(encoding="utf-8"), deployed.read_text("utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+@pytest.mark.parametrize("suffix", ["", "#frag"], ids=["plain", "fragment"])
+def test_a_context_link_into_a_symlink_loop_stays_as_written_everywhere(
+    tmp_path: Path, apm_binary_path: Path, suffix: str
+) -> None:
+    """#7249 review (QL 09:56): ``loopc1.context.md`` and ``loopc2.context.md`` link to
+    each other. A link to ``../context/loopc1.context.md``, with or without a fragment,
+    stays as written: install, compile and ``compile --single-agents`` all exit 0 (main:
+    install exits 1 on 'Symlink loop')."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    _context(project, "arch", "# Arch\n")
+    context = project.root / ".apm" / "context"
+    (context / "loopc1.context.md").symlink_to("loopc2.context.md")
+    (context / "loopc2.context.md").symlink_to("loopc1.context.md")
+    line = f"- [lp](../context/loopc1.context.md{suffix})\n"
+    packages.add_instruction(
+        project, "loop-rules", "---\ndescription: rules\napplyTo: '**'\n---\n" + line
+    )
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    deployed = project.root / ".github" / "instructions" / "loop-rules.instructions.md"
+    assert line in deployed.read_text(encoding="utf-8"), deployed.read_text("utf-8")
+    for flags in ((), ("--single-agents",)):
+        compiled = runner.run(("compile", *flags), cwd=project.root, env=env)
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        agents = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+        assert "[lp](" in agents and f"loopc1.context.md{suffix})" in agents, (flags, agents)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+def test_a_dependency_shipping_a_context_symlink_loop_is_still_refused_at_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the loop-safe link lookup (QL 09:56): a dependency that ships the
+    loopc1/loopc2 loop is still refused by the local copy guard before any link work,
+    exactly as on main: exit 1, the refusal names the link, nothing is deployed."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    shared = packages.create("shared")
+    _context(shared, "arch", "# Arch\n")
+    context = shared.root / ".apm" / "context"
+    (context / "loopc1.context.md").symlink_to("loopc2.context.md")
+    (context / "loopc2.context.md").symlink_to("loopc1.context.md")
+    packages.add_instruction(
+        shared,
+        "loop-rules",
+        "---\ndescription: rules\napplyTo: '**'\n---\n- [lp](../context/loopc1.context.md)\n",
+    )
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_relative_dependency(project, shared)
+
+    installed = _install(runner, project, env)
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 1, said
+    assert "Failed to download dependency _local/shared: Symlink" in said, said
+    assert "has a broken or unresolvable" in said, said
+    assert not (project.root / ".github" / "instructions").exists(), said

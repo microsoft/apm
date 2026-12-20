@@ -599,7 +599,7 @@ class GitReferenceResolver:
             clear_git_auth_env(ls_env)
             ls_env.pop("GIT_ASKPASS", None)
             return ls_env
-        if transport_attempt.anonymous:
+        if transport_attempt.anonymous is True:
             from ..core.auth_chain import anonymous_git_env
 
             return anonymous_git_env(host.auth_resolver, None)

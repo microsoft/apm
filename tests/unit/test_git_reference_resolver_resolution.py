@@ -61,6 +61,8 @@ def _make_host(
     host.auth_resolver.build_error_context.return_value = "auth error context"
     host.auth_resolver.classify_host.return_value = MagicMock(display_name="GitHub")
     host.shared_clone_cache = None
+    # A real plan attempt always says whether it is anonymous (#7253).
+    host._transport_selector.select.return_value.attempts.__getitem__.return_value.anonymous = False
     return host
 
 

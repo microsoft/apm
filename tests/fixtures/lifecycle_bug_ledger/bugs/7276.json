@@ -1,0 +1,19 @@
+{
+  "issue": 7276,
+  "pr": 7281,
+  "fixed_in": "Unreleased",
+  "summary": "With a harness hooks folder linked to dotfiles under HOME (~/.copilot/hooks -> ~/dotfiles/hooks), apm install -g wrote a bundle's hooks through the link as install.md documents, but apm uninstall -g deleted the hook files through the link and then refused 'Refusing to remove through the link', exiting 1 with the user lock still recording the bundle (1.0.0 and the RC before #7251). #7251's hook cleanup-root change made uninstall remove through the user-owned link: exit 0, link kept, lock row dropped. This PR adds the regression cells for Copilot and Claude.",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder"
+  ],
+  "why_missed": "The dotfiles-link cells linked a whole harness root (~/.claude) or one config file; none linked a folder below a harness root (~/.copilot/hooks) and then uninstalled, the one case the delete walker refused as a link below a root after the hook files were already removed.",
+  "negative_control": "With 162f34ac's src (before #7251) the copilot and claude under-home legs fail: rc 1 'Refusing to remove through the link .<harness>/hooks -> ...', the hook files already deleted and the user lock unchanged; v1.0.0 behaves the same. The outside-home legs (control) pass before and after."
+}

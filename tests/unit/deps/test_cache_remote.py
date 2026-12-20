@@ -42,3 +42,49 @@ def test_a_lock_row_with_an_unrecovered_transport_stays_on_its_https_url() -> No
     )
 
     assert cache_remote(row) == "https://git.example.com:8443/team/repo"
+
+
+@pytest.fixture
+def _fresh_ssh_origins():
+    from apm_cli.core import ssh_origins
+
+    saved = set(ssh_origins._ORIGINS)
+    ssh_origins._ORIGINS.clear()
+    yield ssh_origins._ORIGINS
+    ssh_origins._ORIGINS.clear()
+    ssh_origins._ORIGINS.update(saved)
+
+
+def test_a_lock_row_on_a_port_an_ssh_source_declared_keys_its_ssh_remote(
+    _fresh_ssh_origins,
+) -> None:
+    """The replay reads a scheme-less lock row: on a port an ssh:// source of the run
+    declared, it keys the SSH remote the install filled, so the replay finds the cache."""
+    from dataclasses import replace
+
+    declared = DependencyReference.parse("ssh://git@git.noted.example:2222/team/repo.git")
+    row = replace(declared, explicit_scheme=None, ssh_user=None, transport_unknown=True)
+
+    assert (
+        cache_remote(row)
+        == cache_remote(declared)
+        == "ssh://git@git.noted.example:2222/team/repo.git"
+    )
+    _fresh_ssh_origins.clear()
+    assert cache_remote(row) == "https://git.noted.example:2222/team/repo"
+
+
+def test_many_lookups_share_one_auth_resolver() -> None:
+    """One resolver for every lookup, built only once a dependency needs it."""
+    from apm_cli.deps.cache_remote import CacheRemotes
+
+    remotes = CacheRemotes()
+    assert remotes(DependencyReference.parse("o/r")) == "https://github.com/o/r"
+    assert remotes._auth_resolver is None
+    first = DependencyReference.parse("ssh://git@git.example.com:2222/team/r0.git")
+    assert remotes(first) == "ssh://git@git.example.com:2222/team/r0.git"
+    shared = remotes._auth_resolver
+    for i in range(1, 3):
+        ref = DependencyReference.parse(f"ssh://git@git.example.com:2222/team/r{i}.git")
+        assert remotes(ref) == f"ssh://git@git.example.com:2222/team/r{i}.git"
+    assert shared is not None and remotes._auth_resolver is shared

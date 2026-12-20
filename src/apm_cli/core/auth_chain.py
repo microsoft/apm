@@ -416,7 +416,7 @@ def attempt_git_env(
     resolver: AuthResolver, attempt: Any, ctx: Any, remote_url: str
 ) -> dict[str, str]:
     """The Git environment of one transport-plan attempt (anonymous when it is marked so)."""
-    if getattr(attempt, "anonymous", False):
+    if getattr(attempt, "anonymous", False) is True:
         return anonymous_git_env(resolver, None)
     return resolver.git_env_for_remote(ctx, remote_url)
 

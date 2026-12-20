@@ -96,10 +96,6 @@ _SESSION_EXEMPTIONS: Mapping[tuple[str, str], tuple[int, str]] = MappingProxyTyp
             1,
             "registry-proxy session without ambient netrc (artifactory-netrc-isolation)",
         ),
-        ("src/apm_cli/utils/archive.py", "_archive_session"): (
-            1,
-            "anonymous archive download session, built on first download",
-        ),
     }
 )
 

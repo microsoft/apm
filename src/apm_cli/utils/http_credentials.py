@@ -109,6 +109,29 @@ def _anonymous_for_ssh_origin(url: str, headers: Mapping[str, str]) -> dict[str,
     }
 
 
+def _refuse_redirect_into_ssh_origin(response: requests.Response, *_args: Any, **_kwargs: Any):
+    """A ``response`` hook: never follow a redirect into an origin an ssh:// source declared.
+
+    Requests re-applies ``.netrc`` for a redirect target after every request-side
+    check, so a send that lets requests follow redirects refuses the hop instead
+    (#7269). Nothing reaches that origin; the caller sees the refusal.
+    """
+    from apm_cli.core.ssh_origins import is_ssh_origin
+
+    location = response.headers.get("Location") if response.is_redirect else None
+    if location and is_ssh_origin(urllib.parse.urljoin(response.url, location)):
+        response.close()
+        raise RedirectRefusedError(
+            reason=REFUSED_OUTSIDE_ORIGIN, origin=origin_label(response.url), response=response
+        )
+    return response
+
+
+def ssh_origin_redirect_hooks() -> dict[str, list]:
+    """The ``hooks=`` for a send whose redirects requests follows itself (#7269)."""
+    return {"response": [_refuse_redirect_into_ssh_origin]}
+
+
 class CredentialScopedSession(requests.Session):
     """Requests session whose credential headers never cross origins.
 

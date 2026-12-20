@@ -603,7 +603,7 @@ def _validate_ado_git_package(
             None,
         )
         for attempt, probe_url, probe_env in attempts:
-            if is_ado and _scheme_of(probe_url) == "https" and not attempt.anonymous:
+            if is_ado and _scheme_of(probe_url) == "https" and attempt.anonymous is not True:
                 outcome = _probe_ado_https(attempt, probe_url)
             else:
                 outcome = _probe_attempts([(attempt, probe_url, probe_env)])
@@ -695,7 +695,7 @@ def _validate_github_package(
     from ..deps.egress_route import EgressSurface, is_refused
 
     host = dep_ref.host or default_host()
-    port = dep_ref.https_port  # the REST API origin, never an ssh:// port (#7253)
+    port = getattr(dep_ref, "https_port", dep_ref.port)  # the REST API origin (#7253)
     org = dependency_repository_owner(dep_ref)
     host_info = auth_resolver.classify_host(host, port=port)
 

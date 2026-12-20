@@ -79,6 +79,7 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    ReplayBinPosture,
     _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
@@ -87,6 +88,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _owned_entries_by_source,
     _walk_managed,
     replay_skill_winners,
+    unrecorded_bin_findings,
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.skill_winners import ranked
@@ -642,6 +644,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)
+    bin_posture = ReplayBinPosture(scratch_root)
     local_resolved_cache: dict[str, Path] = {}
     from apm_cli.agent_plugins.errors import AgentPluginTargetExcludedError
     from apm_cli.copilot_plugins.capability import native_registration_scope
@@ -743,7 +746,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             # replay does not write to targets excluded by the consumer (#1923).
                             dep_target_subset=selection.target_subset,
                             allow_executables=replay_allow,
+                            trust_bin=bin_posture.trust(lock_dep, install_path),  # #7286
                         )
+                        bin_posture.prune()
                     except AgentPluginTargetExcludedError:
                         continue
                     finish_replayed_package(
@@ -1048,4 +1053,4 @@ def diff_scratch_against_project(
             if item.path in local_bundle_paths
         )
 
-    return findings
+    return findings + unrecorded_bin_findings(project_root, lockfile, findings)

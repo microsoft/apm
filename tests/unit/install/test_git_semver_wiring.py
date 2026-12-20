@@ -45,6 +45,10 @@ def _make_dep_ref(*, reference="^1.2.0", source="github", is_local=False, artifa
     )
 
 
+class _StopAtSelect(Exception):
+    """Raised by a fake transport selector once it has seen the candidate URL."""
+
+
 class TestMaybeResolveGitSemver:
     @pytest.mark.parametrize(
         ("source", "is_local", "artifactory_prefix", "reference", "expected"),
@@ -302,6 +306,29 @@ class TestMaybeResolveGitSemver:
             "git@ssh.dev.azure.com:v3/apm-org/apm-project/widget"
         )
         assert ref_resolver_cls.call_args.kwargs["transport_scheme"] == "ssh"
+
+    def test_a_visualstudio_com_org_prefers_the_services_ssh_endpoint(self):
+        """#7288: a <org>.visualstudio.com dependency's SSH candidate is the Services v3
+        form on ssh.dev.azure.com, as before the server fix."""
+        dep = DependencyReference.parse(
+            "https://contoso.visualstudio.com/apm-project/_git/widget#^1.2.0"
+        )
+        dep.explicit_scheme = None
+        selector = MagicMock()
+        # Stop at the transport choice: the candidate is decided, nothing is resolved.
+        selector.select.side_effect = _StopAtSelect
+
+        with pytest.raises(_StopAtSelect):
+            _maybe_resolve_git_semver(
+                dep_ref=dep,
+                existing_lockfile=None,
+                update_refs=True,
+                transport_selector=selector,
+                protocol_pref=ProtocolPreference.SSH,
+            )
+
+        candidate = selector.select.call_args.kwargs["candidate_url"]
+        assert candidate == f"git@ssh.dev.azure.com:v3/{dep.ado_organization}/apm-project/widget"
 
     def test_https_to_ssh_rewrite_preserves_requested_url_for_git(self):
         """Git must apply an HTTPS-to-SSH rewrite, including custom SSH details."""

@@ -398,3 +398,26 @@ def test_outdated_on_a_fresh_clone_keeps_a_ported_transitive_row_anonymous(
     assert attempts and all(a.anonymous and not a.use_token for a in attempts)
     assert len(warnings) == 1 and child.get_unique_key() in warnings[0], warnings
     assert not _apply(index, parent).transport_unknown
+
+
+def test_an_unrecovered_row_on_a_port_an_ssh_source_noted_replays_over_ssh_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7253 G3-b K2: an ``ssh://`` source of this run declared host:2222, so a lock row
+    on that (host, port) with no recovered declaration is that SSH dependency: its plan
+    is SSH alone and no notice prints."""
+    from apm_cli.core.ssh_origins import note_ssh_origin
+    from apm_cli.deps.transport_selection import TransportSelector
+
+    warnings: list[str] = []
+    monkeypatch.setattr("apm_cli.utils.console._rich_warning", lambda m, **_: warnings.append(m))
+    host = "replay-noted.example"
+    note_ssh_origin(host, 2222)
+    lock_dep = LockedDependency(repo_url="g/b", host=host, port=2222, resolved_commit=_SHA)
+
+    replayed = _apply(DeclaredTransportIndex(), lock_dep)
+
+    assert (replayed.explicit_scheme, replayed.transport_unknown) == ("ssh", False)
+    attempts = TransportSelector().select(lock_dep.to_dependency_ref(), has_token=True).attempts
+    assert [a.scheme for a in attempts] == ["ssh"]
+    assert warnings == []

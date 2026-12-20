@@ -3601,6 +3601,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The explicit --policy source becomes the parent and can loosen org policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-filesystem-locality",
+        rule_id="install-deployment-filesystem-locality",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="    if not names or not filesystem_is_local(folder):\n",
+        new="    if not names or not ctypes.windll.kernel32.GetDriveTypeW(str(folder)):\n",
+        intent="The staging cleanup decides filesystem locality itself instead of asking stat_token.",
+    ),
+    MutationCase(
         guard_id="install-deployment-frontmatter-hooks-owner",
         rule_id="install-deployment-frontmatter-hooks-owner",
         path="src/apm_cli/install/deployable_source_plan.py",
@@ -4070,6 +4078,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
         ),
         intent="A second git-remote origin read appears outside the single canonical reader.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-rule-origin-owner",
+        rule_id="install-deployment-policy-rule-origin-owner",
+        path="src/apm_cli/policy/attribution.py",
+        old='    if origin := policy.unmanaged_files.origin:\n        fields["unmanaged_origin"] = origin\n',
+        new="",
+        intent="The policy cache drops the layer a rule owes its action to, so a cached run "
+        "stops naming it (#7210).",
     ),
     MutationCase(
         guard_id="install-deployment-policy-violation-attribution",
@@ -6219,6 +6236,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The JSON document writes fd 1 directly, around the output sink owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-url-authority-owner",
+        rule_id="transport-platform-url-authority-owner",
+        path="src/apm_cli/utils/github_host.py",
+        old="    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+        new='    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+        intent="The HTTPS clone URL formats host:port itself and drops IPv6 brackets.",
+    ),
+    MutationCase(
         guard_id="transport-platform-url-builder-credential-free",
         rule_id="transport-platform-url-builder-credential-free",
         path="src/apm_cli/utils/github_host.py",
@@ -7381,19 +7406,19 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/clone_engine.py",
-        old="            if attempt.anonymous:\n",
-        new="            if attempt.anonymous and False:\n",
+        old="            if attempt.anonymous is True:\n",
+        new="            if attempt.anonymous is True and False:\n",
         intent="The clone keeps the anonymous branch but never takes it.",
     ),
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/clone_engine.py",
-        old="            if attempt.anonymous:\n                from ..core.auth_chain",
+        old="            if attempt.anonymous is True:\n                from ..core.auth_chain",
         new=(
             "            if attempt.use_token and dep_auth_ctx is not None:\n"
             "                return host.auth_resolver.git_env_for_remote(dep_auth_ctx, attempt_url)\n"
-            "            if attempt.anonymous:\n                from ..core.auth_chain"
+            "            if attempt.anonymous is True:\n                from ..core.auth_chain"
         ),
         intent="The clone builds the host's access env before it checks the anonymous mark.",
     ),
@@ -7417,7 +7442,10 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/lockfile.py",
-        old="            transport_unknown=self.port not in (None, 443) and not self.source,\n",
+        old=(
+            "            transport_unknown=self.port not in (None, 443)"
+            ' and self.source in (None, "git"),\n'
+        ),
         new="",
         intent="A lock row on a port no manifest declares replays with the host's access.",
     ),
@@ -7482,6 +7510,22 @@ SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         old="            anonymous = _anonymous_for_ssh_origin(url, headers or {})\n",
         new="            anonymous = None\n",
         intent="The shared download retry sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            redirect_hooks = ssh_origin_redirect_hooks()\n",
+        new="            redirect_hooks = {}\n",
+        intent="The shared download retry follows a redirect into an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/archive.py",
+        old="                session = CredentialScopedSession()\n",
+        new="                session = __import__('requests').Session()\n",
+        intent="The archive download sends credentials to an origin an ssh:// source declared.",
     ),
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
@@ -10119,6 +10163,60 @@ def test_bundle_trust_guard_rejects_scope_blind_grants(path: str, old: str, new:
     assert any(
         violation.rule_id == rule_id and violation.path == path for violation in report.violations
     )
+
+
+@pytest.mark.parametrize(
+    ("needle", "path", "old", "new"),
+    [
+        pytest.param(
+            "a",
+            "src/apm_cli/core/host_providers.py",
+            'return f"https://{url_authority(host)}/api/v3"',
+            'return f"https://{host}/api/v3"',
+            id="a-raw-host-in-authority-position",
+        ),
+        pytest.param(
+            "b",
+            "src/apm_cli/utils/github_host.py",
+            "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+            '    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+            id="b-a-host-port-f-string",
+        ),
+        pytest.param(
+            "c",
+            "src/apm_cli/utils/github_host.py",
+            "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+            '    netloc = host + ":" + str(port) if port else host\n    # Keep the .git suffix',
+            id="c-a-plus-join-of-host-and-port",
+        ),
+        pytest.param(
+            "d",
+            "src/apm_cli/core/host_providers.py",
+            "(parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)",
+            "(parsed.scheme, parsed.hostname, parsed.path, parsed.query, parsed.fragment)",
+            id="d-a-reassembled-netloc-the-owner-did-not-format",
+        ),
+    ],
+)
+def test_url_authority_guard_catches_each_needle(
+    needle: str, path: str, old: str, new: str
+) -> None:
+    """#7236: each needle family of the URL authority owner rule fires on its own
+    mutation, named by its letter, so no family hides behind another."""
+    rule_id = "transport-platform-url-authority-owner"
+    assert not [v for v in run_selected_rules(ROOT, (rule_id,)).violations if v.rule_id == rule_id]
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id
+        and violation.path == path
+        and f"itself ({needle});" in violation.message
+        for violation in report.violations
+    ), [violation.message for violation in report.violations]
 
 
 @pytest.mark.parametrize(

@@ -278,7 +278,8 @@ def test_an_https_dependency_on_an_ssh_declared_port_is_anonymous(
 
     output = _output(result)
     assert _reached(world, host, configured) == set(), (_at_ssh_port(world, host), output)
-    assert all(value not in output for value in configured.values()), output
+    for value in configured.values():
+        assert value not in result.stdout and value not in result.stderr, output
     if result.returncode != 0:
         assert _state(world) == before, output
 
