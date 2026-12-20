@@ -203,7 +203,8 @@ def test_a_user_scope_copilot_app_workflow_names_the_project_install(
     )
 
     # Unjudged: the install writes its workflow rows into the App's database by design
-    # ("warn but proceed"), and Law A judges that database as one user-owned file.
+    # ("warn but proceed"), and Law A judges that database as one user-owned file
+    # (Law A copilot-app DB rows, 1.1 test-infra card).
     installed = _run_unjudged(
         world, ["install", "-g", str(package), "--target", "copilot-app", "--verbose"], "user"
     )
