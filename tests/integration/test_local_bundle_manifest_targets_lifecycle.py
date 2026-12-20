@@ -124,3 +124,39 @@ def test_dropping_a_declared_target_after_an_explicit_target_install_is_refused(
     # A refused frozen install writes nothing.
     assert lock_bytes(project) == lock
     assert tree_digest(project) == tree
+
+
+def _rules(project: Path) -> dict[str, bytes]:
+    rules = project / ".claude" / "rules"
+    return {p.name: p.read_bytes() for p in sorted(rules.glob("*.md"))} if rules.is_dir() else {}
+
+
+@pytest.mark.parametrize("targets", ["claude", "claude, cursor"], ids=["claude", "claude-cursor"])
+def test_a_native_bundle_still_lands_its_instructions_in_claude_rules(
+    tmp_path: Path, apm_binary_path: Path, targets: str
+) -> None:
+    """D6 = B (#7186): no plugin format carries instructions to Claude, so a bundle that
+    loads natively still lands them as .claude/rules, byte for byte as the loose route
+    does, recorded for the bundle and removed with it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    artifact = _packed_bundle(world, tmp_path, archive=False)
+    twin = world.project.parent / "twin"
+    write(twin / "apm.yml", f"name: twin\nversion: 1.0.0\ntargets: [{targets}]\n")
+    world.apm("install", str(artifact), "--as", "loose-twin", NO_POLICY, cwd=twin)
+    loose = _rules(twin)
+    assert "glob.md" in loose, sorted(loose)
+    project = world.project
+    write(project / "apm.yml", f"name: proj\nversion: 1.0.0\ntargets: [{targets}]\n")
+    write(project / ".gitignore", "apm_modules/\n")
+
+    world.apm("install", str(artifact), NO_POLICY)
+
+    plugin = project / ".agents" / "plugins" / "bundler"
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), sorted(project.rglob("*"))
+    assert _rules(project) == loose
+    assert not [p for p in plugin.rglob("*") if p.parent.name == "rules"], sorted(plugin.rglob("*"))
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert ".claude/rules/glob.md" in lock, lock
+    world.audit_clean()
+    world.apm("uninstall", str(artifact))
+    assert _rules(project) == {}
