@@ -42,7 +42,7 @@ _LEAD = (
     "reads, not only this project:"
 )
 _BUNDLE_TAIL = (
-    "'apm uninstall' does not remove them; to remove one, delete its entry under "
+    "Uninstalling the bundle does not remove them; to remove one, delete its entry under "
     "that key in the file."
 )
 _SERVER = {"name": "srv", "registry": False, "transport": "stdio", "command": "node"}

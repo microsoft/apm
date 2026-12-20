@@ -39,7 +39,7 @@ def user_wide_notice(
 ) -> str | None:
     """The one warning naming the user-wide configs *written* ``(runtime, server)`` reached.
 
-    For a local bundle it adds that ``apm uninstall`` leaves those entries and how
+    For a local bundle it adds that uninstalling it leaves those entries and how
     to remove them by hand. ``None`` when no write went to a user-wide config.
     """
     servers: dict[str, list[str]] = {}
@@ -59,7 +59,7 @@ def user_wide_notice(
     )
     if bundle:
         message += (
-            " 'apm uninstall' does not remove them; to remove one, delete its entry "
+            " Uninstalling the bundle does not remove them; to remove one, delete its entry "
             "under that key in the file."
         )
     return message
