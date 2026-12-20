@@ -153,8 +153,11 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
+# A value runs to the next space, except that a ``${{ ... }}`` expression, which may
+# hold spaces, is taken whole with anything joined after it.
+_VALUE = r"(\$\{\{[^}]*\}\}\S*|\S+)"
 _INLINE_SECRET_ARG_RE = re.compile(
-    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)(\S+)",
+    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)" + _VALUE,
     re.IGNORECASE,
 )
 # Space-separated ``--token VALUE`` carried inside ONE string, e.g. a whole
@@ -162,14 +165,15 @@ _INLINE_SECRET_ARG_RE = re.compile(
 # ``"--token sk-abc"``. The list-context lookahead only fires when the flag and
 # value are SEPARATE array elements; this catches the single-string shape.
 _SPACE_SECRET_ARG_RE = re.compile(
-    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|api-key|key)[\w.-]*\s+)(\S+)",
+    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|api-key|key)[\w.-]*\s+)" + _VALUE,
     re.IGNORECASE,
 )
 # Shell env-assignment of a credential-named variable (no leading dashes), e.g.
 # ``API_KEY=sk-abc npx server`` -- keep the variable name, scrub the value. Case
 # -insensitive so lowercase ``api_key=...`` assignments are caught too.
 _ENV_ASSIGN_SECRET_RE = re.compile(
-    r"\b([A-Za-z0-9_]*(?:token|secret|password|credential|apikey|api_key|key)[A-Za-z0-9_]*=)(\S+)",
+    r"\b([A-Za-z0-9_]*(?:token|secret|password|credential|apikey|api_key|key)[A-Za-z0-9_]*=)"
+    + _VALUE,
     re.IGNORECASE,
 )
 # ``Authorization: Bearer <token>`` / ``Basic <token>`` schemes in any string.

@@ -843,9 +843,6 @@ def _wire_legacy_bundle_mcp_servers(
     _require_legacy_bundle_mcp_format(bundle_format)
     if not deps and owner is None:
         return 0
-    from apm_cli.models.dependency.mcp import warn_pack_redacted
-
-    warn_pack_redacted(deps, logger)
 
     target_names = [t.name for t in targets]
     if owner is None:
@@ -877,6 +874,9 @@ def _wire_legacy_bundle_mcp_servers(
         )
 
     if count:
+        from apm_cli.models.dependency.mcp import warn_pack_redacted
+
+        warn_pack_redacted(deps, logger)  # only once the integration wrote them
         joined = ", ".join(target_names)
         logger.success(f"Wired {count} MCP server(s) from bundle .mcp.json (target(s): {joined})")
     elif deps:

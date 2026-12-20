@@ -590,6 +590,24 @@ class TestPureReferencesSurvivePack:
                 id="expression-joined-to-literal",
             ),
             pytest.param(
+                {
+                    "command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv",
+                    "args": ["--token=${{ secrets.MY_TOKEN }}", "--key ${{ secrets.MY_KEY }}"],
+                },
+                {
+                    "command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv",
+                    "args": ["--token=${{ secrets.MY_TOKEN }}", "--key ${{ secrets.MY_KEY }}"],
+                },
+                [],
+                id="expression-in-flag-and-assignment-values",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token=${{ secrets.MY_TOKEN }}-literal42"]},
+                {"command": "node", "args": [f"--token={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="inline-expression-joined-to-literal",
+            ),
+            pytest.param(
                 {"command": "node", "args": ["--token", _LITERAL_PAT]},
                 {"command": "node", "args": ["--token", _SENTINEL]},
                 ["srv.args[1]"],
