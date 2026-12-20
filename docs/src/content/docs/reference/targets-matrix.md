@@ -352,6 +352,7 @@ Windsurf / Cascade.
   - instructions: `.windsurf/rules/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md`
   - commands: `.windsurf/workflows/<name>.md`
+  - mcp: `~/.codeium/windsurf/mcp_config.json` under `mcpServers`. Windsurf has no workspace MCP config, so this file is user-wide even at project scope: every Windsurf workspace reads it. A project install that writes it prints one `[!]` line naming the absolute path.
 - **Hooks.** Not supported. Windsurf (now Devin Local) reads project hooks only from `.devin/hooks.v1.json` ([Devin hooks](https://docs.devin.ai/cli/extensibility/hooks/overview.md#where-hooks-live), linked from [Windsurf hooks](https://docs.windsurf.com/windsurf/cascade/hooks.md)), never the `.windsurf/hooks.json` earlier APM releases wrote. `apm install` writes no Windsurf hooks, names a package's skipped hooks once, and removes the entries an earlier release wrote there (your own entries stay).
 - **Agents.** Not deployed. Cascade auto-invokes any `SKILL.md` by its `description:` frontmatter, so a separate agents primitive would collide with skills on the same path. Ship personas as skills under `.apm/skills/<name>/SKILL.md` instead.
 - **User scope.** Partial. `instructions` is excluded at user scope; Windsurf stores global memory in a single `~/.codeium/windsurf/memories/global_rules.md` file with a different format.
@@ -484,7 +485,7 @@ Hermes Agent.
 - **File conventions.**
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `$HERMES_HOME/skills/<name>/SKILL.md` (user)
-  - mcp: `$HERMES_HOME/config.yaml` under the `mcp_servers:` block
+  - mcp: `$HERMES_HOME/config.yaml` under the `mcp_servers:` block, at project scope too. The file is user-wide: every Hermes workspace reads it, and a project install that writes it prints one `[!]` line naming the absolute path.
   - compiled instructions: `AGENTS.md`
 - **Compile behavior.** `apm compile --target hermes` emits `AGENTS.md`.
 
