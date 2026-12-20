@@ -392,6 +392,32 @@ def _exhausted(
     return error
 
 
+def ssh_origin_fence(
+    resolver: AuthResolver,
+    host: str,
+    port: int | None,
+    remote_url: str | None,
+    operation: Callable[[str | None, dict[str, str]], T],
+    base_env: dict[str, str] | None,
+) -> tuple[bool, T | None]:
+    """Run *operation* once, anonymously, when its origin was declared by ssh:// (#7253).
+
+    No token, bearer or helper answer is ever selected for such an origin, and the
+    child gets an empty HOME. Returns ``(False, None)`` for every other origin.
+    """
+    from apm_cli.core.ssh_origins import is_ssh_host_port, is_ssh_origin
+
+    if not (is_ssh_origin(remote_url) or is_ssh_host_port(host, port)):
+        return False, None
+    env = resolver.build_noninteractive_git_env(
+        base_env=base_env,
+        preserve_config_isolation=True,
+        suppress_credential_helpers=True,
+    )
+    resolver._clear_platform_token_env(env, remove=True, isolate_home=True)
+    return True, operation(None, env)
+
+
 def run_ado_chain(
     resolver: AuthResolver,
     host_info: HostInfo,

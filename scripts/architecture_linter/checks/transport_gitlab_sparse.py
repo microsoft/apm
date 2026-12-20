@@ -105,6 +105,29 @@ def _top_index(index: TreeIndex, function: ast.FunctionDef, node: ast.AST) -> in
     return -1
 
 
+_ANONYMOUS = "attempt.scheme == 'https' and ssh_derived_https_port(dep_ref)"
+_ANONYMOUS_ENV = (
+    "self._host._build_noninteractive_git_env(preserve_config_isolation=True, "
+    "suppress_credential_helpers=True)"
+)
+
+
+def _anonymous_attempt(index: TreeIndex, method: ast.FunctionDef) -> bool:
+    """An HTTPS attempt on an SSH-derived port goes anonymously (#7253)."""
+    return _expr(_binding(index, method, "anonymous")) == _ANONYMOUS
+
+
+def _without_anonymous(node: ast.AST | None, anonymous_branch: str) -> ast.AST | None:
+    """The attempt's own expression under the ``X if anonymous else ...`` guard."""
+    if (
+        isinstance(node, ast.IfExp)
+        and _expr(node.test) == "anonymous"
+        and _expr(node.body) == anonymous_branch
+    ):
+        return node.orelse
+    return None
+
+
 def _anonymous_plan(index: TreeIndex, method: ast.FunctionDef, loops: list[ast.For]) -> bool:
     """One selector plan, token-first only for an env-selected token, runs every download."""
     selects = _calls(index, method, _SELECT)
@@ -124,8 +147,8 @@ def _anonymous_plan(index: TreeIndex, method: ast.FunctionDef, loops: list[ast.F
 
 def _lazy_attempt_credential(index: TreeIndex, method: ast.FunctionDef) -> bool:
     """Only a token attempt resolves, for its own effective origin (#5672)."""
-    attempt_ctx = _binding(index, method, "attempt_ctx")
-    if not isinstance(attempt_ctx, ast.IfExp):
+    attempt_ctx = _without_anonymous(_binding(index, method, "attempt_ctx"), "None")
+    if not isinstance(attempt_ctx, ast.IfExp) or not _anonymous_attempt(index, method):
         return False
     resolve = attempt_ctx.body
     return (
@@ -152,7 +175,7 @@ def _challenge_escalation(index: TreeIndex, method: ast.FunctionDef, loop: ast.F
         and [_expr(target) for target in assign.targets] == ["(escalated, rest_token)"]
         and tuple(map(_expr, calls[0].args[1:4])) == ("plan", "attempt", "exc")
         and isinstance(gate, ast.If)
-        and _expr(gate.test) == "not escalated and (not attempt.use_token)"
+        and _expr(gate.test) == "not escalated and (not attempt.use_token) and (not anonymous)"
         and isinstance(handler, ast.ExceptHandler)
         and _expr(handler.type) == "GitFileTransportError"
         and handler in index.walk(loop)
@@ -265,9 +288,8 @@ def _rest_gate(index: TreeIndex, method: ast.FunctionDef, loop: ast.For) -> bool
         and isinstance(value.op, ast.Or)
         and len(value.values) == 2
         and _expr(value.values[0]) == "rest_eligible"
-        and isinstance(value.values[1], ast.Call)
-        and _expr(value.values[1].func) == "self._gitlab_rest_eligible"
-        and tuple(map(_expr, value.values[1].args)) == ("effective_url", "host_info.api_base")
+        and _expr(value.values[1])
+        == "not anonymous and self._gitlab_rest_eligible(effective_url, host_info.api_base)"
     ):
         return False
     handler = index.parent(update.node)
@@ -347,7 +369,7 @@ def _check_gitlab_sparse_plan(provider: FactsProvider) -> tuple[Violation, ...]:
         "anonymous-first selector plan execution",
         method,
     )
-    git_env = _binding(index, method, "git_env")
+    git_env = _without_anonymous(_binding(index, method, "git_env"), _ANONYMOUS_ENV)
     require(
         _expr(_binding(index, method, "resolver")) == "self._host.auth_resolver"
         and isinstance(git_env, ast.IfExp)

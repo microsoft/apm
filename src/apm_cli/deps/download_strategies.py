@@ -1030,27 +1030,33 @@ class DownloadDelegate:
             # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
             anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)
             attempt_ctx = (
-                resolver.resolve_for_remote(
-                    host,
-                    effective_url,
-                    dependency_repository_owner(dep_ref),
-                    port=dep_ref.port,
-                    host_type=dep_ref.host_type,
+                None
+                if anonymous
+                else (
+                    resolver.resolve_for_remote(
+                        host,
+                        effective_url,
+                        dependency_repository_owner(dep_ref),
+                        port=dep_ref.port,
+                        host_type=dep_ref.host_type,
+                    )
+                    if attempt.use_token
+                    else None
                 )
-                if attempt.use_token and not anonymous
-                else None
             )
             if attempt_ctx is not None:
                 rest_token = attempt_ctx.token
-            if anonymous:
-                git_env = self._host._build_noninteractive_git_env(
-                    preserve_config_isolation=True,
-                    suppress_credential_helpers=True,
+            git_env = (
+                self._host._build_noninteractive_git_env(
+                    preserve_config_isolation=True, suppress_credential_helpers=True
                 )
-            elif attempt.use_token:
-                git_env = resolver.git_env_for_remote(attempt_ctx, effective_url)
-            else:
-                git_env = resolver.build_native_git_credential_env(host_info, effective_url)
+                if anonymous
+                else (
+                    resolver.git_env_for_remote(attempt_ctx, effective_url)
+                    if attempt.use_token
+                    else resolver.build_native_git_credential_env(host_info, effective_url)
+                )
+            )
             # Revalidate before reuse: a cached checkout must not bypass changed policy.
             effective_url = validate_git_url_rewrite_safety(requested_url, git_env) or effective_url
             if (

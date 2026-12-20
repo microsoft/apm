@@ -47,6 +47,7 @@ from apm_cli.core.auth_chain import (  # AdoAuthChainExhaustedError: re-exported
     authorization_headers,
     helper_cache_key,
     run_ado_chain,
+    ssh_origin_fence,
 )
 from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter re-exported
     AuthAttemptFailed,
@@ -787,12 +788,10 @@ class AuthResolver:
         retries with ``gh auth token`` and then ``git credential fill``
         before giving up.
         """
-        host_info = self.classify_host(
-            host,
-            port=port,
-            host_type=host_type,
-        )
-        if host_info.kind == "ado":
+        # An origin declared by an ssh:// source goes anonymously (#7253).
+        fenced, result = ssh_origin_fence(self, host, port, remote_url, operation, base_env)
+        host_info = self.classify_host(host, port=port, host_type=host_type)
+        if not fenced and host_info.kind == "ado":
             ado_ctx = self._handle(host, org, path, port=port, host_type=host_type).context()
 
             def _ado_env(attempt_ctx: AuthContext) -> dict[str, str]:
@@ -800,7 +799,7 @@ class AuthResolver:
                     return self.git_env_for_remote(attempt_ctx, remote_url, base_env=base_env)
                 return self.git_env_for_context(attempt_ctx, base_env=base_env)
 
-            return run_ado_chain(
+            result = run_ado_chain(
                 self,
                 ado_ctx.host_info,
                 operation,
@@ -810,6 +809,9 @@ class AuthResolver:
                 log=lambda line: self._emit_auth_trace(line, verbose_callback),
                 attempts=attempts if attempts is not None else AuthAttemptLog(),
             )
+            fenced = True
+        if fenced:
+            return result
         # issue #2545: the opt-out only changes callers that would otherwise
         # try anonymously first, so it is consulted (and its one-time warning
         # emitted) only when unauth_first is set. For exact-host github.com
@@ -1884,7 +1886,7 @@ class AuthResolver:
                     env[name] = caller_env[name]
         if not policy.use_resolved_credentials and not policy.suppress_credential_helpers:
             self._append_git_config(env, "http.extraheader", "")
-        self._clear_platform_token_env(env, remove=True)
+        self._clear_platform_token_env(env, remove=True, isolate_home=policy.isolate_home)
         if policy.reject_https_downgrade:
             from ..utils.git_env import validate_git_url_rewrite_safety
 
@@ -1912,7 +1914,7 @@ class AuthResolver:
                 if name in caller_env:
                     env[name] = caller_env[name]
             self._append_git_config(env, "http.extraheader", "")
-        self._clear_platform_token_env(env, remove=True)
+        self._clear_platform_token_env(env, remove=True, isolate_home=policy.isolate_home)
         if policy.reject_https_downgrade:
             from ..utils.git_env import validate_git_url_rewrite_safety
 
@@ -1929,17 +1931,16 @@ class AuthResolver:
         return env
 
     @staticmethod
-    def _clear_platform_token_env(env: dict, *, remove: bool = False) -> None:
-        """Scrub raw platform token sources before spawning git.
-
-        GitPython treats ``env`` as an overlay on the parent process, so
-        deleting a key from the overlay leaves the ambient value intact.
-        The default empty values mask those sources in GitPython and direct
-        subprocesses. Complete subprocess environments may remove them.
-        """
+    def _clear_platform_token_env(env: dict, *, remove: bool = False, isolate_home=False) -> None:
+        """Scrub raw platform token sources before spawning git (empty values mask
+        them in GitPython overlays; complete environments may remove them)."""
         from apm_cli.utils.git_env import clear_git_platform_token_env
 
         clear_git_platform_token_env(env, remove=remove)
+        if isolate_home:  # an origin declared by an ssh:// source (#7253)
+            from .ssh_origins import isolate_home as _isolate
+
+            _isolate(env)
 
     @staticmethod
     def _clear_git_auth_env(env: dict) -> None:

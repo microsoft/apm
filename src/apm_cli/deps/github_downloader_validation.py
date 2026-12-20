@@ -403,8 +403,17 @@ def _build_validation_attempts(
     if dep_ref.is_artifactory():
         return []
 
-    # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
+    # An ssh:// port is contacted over HTTPS only by the opt-in protocol fallback,
+    # and then anonymously (#7253); otherwise the probe runs over SSH alone.
     anonymous_https = ssh_derived_https_port(dep_ref)
+    if anonymous_https and not getattr(downloader, "_allow_fallback", False):
+        ssh_env = downloader._build_noninteractive_git_env(
+            preserve_config_isolation=True,
+            suppress_credential_helpers=True,
+        )
+        ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"
+        ssh_url = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+        return [AttemptSpec("SSH", ssh_url, ssh_env)]
     is_insecure: bool = bool(getattr(dep_ref, "is_insecure", False))
     is_ado: bool = dep_ref.is_azure_devops()
     host_info = (

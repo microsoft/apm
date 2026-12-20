@@ -152,46 +152,59 @@ def _check_https_api_port(provider: FactsProvider) -> tuple[Violation, ...]:
 
 
 _ANONYMOUS_RULE_ID = "transport-platform-ssh-port-anonymous"
-# Closed world: every function that sends an HTTPS Git request for a dependency
-# decides, through the one owner predicate, that a port taken from its SSH URL
-# goes anonymously (#7253).
-_ANONYMOUS_SITES: tuple[tuple[str, str], ...] = (
-    ("src/apm_cli/deps/clone_engine.py", "execute"),
-    ("src/apm_cli/deps/download_strategies.py", "download_gitlab_file"),
-    ("src/apm_cli/deps/github_downloader.py", "_persistent_cache_checkout"),
-    ("src/apm_cli/deps/github_downloader.py", "_resolve_dep_auth_ctx"),
-    ("src/apm_cli/deps/github_downloader.py", "_resolve_dep_token"),
-    ("src/apm_cli/deps/github_downloader.py", "_try_sparse_checkout"),
-    ("src/apm_cli/deps/github_downloader_validation.py", "_build_validation_attempts"),
-    ("src/apm_cli/deps/github_downloader_validation.py", "_ref_exists_via_ls_remote"),
+# The OWNER decides (#7253): every origin an ssh:// source declares is noted at
+# parse time, and the one Git credential policy plus the one auth-chain entry fence
+# it. A new call site cannot opt out: it gets credentials only through these.
+_FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
+    ("src/apm_cli/core/host_providers.py", "git_transport_policy", "is_ssh_origin"),
+    ("src/apm_cli/core/auth.py", "AuthResolver.try_with_fallback", "ssh_origin_fence"),
+    ("src/apm_cli/models/dependency/reference.py", "DependencyReference.parse", "note_ssh_origin"),
+    (
+        "src/apm_cli/marketplace/source_identity.py",
+        "parse_marketplace_source",
+        "note_ssh_origin",
+    ),
 )
-_PREDICATES = frozenset({"ssh_derived_https_port", "_ssh_derived"})
 
 
-def _consults_predicate(function: ast.AST) -> bool:
-    return any(isinstance(node, ast.Name) and node.id in _PREDICATES for node in ast.walk(function))
+def _calls_name(function: ast.AST, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
+        for node in ast.walk(function)
+    )
+
+
+def _fenced_policy_first(function: ast.AST) -> bool:
+    """git_transport_policy returns the anonymous policy before any other branch."""
+    for statement in getattr(function, "body", []):
+        if isinstance(statement, ast.If):
+            return (
+                isinstance(statement.test, ast.Call)
+                and isinstance(statement.test.func, ast.Name)
+                and statement.test.func.id == "is_ssh_origin"
+                and "isolate_home=True" in ast.unparse(statement.body[-1])
+                and "use_resolved_credentials=False" in ast.unparse(statement.body[-1])
+            )
+    return False
 
 
 def _check_ssh_port_anonymous(provider: FactsProvider) -> tuple[Violation, ...]:
     findings: list[Violation] = []
-    for path, name in _ANONYMOUS_SITES:
+    for path, qualname, name in _FENCE_EDGES:
         index = provider.tree_index(path)
-        if index is None or index.root is None:
-            continue
-        functions = [
-            node
-            for node in ast.walk(index.root)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
-        ]
-        if functions and all(_consults_predicate(node) for node in functions):
+        function = None if index is None else index.function(qualname)
+        valid = function is not None and _calls_name(function, name)
+        if valid and qualname == "git_transport_policy":
+            valid = _fenced_policy_first(function)
+        if valid:
             continue
         findings.append(
             violation(
                 _ANONYMOUS_RULE_ID,
                 path,
-                f"{name}() must consult ssh_derived_https_port: an HTTPS Git request whose "
-                "port comes from an SSH URL goes anonymously",
-                line=functions[0].lineno if functions else 1,
+                f"{qualname} must call {name}: an HTTPS request to a port an ssh:// "
+                "source declared goes anonymously, decided by the owner",
+                line=getattr(function, "lineno", 1),
             )
         )
     return tuple(findings)
@@ -223,8 +236,8 @@ RULES: tuple[Rule, ...] = (
         group=GROUP,
         guard_ids=(_ANONYMOUS_RULE_ID,),
         description=(
-            "Every function that sends an HTTPS Git request for a dependency consults "
-            "ssh_derived_https_port, so a port taken from an SSH URL goes anonymously."
+            "Origins declared by ssh:// sources are noted at parse time and fenced by the "
+            "Git credential policy and the auth-chain entry, so they go anonymously."
         ),
         check=_check_ssh_port_anonymous,
     ),

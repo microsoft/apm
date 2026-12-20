@@ -69,7 +69,11 @@ def parse_marketplace_source(
     if lowered.startswith("http://"):
         raise ValueError("Insecure HTTP URL rejected. Use HTTPS for marketplace registration.")
     if lowered.startswith("ssh://"):
-        return _parse_ssh_url(raw, host_flag)
+        identity = _parse_ssh_url(raw, host_flag)
+        from ..core.ssh_origins import note_ssh_origin
+
+        note_ssh_origin(identity.host, identity.port)  # an SSH port (#7253)
+        return identity
 
     if "?" in raw and _SCP_PREFIX_RE.match(raw):
         raise ValueError("SSH URLs cannot include queries; remove the query and use --ref REF.")

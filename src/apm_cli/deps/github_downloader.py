@@ -311,7 +311,9 @@ class GitHubPackageDownloader:
         if dep_ref.artifactory_prefix or initial_transport_scheme(dep_ref) != "ssh":
             return repository_url
         backend = backend_for(dep_ref, self.auth_resolver)
-        if backend.is_github_family or backend.kind == "ado":
+        # An ssh:// port is never contacted over HTTPS (#7253): such a dep's cache
+        # remote is its SSH URL on every host.
+        if (backend.is_github_family or backend.kind == "ado") and not _ssh_derived(dep_ref):
             return repository_url
         return self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
 
@@ -373,19 +375,6 @@ class GitHubPackageDownloader:
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
-        if cache_remote == repository_url and _ssh_derived(dep_ref):
-            # The https:// canonical remote carries the SSH port: it goes anonymously,
-            # with Git helpers suppressed (#7253).
-            env = self._build_noninteractive_git_env(suppress_credential_helpers=True)
-            checkout = cache.get_checkout(
-                cache_remote,
-                ref,
-                locked_sha=locked_sha,
-                env=GitAuthEnvBuilder.subprocess_env_dict(env),
-                sparse_paths=sparse_paths,
-                label=dep_ref.get_unique_key(),
-            )
-            return checkout
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
@@ -394,6 +383,7 @@ class GitHubPackageDownloader:
             )
             is True
             and not dep_ref.is_insecure
+            and not _ssh_derived(dep_ref)
         ):
             org = dependency_repository_owner(dep_ref)
 
@@ -1153,6 +1143,8 @@ class GitHubPackageDownloader:
 
         Returns True on success. Falls back silently on failure.
         """
+        if _ssh_derived(dep_ref):
+            return False  # an HTTPS optimization; an ssh:// port takes the SSH plan (#7253)
         try:
             temp_clone_path.mkdir(parents=True, exist_ok=True)
 
@@ -1165,7 +1157,6 @@ class GitHubPackageDownloader:
 
             public_github_anonymous_first = (
                 not dep_ref.is_insecure
-                and not _ssh_derived(dep_ref)
                 and self.auth_resolver.uses_public_github_anonymous_first(
                     dep_ref.host or default_host(),
                     port=dep_ref.port,
@@ -1280,10 +1271,7 @@ class GitHubPackageDownloader:
                 use_ssh=False,
                 dep_ref=dep_ref,
             )
-            if _ssh_derived(dep_ref):
-                # The https:// URL carries the SSH port: anonymous (#7253).
-                env = self._build_noninteractive_git_env(suppress_credential_helpers=True)
-            elif dep_auth_ctx is not None:
+            if dep_auth_ctx is not None:
                 env = self.auth_resolver.git_env_for_remote(
                     dep_auth_ctx,
                     auth_url,

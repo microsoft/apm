@@ -6189,10 +6189,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
-        path="src/apm_cli/deps/github_downloader.py",
-        old="        if dep_ref is None or _ssh_derived(dep_ref):",
-        new="        if dep_ref is None:",
-        intent="A dependency's auth context is resolved for a port taken from its SSH URL.",
+        path="src/apm_cli/core/host_providers.py",
+        old="    if is_ssh_origin(remote_url):",
+        new="    if False:",
+        intent="The Git credential policy stops fencing origins declared by ssh:// sources.",
     ),
     MutationCase(
         guard_id="transport-platform-tls-trust-injection",
@@ -7340,10 +7340,10 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
-        path="src/apm_cli/deps/download_strategies.py",
-        old='anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)',
-        new="anonymous = False",
-        intent="A GitLab HTTPS attempt on an SSH-derived port is not anonymous.",
+        path="src/apm_cli/models/dependency/reference.py",
+        old="            note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)\n",
+        new="",
+        intent="An ssh:// dependency's port is no longer noted as an SSH origin.",
     ),
     MutationCase(
         guard_id="transport-platform-https-api-port",
