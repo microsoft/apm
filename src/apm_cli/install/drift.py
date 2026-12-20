@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
-from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
 from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
@@ -90,6 +89,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _owned_entries_by_source,
     _walk_managed,
     replay_skill_winners,
+    report_route_switch,
     unrecorded_bin_findings,
 )
 from apm_cli.install.errors import DirectDependencyError
@@ -745,9 +745,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         bin_posture.prune()
                     except AgentPluginTargetExcludedError:
                         continue
-                    if getattr(package_info, "replay_route_switch", False):
-                        name = lock_dep.local_path or dep_key
-                        logger.route_switch(NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
+                    report_route_switch(logger, package_info, lock_dep.local_path or dep_key)
                     finish_replayed_package(
                         result,
                         lock_dep,

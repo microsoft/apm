@@ -98,6 +98,14 @@ def _filter_targets(all_targets, names: frozenset[str] | None):
     return [t for t in all_targets if t.name in names]
 
 
+def report_route_switch(logger, package_info, name: str) -> None:
+    """Name a local bundle the replay moved to its native plugin route (#7186)."""
+    from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
+
+    if getattr(package_info, "replay_route_switch", False):
+        logger.route_switch(NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
+
+
 def _walk_managed(
     root: Path,
     governed_roots: set[str],
