@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copytree, rmtree
 
 
@@ -439,7 +439,16 @@ def _bin_rows(lock_dep) -> dict[str, set[str]]:
     rows: dict[str, set[str]] = {}
     for path in recorded:
         folder, marker, rest = path.partition("/bin/")
-        if marker and rest and (folder in recorded or f"{folder}/SKILL.md" in recorded):
+        parts = PurePosixPath(path).parts
+        if (
+            not marker
+            or not rest
+            or PurePosixPath(path).is_absolute()
+            or PureWindowsPath(path).anchor
+            or ".." in parts
+        ):
+            continue  # only a plain relative row names a deployed skill folder
+        if folder in recorded or f"{folder}/SKILL.md" in recorded:
             rows.setdefault(folder, set()).add(path)
     return rows
 
@@ -481,9 +490,17 @@ class ReplayBinPosture:
 
     def prune(self) -> None:
         """Remove from the scratch tree each rendered bin/ file no row records."""
+        from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+
         for folder, paths in self._rows.items():
             rendered = self._scratch / folder / "bin"
-            for path in sorted(rendered.rglob("*")) if rendered.is_dir() else ():
+            try:  # only ever inside the scratch tree the replay wrote
+                ensure_path_within(rendered, self._scratch)
+            except PathTraversalError:
+                continue
+            if rendered.is_symlink() or not rendered.is_dir():
+                continue
+            for path in sorted(rendered.rglob("*")):
                 rel = f"{folder}/bin/{path.relative_to(rendered).as_posix()}"
                 if path.is_file() and rel not in paths:
                     path.unlink()
@@ -503,8 +520,9 @@ def unrecorded_bin_findings(project_root: Path, lockfile, findings) -> list:
             live = Path(project_root) / folder / "bin"
             if live.is_symlink() or not live.is_dir():
                 continue
+            known = paths | seen
             for path in sorted(live.rglob("*")):
                 rel = f"{folder}/bin/{path.relative_to(live).as_posix()}"
-                if (path.is_file() or path.is_symlink()) and rel not in paths | seen:
+                if (path.is_file() or path.is_symlink()) and rel not in known:
                     found.append(DriftFinding(path=rel, kind="unrecorded", package=key))
     return found

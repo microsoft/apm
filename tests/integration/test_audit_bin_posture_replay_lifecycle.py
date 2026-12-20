@@ -92,7 +92,9 @@ def _project(
             dependencies=(f"{package.slug}#v1.0.0",), targets=("claude", "codex")
         )
 
-        def apm(*args: str, expected: int = 0, step: str, cwd: Path | None = None) -> CommandResult:
+        def apm(
+            *args: str, expected: int | tuple[int, ...] = 0, step: str, cwd: Path | None = None
+        ) -> CommandResult:
             where = project if cwd is None else cwd
             result = run_step(runner, args, cwd=where, env=env, step=step, expected=expected)
             for stream in (result.stdout, result.stderr):
@@ -283,3 +285,30 @@ def test_a_lock_row_for_a_bin_file_the_package_does_not_ship_is_reported(
 
         assert audited.returncode == 1
         assert "bin/lib/ghost.mjs" in output(audited), output(audited)
+
+
+def test_audit_leaves_files_outside_the_project_alone_whatever_the_lock_names(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only plain project-relative rows name a deployed skill folder; others change nothing."""
+    with _project(tmp_path, apm_binary_path) as (_world, project, apm):
+        apm("install", "--trust-bin", step="install")
+        outside = tmp_path / "elsewhere" / "tools"
+        write(outside / "bin" / "tool.sh", "#!/bin/sh\necho tool\n")
+        write(outside / "bin" / "other.sh", "#!/bin/sh\necho other\n")
+        write(outside / "SKILL.md", "kept\n")
+        lock_path = project / "apm.lock.yaml"
+        lock = load_yaml(lock_path)
+        for dependency in lock["dependencies"]:
+            if _PACKAGE in str(dependency.get("repo_url", "")):
+                dependency.setdefault("deployed_files", []).extend(
+                    [outside.as_posix(), (outside / "bin" / "tool.sh").as_posix()]
+                )
+        dump_yaml(lock, lock_path)
+        before = tree_snapshot(outside)
+
+        audited = apm("audit", "--ci", expected=(0, 1), step="audit")
+
+        assert audited.returncode in (0, 1)
+        assert tree_snapshot(outside) == before, output(audited)
+        assert (outside / "bin" / "other.sh").is_file()
