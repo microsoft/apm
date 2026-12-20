@@ -293,6 +293,10 @@ class MCPDependency:
     # harness expands no reference; absence never does. Never parsed from a
     # manifest, serialized or compared.
     root_authored: bool = field(default=False, compare=False)
+    # True for a server an explicit local packed bundle (``apm install <bundle>``)
+    # declares, set by the MCP view. With no target that takes MCP it is skipped
+    # with the one warning, as 1.0.0's bundle route skipped it. Never serialized.
+    local_bundle: bool = field(default=False, compare=False)
 
     @classmethod
     def from_string(cls, s: str) -> "MCPDependency":
