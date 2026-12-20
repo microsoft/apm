@@ -1642,7 +1642,10 @@ def upg():
                     a_ = bool(en) and bool(pmcp) and runs and not warn
                     say(f"    UPG {bl} {shape} user: claude plugin enabled={en} plugin .mcp.json declares {srv}={pmcp[:2]} | copilot abs args={cargs} exist+run={runs} | [!] lines={len(warn)}")
                 b_ = (in_lock == bool(e1)) and not literal
-                c_ = snap1 == snap2
+                rec = {k: [x for x in sum(delta(snap1[k], snap2[k]).values(), []) if ".apm/deployment-receipts" in x] for k in snap1}
+                strip = lambda m: {x: y for x, y in m.items() if not x.startswith(".apm/deployment-receipts")}
+                c_ = all(strip(snap1[k]) == strip(snap2[k]) for k in snap1)
+                if any(rec.values()): say(f"    UPG {bl} {shape} {world}: receipt-only lag on rerun (tolerated, f0c6 #7273 paired item): {[v[:1] for v in rec.values() if v]}")
                 d_ = "n/a"
                 if world.startswith("user") or "~/.claude.json" in e0:
                     d_ = ("~/.claude.json" in e1) == (".mcp.json" in e1 if ".mcp.json" in cfgs else ("~/.claude.json" in e1))
@@ -1668,19 +1671,38 @@ def n3gg():
                 r0, o0 = run(OLD, cwd, e, "install", *fl, typed); rp, op = run(OLD, cwd, e, "approve", *fl, "--pending"); keys = approve_targets(op) or approve_targets(o0)
                 for k in keys: run(binary, cwd, e, "approve", *fl, k)
                 ri, oi = run(binary, cwd, e, "install", *fl, typed)
-                ra, oa = run(binary, cwd, e, "audit", *fl, "--ci"); rf, of = run(binary, cwd, e, "install", *fl, "--frozen")
+                ra, oa = run(binary, cwd, e, "audit", "--ci") if scope == "project" else (None, "")  # `apm audit` has no -g (user scope)
+                rf, of = run(binary, cwd, e, "install", *fl, "--frozen")
                 drift = [l.strip()[:150] for l in oa.splitlines() if "drift detected:" in l or "unintegrated:" in l][:3]
                 hints = printed_hints(oi + oa + of); notes = []; hint_ok = True
                 for h in hints:
                     argv = shlex.split(h)[1:]
-                    if argv[:1] == ["approve"] or argv[:2] == ["policy", "explain"]: notes.append(f"`{h}` (approval/inspect hint, not executed)"); continue
-                    rh, oh = run(binary, cwd, e, *argv); rah, oah = run(binary, cwd, e, "audit", *fl, "--ci")
-                    hint_ok = hint_ok and rh == 0 and rah == 0
-                    notes.append(f"`{h}` rc={rh} -> audit rc={rah}")
-                m1 = manifest(r, skip=(".git", "Library", ".cache", ".apm-local")); rr, orr = run(binary, cwd, e, "install", *fl, typed); m2 = manifest(r, skip=(".git", "Library", ".cache", ".apm-local"))
+                    if argv[:1] == ["approve"] or argv[:2] == ["policy", "explain"] or (scope == "user" and argv[:1] == ["audit"]): notes.append(f"`{h}` (approval/inspect hint, not executed)"); continue
+                    if scope == "user" and argv[:1] and argv[0] in ("install", "uninstall", "update", "prune", "deny") and "-g" not in argv: argv = argv[:1] + ["-g"] + argv[1:]  # the tip says keep --global
+                    rh, oh = run(binary, cwd, e, *argv); rfh, ofh = run(binary, cwd, e, "install", *fl, "--frozen")
+                    rah = run(binary, cwd, e, "audit", "--ci")[0] if scope == "project" else None
+                    hint_ok = hint_ok and rh == 0 and rfh == 0 and rah in (0, None)
+                    notes.append(f"`{' '.join(['apm'] + argv)}` rc={rh} -> frozen rc={rfh} audit rc={rah}")
+                def st(): return manifest(r, skip=(".git", "Library", ".cache", ".apm-local"))
+                m1 = st(); rr, orr = run(binary, cwd, e, "install", *fl, typed); m2 = st()
+                dd = delta(m1, m2); rec = [k for k in dd["added"] + dd["removed"] + dd["changed"] if k.startswith(".apm/deployment-receipts")]
+                other = {k: [x for x in v if not x.startswith(".apm/deployment-receipts")] for k, v in dd.items()}; noop = not any(other.values())
                 en = [k for k, v in enabled((r / ".claude/settings.json")).items() if v]
-                ok = r0 == 0 and ri == 0 and ra == 0 and (rf == 0) == (ra == 0) and hint_ok and m1 == m2
-                say(f"N3GG {bl} {shape} {scope}: v1.0.0 rc={r0} keys={[k[-30:] for k in keys]} | install rc={ri} native claude={bool(en)} | audit --ci rc={ra} {drift} | install --frozen rc={rf} agrees={(rf == 0) == (ra == 0)} | hints={notes} | rerun no-op={m1 == m2}")
+                # reference: a FRESH install of the same bundle by this build (approved), same scope; the converged upgrade must
+                # deploy no skill file beyond it (user [claude, copilot]: Claude native + Copilot loose is the designed shape)
+                SK = tuple(f"{d}/{sk}/" for d in (".claude/skills", ".agents/skills", ".github/skills", ".copilot/skills") for sk in ("s", "t"))
+                fw = World(root / "fresh"); fe = fw.env
+                if scope == "project": fr = fw.project("proj", gate=True); fcwd = fr; ftyped = rel(fr, b)
+                else: fr = fw.home; write(fr / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\nexecutables: {}\n"); fcwd = fw.root; ftyped = str(b)
+                _, fo = run(binary, fcwd, fe, "install", *fl, ftyped); _, fop = run(binary, fcwd, fe, "approve", *fl, "--pending")
+                for k in approve_targets(fop) or approve_targets(fo): run(binary, fcwd, fe, "approve", *fl, k)
+                run(binary, fcwd, fe, "install", *fl, ftyped)
+                fresh = {k for k in manifest(fr, skip=(".git", "Library", ".cache", ".apm-local")) if k.startswith(SK)}
+                loose = sorted(k for k in st() if k.startswith(SK) and k not in fresh)
+                beside = bool(en) and bool(loose)
+                ok = r0 == 0 and ri == 0 and ra in (0, None) and rf == 0 and hint_ok and noop and not beside
+                say(f"N3GG {bl} {shape} {scope}: v1.0.0 rc={r0} keys={[k[-30:] for k in keys]} | install rc={ri} native claude={bool(en)} | audit --ci rc={ra} {drift} | install --frozen rc={rf} {[l.strip()[:120] for l in of.splitlines() if l.strip().startswith(('[x]', '- '))][:2]} | skill files beyond a fresh install={loose[:3] if beside else []} | hints={notes} | rerun no-op (receipts excluded)={noop}{'' if noop else ' ' + str({k: v[:4] for k, v in other.items() if v})}")
+                if rec: say(f"    N3GG {bl} {shape} {scope}: receipt-only lag on rerun (tolerated, f0c6 #7273 paired item): {rec[:2]}")
                 say(f"N3GG-VERDICT {bl} {shape} {scope}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'}")
                 clear(root)
 
