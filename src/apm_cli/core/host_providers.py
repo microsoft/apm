@@ -58,7 +58,7 @@ class HostProviderDescriptor:
         parsed = urllib.parse.urlsplit(base)
         if parsed.hostname != host.lower() or parsed.port is not None:
             return base
-        netloc = f"{parsed.hostname}:{port}"
+        netloc = url_authority(parsed.hostname, port)
         return urllib.parse.urlunsplit(
             (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
         )
@@ -73,11 +73,11 @@ def _ado_api(host: str) -> str:
         return "https://dev.azure.com"
     if not is_valid_fqdn(host):
         raise ValueError(f"Invalid Azure DevOps Server host: {host!r}")
-    return f"https://{host}"
+    return f"https://{url_authority(host)}"
 
 
 def _api_v3(host: str) -> str:
-    return f"https://{host}/api/v3"
+    return f"https://{url_authority(host)}/api/v3"  # an IPv6 host stays bracketed
 
 
 def bare_host(host: str) -> str:
@@ -112,8 +112,24 @@ def normalize_github_url(value: str | None) -> str:
 
 
 def url_authority(hostname: str, port: int | None = None) -> str:
-    """``host[:port]`` for a URL, the host via :func:`bare_host`; IPv6 stays bracketed."""
-    host = bare_host(hostname)
+    """``host[:port]`` for an outbound URL: the one authority formatter (#7236).
+
+    The host keeps its case as written (lock rows, cache keys and credential-helper
+    matching read it); a scheme or trailing dot is dropped, a ``host:port`` or
+    ``[v6]`` input is split, and an IPv6 host is bracketed. An explicit *port* wins.
+    Case is normalised only where origins are compared.
+    """
+    host = hostname.strip()
+    if "://" in host:
+        host = urllib.parse.urlsplit(host).netloc.rpartition("@")[2]
+    if host.startswith("[") and "]" in host:
+        host, _, rest = host[1:].partition("]")
+        if not port and rest[:1] == ":" and rest[1:].isdigit():
+            port = int(rest[1:])
+    elif host.count(":") == 1 and host.partition(":")[2].isdigit():
+        host, _, digits = host.partition(":")
+        port = port or int(digits)
+    host = host.rstrip(".")
     if ":" in host:
         host = f"[{host}]"
     return f"{host}:{port}" if port else host
@@ -180,7 +196,11 @@ def _ghe_cloud_api(host: str) -> str:
 
 
 def _gitlab_api(host: str) -> str:
-    return "https://gitlab.com/api/v4" if host == "gitlab.com" else f"https://{host}/api/v4"
+    return (
+        "https://gitlab.com/api/v4"
+        if host == "gitlab.com"
+        else f"https://{url_authority(host)}/api/v4"
+    )
 
 
 def _matches_github(host: str) -> bool:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from apm_cli.cache.url_normalize import SCP_LIKE_RE, normalize_repo_url
+from apm_cli.core.host_providers import url_authority
 from apm_cli.core.remediation import MARKETPLACE_HOST_CONFLICT
 from apm_cli.utils.github_host import (
     default_host,
@@ -359,7 +360,7 @@ def _parse_shorthand(raw: str, host_flag: str | None) -> MarketplaceSourceIdenti
     resolved_host = (host_flag or "").strip().lower() or embedded_host or default_host()
     kind = _kind_for_host(resolved_host, None)
     return MarketplaceSourceIdentity(
-        f"https://{resolved_host}/{owner}/{repo}",
+        f"https://{url_authority(resolved_host)}/{owner}/{repo}",
         kind,
         resolved_host,
         None,

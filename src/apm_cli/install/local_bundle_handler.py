@@ -35,6 +35,7 @@ from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
+from .transaction_journal import deploy_put_back_on_failure
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -296,7 +297,10 @@ def install_local_bundle(  # noqa: PLR0913
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
-        result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
+        # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
+        result = deploy_put_back_on_failure()(deploy)(
+            dry_run=dry_run, logger=logger, create_config=create_config
+        )
 
         deployed, deployed_hashes = (
             result.get("deployed_files", []),

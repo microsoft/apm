@@ -281,7 +281,9 @@ class MarketplaceSource:
                 host = self.host or "github.com"
                 owner = quote(self.owner, safe="/")
                 repo = quote(self.repo, safe="/")
-                object.__setattr__(self, "url", f"https://{host}/{owner}/{repo}")
+                from ..core.host_providers import url_authority
+
+                object.__setattr__(self, "url", f"https://{url_authority(host)}/{owner}/{repo}")
             # If neither URL nor legacy fields are usable, leave url empty; callers/tests
             # that pass only name=... will fail later when something tries to use it.
 

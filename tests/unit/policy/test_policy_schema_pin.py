@@ -700,3 +700,20 @@ def test_an_overlong_numeric_pin_refuses_instead_of_crashing() -> None:
         UnsupportedPolicySchemaError, match="is not a published OpenAPM policy schema"
     ):
         load_policy(_doc(f"{_SCHEMAS}policy-v0.1.{'9' * 5000}.schema.json"))
+
+
+def test_a_cached_chain_keeps_its_policy_contract() -> None:
+    # #7210 review: restoring the cached rule's origin keeps the $schema / schema_required
+    # contract the parser recorded on the cached policy, as a chain with no floors did.
+    from apm_cli.policy.attribution import with_cached_unmanaged
+    from apm_cli.policy.parser import load_policy, policy_schema_pin, policy_schema_required
+
+    cached, _warnings = load_policy(
+        f"$schema: '{KNOWN}'\nschema_required: true\nname: org\n"
+        "unmanaged_files:\n  action: deny\n  directories: [docs]\n"
+    )
+    reread = with_cached_unmanaged(cached, {"unmanaged_origin": "file:/p/org.yml"})
+
+    assert reread.unmanaged_files.origin == "file:/p/org.yml"
+    assert policy_schema_pin(reread) == KNOWN
+    assert policy_schema_required(reread) is True

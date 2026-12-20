@@ -7,7 +7,6 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, ClassVar
 
 from ...cache.url_normalize import SCP_LIKE_RE
-from ...core.ssh_origins import note_ssh_origin
 from ...utils.github_host import (
     default_host,
     is_artifactory_path,
@@ -1802,6 +1801,8 @@ class DependencyReference(ProviderCoordinateMixin):
         if ssh_proto_result:
             host, port, repo_url, reference, alias, ssh_user = ssh_proto_result
             explicit_scheme = "ssh"
+            from ...core.ssh_origins import note_ssh_origin
+
             note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)
         else:
             scp_result = cls._parse_ssh_url(dependency_str)
@@ -1947,7 +1948,8 @@ class DependencyReference(ProviderCoordinateMixin):
         if self.skill_subset or self.target_subset or ssh_port:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
             if ssh_port:
-                netloc = f"{self.ssh_user or 'git'}@{self.host}:{self.port}"
+                host = f"[{self.host}]" if ":" in (self.host or "") else self.host
+                netloc = f"{self.ssh_user or 'git'}@{host}:{self.port}"
                 entry = {"git": f"ssh://{netloc}/{self.repo_url}"}
                 if self.virtual_path:
                     entry["path"] = self.virtual_path
@@ -1968,7 +1970,9 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        from ...core.host_providers import url_authority
+
+        netloc = url_authority(host, self.port)
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

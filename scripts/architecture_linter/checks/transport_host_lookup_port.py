@@ -70,18 +70,31 @@ _HTTPS_API_MODULES = frozenset(
     }
 )
 _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
+    # Exact read count per function qualname: an excess and a shortfall both fail.
     # Rebound to https_api_reference(dep_ref) on entry.
-    ("src/apm_cli/deps/download_strategies.py", "_download_github_file_via_git"): 2,
-    ("src/apm_cli/deps/download_strategies.py", "_git_file_transport_key"): 1,
+    (
+        "src/apm_cli/deps/download_strategies.py",
+        "DownloadDelegate._download_github_file_via_git",
+    ): 2,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._git_file_transport_key"): 1,
     # GitLab: the Git plan's own transport; an SSH-port HTTPS attempt is anonymous.
-    ("src/apm_cli/deps/download_strategies.py", "download_gitlab_file"): 3,
-    ("src/apm_cli/deps/download_strategies.py", "_gitlab_escalate"): 1,
-    ("src/apm_cli/deps/download_strategies.py", "_gitlab_rest_credential"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate.download_gitlab_file"): 3,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._gitlab_escalate"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._gitlab_rest_credential"): 1,
     # Clone URLs keep the declared port on every scheme (the documented
     # --allow-protocol-fallback); ssh_derived_https_port keeps them anonymous.
-    ("src/apm_cli/deps/host_backends.py", "build_clone_https_url"): 4,
-    ("src/apm_cli/deps/host_backends.py", "build_clone_ssh_url"): 3,
-    ("src/apm_cli/deps/host_backends.py", "build_clone_http_url"): 3,
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "ADOBackend.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_https_url"): 1,
+    # SSH clone URLs (ssh:// or SCP form only), the Azure DevOps Server one included (#7302).
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "ADOBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_http_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_http_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_http_url"): 1,
     # The origin owners themselves.
     ("src/apm_cli/deps/host_backends.py", "https_api_reference"): 1,
     ("src/apm_cli/deps/host_backends.py", "https_port_of"): 1,
@@ -112,19 +125,19 @@ def _reads_port(node: ast.AST) -> bool:
 
 
 def _declared_port_reads(root: ast.AST) -> list[tuple[str, ast.AST]]:
-    """``(enclosing function, node)`` of each ``<source>.port`` read under *root*."""
+    """``(enclosing qualname, node)`` of each ``<source>.port`` read under *root*."""
     reads: list[tuple[str, ast.AST]] = []
 
-    def _walk(node: ast.AST, function: str) -> None:
+    def _walk(node: ast.AST, stack: tuple[str, ...]) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _walk(child, child.name)
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _walk(child, (*stack, child.name))
                 continue
             if _reads_port(child):
-                reads.append((function, child))
-            _walk(child, function)
+                reads.append((".".join(stack) or "<module>", child))
+            _walk(child, stack)
 
-    _walk(root, "<module>")
+    _walk(root, ())
     return reads
 
 
@@ -148,6 +161,17 @@ def _check_https_api_port(provider: FactsProvider) -> tuple[Violation, ...]:
                     line=node.lineno,
                 )
             )
+        for (allowed_path, function), count in sorted(_DECLARED_PORT_READS.items()):
+            if allowed_path == path and seen.get(function, 0) < count:
+                findings.append(
+                    violation(
+                        _HTTPS_RULE_ID,
+                        path,
+                        f"stale allowance: {function}() reads a declared port "
+                        f"{seen.get(function, 0)} time(s), allowed {count}; lower the count",
+                        line=1,
+                    )
+                )
     return tuple(findings)
 
 
@@ -183,6 +207,12 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "DownloadDelegate.resilient_get",
         "_anonymous_for_ssh_origin",
     ),
+    (
+        "src/apm_cli/deps/download_strategies.py",
+        "DownloadDelegate.resilient_get",
+        "ssh_origin_redirect_hooks",
+    ),
+    ("src/apm_cli/utils/archive.py", "_archive_session", "CredentialScopedSession"),
 )
 # (replay_transport) apply fails closed when no manifest declares a ported row.
 _REPLAY_APPLY = (
@@ -197,7 +227,7 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/core/auth_chain.py",
         "attempt_git_env",
-        "getattr(attempt, 'anonymous', False)",
+        "getattr(attempt, 'anonymous', False) is True",
         "return anonymous_git_env(",
     ),
     (
@@ -215,19 +245,19 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/deps/clone_engine.py",
         "CloneEngine.execute",
-        "attempt.anonymous",
+        "attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
         "src/apm_cli/deps/git_reference_resolver.py",
         "GitReferenceResolver._listing_git_env",
-        "transport_attempt.anonymous",
+        "transport_attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
         "src/apm_cli/install/helpers/ref_reuse.py",
         "maybe_resolve_git_semver",
-        "selected_attempt.anonymous",
+        "selected_attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
@@ -251,7 +281,7 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/install/validation.py",
         "_validate_ado_git_package",
-        "is_ado and _scheme_of(probe_url) == 'https' and (not attempt.anonymous)",
+        "is_ado and _scheme_of(probe_url) == 'https' and (attempt.anonymous is not True)",
         None,
     ),
 )
@@ -264,7 +294,7 @@ def _anonymous_env_first(function: ast.AST) -> bool:
         if isinstance(node, ast.FunctionDef) and node.name == "_env_for":
             for stmt in node.body:
                 if isinstance(stmt, ast.If) and any(isinstance(s, ast.Return) for s in stmt.body):
-                    return ast.unparse(stmt.test) == "attempt.anonymous"
+                    return ast.unparse(stmt.test) == "attempt.anonymous is True"
     return False
 
 
@@ -296,7 +326,7 @@ _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/deps/lockfile.py",
         "LockedDependency.to_dependency_ref",
-        ("transport_unknown=self.port not in (None, 443) and (not self.source)",),
+        ("transport_unknown=self.port not in (None, 443) and self.source in (None, 'git')",),
     ),
     (
         "src/apm_cli/deps/host_backends.py",

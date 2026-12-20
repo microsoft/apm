@@ -23,6 +23,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from ..core.host_providers import url_authority
 from ..core.remediation import PROTOCOL_FALLBACK_DISALLOWED
 
 if TYPE_CHECKING:
@@ -447,6 +448,9 @@ class TransportSelector:
         Every HTTP(S) attempt of a dependency whose port came from an ``ssh://``
         URL is marked ``anonymous`` here, the one owner of that decision (#7253).
         """
+        from .host_backends import noted_ssh_reference
+
+        dep_ref = noted_ssh_reference(dep_ref)
         plan = self._plan(dep_ref, cli_pref, allow_fallback, has_token, candidate_url)
         return _fence_ssh_port(dep_ref, plan)
 
@@ -483,7 +487,7 @@ class TransportSelector:
                 builder()
                 if callable(builder)
                 else (
-                    f"https://{getattr(dep_ref, 'host', None) or 'github.com'}/"
+                    f"https://{url_authority(getattr(dep_ref, 'host', None) or 'github.com')}/"
                     f"{getattr(dep_ref, 'repo_url', '')}"
                 )
             )

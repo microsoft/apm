@@ -1030,13 +1030,7 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     _stop_credential_children()
-    try:
-        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
-    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
-        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
-        sys.modules["apm_cli"]._sigterm_before_owner = True
-        raise KeyboardInterrupt from None
-    request_termination()
+    _record_interrupt()
 
 
 def _interrupt_on_sigint(signum: int, frame: object) -> None:
@@ -1051,10 +1045,24 @@ def _interrupt_on_sigint(signum: int, frame: object) -> None:
     # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
     durable = getattr(termination, "commit_durable", None)
     if durable is None or not durable():
-        signal.default_int_handler(signum, frame)
+        # Recorded like SIGTERM, so an interrupt Python drops inside a weakref callback
+        # or finalizer is raised again at the next safe point (#7235).
+        _record_interrupt()
         return
     signal.signal(signal.SIGINT, signal.default_int_handler)
     termination.request_termination()
+
+
+def _record_interrupt() -> None:
+    """Record an interrupt request (SIGTERM, or Ctrl+C before a commit) and raise
+    ``KeyboardInterrupt`` unless the owner defers it."""
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on first use
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
+        sys.modules["apm_cli"]._sigterm_before_owner = True
+        raise KeyboardInterrupt from None
+    request_termination()
 
 
 def _raise_deferred_termination() -> None:
@@ -1069,13 +1077,19 @@ def _raise_deferred_termination() -> None:
 def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
 
-    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
-    (a background job) stays ignored.
+    Ctrl+C is routed only while Python's own handler, or the entrypoint's early one
+    (#7274), holds it: an ignored SIGINT (a background job) stays ignored.
     """
+    early = getattr(sys.modules.get("apm_cli.entrypoint"), "_early_interrupt", None)
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        current = signal.getsignal(signal.SIGINT)
+        if current is signal.default_int_handler or (early is not None and current is early):
             signal.signal(signal.SIGINT, _interrupt_on_sigint)
+            # The one dropped-interrupt policy, the entrypoint's (sys only, installed first).
+            from apm_cli.entrypoint import _quiet_dropped_interrupt
+
+            sys.unraisablehook = _quiet_dropped_interrupt
 
 
 @contextlib.contextmanager

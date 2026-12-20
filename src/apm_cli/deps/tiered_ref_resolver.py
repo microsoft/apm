@@ -55,7 +55,7 @@ from ..models.apm_package import (
     ResolvedReference,
 )
 from ..utils.github_host import default_host
-from .cache_remote import cache_remote
+from .cache_remote import CacheRemotes
 from .git_remote_ops import ABBREVIATED_SHA_RE
 
 if TYPE_CHECKING:
@@ -381,6 +381,7 @@ class L2BareRevParse:
 
     def __init__(self, git_cache: GitCache | None) -> None:
         self._git_cache = git_cache
+        self._cache_remote = CacheRemotes()
 
     def try_resolve(self, dep_ref: DependencyReference, ref: str) -> str | None:
         if self._git_cache is None or not ref:
@@ -388,7 +389,7 @@ class L2BareRevParse:
         if _SHA_RE.match(ref):
             return ref.lower()
 
-        remote = cache_remote(dep_ref)  # the remote the cache was filled from
+        remote = self._cache_remote(dep_ref)  # the remote the cache was filled from
         recorded, sha = self._git_cache.read_resolved_ref(remote, ref)
         if recorded:
             return sha

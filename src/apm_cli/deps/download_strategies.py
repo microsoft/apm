@@ -48,7 +48,11 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
-from ..utils.http_credentials import _anonymous_for_ssh_origin, unfollowed_redirect_request
+from ..utils.http_credentials import (
+    _anonymous_for_ssh_origin,
+    ssh_origin_redirect_hooks,
+    unfollowed_redirect_request,
+)
 from .artifactory_entry import _NoNetrcSession
 from .git_file_transport import (
     GitFileFetchResult,
@@ -198,6 +202,8 @@ class DownloadDelegate:
             anonymous = _anonymous_for_ssh_origin(url, headers or {})
             if anonymous is not None:
                 headers, allow_netrc = anonymous, False
+            # requests re-applies .netrc on a redirect it follows; a hop into one is refused.
+            redirect_hooks = ssh_origin_redirect_hooks()
             try:
                 if redirect_base is not None:
                     response = unfollowed_redirect_request(
@@ -215,6 +221,7 @@ class DownloadDelegate:
                         headers=headers,
                         timeout=timeout,
                         stream=stream,
+                        hooks=redirect_hooks,
                     )
                 else:
                     with _NoNetrcSession() as session:
@@ -223,6 +230,7 @@ class DownloadDelegate:
                             headers=headers,
                             timeout=timeout,
                             stream=stream,
+                            hooks=redirect_hooks,
                         )
 
                 throttle = github_throttle_error(response, "GitHub API")
@@ -1036,7 +1044,7 @@ class DownloadDelegate:
             )
             effective_url = attempt.effective_url or requested_url
             # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
-            anonymous = attempt.anonymous
+            anonymous = attempt.anonymous is True
             attempt_ctx = (
                 None
                 if anonymous

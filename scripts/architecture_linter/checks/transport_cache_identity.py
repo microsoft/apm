@@ -131,7 +131,8 @@ def _check_git_cache_identity(provider: FactsProvider) -> tuple[Violation, ...]:
             _RID_CACHE,
             _TIERED,
             (
-                "remote = cache_remote(dep_ref)",
+                "self._cache_remote = CacheRemotes()",
+                "remote = self._cache_remote(dep_ref)",
                 "self._git_cache.read_resolved_ref(remote, ref)",
                 "self._git_cache.bare_ref_sha(remote, ref)",
                 "return normalize_repo_url(dep_ref.to_github_url())",

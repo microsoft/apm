@@ -41,6 +41,7 @@ from ..core.host_providers import (
     classify_host_provider,
     host_backend_factory,
     register_host_backend,
+    url_authority,
 )
 from ..models.dependency.host_virtual import repository_path_segments
 from ..utils.github_host import (
@@ -180,7 +181,7 @@ class _GitHubFamilyBase:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = self._url_host(dep_ref)
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def _url_host(self, dep_ref: DependencyReference) -> str:
@@ -287,7 +288,13 @@ class ADOBackend:
             raise ValueError(
                 "ADO dependency is missing ado_organization; cannot construct clone URL"
             )
-        return build_ado_ssh_url(dep_ref.ado_organization, dep_ref.ado_project, dep_ref.ado_repo)
+        return build_ado_ssh_url(
+            dep_ref.ado_organization,
+            dep_ref.ado_project,
+            dep_ref.ado_repo,
+            host=getattr(dep_ref, "host", None) or self.host_info.host,
+            port=getattr(dep_ref, "port", None),
+        )
 
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         # ADO does not support plain HTTP clones; surface a clear error
@@ -356,7 +363,7 @@ class GitLabBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -429,7 +436,7 @@ class GenericGitBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -446,8 +453,6 @@ class GenericGitBackend:
     ) -> list[str]:
         # Gitea/Gogs Contents API: /api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}
         # Some legacy deployments only expose v3 (mirroring GitHub) -- try both.
-        from ..core.host_providers import url_authority
-
         host = url_authority(self.host_info.host, self.host_info.port)
         return [
             f"https://{host}/api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",
@@ -480,6 +485,20 @@ def https_port_of(dep_ref: object) -> int | None:
     return getattr(dep_ref, "port", None)
 
 
+def noted_ssh_reference(dep_ref):
+    """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
+    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
+    if dep_ref is None or getattr(dep_ref, "transport_unknown", False) is not True:
+        return dep_ref
+    from ..core.ssh_origins import is_ssh_host_port
+
+    if not is_ssh_host_port(dep_ref.host, https_port_of(dep_ref)):
+        return dep_ref
+    from dataclasses import replace
+
+    return replace(dep_ref, explicit_scheme="ssh", transport_unknown=False)
+
+
 def anonymous_https_transport(dep_ref: object) -> bool:
     """Whether HTTPS requests of *dep_ref* carry nothing configured for the host (#7253).
 
@@ -492,7 +511,7 @@ def anonymous_https_transport(dep_ref: object) -> bool:
     port = getattr(dep_ref, "port", None)
     return (
         ssh_derived_https_port(dep_ref)
-        or bool(getattr(dep_ref, "transport_unknown", False) and port)
+        or (getattr(dep_ref, "transport_unknown", False) is True and bool(port))
         or is_ssh_host_port(getattr(dep_ref, "host", None), port)
     )
 

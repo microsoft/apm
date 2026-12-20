@@ -120,7 +120,7 @@
         "src/apm_cli/install/helpers/gitattributes.py",
         "src/apm_cli/install/helpers/gitattributes_claims.py"
       ],
-      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
+      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "install-deployment-filesystem-locality", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
     },
     {
       "id": "target-scoped-deployed-file-contraction",
@@ -355,13 +355,14 @@
     },
     {
       "id": "project-manifest-discovery",
-      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
-      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py",
+      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller; apm audit run in the home directory without apm.yml says it audits a project, never suggesting apm init there (#7234)",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py; policy/manifest_missing_check.py (manifest_missing_check) owns audit's manifest-missing finding",
       "selectors": [
         "src/apm_cli/commands/lock.py",
         "src/apm_cli/commands/update.py",
         "src/apm_cli/commands/_update_json.py",
-        "src/apm_cli/commands/_update_report.py"
+        "src/apm_cli/commands/_update_report.py",
+        "src/apm_cli/policy/manifest_missing_check.py"
       ],
       "guards": ["install-deployment-project-manifest-discovery"]
     },
@@ -613,14 +614,17 @@
     {
       "id": "policy-violation-attribution",
       "decision": "Which composed policy authored the rule behind each failed or warned apm audit --ci policy violation (checks[].policy_attribution), from rule hits the checks record and evidence the policy merge composes and the cache binds to its exact composition",
-      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py, policy/trust_transitive_check.py and policy/explicit_targets_check.py record their hits like policy/policy_checks.py",
+      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py, policy/trust_transitive_check.py and policy/explicit_targets_check.py record their hits like policy/policy_checks.py; the layer an unmanaged-files rule and each ancestor floor owe their action to is written only by policy/attribution.py (with_origin, with_floors) and kept through the policy cache (unmanaged_to_cache, with_cached_unmanaged), so a cached chain names the same policy as a fresh one (#7210)",
       "selectors": [
         "src/apm_cli/policy/attribution.py",
         "src/apm_cli/policy/registry_source_check.py",
         "src/apm_cli/policy/trust_transitive_check.py",
         "src/apm_cli/policy/explicit_targets_check.py"
       ],
-      "guards": ["install-deployment-policy-violation-attribution"]
+      "guards": [
+        "install-deployment-policy-rule-origin-owner",
+        "install-deployment-policy-violation-attribution"
+      ]
     },
     {
       "id": "skills-root-derivation",

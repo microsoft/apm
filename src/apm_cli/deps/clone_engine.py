@@ -360,7 +360,7 @@ class CloneEngine:
                 clear_git_platform_token_env(env, remove=True)
                 return env
 
-            if attempt.anonymous:
+            if attempt.anonymous is True:
                 from ..core.auth_chain import anonymous_git_env
 
                 return anonymous_git_env(host.auth_resolver, None)

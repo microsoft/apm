@@ -77,7 +77,8 @@
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/integration/hook_root_rule.py",
-        "src/apm_cli/install/local_bundle_hooks.py"
+        "src/apm_cli/install/local_bundle_hooks.py",
+        "src/apm_cli/install/local_bundle_relocated_preview.py"
       ],
       "guards": [
         "contracts-tooling-hook-target-regular-read",
@@ -222,7 +223,7 @@
     },
     {
       "id": "claude-config-root-hook-containment",
-      "decision": "User-scope Claude hook bundle containment: an absolute CLAUDE_CONFIG_DIR outside HOME (never the filesystem root or an ancestor of HOME) is the containment root for deployed hook scripts; every other target keeps the deploy root (#4772)",
+      "decision": "User-scope hook bundle containment: for every target with a user-root variable that deploys hooks at user scope (derived from USER_ROOT_VARIABLES and the target registry: Claude, Codex, Copilot), an absolute value outside HOME (never the filesystem root or an ancestor of HOME) is the containment root for deployed hook scripts; every other target keeps the deploy root (#4772, #7229, #7267)",
       "owner": "integration/hook_bundle.py (hook_containment_root, consumed by copy_deployed_hook_bundle)",
       "selectors": ["src/apm_cli/integration/hook_bundle.py"],
       "guards": ["hooks-integrations-hook-containment-root"]

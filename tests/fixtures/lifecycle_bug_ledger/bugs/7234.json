@@ -1,0 +1,18 @@
+{
+  "issue": 7234,
+  "pr": 7247,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci run from the home directory after apm install -g found ~/.apm (user-scope state) and reported manifest-missing as a deleted project manifest with 'Run apm init --yes to create apm.yml', which would turn the home directory into a project. From the home directory the finding now says apm audit checks a project and does not cover user-scope installs and names running it from a project root, in CI also when APM_HOME is outside HOME; the exit code is unchanged (exit 1 in --ci, as audit.md documents). Every other folder keeps its advice byte for byte. The manifest-missing decision moved from ci_checks.run_baseline_checks to policy/manifest_missing_check.py (owner: project-manifest-discovery).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_audit_in_the_home_folder_after_a_user_install_names_project_scope",
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_folder_with_apm_artifacts_and_no_manifest_keeps_the_init_advice"
+  ],
+  "why_missed": "manifest-missing cells ran only in project folders (a deleted apm.yml, a subdirectory); no cell ran audit from HOME after a user-scope install, where ~/.apm looks like a project's .apm folder, nor with APM_HOME outside HOME.",
+  "negative_control": "On main edcf0b0b both home cells (APM_HOME in and outside HOME) fail (the finding suggests 'apm init --yes'); on the first fix d5bb1fdb the APM_HOME-outside-HOME cell fails (generic message). The non-home control (a folder with .apm/ and no apm.yml) passes on main and the fix with main's manifest-missing JSON row byte for byte, and its printed 'apm init --yes' then audit --ci exits 0."
+}
