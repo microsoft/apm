@@ -1,0 +1,19 @@
+{
+  "issue": 7235,
+  "pr": 7248,
+  "fixed_in": "Unreleased",
+  "summary": "Ctrl-C early in apm install printed a Python traceback: get_version (version.py) imported PackageNotFoundError inside the try whose except names it, so an interrupt there raised UnboundLocalError; __version__ was computed at import, before any handler; and an interrupt before click started escaped entrypoint.main. The lookup is bound before the try, __version__ is read on first use, and entrypoint.main ends a pre-click interrupt as click does ('Aborted!', exit 1).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_progress_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_interrupt_lifecycle.py::test_an_interrupted_user_install_says_aborted_and_a_rerun_converges",
+    "tests/unit/test_version.py::TestGetVersionImportlibMetadata::test_an_interrupt_while_binding_the_metadata_lookup_stays_an_interrupt"
+  ],
+  "why_missed": "No cell interrupted the CLI at startup: the crash seam SIGKILLs at journal phases, and the output oracle (I8 exit contract, I9 no traceback) was never fed an interrupted run, so a traceback before click's own KeyboardInterrupt handling had no witness.",
+  "negative_control": "On main edcf0b0b the startup-cli, startup-record-replay and startup-version-binding points end with rc -2 and a traceback (I8, I9), and the unit pin raises UnboundLocalError; the install-transaction and install-commit points pass on main and here (click already handles them). Restoring the import inside the try turns the unit pin red again."
+}
