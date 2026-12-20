@@ -795,11 +795,7 @@ def bundle_hooks_in_use(
     _state, hook_files, scripts = _bundle_hook_inputs(
         project_root, targets, slug, local_bundle_paths(lock_dir)
     )
-    from apm_cli.utils.path_security import package_link_reached
-
-    # A package's own hook file met through a -g link into it is no hook config (#7259).
-    running = _still_running(project_root, targets, slug, hook_files, scripts)
-    return tuple(sorted(c for c in running if package_link_reached(project_root / c) is None))
+    return tuple(sorted(_still_running(project_root, targets, slug, hook_files, scripts)))
 
 
 def retire_bundle_hooks(
