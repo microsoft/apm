@@ -276,8 +276,13 @@ def attributes_enabled(root: Path) -> bool:
 
 
 def prune_empty(root: Path) -> None:
-    """Remove the catalog directory and plugins root once nothing is left in them."""
-    for empty in (root / ".claude-plugin", root):
+    """Remove the catalog directory and plugins root once nothing is left in them,
+    then the ``.agents`` folder that held them when it is empty too (never a user's
+    non-empty folder): an uninstall leaves no folder APM created."""
+    candidates = [root / ".claude-plugin", root]
+    if root.parent.name == ".agents":
+        candidates.append(root.parent)
+    for empty in candidates:
         if empty.is_dir() and not empty.is_symlink() and not any(empty.iterdir()):
             empty.rmdir()
 
