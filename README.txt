@@ -10,3 +10,14 @@ HARNESS-MANIFEST.txt    B2's harness files by name + sha256 (CONF marked); their
 Test convention: APM_BINARY_PATH=<build venv>/bin/apm uv run --extra dev pytest <file> -n 1 -q -rA, as `ver`.
 Prerequisite: the harness driver runs on the system python3 as `ver` and imports yaml: apt-get install python3-yaml (6.0.1 here).
 bin/cloudd-rehearsal.sh  full-harness launcher: disk sampler + 4G hard stop + ledger; `set -m` + a SigIgn preflight so a backgrounded driver never runs with SIGINT ignored (VER harness-validity rule).
+bin/step2.sh            step2.sh <main> <head> [R|C|both|list]: derive the head changed test files + consumers of changed tests/ helpers
+                        (import / from-pkg-import) and of changed data files (+ EXTRAS file), >=5G check before each build,
+                        R = main src + head tests/, C = merge --no-ff; pytest -n 1 as ver with --basetemp inside a marked dir; -rA list
+                        saved; basetemp and build removed through verrm.
+bin/prun.sh             prun.sh <label> <build> <log> <pytest args>: one pytest run as ver with a marked --basetemp, removed after.
+GUARDS (Regent S138, 20:58-22:16 incidents):
+- verrm refuses unless: absolute, no glob/.., not a symlink, realpath == dirname/basename, strictly inside /tmp, TMPDIR or the
+  session files dir, carries this seat owner marker, AND no process has its cwd, root, exe or an open fd inside the target.
+- Every pytest gets --basetemp inside a marked vernew dir (VER standing rule); never treat a pytest-of-<user> basetemp as stale.
+- No root shell for test, inspection or cleanup: everything runs as ver (asver / sudo -u ver); root only for a single reviewed
+  system step (package install, mknod). Removals only through verrm.

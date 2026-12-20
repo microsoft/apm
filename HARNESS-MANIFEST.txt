@@ -34,3 +34,6 @@ UPDATE (B2 6b1a9e5f: fb0115b3..6b1a9e5f nb_cells.py diff; SIG_DFL at driver star
 fe2157b1c96947f420158c7859b984049af01a70153090b5dfb25843a6b66e54  b2h/nb_cells.py (installed; CONF cells unchanged)
 UPDATE (B2 f7c39dcc: sigint_series drops .apm-local/installation):
 7aa504bb56a98755da690253c305e0faee2a07606539afec2293807d6bb8c5a3  b2h/nb_cells.py (installed; CONF cells unchanged)
+UPDATE (B2 42bc6f7e: N3GG-HINT-VERDICT row; final-expected.tsv 44bc8a9a == public):
+02a96d151b247f7fd1d59ca42dd0e691ca0c1c33c7033b56c2ac4fa474839b42  b2h/nb_cells.py (installed; CONF cells unchanged)
+44bc8a9aec84b01fd42b46202458d058c90ee80d510c89c2a4484f6ddda8dec3  b2h/final-expected.tsv

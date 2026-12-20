@@ -22,5 +22,12 @@ done
 [ $ok = 1 ] || die "not strictly inside /tmp, TMPDIR or session files"
 [ -f "$rp/.safe_rm_owner" ] && [ ! -L "$rp/.safe_rm_owner" ] || die "no marker"
 [ "$(cat -- "$rp/.safe_rm_owner")" = "$SID" ] || die "marker not ours"
+# liveness: refuse if any process has its cwd, root, exe or an open fd inside the target
+for pd in /proc/[0-9]*; do
+  for l in "$pd/cwd" "$pd/root" "$pd/exe" "$pd"/fd/*; do
+    t=$(readlink -- "$l" 2>/dev/null) || continue
+    case "$t" in "$rp"|"$rp"/*) die "live use by pid ${pd#/proc/}: $l -> $t";; esac
+  done
+done
 rm -rf --one-file-system -- "$rp"
 echo "verrm removed $rp"

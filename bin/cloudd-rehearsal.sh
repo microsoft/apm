@@ -9,7 +9,7 @@ I=/tmp/cloudD-b2h-install.7eYVv7; LOG=$I/${RTAG:-rehearsal}; mkdir -p $LOG; chow
 export CLOUDD_LEDGER=$LOG/ledger.tsv; : > $CLOUDD_LEDGER; chown ver:ver $CLOUDD_LEDGER
 date -u +%s > $LOG/start; echo "preflight $chk" > $LOG/sigign
 avail0=$(df --output=avail -B1 / | tail -1); echo $avail0 > $LOG/avail0
-MAIN_SHA=${MAINS:-da8fda53863f062f9a3025afd1f473f79e8c7131} TAG=${RTAG:-rehearsal} cloudd-run-b2.sh ${CAND:-5f6058c40a3fec249171f6e6be935e16f921c588} > $LOG/driver.out 2>&1 &
+MAIN_SHA=${MAINS:-da8fda53863f062f9a3025afd1f473f79e8c7131} TAG=${RTAG:-rehearsal} cloudd-run-b2.sh ${CAND:-5f6058c40a3fec249171f6e6be935e16f921c588} ${CELLS:-} > $LOG/driver.out 2>&1 &
 RUN=$!; echo $RUN > $LOG/pid
 min=$avail0
 desc(){ for c in $(ps -o pid= --ppid $1); do desc $c; echo $c; done; }
