@@ -1,6 +1,6 @@
 {
   "issue": 7373,
-  "pr": 7373,
+  "pr": 7387,
   "fixed_in": "Unreleased",
   "summary": "On a hook root Claude and Copilot share (CLAUDE_CONFIG_DIR == COPILOT_HOME), Claude bundle 'scripts' shipping bin/start.sh writes hooks/scripts/bin/start.sh, a path that also reads as Copilot bundle 'bin''s script folder. script_row_owner gave a row to the most specific reading, so 'apm uninstall -g scripts' exited 0 with 'Removed hooks' and left its script and lock row, and the reverse order cleaned the wrong rows. The owner now also takes each base's target and the target the lock ledger records for the row (the targets of the command that last wrote it; an older row is 'legacy', so it belongs to a target that command did not tag), and prefers that reading when it names a deployed bundle; otherwise it keeps the old reading, so one install writing both targets on one root is unchanged.",
   "failure_modes": [
