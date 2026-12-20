@@ -15,7 +15,7 @@ AFTER the targets phase when the effective target is known
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from apm_cli.install.errors import PolicyViolationError
 
@@ -158,6 +158,7 @@ def run(ctx: InstallContext) -> None:
     require_deps = pipeline_require_deps(ctx) if judges_require(policy) else None
 
     gated_deps = _with_prefetch_denials(ctx)
+    bundle_scan = scan_declared_bundles(ctx, gated_deps)
     audit_result = run_dependency_policy_checks(
         gated_deps,
         lockfile=ctx.existing_lockfile,
@@ -191,7 +192,7 @@ def run(ctx: InstallContext) -> None:
             ),
         ),
         # A declared local bundle also meets deny by its package name (#7341).
-        bundled_deps=declared_bundle_names(ctx, gated_deps),
+        bundled_deps=bundle_scan.names,
         **extra_kwargs,
     )
 
@@ -206,6 +207,7 @@ def run(ctx: InstallContext) -> None:
         render_dry_run_verdicts,
     )
 
+    unreadable_blocks = _judge_unreadable_bundles(ctx, bundle_scan, policy)
     if getattr(ctx, "dry_run", False) is True:
         # --dry-run previews the same verdicts and never stops the preview.
         if not audit_result.passed and logger:
@@ -214,7 +216,7 @@ def run(ctx: InstallContext) -> None:
 
     if logger:
         emit_passed_check_warnings(logger, audit_result.checks, source=source)
-    has_blocking = False
+    has_blocking = unreadable_blocks
     for check in audit_result.checks:
         if not check.passed:
             severity = "block" if enforcement == "block" else "warn"
@@ -349,29 +351,68 @@ def _discover_with_chain(ctx: InstallContext):
     return discover_policy_with_chain(_policy_root(ctx))
 
 
-def declared_bundle_names(ctx: InstallContext, deps) -> list:
-    """The ``_local/<name>`` subjects of each local bundle *deps* declare (#7341)."""
+class DeclaredBundleScan(NamedTuple):
+    """The ``_local/<name>`` subjects of the local bundles a manifest declares, and
+    the bundles whose name cannot be read (#7341)."""
+
+    names: list
+    unreadable: list[str]
+
+
+def scan_declared_bundles(ctx: InstallContext, deps) -> DeclaredBundleScan:
+    """Read the package name of each local bundle *deps* declare, from the manifest's
+    own directory (``ctx.source_root``; ``--root`` moves only where files land)."""
     from apm_cli.core.scope import is_user_scope
-    from apm_cli.install.bundle_admission import declared_bundle_name_subjects
+    from apm_cli.install.bundle_admission import (
+        BundleNameUnreadable,
+        declared_bundle_name_subjects,
+    )
 
     user_scope = is_user_scope(getattr(ctx, "scope", None))
-    root = getattr(ctx, "project_root", None)
-    return [
-        name
-        for dep in deps
-        for name in declared_bundle_name_subjects(dep, source_root=root, user_scope=user_scope)
-    ]
+    root = getattr(ctx, "source_root", None) or getattr(ctx, "project_root", None)
+    scan = DeclaredBundleScan([], [])
+    for dep in deps:
+        try:
+            scan.names.extend(
+                declared_bundle_name_subjects(dep, source_root=root, user_scope=user_scope)
+            )
+        except BundleNameUnreadable as exc:
+            scan.unreadable.append(str(exc))
+    return scan
+
+
+def _name_deny_in_force(policy) -> bool:
+    return policy is not None and bool(policy.dependencies.effective_deny)
+
+
+def _judge_unreadable_bundles(ctx: InstallContext, scan: DeclaredBundleScan, policy) -> bool:
+    """A bundle whose name cannot be read while ``deny`` is in force: one line each, and
+    True when a blocking policy refuses the install (it fails closed)."""
+    if not scan.unreadable or not _name_deny_in_force(policy):
+        return False
+    blocking = policy.enforcement == "block" and getattr(ctx, "dry_run", False) is not True
+    for reason in scan.unreadable:
+        line = f"Policy: cannot determine the bundle's name for dependencies.deny: {reason}"
+        if ctx.logger:
+            if blocking:
+                ctx.logger.error(line)
+            else:
+                ctx.logger.warning(f"{line}; its name was not checked")
+    return blocking
 
 
 def _bundle_name_denied(ctx: InstallContext, dep_ref, policy) -> bool:
-    """A blocking policy's ``deny`` names the local bundle *dep_ref* declares (#7341)."""
+    """A blocking policy's ``deny`` names the local bundle *dep_ref* declares, or cannot
+    tell because the bundle's name cannot be read (#7341)."""
     if policy is None:
         return False
     from apm_cli.policy.matcher import dependency_policy_verdict
 
+    scan = scan_declared_bundles(ctx, [dep_ref])
+    if scan.unreadable and _name_deny_in_force(policy):
+        return policy.enforcement == "block"
     return any(
-        dependency_policy_verdict(name, policy.dependencies)[2] is not None
-        for name in declared_bundle_names(ctx, [dep_ref])
+        dependency_policy_verdict(name, policy.dependencies)[2] is not None for name in scan.names
     )
 
 

@@ -164,3 +164,83 @@ def test_an_admitted_bundle_approval_hint_runs_as_printed(lifecycle_world: World
     assert rerun.returncode == 0, rerun_output
     assert "apm approve -g" not in rerun_output, rerun_output
     assert rerun_output.isascii(), rerun_output
+
+
+_UNREADABLE = "cannot determine the bundle's name for dependencies.deny"
+
+
+def _declare_bundle(world: World, bundle: Path, policy_document: dict) -> Path:
+    """Declare *bundle* in the project's apm.yml and point APM_POLICY_SOURCE at a policy."""
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [os.path.relpath(bundle, world.project)]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    policy = world.root / "org-policy.yml"
+    policy.write_text(yaml.safe_dump(policy_document), encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    return policy
+
+
+@pytest.mark.parametrize("enforcement", ["block", "warn", "no-deny"])
+def test_a_bundle_whose_name_cannot_be_read_fails_closed_under_a_blocking_deny(
+    lifecycle_world: World, enforcement: str
+) -> None:
+    """A declared bundle whose apm.lock.yaml is a directory cannot present its name.
+    Under a blocking deny the install is refused before any write and says why; under
+    warn one line says the name was not checked; without a deny list nothing is said.
+    Red on 9f3288fd: the blocking cell installs with no policy line."""
+    world = lifecycle_world
+    bundle, name = _bundle_dir(world)
+    lock = bundle / "apm.lock.yaml"
+    lock.unlink()
+    lock.mkdir()
+    document: dict = {"name": "org", "version": "1.0", "enforcement": "block"}
+    if enforcement != "no-deny":
+        document["enforcement"] = enforcement
+        document["dependencies"] = {"deny": [f"**/{name}"]}
+    _declare_bundle(world, bundle, document)
+    before = _files(world.project)
+
+    result = driver.run(world, ["install"])
+
+    output = _output(result)
+    assert output.isascii(), output
+    if enforcement == "block":
+        assert result.returncode == 1, output
+        assert output.count(_UNREADABLE) == 1, output
+        assert "apm approve" not in output, output
+        assert _files(world.project) == before, output
+    elif enforcement == "warn":
+        assert output.count(_UNREADABLE) == 1, output
+        assert output.count("its name was not checked") == 1, output
+    else:
+        assert _UNREADABLE not in output, output
+
+
+def test_a_root_install_meets_the_name_deny_of_a_declared_bundle(lifecycle_world: World) -> None:
+    """``apm install --root DIR`` reads the declared bundle next to apm.yml, not under
+    DIR, so a blocking name deny refuses it and nothing is written in either place.
+    Red on 9f3288fd: the bundle installs into DIR."""
+    world = lifecycle_world
+    bundle, name = _bundle_dir(world)
+    _declare_bundle(
+        world,
+        bundle,
+        {
+            "name": "org",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"deny": [f"**/{name}"]},
+        },
+    )
+    deploy = world.root / "deploy-root"
+    deploy.mkdir()
+    before = (_files(world.project), _files(deploy))
+
+    result = driver.run(world, ["install", "--root", str(deploy)])
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    assert output.count(f"_local/{name} -- denied by pattern: **/{name}") == 1, output
+    assert (_files(world.project), _files(deploy)) == before, output
+    assert output.isascii(), output

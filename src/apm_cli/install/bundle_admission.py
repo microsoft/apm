@@ -308,6 +308,10 @@ def bundle_name_subjects(bundle_info: Any) -> list[DependencyReference]:
     ]
 
 
+class BundleNameUnreadable(ValueError):
+    """A declared local bundle whose package name cannot be read for policy (#7341)."""
+
+
 def declared_bundle_name_subjects(
     dep: Any, *, source_root: Path | None, user_scope: bool
 ) -> list[DependencyReference]:
@@ -315,7 +319,8 @@ def declared_bundle_name_subjects(
 
     Empty when *dep* is not a root-declared local path or the path holds no
     bundle. These subjects meet ``dependencies.deny`` only, as the bundle's
-    names do on the path install.
+    names do on the path install. A bundle that cannot be read raises
+    :class:`BundleNameUnreadable`; the policy gate decides what that means.
     """
     import shutil
 
@@ -335,8 +340,8 @@ def declared_bundle_name_subjects(
         return []
     try:
         info = detect_local_bundle(base / Path(local_path).expanduser())
-    except (AgentPluginError, OSError, ValueError):
-        return []  # the install of that path reports it
+    except (AgentPluginError, OSError, ValueError) as exc:
+        raise BundleNameUnreadable(f"{local_path} ({exc})") from exc
     if info is None:
         return []
     try:
