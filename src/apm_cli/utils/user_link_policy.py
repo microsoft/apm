@@ -91,11 +91,12 @@ def preflight_region(
     return None
 
 
-def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
+def unresolved_link_refusal(link: os.PathLike[str] | str, *, kind: str = "directory") -> str | None:
     """The refusal for a -g link that cannot be followed, or ``None`` when it resolves
     (#7279): the files APM placed through it cannot be reached, so a removal through it
     would only drop their record. A loop and a missing target resolve nowhere; any other
-    error (a target folder without search permission) is named as itself."""
+    error (a target folder without search permission) is named as itself. *kind* names
+    what the link pointed at: a hooks ``directory``, or a merged config ``file`` (#7321)."""
     try:
         os.stat(link)
         return None
@@ -119,7 +120,7 @@ def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
         )
     return (
         f"Refusing to remove through the link {shown}: it resolves nowhere ({why}). Point it "
-        "at the directory it named when APM installed through it, then retry."
+        f"at the {kind} it named when APM installed through it, then retry."
     )
 
 
