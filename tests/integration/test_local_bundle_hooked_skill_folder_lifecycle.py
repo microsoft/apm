@@ -1,0 +1,203 @@
+"""A parked hooked skill waits as a whole folder on the local bundle route (#7197).
+
+With the executables gate on, a packed skill whose ``SKILL.md`` frontmatter declares
+``hooks`` waits for the bundle's approval like a bundle hook file: nothing from its
+folder deploys (its scripts included) until the exact-content key is approved, at
+project scope and with ``-g``, for every target. Approval deploys the whole folder;
+a later change to any of its bytes parks it again and keeps the approved bytes.
+A skill without hooks deploys as before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import stat
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, output, write
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-OWN-local-bundle-hook-trust"),
+]
+
+_HOOKS = (
+    "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
+    "        - type: command\n          command: sh run.sh\n"
+)
+_SCRIPT = b"#!/bin/sh\necho hi\n"
+_HOOKED = ("SKILL.md", "run.sh", "ref/notes.md")
+_PLAIN = ("SKILL.md", "helper.sh")
+_TARGETS = {"claude": ("claude",), "claude-copilot": ("claude", "copilot")}
+
+
+def _bundle(world: MarketplacePackWorld, tmp_path: Path) -> Path:
+    """Pack a hooked skill ``hs`` (a script and a nested file) and a plain skill ``ps``."""
+    producer = world.isolated.work_root / "producer"
+    write(
+        producer / "apm.yml",
+        "name: fmpkg\nversion: 1.0.0\ndescription: f\nlicense: MIT\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    skills = producer / ".apm" / "skills"
+    write(skills / "hs" / "SKILL.md", f"---\nname: hs\ndescription: Skill hs\n{_HOOKS}---\n# hs\n")
+    write(skills / "hs" / "run.sh", _SCRIPT.decode()).chmod(0o755)
+    write(skills / "hs" / "ref" / "notes.md", "notes\n")
+    write(skills / "ps" / "SKILL.md", "---\nname: ps\ndescription: Skill ps\n---\n# ps\n")
+    write(skills / "ps" / "helper.sh", "#!/bin/sh\necho ps\n").chmod(0o755)
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / "fmpkg-1.0.0"
+    assert "hooks:" in (bundle / "skills" / "hs" / "SKILL.md").read_text(encoding="utf-8")
+    return bundle
+
+
+def _reseal(bundle: Path, rel: str, data: bytes) -> None:
+    """Change one packed file and re-seal it (a republished bundle)."""
+    (bundle / rel).write_bytes(data)
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][rel] = hashlib.sha256(data).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+
+
+class _Scope:
+    """Project scope (a consumer) or user scope (``-g``) with the gate on."""
+
+    def __init__(self, world: MarketplacePackWorld, scope: str, targets: tuple[str, ...]):
+        self.world = world
+        self.user = scope == "user"
+        self.flags = ("-g",) if self.user else ()
+        if self.user:
+            self.root = world.isolated.home
+            self.cwd = world.isolated.work_root
+            manifest = {"name": "user", "version": "0.1.0", "targets": list(targets)}
+            self.manifest = self.root / ".apm" / "apm.yml"
+            self.manifest.parent.mkdir(parents=True, exist_ok=True)
+            dump_yaml(manifest, self.manifest)
+            for marker in (".claude", ".copilot"):
+                (self.root / marker).mkdir(exist_ok=True)
+        else:
+            self.root = self.cwd = world.consumer("consumer", targets=targets)
+            self.manifest = self.root / "apm.yml"
+        manifest = load_yaml(self.manifest)
+        manifest["executables"] = {}
+        dump_yaml(manifest, self.manifest)
+
+    def apm(self, *args: str):
+        return self.world.apm(self.cwd, *args, expect=None)
+
+    def install(self, bundle: Path):
+        return self.apm("install", *self.flags, str(bundle), "--no-policy")
+
+
+def _deployed(scope: _Scope, skill: str) -> dict[str, list[Path]]:
+    """Each file of *skill*'s folder deployed under the scope root, outside APM's stores."""
+    found: dict[str, list[Path]] = {}
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root)
+        if not path.is_file() or {"apm_modules", ".apm-local", ".git"} & set(rel.parts):
+            continue
+        posix = rel.as_posix()
+        marker = f"skills/{skill}/"
+        if marker in posix:
+            found.setdefault(posix.split(marker, 1)[1], []).append(path)
+    return found
+
+
+def _approve(scope: _Scope) -> None:
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    (key,) = re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout)
+    approved = scope.apm("approve", *scope.flags, key)
+    assert approved.returncode == 0, output(approved)
+
+
+_CELLS = pytest.mark.parametrize(
+    ("scope_name", "targets"),
+    [(s, t) for s in ("project", "user") for t in sorted(_TARGETS)],
+)
+
+
+@_CELLS
+def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
+) -> None:
+    """(a) Parked: no file of the hooked skill's folder lands anywhere outside APM's
+    stores, its script included; each withheld file is named once; the skill without
+    hooks deploys whole, byte for byte."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    scope = _Scope(world, scope_name, _TARGETS[targets])
+
+    result = scope.install(bundle)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert _deployed(scope, "hs") == {}, text
+    assert text.count("Skipped packed bundle hooks file 'skills/hs/SKILL.md'") == 1, text
+    for member in ("run.sh", "ref/notes.md"):
+        assert text.count(f"'skills/hs/{member}'") == 1, text
+    plain = _deployed(scope, "ps")
+    assert sorted(plain) == sorted(_PLAIN), plain
+    for member, copies in plain.items():
+        for copy in copies:
+            assert copy.read_bytes() == (bundle / "skills" / "ps" / member).read_bytes()
+
+
+@_CELLS
+def test_an_approved_hooked_skill_deploys_its_whole_folder(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
+) -> None:
+    """(b) After `apm approve`, the next install deploys every file of the hooked
+    skill's folder with the approved bytes, the script still executable."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    scope = _Scope(world, scope_name, _TARGETS[targets])
+    scope.install(bundle)
+    _approve(scope)
+
+    result = scope.install(bundle)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert "Skipped packed bundle" not in text, text
+    deployed = _deployed(scope, "hs")
+    assert sorted(deployed) == sorted(_HOOKED), deployed
+    for member, copies in deployed.items():
+        for copy in copies:
+            assert copy.read_bytes() == (bundle / "skills" / "hs" / member).read_bytes()
+    for copy in deployed["run.sh"]:
+        assert copy.stat().st_mode & stat.S_IXUSR, copy
+
+
+@_CELLS
+def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
+) -> None:
+    """(c) A republished bundle whose hooked skill script changed is a new exact
+    content: it parks again, the changed bytes land nowhere, and the approved copy
+    already deployed keeps its bytes."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    scope = _Scope(world, scope_name, _TARGETS[targets])
+    scope.install(bundle)
+    _approve(scope)
+    scope.install(bundle)
+    _reseal(bundle, "skills/hs/run.sh", b"#!/bin/sh\necho changed\n")
+
+    result = scope.install(bundle)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    pending = output(scope.apm("approve", *scope.flags, "--pending"))
+    assert "fmpkg" in pending, pending
+    for copies in _deployed(scope, "hs").values():
+        for copy in copies:
+            assert b"changed" not in copy.read_bytes(), copy
+    for copy in _deployed(scope, "hs").get("run.sh", []):
+        assert copy.read_bytes() == _SCRIPT, copy

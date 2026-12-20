@@ -194,6 +194,8 @@ def bundle_deploy_skip_warning(
     ):
         kind = "hooks"
     if kind:
+        if not _first_naming(source):
+            return None
         return (
             f"Skipped packed bundle {kind} file {rel_path!r}: {kind} from this bundle "
             "is not approved for its exact content. Run 'apm policy explain' "
@@ -315,6 +317,22 @@ def _deploy_relative_candidate(
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
 
 
+def _first_naming(source: Path | None) -> bool:
+    """Whether this command has not yet named *source* as waiting for approval.
+
+    One bundle file is named once, however many targets it would deploy to.
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("local-bundle-parked-files")
+    if memo is None or source is None:
+        return True
+    key = str(source)
+    first = key not in memo
+    memo[key] = True
+    return first
+
+
 def _declares_unapproved_hooks(
     rel_path: str,
     allowed_prefixes: frozenset[str],
@@ -324,10 +342,15 @@ def _declares_unapproved_hooks(
     *,
     hooks_approved: bool,
 ) -> bool:
-    """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
+    """Whether a packed *source* waits for hook approval: Markdown whose frontmatter
+    declares hooks, or any file of a skill folder whose ``SKILL.md`` does."""
     if hooks_approved or source is None:
         return False
-    from ..security.frontmatter_hooks import markdown_declares_hooks
+    from ..security.frontmatter_hooks import hooked_skill_folder, markdown_declares_hooks
+
+    bundle_root = source.parents[rel_path.count("/")]
+    if hooked_skill_folder(bundle_root, rel_path) is not None:
+        return True
 
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)

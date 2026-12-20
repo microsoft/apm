@@ -8,7 +8,9 @@ package's hooked ``SKILL.md`` files. Every gate that asks routes through it:
 * the executables inventory counts each hooked skill as a ``hooks`` item
   (``security/executables.py``), so ``apm approve`` sees and pins it;
 * the trust owner enumerates hook items, hook files and hooked skills, from one
-  helper (``security/trust.py``).
+  helper (``security/trust.py``);
+* the local bundle route withholds every file of a hooked skill's folder until
+  approval (``install/local_bundle_paths.py``).
 
 Closed world: no other module defines the predicate or the enumeration.
 """
@@ -34,6 +36,10 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "def markdown_declares_hooks(",
         "def skill_declares_hooks(",
         "def hooked_skill_files(",
+        "def hooked_skill_folder(",
+    ),
+    "src/apm_cli/install/local_bundle_paths.py": (
+        "if hooked_skill_folder(bundle_root, rel_path) is not None:",
     ),
     "src/apm_cli/install/deployable_source_plan.py": (
         "if not skill_declares_hooks(skill_file):",
@@ -50,6 +56,7 @@ _DEFINITIONS = (
     "def markdown_declares_hooks(",
     "def skill_declares_hooks(",
     "def hooked_skill_files(",
+    "def hooked_skill_folder(",
 )
 
 
