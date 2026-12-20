@@ -111,3 +111,19 @@ def test_ssh_flag_keeps_mains_cache_remote_unless_it_moves_a_shorthand_port(
     dep = DependencyReference.parse(declared)
     assert cache_remote(dep, None, ProtocolPreference.SSH) == remote
     assert cache_remote(dep, None, ProtocolPreference.SSH) == cache_remote(dep)
+
+
+def test_the_bare_cache_reader_keys_the_remote_the_ssh_writer_filled() -> None:
+    """Under --ssh the L2 bare-cache tier reads the remote the downloader wrote (#7304),
+    so a repeat install hits the cache instead of keying a different remote."""
+    from apm_cli.deps.cache_remote import CacheRemotes
+    from apm_cli.deps.tiered_ref_resolver import L2BareRevParse
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse("git.example.com:8443/team/repo")
+    written = cache_remote(dep, None, ProtocolPreference.SSH)
+
+    assert written != cache_remote(dep)
+    assert ":8443" not in written
+    assert CacheRemotes(cli_pref=ProtocolPreference.SSH)(dep) == written
+    assert L2BareRevParse(None, cli_pref=ProtocolPreference.SSH)._cache_remote(dep) == written

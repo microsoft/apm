@@ -250,8 +250,10 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
     modules = project_root / APM_MODULES_DIR
     cache = GitCache(get_cache_root(), read_only=True)
     from apm_cli.deps.cache_remote import CacheRemotes
+    from apm_cli.deps.transport_selection import protocol_pref_from_env
 
-    cache_remote = CacheRemotes()
+    # Replay never runs with --ssh (not a neutral option); APM_GIT_PROTOCOL keys alike.
+    cache_remote = CacheRemotes(cli_pref=protocol_pref_from_env())
     plan: list[tuple[Path, Path, str]] = []
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:

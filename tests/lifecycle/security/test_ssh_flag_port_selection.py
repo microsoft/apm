@@ -259,3 +259,52 @@ def test_ssh_flag_with_fallback_scopes_https_credentials_to_the_declared_origin(
         assert secret not in output
     assert result.returncode == 0, output
     assert "kit" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
+
+
+@pytest.mark.parametrize("family", ["generic", "ghes"])
+def test_ssh_flag_validates_an_https_port_shorthand_argument_on_the_default_ssh_port(
+    lifecycle_world: World, family: str
+) -> None:
+    """``apm install --ssh host:8443/owner/repo`` (the argument form) validates and clones
+    over SSH on port 22: the install-time validation probe never asks for 8443."""
+    world = lifecycle_world
+    host = _FAMILIES[family]
+    log, policy = _world(world, family, f"{host}:{_HTTPS_PORT}/{_SLUG}")
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    result, targets = _run(
+        world,
+        ["install", "--ssh", "--policy", str(policy), f"{host}:{_HTTPS_PORT}/{_SLUG}"],
+    )
+
+    output = _output(result)
+    calls = _ssh_calls(log)
+    assert calls, output
+    assert _ssh_ports(calls) == {22}, (calls, output)
+    assert result.returncode == 0, output
+    _only_host(host, targets, calls)
+    assert output.isascii(), output
+
+
+@pytest.mark.parametrize("family", ["generic", "ghes"])
+def test_ssh_flag_resolves_a_semver_range_on_the_default_ssh_port(
+    lifecycle_world: World, family: str
+) -> None:
+    """A version range on an HTTPS-port shorthand, installed with ``--ssh``, lists the
+    tags over SSH on port 22, never on 8443, and locks the matching tag."""
+    world = lifecycle_world
+    host = _FAMILIES[family]
+    log, policy = _world(world, family, f"{host}:{_HTTPS_PORT}/{_SLUG}#^1.0.0")
+
+    result, targets = _run(world, ["install", "--ssh", "--policy", str(policy)])
+
+    output = _output(result)
+    calls = _ssh_calls(log)
+    assert calls, output
+    assert _ssh_ports(calls) == {22}, (calls, output)
+    assert result.returncode == 0, output
+    assert "v1.0.0" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
+    _only_host(host, targets, calls)

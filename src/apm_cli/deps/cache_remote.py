@@ -39,11 +39,12 @@ class CacheRemotes:
     The resolver is built on the first dependency that needs one, never per lookup.
     """
 
-    def __init__(self, auth_resolver: Any = None) -> None:
+    def __init__(self, auth_resolver: Any = None, cli_pref: Any = None) -> None:
         self._auth_resolver = auth_resolver
+        self._cli_pref = cli_pref  # the writer's --ssh preference, so reads key alike
 
     def __call__(self, dep_ref: DependencyReference) -> str:
-        return _cache_remote(dep_ref, self._resolver)
+        return _cache_remote(dep_ref, self._resolver, self._cli_pref)
 
     def _resolver(self) -> Any:
         if self._auth_resolver is None:

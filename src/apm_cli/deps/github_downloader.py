@@ -393,7 +393,7 @@ class GitHubPackageDownloader:
                         base_env=attempt_env,
                     )
                 return cache.get_checkout(
-                    repository_url,
+                    cache_remote,  # the owner's remote: repository_url for any portless ref
                     ref,
                     locked_sha=locked_sha,
                     env=attempt_env,
