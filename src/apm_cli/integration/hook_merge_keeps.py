@@ -419,8 +419,12 @@ def name_merge_kept_entries(
     deployed: list[Path],
     user_scope: bool,
     diagnostics,
-) -> None:
+) -> bool:
     """Adopt an exact unrecorded twin, then name what an install merge kept (#5642).
+
+    Return True when this merge withholds the package's entries from the config
+    (#7320): an existing record that no longer proves the package's earlier entries
+    keeps them, so adding the new ones would run both; the caller claims none.
 
     R135 (amends R94c): an unmarked entry in this config that is
     byte-identical to the entry this merge renders and runs a script this
@@ -434,7 +438,7 @@ def name_merge_kept_entries(
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
     if target is None or not isinstance(hooks, dict):
-        return
+        return False
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
     json_path = project_root / target.root_dir / config.config_filename
     # Exact script files this package claims (lock rows, or this run's deployments);
@@ -457,8 +461,14 @@ def name_merge_kept_entries(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
         adopted = _adopt_identical_twins(hooks, marker, pattern)
-    if diagnostics is None or not _holds_unmarked(hooks):
-        return  # a full adoption keeps nothing: silent
+    if not _holds_unmarked(hooks):
+        return False  # a full adoption keeps nothing: silent
+    sink = diagnostics if diagnostics is not None else _WarningSink()
+    if _withhold_beside_unproven_copy(hooks, marker, markers, name, json_path, target, config):
+        _name_withheld(sink, name, json_path, target, config, user_scope)
+        return True
+    if diagnostics is None:
+        return False
     _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
     lines = _ho.unrecorded_entry_notices(
         json_path,
@@ -480,6 +490,92 @@ def name_merge_kept_entries(
         _restate_end_state(diagnostics, f"{target.root_dir}/{config.config_filename}", target)
     for line in lines:
         diagnostics.warn(line)
+    return False
+
+
+class _WarningSink:
+    """Where the owner's line goes when a route passes no diagnostics collector (#7320)."""
+
+    def warn(self, message: str) -> None:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(message, symbol="warning")
+
+
+def _withhold_beside_unproven_copy(hooks, marker, markers, name, json_path, target, config):
+    """Drop this merge's entries when the config keeps the package's earlier ones unproven.
+
+    Only when ``apm-hooks.json`` exists and proves none of the package's entries
+    (unreadable, empty, or without its record: a missing record behaves as
+    before), and an unmarked entry runs the package's own hook scripts. Those
+    entries are kept, as every unproven entry is; adding the new ones beside them
+    would run both. Cost: nothing on a recorded config; one scan of its entries
+    otherwise.
+    """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if not os.path.lexists(json_path.parent / "apm-hooks.json") or _recorded(json_path, markers):
+        return False
+    parent = hook_scripts_parent(config.target_key, target.root_dir)
+    prefixes = _ho._script_prefixes(config.target_key, parent, name)
+    earlier = any(
+        isinstance(entry, dict)
+        and "_apm_source" not in entry
+        and any(p in command for command in _ho._entry_commands(event, entry) for p in prefixes)
+        for event, entries in hooks.items()
+        if isinstance(entries, list)
+        for entry in entries
+    )
+    fresh = any(
+        isinstance(entry, dict) and entry.get("_apm_source") == marker
+        for entries in hooks.values()
+        if isinstance(entries, list)
+        for entry in entries
+    )
+    if not (earlier and fresh):
+        return False
+    for event in list(hooks):
+        entries = hooks[event]
+        if not isinstance(entries, list):
+            continue
+        kept = [e for e in entries if not (isinstance(e, dict) and e.get("_apm_source") == marker)]
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+    return True
+
+
+def _name_withheld(sink, name: str, json_path: Path, target, config, user_scope: bool) -> None:
+    """The ONE [!] line for a config whose new entries were withheld, once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    shown = f"{target.root_dir}/{config.config_filename}"
+    try:
+        sidecar, _owners = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")
+        unreadable = False
+    except (OSError, ValueError, TypeError):
+        sidecar, unreadable = {}, True
+    state = _ho._record_state(json_path, sidecar, unreadable)
+    rerun = "apm install -g" if user_scope else "apm install"
+    line = kept_note(
+        f"the hook entries in {shown}",
+        f"{target.root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries "
+        f"APM wrote in {shown}; all kept, and the new hooks of "
+        f"{printable_ascii_text(name)} were not added beside them",
+        f"Remove the old entries from it yourself, then run '{rerun}' again.",
+    )
+    named = invocation_memo("hook-unrecorded-files")
+    prior = named.get(shown) if named is not None else None
+    if isinstance(prior, tuple) and hasattr(sink, "restate"):
+        for old in prior[0]:
+            sink.restate(old, line)  # one line per config: it states the end state (R151)
+    elif prior is None:
+        sink.warn(line)
+    if named is not None:
+        named[shown] = ([line], [])
 
 
 def _restate_end_state(diagnostics, shown: str, target) -> None:

@@ -1559,23 +1559,23 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+        withheld = name_merge_kept_entries(  # adopt a twin, name the rest once (#5642)
             json_config[container], source_marker, owned_markers, package_name, config,
             target, project_root, managed_files, target_paths, user_scope, diagnostics,
         )  # fmt: skip
+        if withheld:  # beside an unproven earlier copy nothing is added or recorded (#7320)
+            hooks_integrated, pending_display = 0, []
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
-        # Shared configs are cleaned by ownership, never file-level deletion.
-        write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
+        write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)  # cleaned by ownership
 
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
-        sidecar_changed = config.schema_strict and edits.write_sidecar(
+        sidecar_changed = (config.schema_strict and not withheld) and edits.write_sidecar(
             json_config[container], sidecar_path, project_root, user_scope
         )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
-        # Display only finalized, schema-clean native entries.
-        for _label, _path, _hook_file, _file_event_entries in pending_display:
+        for _label, _path, _hook_file, _file_event_entries in pending_display:  # finalized only
             display_payloads.append(
                 self._build_display_payload(
                     _label,
