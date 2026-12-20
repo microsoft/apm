@@ -19,6 +19,17 @@ _WIDE_BOMS = (
 )
 
 
+def text_may_declare_hooks(text: str) -> bool:
+    """Whether a YAML reader could find a ``hooks`` key (in any case) in decoded *text*.
+
+    A YAML key spells ``hooks`` literally or through an escape (a quoted key, a
+    merge key's anchor and a flow mapping all spell it in the text), so text with
+    neither the word in any case nor a backslash declares none. The one prefilter
+    every frontmatter-hooks judgement runs before a YAML parse.
+    """
+    return "hooks" in text.casefold() or "\\" in text
+
+
 def _scan(data: bytes) -> bool | None:
     """False when no YAML reader can find a ``hooks`` key in *data*; None to fail closed.
 
@@ -36,7 +47,7 @@ def _scan(data: bytes) -> bool | None:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return "hooks" in text.casefold() or "\\" in text
+    return text_may_declare_hooks(text)
 
 
 def _parsed_declares_hooks(path: Path, unreadable: bool) -> bool:

@@ -5,8 +5,11 @@ bundle's merged hook entry the user edited (for example its matcher) no longer
 matches APM's recorded content, and an unreadable or missing ownership record
 hides every entry; ``apm audit --ci`` names each case instead of losing track
 of the bundle's hooks (source: issue #5078 accepted scope and review).
-CELL: OP=install,audit SRC=local-bundle PRIM=hooks SCOPE=project TGT=claude
+CELL: OP=install,audit SRC=local-bundle PRIM=hooks SCOPE=project TGT=codex
 CHANGE=none|matcher|sidecar-corrupt|sidecar-missing
+
+D6 = B (#7186): Claude targets take the native route; the merged-entry contract of the
+loose route is proven on Codex, whose hooks.json merges entries as Claude's settings did.
 """
 
 from __future__ import annotations
@@ -68,10 +71,10 @@ _EXPECTED = {
     "unchanged": None,
     "matcher-edited": "hookpkg: a deployed hook entry was changed outside APM",
     "marker-copied": "hookpkg: a deployed hook entry was changed outside APM",
-    "sidecar-corrupt": ".claude/settings.json: the hook config or its ownership record cannot be read",
-    "sidecar-missing": "hookpkg: .claude/settings.json has no ownership record",
+    "sidecar-corrupt": ".codex/hooks.json: the hook config or its ownership record cannot be read",
+    "sidecar-missing": "hookpkg: .codex/hooks.json has no ownership record",
     "config-unreadable-inline": (
-        ".claude/settings.json: the hook config or its ownership record cannot be read"
+        ".codex/hooks.json: the hook config or its ownership record cannot be read"
     ),
 }
 
@@ -84,13 +87,13 @@ def test_audit_names_bundle_hooks_apm_can_no_longer_attribute(
     ownership record, fails it naming what APM can no longer attribute (#5078)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _hooked_bundle(world, tmp_path, inline=change == "config-unreadable-inline")
-    consumer = world.consumer("consumer", targets=("claude",))
+    consumer = world.consumer("consumer", targets=("codex",))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, consumer / "apm.yml")
     world.apm(consumer, "install", str(bundle))
-    settings_path = consumer / ".claude" / "settings.json"
-    sidecar = consumer / ".claude" / "apm-hooks.json"
+    settings_path = consumer / ".codex" / "hooks.json"
+    sidecar = consumer / ".codex" / "apm-hooks.json"
     settings = json.loads(settings_path.read_text("utf-8"))
     assert [e["matcher"] for e in settings["hooks"]["PreToolUse"]] == ["Bash"]
     assert sidecar.is_file()

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
+from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
 from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
@@ -695,6 +696,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
+                    package_info.replay_recorded_loose = lock_dep.native_plugin is None
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))
@@ -746,6 +748,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     except AgentPluginTargetExcludedError:
                         continue
+                    if getattr(package_info, "replay_route_switch", False):
+                        name = lock_dep.local_path or dep_key
+                        logger.route_switch(NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
                     finish_replayed_package(
                         result,
                         lock_dep,

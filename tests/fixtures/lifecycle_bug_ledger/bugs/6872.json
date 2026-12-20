@@ -1,0 +1,21 @@
+{
+  "issue": 6872,
+  "pr": 7186,
+  "fixed_in": "Unreleased",
+  "summary": "A local-bundle hook command that apm install <bundle> could not rewrite was skipped with a warning that printed the raw command, so a credential in it (a literal token or the value of a credential env var) printed in clear. The skip line now names the hook by event and config, shows the command through display_hook_command, and masks every credential env value by value.",
+  "failure_modes": [
+    "auth",
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "the hook-skip warning printed the raw command; no sink-matrix cell covered skipped-hook output",
+  "regression_tests": [
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_the_skip_line_masks_a_credential_env_value_by_value",
+    "tests/unit/utils/test_credential_rendering.py::test_the_credential_collector_reads_apm_credential_vars_only",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential"
+  ],
+  "negative_control": "Composed with #6847 (claude loads natively, no skip line): the _shown -> 'return command' mutant turns test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential[literal-credential] (--target cursor) red, plus test_local_bundle_hook_configs.py::test_the_skip_line_masks_a_credential_env_value_by_value (re-measured at 844007f2)."
+}

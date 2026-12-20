@@ -2032,6 +2032,150 @@ journeys:
     files: []
     oracles:
     - O7
+  - n: 6
+    cmd: create ../producer (a Claude plugin project) && cd ../producer
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 7
+    cmd: apm install && apm pack --format claude-plugin && cd ../project (prints the imperative share line)
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+      - --format
+      - claude-plugin
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 8
+    cmd: apm install ../producer/build/share-pkg-1.0.0 (step 7's share line, from the consumer's folder) && apm audit --ci
+    argv:
+    - - apm
+      - install
+      - ../producer/build/share-pkg-1.0.0
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 9
+    cmd: create ../srvpkg (a skills-only bundle source whose MCP server runs from the plugin root) && cd ../srvpkg
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 10
+    cmd: apm install && apm pack --format claude-plugin && cd ../project
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+      - --format
+      - claude-plugin
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 11
+    cmd: apm install <bundle> (for copilot the plugin-root server is skipped, the project remedy printed)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 12
+    cmd: declare the bundle in apm.yml, then apm install (step 14's printed remedy, run as printed)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 13
+    cmd: copy the bundle to ~/srvpkg-1.0.0 (a user-scope path)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 14
+    cmd: apm install -g --target copilot <bundle> (the user-scope remedy printed)
+    argv:
+    - - apm
+      - install
+      - -g
+      - --target
+      - copilot
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 15
+    cmd: declare the bundle in the user manifest, then apm install -g (step 17's printed remedy)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 16
+    cmd: apm approve -g <bundle> (step 18's printed approval, run as printed)
+    argv:
+    - - apm
+      - approve
+      - -g
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 17
+    cmd: apm install -g (step 19's printed install, run as printed)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery
