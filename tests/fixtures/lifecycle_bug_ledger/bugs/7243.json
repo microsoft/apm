@@ -1,5 +1,6 @@
 {
   "issue": 7243,
+  "pr": 7277,
   "fixed_in": "Unreleased",
   "summary": "When bundle B, packed under the same name, replaced local bundle A, apm uninstall <A> exited 1 changing nothing but said A had no hooks deployed. Install now records the path a bundle that ships executables was installed from in apm_modules/.local-bundle-pending.json (internal; no apm.yml or apm.lock.yaml field), and the path owner commands/uninstall/local_bundle._path_slug refuses a path whose slot holds another source, naming the bundle 'installed from' that path as typed and the command to uninstall it; a record from 1.0.0 names the installed bundle instead.",
   "failure_modes": [
