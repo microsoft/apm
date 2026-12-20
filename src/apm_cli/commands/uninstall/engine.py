@@ -33,7 +33,7 @@ from ...models.dependency.selection import (
 from ...models.dependency.selection import (
     parse_dependency_entry as _parse_dependency_entry,
 )
-from ...native_plugins.scopes import native_harnesses, native_source_current
+from ...native_plugins.scopes import native_harnesses
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
@@ -1730,8 +1730,10 @@ def _restage_changed_local_survivors(
     for key, dep in sorted(lockfile.dependencies.items()):
         if key == "." or key in skip_keys or dep.source != "local" or dep.depth != 1:
             continue
-        if dep.native_plugin is not None and native_source_current(dep, source_root):
-            continue  # an unchanged native plugin is never re-copied (#3921)
+        if dep.native_plugin is not None:
+            # A native plugin is never re-copied (#3921): the registered copy is the
+            # deployment, and only an install republishes it with its record (#7186).
+            continue
         try:
             dep_ref = dep.to_dependency_ref()
             source = (source_root / dep_ref.local_path).resolve()

@@ -1523,7 +1523,9 @@ def test_a_changed_legacy_plugin_survivor_still_refuses_a_reanchor(
     _assert_refused_before_any_write(world, "changed since it was installed")
 
 
-def _declared_bundle_world(tmp_path: Path, apm_binary_path: Path, archive: bool) -> ReplayWorld:
+def _declared_bundle_world(
+    tmp_path: Path, apm_binary_path: Path, archive: bool, targets: tuple[str, ...] = ("copilot",)
+) -> ReplayWorld:
     """p-parent and p-parent2 -> ../p-child, p-doc, and a packed bundle declared by path."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     producer = world.sources / "bundler"
@@ -1551,7 +1553,7 @@ def _declared_bundle_world(tmp_path: Path, apm_binary_path: Path, archive: bool)
         {
             "name": "proj",
             "version": "1.0.0",
-            "targets": ["copilot"],
+            "targets": list(targets),
             "dependencies": {"apm": direct},
         },
         world.project / "apm.yml",
@@ -1689,4 +1691,66 @@ def test_an_uninstall_cleanup_can_prove_removes_the_package_as_before(
     )
     assert not (world.project / "apm_modules/_local/doc").exists()
     assert not (world.project / ".claude/rules/doc.md").exists()
+    world.audit_clean()
+
+
+_RULES = {"copilot": ".github/instructions/glob.instructions.md", "claude": ".claude/rules/glob.md"}
+
+
+def _said(result) -> list[str]:
+    """The command's error lines, without the elapsed-time line."""
+    lines = (result.stdout + result.stderr).splitlines()
+    return [ln.strip() for ln in lines if "[x]" in ln and "failed after" not in ln]
+
+
+def _bundle_state(world: ReplayWorld, key: str, targets: tuple[str, ...]) -> dict:
+    """The installed bundle: its source copy, plugin copy, loose rule files and lock row."""
+    copies = {
+        str(root): {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+        for root in (world.project / "apm_modules" / key, world.project / ".agents/plugins/bundler")
+    }
+    rules = {t: (world.project / _RULES[t]).read_bytes() for t in targets}
+    return {"copies": copies, "rules": rules, "row": _rows(world)[key]}
+
+
+@pytest.mark.parametrize(
+    "targets", [("copilot",), ("claude", "copilot")], ids=["copilot", "claude"]
+)
+@pytest.mark.parametrize("archive", [True, False], ids=["archive", "folder"])
+def test_an_unrelated_uninstall_leaves_a_changed_native_bundle_as_installed(
+    tmp_path: Path, apm_binary_path: Path, archive: bool, targets: tuple[str, ...]
+) -> None:
+    """A packed bundle re-packed with a changed instruction, then an unrelated uninstall:
+    the bundle stays exactly as installed until the next `apm install`, which converges."""
+    world = _declared_bundle_world(tmp_path, apm_binary_path, archive, targets)
+    producer = world.sources / "bundler"
+    rule = producer / ".apm/instructions/glob.instructions.md"
+    rule.write_text(rule.read_text(encoding="utf-8") + "changed.\n", encoding="utf-8")
+    out = tmp_path / "out"
+    shutil.rmtree(out)
+    world.apm("pack", "-o", str(out), *(("--archive",) if archive else ()), cwd=producer)
+    key = "_local/bundler-1.0.0" + (".zip" if archive else "")
+    before = _bundle_state(world, key, targets)
+    frozen = world.apm("install", "--frozen", expect=None)
+    audit = world.apm("audit", "--ci", "--no-fail-fast", expect=None)
+
+    world.apm("uninstall", "./vendor/p-parent")
+
+    assert _bundle_state(world, key, targets) == before
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent2"
+    again = world.apm("install", "--frozen", expect=None)
+    assert (again.returncode, _said(again)) == (frozen.returncode, _said(frozen))
+    reaudit = world.apm("audit", "--ci", "--no-fail-fast", expect=None)
+    assert (reaudit.returncode, _said(reaudit)) == (audit.returncode, _said(audit))
+
+    world.apm("install")
+
+    for target in targets:
+        assert "changed." in (world.project / _RULES[target]).read_text(encoding="utf-8")
+        assert _RULES[target] in _rows(world)[key]["deployed_files"]
+    world.apm("install", "--frozen")
     world.audit_clean()

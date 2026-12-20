@@ -182,32 +182,6 @@ def _user_modules_spellings(user_modules: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((spelled, resolved)))
 
 
-def native_source_current(locked: Any, source_root: Path) -> bool:
-    """Whether a local native plugin's source still carries its recorded root digest.
-
-    A changed source is re-copied so the executable gate re-judges it (#4446);
-    an unchanged one never is, or its files would be rebuilt loose.
-    """
-    from apm_cli.claude_plugins.admission import (
-        ClaudeNativePluginError,
-        fingerprint_native_claude_source,
-    )
-    from apm_cli.install.local_archive_source import local_source_root
-
-    record = locked.native_plugin
-    try:
-        # A bundle archive is read at its extracted root, as install reads it.
-        source = local_source_root(
-            (Path(source_root) / locked.to_dependency_ref().local_path).resolve()
-        )
-        observed = fingerprint_native_claude_source(
-            source, portable=is_project_path(record.marketplace_path)
-        )
-    except (ClaudeNativePluginError, OSError, ValueError, TypeError):
-        return False
-    return observed == record.fingerprint
-
-
 def native_harnesses(lockfile: Any, dep_key: str, package_info: Any = None) -> frozenset[str]:
     """Harnesses that load a locked dependency whole through its ``native_plugin`` record.
 
