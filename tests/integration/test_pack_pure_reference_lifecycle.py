@@ -143,6 +143,11 @@ def test_installing_a_bundle_that_deploys_the_sentinel_warns_once(
     assert _REMEDY in warning, output
     assert _server(world.consumer / ".mcp.json")["args"] == ["--token", _SENTINEL]
 
+    # Installing the same bundle again writes nothing, so it says nothing.
+    unchanged = world.install(bundle)
+    assert unchanged.returncode == 0, _evidence(unchanged)
+    assert _WARNING not in _words(unchanged), _evidence(unchanged)
+
     # The remedy: re-pack the reference with this CLI and reinstall.
     repacked, rebuilt = world.pack(["--token", "${MY_TOKEN}"], "dist-repacked")
     assert "Secrets withheld" not in _words(repacked), _evidence(repacked)
