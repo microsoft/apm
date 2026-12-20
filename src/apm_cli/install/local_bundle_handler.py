@@ -694,16 +694,13 @@ def _stage_bundle_executables(
 
     ``apm approve --pending`` lists the types trust still parks (#4221);
     ``apm approve <key>`` grants only a key an install recorded (#4437).
-    The record is written only when the install commits (#4492). A bundle that
-    ships executables also records *source*, the path as typed, keyed or not, so
-    uninstall can tell a replaced bundle's path from the slot's (#7243, #7261).
+    The record is written only when the install commits (#4492).
     """
+    from .local_bundle_paths import declared_bundle_exec_types
     from .local_bundle_pending import BundleRecordStage, BundleSource
 
     if scope_dir is None:
         return None
-    from .local_bundle_paths import declared_bundle_exec_types
-
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
     return BundleRecordStage(
         scope_dir,
