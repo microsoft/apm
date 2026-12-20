@@ -102,14 +102,14 @@ def bundle_targets(
         auto_detect=False,
         create_config=create_config,
     ).value
-    targets = resolve_targets(
+    # Routing may skip root validation (names only); the installing route validates.
+    return explicit, resolve_targets(
         project_root,
-        user_scope=global_,
-        explicit_target=explicit,
+        global_,
+        explicit,
         create_config=create_config,
         validate_project_roots=validate,
     )
-    return explicit, targets
 
 
 def declared_route_targets(
