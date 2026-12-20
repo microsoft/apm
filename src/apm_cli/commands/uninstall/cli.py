@@ -58,6 +58,7 @@ from ...deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
+from ...deps.path_anchoring import repoint_stale_declaring_parents
 from ...hook_contract import HookContractError
 from ...install.errors import PolicyViolationError
 from ...install.helpers.gitattributes import keeps_generated_marking
@@ -1779,6 +1780,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                     lockfile_updated = True
             lockfile_updated |= _pop_lock_rows(lockfile, actual_orphans, removed_rows)
             lockfile_updated |= _reparent_still_needed(lockfile, still_needed_repairs)
+            # A rescued row names the surviving parent its resolved_by now holds (#7244).
+            lockfile_updated |= repoint_stale_declaring_parents(lockfile, manifest_path.parent)
 
         # Step 10: Sync integrations
         cleaned = {

@@ -7319,12 +7319,34 @@ BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Prune and uninstall both repoint a stale declaring parent through the one owner in
+# deps/path_anchoring.py (#7048, #7244); these edges extend the re-parent guard.
+REPOINT_CALLER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-local-reparent-rule",
+        rule_id="install-deployment-local-reparent-rule",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="repoint_stale_declaring_parents(lockfile, manifest_path.parent)\n",
+        new="False\n",
+        intent="Uninstall skips the shared declaring-parent repoint, so the lock names a removed row.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-local-reparent-rule",
+        rule_id="install-deployment-local-reparent-rule",
+        path="src/apm_cli/commands/prune.py",
+        old="repoint_stale_declaring_parents(lockfile, project_root)\n",
+        new="None\n",
+        intent="Prune skips the shared declaring-parent repoint, so the lock names a pruned row.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
+    + REPOINT_CALLER_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

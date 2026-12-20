@@ -328,3 +328,50 @@ def _find_parents(
             f"(local_path={dep.local_path!r}) is not a local dependency in the lockfile"
         )
     return matches
+
+
+def repoint_stale_declaring_parents(lockfile: LockFile, project_root: Path) -> bool:
+    """A local row whose ``declaring_parent`` names a row no longer in the lock records
+    the parent its ``resolved_by`` names, as install records it (#7048, #7244,
+    req-mf-016 (h)): the field is dropped when only the root manifest declares the
+    row now. The one owner prune and uninstall share; ``True`` when a row changed.
+
+    Without it the written lock names a parent no row holds, so its anchor cannot be
+    recomputed. Only a surviving lock row is ever named: a ``resolved_by`` several
+    local rows share (ambiguous) or that no row holds is left alone, and replacement
+    requests are never touched.
+    """
+    index = build_local_parent_index(lockfile)
+    changed = False
+    for row in list(lockfile.dependencies.values()):
+        key = row.declaring_parent
+        if not key or lockfile.get_dependency(key) is not None:
+            continue
+        parents = locked_parents(lockfile, row, parent_index=index) if row.resolved_by else (None,)
+        if len(parents) == 1:
+            changed |= _record_declarer(lockfile, row, parents[0], project_root)
+    return changed
+
+
+def _record_declarer(
+    lockfile: LockFile, row: LockedDependency, parent: LockedDependency | None, project_root: Path
+) -> bool:
+    """Record *parent* (None: the root manifest) as *row*'s declarer and spell its
+    ``local_path`` from that parent's directory, so ``anchored_local_path`` (and the
+    row's key) stays the directory the recorded parent and path recompute to."""
+    root = project_root.resolve()
+    try:
+        base = root if parent is None else resolve_local_dep_dir(parent, lockfile, root)
+    except LocalResolutionError:
+        return False  # an unresolvable parent chain keeps the row as recorded
+    row.declaring_parent = None if parent is None else parent.get_unique_key()
+    if row.anchored_local_path and row.local_path and row.replacement is None:
+        target = root / row.anchored_local_path
+        row.local_path = spell_local_path(base, row.local_path, target)
+        named = Path(row.local_path).name == row.repo_url.rsplit("/", 1)[-1]
+        if not named and os.path.normpath(base / row.local_path) != os.path.normpath(target):
+            # A link's spelling the row's identity does not carry would recompute
+            # another anchor from this parent and miss the installed copy: spell the
+            # anchored directory itself (#7244). A row keyed by the link keeps it (#5386).
+            row.local_path = spell_local_path(base, os.curdir, target)
+    return True
