@@ -170,9 +170,10 @@ def test_install_writes_through_a_linked_apm_home_folder(
     user_manifest = yaml.safe_load((real / "apm.yml").read_text(encoding="utf-8"))
     assert str(package) in str(user_manifest["dependencies"]["apm"]), user_manifest
     assert "t-alias" in (real / "apm.lock.yaml").read_text(encoding="utf-8")
-    before = _tree(world.project, real)
+    # -g deploys under HOME (.claude/skills, settings.json): those bytes hold too.
+    before = _tree(world.project, real, world.home)
     _ok(world, ["install"], "user")
-    assert _tree(world.project, real) == before  # I2 at user scope
+    assert _tree(world.project, real, world.home) == before  # I2 at user scope
 
 
 @pytest.mark.parametrize(

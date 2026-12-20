@@ -209,6 +209,15 @@ def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> Depl
     return replace(record, owners=owners, active_owner=active)
 
 
+def _link_target(link: Path) -> str:
+    """*link*'s target as the user wrote it: Windows reports it in the ``\\\\?\\``
+    extended form, which no user typed (#7284)."""
+    target = os.readlink(link)
+    if target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[len("\\\\?\\UNC\\") :]
+    return target.removeprefix("\\\\?\\")
+
+
 def _linked_evidence(base: Path, path: Path) -> str | None:
     """The refusal naming the link below *base* on evidence *path*, or ``None`` (#7284)."""
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -216,7 +225,7 @@ def _linked_evidence(base: Path, path: Path) -> str | None:
 
     try:
         link = first_symlink_component(base, path)
-        shown = f"{link.relative_to(base).as_posix()} -> {os.readlink(link)}" if link else None
+        shown = f"{link.relative_to(base).as_posix()} -> {_link_target(link)}" if link else None
     except (OSError, ValueError):
         return None  # containment and the link check below refuse it
     if shown is None:
@@ -292,12 +301,18 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
-            if (named := _linked_evidence(base, path)) is not None:
-                raise PathTraversalError(named)  # before containment: name the link (#7284)
-            ensure_path_within(path, base)
-            if has_symlink_component(base, path, raise_on_error=True):
+            try:
+                ensure_path_within(path, base)
+                linked = has_symlink_component(base, path, raise_on_error=True)
+            except PathTraversalError:
+                # Only a refusal walks the components, to name the link (#7284).
+                if (named := _linked_evidence(base, path)) is not None:
+                    raise PathTraversalError(named) from None
+                raise
+            if linked:
                 raise PathTraversalError(
-                    f"Refusing symlinked materialization evidence at {path}. "
+                    _linked_evidence(base, path)
+                    or f"Refusing symlinked materialization evidence at {path}. "
                     "Restore a regular local state path before installing."
                 )
             if path.exists() and not path.is_file():
