@@ -12,6 +12,8 @@ OWNER: install/bundle_admission.py ``service_config_files`` (the planned server 
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 from pathlib import Path
 
@@ -96,8 +98,26 @@ def _plan(stdout: str) -> tuple[int, list[str]]:
     return count, listed
 
 
+def _bytes(world: MarketplacePackWorld) -> dict[str, str]:
+    """Every entry under the world root, staging included, but the shared download cache."""
+    isolated = world.isolated
+    download_cache = isolated.cache_root  # APM_CACHE_DIR, the one path a dry run may fill
+    state: dict[str, str] = {}
+    for path in sorted(isolated.root.rglob("*")):
+        if path == download_cache or download_cache in path.parents:
+            continue
+        rel = path.relative_to(isolated.root).as_posix()
+        if path.is_symlink():
+            state[rel] = "link:" + os.readlink(path)
+        elif path.is_dir():
+            state[rel] = "dir"
+        else:
+            state[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return state
+
+
 def _plan_and_write(world: MarketplacePackWorld, bundle: Path) -> tuple:
-    """(dry run, planned count, listed paths, written paths): the dry run changes nothing."""
+    """(dry run, planned count, listed paths, written paths): the dry run changes no byte."""
     home = world.isolated.home
     keep = (
         f"{_rel(world, home)}/.apm/",
@@ -105,9 +125,25 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path) -> tuple:
         f"{_rel(world, home)}/.cache/",
         f"{_rel(world, world.isolated.config_root)}/",
     )
+    untouched = _bytes(world)
     before = _state(world)
     planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
-    assert not [c for c in _changed(before, _state(world)) if not _under(c, keep)]
+    after_dry_run = _bytes(world)
+    # Every apm command takes the empty deployment-root mutex and stamps its daily
+    # update check; main's dry run writes the same two files (named, nothing else).
+    every_command = {
+        "home/.apm-local": "dir",
+        "home/.apm-local/.apm-lifecycle.lock": hashlib.sha256(b"").hexdigest(),
+        "home/.cache": "dir",
+        "home/.cache/apm": "dir",
+        "home/.cache/apm/last_version_check": hashlib.sha256(b"").hexdigest(),
+    }
+    changed = sorted(
+        path
+        for path in _changed(untouched, after_dry_run)
+        if not (path not in untouched and after_dry_run.get(path) == every_command.get(path))
+    )
+    assert changed == [], f"{changed}\n{evidence(planned)}"
     _apm(world, "install", "-g", str(bundle), expect=0)
     root = world.isolated.root
     written = {
