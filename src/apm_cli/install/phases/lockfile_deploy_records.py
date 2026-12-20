@@ -62,6 +62,9 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     from apm_cli.version import get_version
 
     plain_mode = plain_file_mode()
+    # Under umask 0002, copy2 preserves the checkout's 0644 while newly
+    # created files get 0664. Neither requires an executable replay.
+    replay_modes = (plain_mode, 0o644) if plain_mode == 0o664 else (plain_mode,)
     fetch = getattr(ctx, "policy_fetch", None)
     policy = effective_policy_fingerprint(
         fetch, disabled=fetch is None and bool(getattr(ctx, "no_policy", False))
@@ -82,8 +85,7 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
             staged = staged_file(root / rel) if rel in produced else None
             if staged is None or f"sha256:{staged[0]}" != value or staged[1] is None:
                 break
-            if _file_mode(root / rel) != plain_mode:
-                # A replay writes plain files: a mode it cannot reproduce takes the full run.
+            if _file_mode(root / rel) not in replay_modes:
                 break
             files[rel] = [staged[0], staged[1]]
             ascii_only = ascii_only and staged[2]
