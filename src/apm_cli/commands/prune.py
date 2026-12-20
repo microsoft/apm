@@ -949,7 +949,12 @@ def _without_settled_copies(orphaned: list[str], lockfile, decision, declared_de
     """*orphaned* without the copies an interrupted re-anchor already moved into place
     (#7250). The re-key plan decides, by each survivor's planned destination; a plan
     that refuses changes nothing here, the planning before the first removal reports it."""
-    if lockfile is None or not orphaned or not getattr(decision, "rekeyed_keys", None):
+    if (
+        lockfile is None
+        or not orphaned
+        or not getattr(decision, "rekeyed_keys", None)
+        or getattr(decision, "reachability", None) is None
+    ):
         return orphaned
     from .uninstall.local_reanchor import LocalReanchorRefused, plan_prune_rekey
 
@@ -957,7 +962,7 @@ def _without_settled_copies(orphaned: list[str], lockfile, decision, declared_de
         plan, _promoted = plan_prune_rekey(
             lockfile, decision, project_root, declared_deps, label=lambda key: key
         )
-    except (LocalReanchorRefused, AttributeError):
+    except LocalReanchorRefused:
         return orphaned
     settled = {os.path.normcase(os.path.abspath(path)) for path in plan.settled}
     modules = Path(project_root) / APM_MODULES_DIR
