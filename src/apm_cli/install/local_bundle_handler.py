@@ -344,6 +344,7 @@ def install_local_bundle(  # noqa: PLR0913
                     bundle_lsp_deps if bundle_info.source_dir is not None else (),
                     [t.name for t in targets],
                     bundle_mcp_present and bundle_info.source_dir is not None,
+                    _bundle_owner_key(bundle_info),
                 ),
             )
             return

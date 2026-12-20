@@ -189,13 +189,21 @@ def lsp_config_files(
     for runtime in LSPIntegrator.supported_target_runtimes(list(runtimes)):
         if not LSPIntegrator.expressible_server_names(lsp_deps, runtime):
             continue
-        path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
-        rel = _project_relative(path, project_root)
-        if rel is None and user_scope:
-            rel = _client_root_label(path)
+        rel = lsp_config_label(runtime, project_root, user_scope=user_scope)
         if rel is not None:
             found[rel] = None
     return tuple(found)
+
+
+def lsp_config_label(runtime: str, project_root: Path, *, user_scope: bool) -> str | None:
+    """The listed path of *runtime*'s LSP config, or ``None`` when the plan cannot name it."""
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
+    rel = _project_relative(path, project_root)
+    if rel is None and user_scope:
+        rel = _client_root_label(path)
+    return rel
 
 
 def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:

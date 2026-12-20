@@ -13,6 +13,7 @@ OWNER: install/bundle_admission.py ``service_config_files`` (the planned server 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -30,7 +31,7 @@ from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
     _state,
     _under,
 )
-from tests.integration.test_local_bundle_hooks_lifecycle import _allow, _hooked_package
+from tests.integration.test_local_bundle_hooks_lifecycle import _hooked_package
 
 pytestmark = [
     pytest.mark.integration,
@@ -48,8 +49,23 @@ _SERVER = {
 }
 
 
+_LSP = {
+    "plan-lsp": {
+        "command": "pyright-langserver",
+        "args": ["--stdio"],
+        "extensionToLanguage": {".py": "python"},
+    }
+}
+
+
 def _world(
-    tmp_path: Path, apm_binary_path: Path, target: str, *, mcp: bool = True, args: tuple = ()
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    *,
+    mcp: bool = True,
+    args: tuple = (),
+    lsp: bool = False,
 ):
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
@@ -58,46 +74,75 @@ def _world(
     if mcp:
         manifest["dependencies"]["mcp"] = [{**_SERVER, **({"args": list(args)} if args else {})}]
     dump_yaml(manifest, producer / "apm.yml")
-    # The author builds the bundle under another HOME: its own MCP setup is not the user's.
-    user_env = dict(world.env)
-    producer_home = tmp_path / "author-home"
-    producer_home.mkdir()
-    world.env = {**user_env, "HOME": str(producer_home), "USERPROFILE": str(producer_home)}
-    world.apm(producer, "install", "--no-policy")
-    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
-    world.env = user_env
-    bundle = tmp_path / "out" / "hookpkg-1.0.0"
-    info = detect_local_bundle(bundle)
-    key = local_bundle_approval_key(
-        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
-    )
+    if lsp:
+        write(producer / ".lsp.json", json.dumps(_LSP) + "\n")
     home = world.isolated.home
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     profile = KNOWN_TARGETS[target]
     (home / (profile.user_root_dir or profile.root_dir)).mkdir(parents=True, exist_ok=True)
     write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\ntargets: [{target}]\n")
-    _allow(home / ".apm", key)
-    manifest = load_yaml(home / ".apm" / "apm.yml")
-    manifest["executables"]["allow"][key]["mcp"] = True
-    dump_yaml(manifest, home / ".apm" / "apm.yml")
+    bundle = _pack(world, tmp_path, producer, "out", [home / ".apm"])
     return world, bundle
+
+
+def _pack(
+    world: MarketplacePackWorld, tmp_path: Path, producer: Path, out: str, approvers: list
+) -> Path:
+    """Pack *producer* into tmp_path/*out* and allow its executables in each approver."""
+    # The author builds the bundle under another HOME: its own MCP setup is not the user's.
+    user_env = dict(world.env)
+    producer_home = tmp_path / f"author-home-{out}"
+    producer_home.mkdir()
+    world.env = {**user_env, "HOME": str(producer_home), "USERPROFILE": str(producer_home)}
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / out))
+    world.env = user_env
+    version = load_yaml(producer / "apm.yml")["version"]
+    bundle = tmp_path / out / f"hookpkg-{version}"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    for approver in approvers:
+        manifest = load_yaml(approver / "apm.yml")
+        allowed = (manifest.get("executables") or {}).get("allow") or {}
+        allowed[key] = {"hooks": True, "mcp": True, "lsp": True}
+        manifest["executables"] = {"allow": allowed}
+        dump_yaml(manifest, approver / "apm.yml")
+    return bundle
+
+
+def _groups(stdout: str) -> list[tuple[int, list[str]]]:
+    """Each count the dry run prints ("Would deploy N", "Would write N") with its paths."""
+    groups: list[tuple[int, list[str]]] = []
+    for line in stdout.splitlines():
+        found = re.search(r"Would (?:deploy|write) (\d+) (?:config )?file", line)
+        if found:
+            groups.append((int(found.group(1)), []))
+            continue
+        text = line.strip()
+        if groups and text and not text.startswith("[") and groups[-1] is not None:
+            groups[-1][1].append(text)
+        elif text.startswith("[") and groups:
+            groups.append(None)  # type: ignore[arg-type]  # closes the open group
+    return [group for group in groups if group is not None]
 
 
 def _plan(stdout: str) -> tuple[int, list[str]]:
     """The counts the dry run prints, summed, and every path listed under them."""
-    count, listed, open_group = 0, [], False
-    for line in stdout.splitlines():
-        found = re.search(r"Would (?:deploy|write) (\d+) (?:config )?file", line)
-        if found:
-            count, open_group = count + int(found.group(1)), True
-            continue
-        text = line.strip()
-        if open_group and text and not text.startswith("["):
-            listed.append(text)
-        elif text.startswith("["):
-            open_group = False
-    return count, listed
+    groups = _groups(stdout)
+    return sum(c for c, _ in groups), [p for _, paths in groups for p in paths]
+
+
+def _server_configs(world: MarketplacePackWorld, written: set[str], base: Path) -> list[str]:
+    """The written files (as listed) that hold the bundle's MCP server, by content."""
+    found = []
+    for label in written:
+        path = Path(label) if Path(label).is_absolute() else base / label
+        if _SERVER["name"] in path.read_text(encoding="utf-8", errors="replace"):
+            found.append(label)
+    return sorted(found)
 
 
 _EMPTY = hashlib.sha256(b"").hexdigest()
@@ -168,13 +213,16 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path, *, scope: tuple =
     root = world.isolated.root
     base = home if scope else world.isolated.work_root
     # A file outside the scope root (a user-home config a project install edits) is
-    # listed by its absolute path.
+    # listed by its absolute path; a file the install removes is written too.
+    was_file = {
+        p for p, digest in before.items() if digest != "dir" and not digest.startswith("link:")
+    }
     written = {
         (root / c).relative_to(base).as_posix()
         if (root / c).is_relative_to(base)
         else (root / c).as_posix()
         for c in _changed(before, _state(world))
-        if not _under(c, keep) and (root / c).is_file()
+        if not _under(c, keep) and ((root / c).is_file() or c in was_file)
     }
     count, listed = _plan(planned.stdout)
     return planned, count, listed, written, installed
@@ -215,8 +263,12 @@ def test_a_bundle_dry_run_lists_the_mcp_configuration_the_install_writes(
 
     assert planned.returncode == 0
     assert count == len(listed), evidence(planned)
+    # Each printed count is its own section's, so one cannot hide the other's error.
+    assert [n for n, paths in _groups(planned.stdout) if n != len(paths)] == []
     assert set(listed) == written, evidence(planned)
-    assert [p for p in listed if p.endswith((".json", ".yaml")) and "skills" not in p]
+    # The adapter's own MCP config holds the server after the install, and is listed.
+    servers = _server_configs(world, written, world.isolated.home)
+    assert servers and set(servers) <= set(listed), evidence(planned)
 
 
 def _placeholder_targets() -> list[str]:
@@ -238,6 +290,7 @@ def test_a_bundle_dry_run_skips_the_servers_the_install_skips(
 
     assert planned.returncode == 0
     assert count == len(listed), evidence(planned)
+    assert [n for n, paths in _groups(planned.stdout) if n != len(paths)] == []
     assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
     assert _skips(planned) == _skips(installed), f"{evidence(planned)}\n{evidence(installed)}"
 
@@ -270,9 +323,9 @@ def _project_mcp_targets() -> list[str]:
     return sorted(names)
 
 
-def _project_world(tmp_path: Path, apm_binary_path: Path, target: str):
+def _project_world(tmp_path: Path, apm_binary_path: Path, target: str, **kinds):
     """A project (the work root) selecting *target*, with the bundle's executables approved."""
-    world, bundle = _world(tmp_path, apm_binary_path, target)
+    world, bundle = _world(tmp_path, apm_binary_path, target, **kinds)
     user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
     dump_yaml(
         {
@@ -324,10 +377,12 @@ def test_a_project_config_folder_is_created_exactly_as_the_dry_run_plans(
     installed = _apm(world, "install", str(bundle), expect=None)
 
     top = folder.relative_to(project).parts[0]
-    root_from_files = any(p == top or p.startswith(f"{top}/") for p in listed)
+    rel = config.relative_to(project).as_posix()
+    # The bundle's own files, not the config itself, decide whether the root exists.
+    others = [p for p in listed if p != rel]
+    root_from_files = any(p == top or p.startswith(f"{top}/") for p in others)
     declared = bool(getattr(client, "creates_config_dir", False))
     assert folder.is_dir() is (declared or root_from_files), evidence(installed)
-    rel = config.relative_to(project).as_posix()
     assert (rel in listed) is config.is_file(), f"{evidence(planned)}\n{evidence(installed)}"
     assert count == len(listed), evidence(planned)
 
@@ -348,7 +403,10 @@ def test_a_project_bundle_dry_run_lists_what_the_install_writes(
 
     assert planned.returncode == installed.returncode == 0
     assert count == len(listed), evidence(planned)
+    assert [n for n, paths in _groups(planned.stdout) if n != len(paths)] == []
     assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
+    servers = _server_configs(world, written, world.isolated.work_root)
+    assert set(servers) <= set(listed), evidence(planned)
 
 
 def test_a_global_dry_run_without_a_user_manifest_leaves_apm_home_uncreated(
@@ -365,3 +423,83 @@ def test_a_global_dry_run_without_a_user_manifest_leaves_apm_home_uncreated(
 
     assert not apm_home.exists(), evidence(planned)
     assert _dry_run_changes(untouched, _bytes(world)) == [], evidence(planned)
+
+
+def test_a_project_bundle_for_two_skill_sharing_targets_counts_each_path_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot and Codex share .agents/skills at project scope: the plan names each path
+    once, and its count is the number of paths it lists (the install still writes it once)."""
+    world, bundle = _project_world(tmp_path, apm_binary_path, "codex")
+    manifest = load_yaml(world.isolated.work_root / "apm.yml")
+    manifest["targets"] = ["copilot", "codex"]
+    dump_yaml(manifest, world.isolated.work_root / "apm.yml")
+
+    planned, count, listed, written, installed = _plan_and_write(world, bundle, scope=())
+
+    assert planned.returncode == installed.returncode == 0
+    assert len(listed) == len(set(listed)), evidence(planned)
+    assert count == len(listed), evidence(planned)
+    assert [n for n, paths in _groups(planned.stdout) if n != len(paths)] == []
+    assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
+    assert [p for p in listed if p.startswith(".agents/skills/")], evidence(planned)
+
+
+@pytest.mark.parametrize(
+    ("scope", "retarget"),
+    [(("-g",), False), ((), False), (("-g",), True)],
+    ids=["user", "project", "user-retargeted"],
+)
+@pytest.mark.parametrize("kind", ["mcp", "lsp"])
+def test_a_bundle_repacked_without_its_server_plans_the_config_it_retires_it_from(
+    tmp_path: Path, apm_binary_path: Path, kind: str, scope: tuple, retarget: bool
+) -> None:
+    """Retiring a bundle's own server edits that server's config: the dry run lists it,
+    on a runtime the install no longer selects too (``user-retargeted``)."""
+    world, bundle = (
+        _world(tmp_path, apm_binary_path, "claude", mcp=kind == "mcp", lsp=kind == "lsp")
+        if scope
+        else _project_world(
+            tmp_path, apm_binary_path, "claude", mcp=kind == "mcp", lsp=kind == "lsp"
+        )
+    )
+    base = world.isolated.home if scope else world.isolated.work_root
+    name = _SERVER["name"] if kind == "mcp" else "plan-lsp"
+    _apm(world, "install", *scope, str(bundle), expect=0)
+    # The client configs holding the server, by content (the lockfile and sources aside).
+    ignored = {".apm", "apm_modules", "hookpkg", ".cache", ".apm-local"}
+    holding = sorted(
+        p
+        for p in base.rglob("*")
+        if p.is_file()
+        and p.name not in ("apm.lock.yaml", "apm.yml")
+        and not ignored & set(p.relative_to(base).parts)
+        and name in p.read_text(encoding="utf-8", errors="replace")
+    )
+    assert holding, f"the {kind} server is wired first"
+    producer = world.isolated.work_root / "hookpkg"
+    manifest = load_yaml(producer / "apm.yml")
+    manifest["version"] = "1.0.1"
+    manifest["dependencies"].pop("mcp", None)
+    dump_yaml(manifest, producer / "apm.yml")
+    (producer / ".lsp.json").unlink(missing_ok=True)
+    if retarget:
+        user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
+        user["targets"] = ["copilot"]
+        dump_yaml(user, world.isolated.home / ".apm" / "apm.yml")
+        (world.isolated.home / ".copilot").mkdir(exist_ok=True)
+    approvers = [world.isolated.home / ".apm"] + ([] if scope else [world.isolated.work_root])
+    repacked = _pack(world, tmp_path, producer, "out-2", approvers)
+
+    planned, count, listed, written, installed = _plan_and_write(world, repacked, scope=scope)
+
+    assert planned.returncode == installed.returncode == 0
+    assert count == len(listed), evidence(planned)
+    # The server's config is retired, and the dry run named it. A reinstall's unchanged
+    # files stay listed (QL ruling 19:01): the real write set is within the plan.
+    labels = {p.relative_to(base).as_posix() for p in holding}
+    assert labels <= written, evidence(installed)
+    assert labels <= set(listed), f"{evidence(planned)}\n{evidence(installed)}"
+    assert written <= set(listed), f"{evidence(planned)}\n{evidence(installed)}"
+    still = [p for p in holding if p.is_file() and name in p.read_text(encoding="utf-8")]
+    assert still == [], evidence(installed)

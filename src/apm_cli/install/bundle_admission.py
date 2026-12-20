@@ -145,7 +145,7 @@ def list_bundle_dry_run(
     would remove (#6254)."""
     from .skill_path_migration import preview_bundle_legacy_skills
 
-    mcp_deps, lsp_deps, runtimes, wires_mcp = services
+    mcp_deps, lsp_deps, runtimes, wires_mcp, owner = services
     # The writer's own per-runtime skip decides which configs it writes, and warns here as there.
     admitted = _admitted_runtimes(runtimes, mcp_deps, home, user_scope, logger.warning)
     servers = service_config_files(
@@ -154,6 +154,9 @@ def list_bundle_dry_run(
         user_scope=user_scope,
         files=paths,
         wires_mcp=wires_mcp,
+    )
+    servers += retired_service_config_files(
+        owner, (mcp_deps, lsp_deps, runtimes), home, user_scope=user_scope, wires_mcp=wires_mcp
     )
     files = list(dict.fromkeys(paths))
     edited = [path for path in dict.fromkeys((*configs, *servers)) if path not in files]
@@ -203,6 +206,53 @@ def _admitted_runtimes(
         if all(skipped):
             kept.discard(runtime)
     return [runtime for runtime in active if runtime in kept]
+
+
+def retired_service_config_files(
+    owner: str, service_writes: tuple, project_root: Any, *, user_scope: bool, wires_mcp: bool
+) -> list[str]:
+    """The MCP and LSP configs a bundle install edits to retire its owner's old servers (#7272).
+
+    Read from the scope lockfile as the owned reconcilers read it
+    (``run_owned_mcp_integration``, ``run_owned_lsp_integration``): a runtime that
+    recorded one of this bundle's servers the install no longer writes there has
+    that entry removed, so its config is a write even when the runtime is no
+    longer selected or the bundle declares no server any more.
+    """
+    from ..deps.lockfile import LockFile
+    from ..integration.lsp_integrator import LSPIntegrator
+    from ..integration.mcp_config_view import bundle_mcp_owner_token
+    from ..integration.mcp_integrator_install import mcp_servers_for_runtime
+    from .config_writes import lsp_config_label, mcp_config_files
+    from .local_bundle_handler import _bundle_lock_root
+    from .lsp.integration import _bundle_owner_aliases, _target_server_sets
+
+    mcp_deps, lsp_deps, runtimes = service_writes
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
+    token = bundle_mcp_owner_token(owner)
+    owned = {n for n, o in (lockfile.mcp_config_provenance or {}).items() if o == token}
+    mcp_retiring = [
+        runtime
+        for runtime, names in (lockfile.mcp_target_servers or {}).items()
+        if wires_mcp and (set(names) & owned) - mcp_servers_for_runtime(list(mcp_deps), runtime)
+    ]
+    root = Path(project_root)
+    found = list(
+        mcp_config_files(
+            mcp_retiring, project_root=root, user_scope=user_scope, outside_project=True
+        )
+    )
+    # The LSP reconciler keeps an owned server only on a selected runtime that expresses it.
+    aliases = _bundle_owner_aliases(owner)
+    lsp_owned = {n for n, o in (lockfile.lsp_config_provenance or {}).items() if o in aliases}
+    selected = set(LSPIntegrator.supported_target_runtimes(list(runtimes)))
+    for runtime, names in _target_server_sets(lockfile).items():
+        kept = LSPIntegrator.expressible_server_names(list(lsp_deps), runtime)
+        if (names & lsp_owned) - (set(kept) if runtime in selected else set()):
+            label = lsp_config_label(runtime, root, user_scope=user_scope)
+            if label is not None:
+                found.append(label)
+    return found
 
 
 def service_config_files(
