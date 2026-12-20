@@ -354,7 +354,9 @@ def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_na
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.bundle_route import withheld_plugin_root_skills
 
-    if native_plugin is not None:
+    # A native plugin withholds nothing; nor does an audit replay of the loose install
+    # the lock records (Regent A): it judges that deployment as it is.
+    if native_plugin is not None or package_info.replay_route_switch:
         return frozenset()
     return withheld_plugin_root_skills(
         package_info,

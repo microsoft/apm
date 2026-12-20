@@ -360,17 +360,22 @@ _SPELLINGS = {
 }
 
 
+@pytest.mark.parametrize("framing", ["plain", "bom", "crlf", "bom-crlf"])
 @pytest.mark.parametrize("spelling", sorted(_SPELLINGS))
 @pytest.mark.parametrize("judged_on", ["file", "deploy-text"])
 def test_every_spelling_of_a_hooks_key_is_judged_on_the_deploy_text(
-    tmp_path: Path, spelling: str, judged_on: str
+    tmp_path: Path, spelling: str, judged_on: str, framing: str
 ) -> None:
     """#7186 perf (QL 01:40): judging the text the deploy already read must skip what a
     file read skips, for each way YAML can spell a ``hooks`` key, so the owner's
     prefilter never clears a plugin-root frontmatter hook."""
+    from apm_cli.install.local_bundle_renderings import normalized_bundle_text
+
     source = tmp_path / "run.md"
-    source.write_text(f"---\n{_SPELLINGS[spelling]}---\nbody\n", encoding="utf-8")
-    text = source.read_text(encoding="utf-8") if judged_on == "deploy-text" else None
+    raw = f"---\n{_SPELLINGS[spelling]}---\nbody\n"
+    raw = raw.replace("\n", "\r\n") if "crlf" in framing else raw
+    source.write_bytes(("\ufeff" if "bom" in framing else "").encode() + raw.encode())
+    text = normalized_bundle_text(source) if judged_on == "deploy-text" else None
 
     line = markdown_plugin_root_skip("commands/run.md", source, "Fix it.", text)
 
@@ -401,6 +406,10 @@ _STAGED = {
     "wide hook file": ({"hooks/h.json": "{}".encode("utf-16")}, True),
     "escaped non-JSON file a manifest names": (
         {"cfg/h.cfg": _ESCAPED, "plugin.json": b'{"name": "p", "hooks": "cfg/h.cfg"}'},
+        True,
+    ),
+    "escaped non-JSON file a .github/plugin manifest names": (
+        {"cfg/h.cfg": _ESCAPED, ".github/plugin/plugin.json": b'{"hooks": "cfg/h.cfg"}'},
         True,
     ),
     "escape outside any hook input": (

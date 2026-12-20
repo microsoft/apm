@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -38,10 +39,14 @@ class PluginRootScan:
     file's escapes count only when a manifest mentions ``hooks``.
     """
 
-    _MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
-
     def __init__(self) -> None:
+        from ..utils.helpers import plugin_json_candidates
+
         self._found = self._escaped = self._manifest_hooks = False
+        # Every manifest location the plugin loader reads (the owner of their names).
+        self._manifests = frozenset(
+            path.as_posix() for path in plugin_json_candidates(Path(), include_codex=True)
+        )
 
     def add(self, rel: str, data: bytes) -> None:
         if self._found:
@@ -49,7 +54,7 @@ class PluginRootScan:
         unread = b"\\" in data or b"\x00" in data
         self._found = b"PLUGIN_ROOT" in data or (unread and rel.endswith(".json"))
         self._escaped = self._escaped or unread
-        self._manifest_hooks = self._manifest_hooks or (rel in self._MANIFESTS and b"hooks" in data)
+        self._manifest_hooks = self._manifest_hooks or (rel in self._manifests and b"hooks" in data)
 
     @property
     def may_name_root(self) -> bool:

@@ -499,3 +499,63 @@ def test_a_plain_skill_bundle_keeps_every_loose_file_another_loose_bundle_may_ow
     assert len(kept) == 1 and "another local bundle" in kept[0], _evidence(upgraded)
     assert not [ln for ln in _lines(upgraded) if "Retired" in ln], _evidence(upgraded)
     assert _audit_ci(scope).returncode == 0
+
+
+def _previous_declared(tmp_path: Path, kind: str, *, gated: bool = False) -> tuple[_Scope, Path]:
+    """A root-plugin.json bundle declared in apm.yml that 1.0.0 installed (loose)."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle = _pack_skills(scope.world, kind)
+    gate = "executables: {}\n" if gated else ""
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8")
+        + f"{gate}dependencies:\n  apm:\n    - {bundle}\n",
+        encoding="utf-8",
+    )
+    previous = subprocess.run(
+        [*producer_engine(PREVIOUS).command, "install", "--no-policy"],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert previous.returncode == 0, _evidence(previous)
+    return scope, bundle
+
+
+def test_an_edited_loose_file_of_a_previous_declared_bundle_still_fails_the_audit(
+    tmp_path: Path,
+) -> None:
+    """Regent A, no false clean: judging the deployment the lock records still names
+    a loose file edited after the 1.0.0 install, and fails."""
+    scope, _bundle = _previous_declared(tmp_path, "plain-skill")
+    loose = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    loose.write_text(loose.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+
+    audited = _audit_ci(scope)
+
+    assert audited.returncode == 1, _evidence(audited)
+    assert ".claude/skills/s/SKILL.md" in audited.stdout + audited.stderr, _evidence(audited)
+
+
+def test_the_audit_never_calls_a_gated_hooked_skill_in_sync_whatever_the_lock_records(
+    tmp_path: Path,
+) -> None:
+    """Regent A, gates untouched: judging the deployment the lock records never
+    bypasses the executables gate. A hooked skill 1.0.0 deployed loose under a manifest
+    that approves nothing is pending approval now, so the audit fails and names it,
+    and changes nothing."""
+    scope, _bundle = _previous_declared(tmp_path, "frontmatter-hook-command", gated=True)
+    loose = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert loose.is_file()
+    roots = law_c.world_roots(_Roots(scope))
+    released = law_c.capture(roots)
+
+    audited = _audit_ci(scope)
+
+    assert audited.returncode == 1, _evidence(audited)
+    assert "now gated_pending_approval" in audited.stdout + audited.stderr, _evidence(audited)
+    assert law_c.capture(roots) == released, _evidence(audited)
