@@ -111,6 +111,35 @@ def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
     return resolved
 
 
+def _resolves_nowhere(path: Path) -> bool:
+    """Whether *path* is a link that loops or names a missing target (#7322)."""
+    return path.is_symlink() and not path.exists()
+
+
+def _contained_root(
+    target: str, output_path: Path, deploy_root: Path, log: logging.Logger
+) -> Path | UserRootCompileResult:
+    """The resolved root to write, or the result that stops this target.
+
+    A root that is a link resolving nowhere is the user's file: it is kept and
+    named, never written through or reported as an error (#7322). Only a path
+    that resolved somewhere else can be one, so a plain root costs no lstat.
+    """
+    from ..utils.path_security import PathTraversalError
+
+    try:
+        resolved: Path | PathTraversalError = _contained_output_path(output_path, deploy_root)
+    except PathTraversalError as exc:
+        resolved = exc
+    if resolved != output_path and _resolves_nowhere(output_path):
+        return UserRootCompileResult(target, output_path, "skipped-symlink")
+    if isinstance(resolved, PathTraversalError):
+        # The error result names it to the user once (I9); this is a debug trace.
+        log.debug("user_root_context: unsafe output path for %s: %s", target, resolved)
+        return UserRootCompileResult(target, output_path, f"error:{resolved}")
+    return resolved
+
+
 def _resolve_deploy_root(profile: TargetProfile) -> Path:
     """Return the absolute deploy root for a user-scoped TargetProfile.
 
@@ -569,20 +598,15 @@ def compile_user_root_contexts(
         deploy_root = _resolve_deploy_root(scoped)
         root_filename = _ROOT_FILENAME[family]
         output_path = deploy_root / root_filename
-        try:
-            resolved_output_path = _contained_output_path(output_path, deploy_root)
-        except PathTraversalError as exc:
-            # The error result names it to the user once (I9); this is a debug trace.
-            log.debug("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
-            results.append(
-                UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
-            )
+        contained = _contained_root(scoped.name, output_path, deploy_root, log)
+        if isinstance(contained, UserRootCompileResult):
+            results.append(contained)
             continue
         native_only = family in _NATIVE_ONLY_USER_ROOT_FAMILIES
         if (family == "claude" or native_only) and output_path.is_symlink():
             results.append(UserRootCompileResult(scoped.name, output_path, "skipped-symlink"))
             continue
-        output_path = resolved_output_path
+        output_path = contained
 
         unfiltered_instructions = target_instructions
         if native_only:
