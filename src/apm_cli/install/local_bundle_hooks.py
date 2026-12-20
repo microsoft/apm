@@ -460,12 +460,11 @@ def _preview_hook_claims(
                     # A link is never seeded: the collision owner refuses it here, as in
                     # the install, with the same error and remedy.
                     HookIntegrator.check_collision(live, real, managed_files, force)
-                if (
-                    verdict == "skip"
-                    and live.is_file()
-                    and live.read_bytes() != Path(target_path).read_bytes()
-                ):
-                    continue  # a differing unseeded user file: the install keeps it
+                if verdict == "skip" and live.is_file():
+                    kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
+                    rendered = Path(target_path).read_bytes()  # sealed-source-exempt: scratch copy
+                    if kept != rendered:
+                        continue  # a differing unseeded user file: the install keeps it
                 record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
