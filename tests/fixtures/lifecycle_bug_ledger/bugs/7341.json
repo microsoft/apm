@@ -1,0 +1,28 @@
+{
+  "issue": 7341,
+  "pr": 7346,
+  "fixed_in": "Unreleased",
+  "summary": "A dependencies.deny pattern naming a local bundle by its package name (**/<name>, _local/<name>) did not apply to a bundle path declared in the project's apm.yml: at project scope the bundle was matched by its path only and installed with no message, even under enforcement: block, while apm install -g <bundle> refused it. Both scopes now take the bundle's name subjects from one builder (install/bundle_admission.bundle_name_subjects) and meet the same deny-only check; a blocking deny refuses the declared bundle before anything is copied.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-path]"
+  ],
+  "why_missed": "The local-bundle deny cells drove only the path install (apm install <bundle>, apm install -g <bundle>); no cell declared the bundle path in apm.yml and ran apm install under the same policy, so the two install routes were never compared for one pattern (law: a policy refusal is the same on every route to the same package).",
+  "negative_control": "On main e029bc00 (B2 reproduction) the project-scope name cells fail: under block apm install exits 0 and deploys the bundle, under warn no deny line is printed. The path-pattern cells pass on main and on the fix (path matching was already shared), and the -g cells pass on both."
+}
