@@ -636,7 +636,7 @@ def _bundle_hook_package(
     re-verified, so hooks come only from bytes the approval key covers.
     """
     from ..bundle.local_bundle import verify_bundle_integrity
-    from ..integration.hook_command_paths import staged_hooks_may_name_plugin_root
+    from ..integration.hook_command_paths import PluginRootScan
     from ..models.apm_package import PackageInfo
     from ..models.validation import PackageType, validate_legacy_marketplace_plugin
     from ..utils.helpers import find_plugin_json
@@ -644,7 +644,7 @@ def _bundle_hook_package(
 
     bundle_dir = Path(bundle_info.source_dir)
     stage.mkdir(parents=True)
-    staged: dict[str, bytes] = {}
+    scan = PluginRootScan()
     for rel in verified_files:
         validate_path_segments(rel, context="bundle hook staging path")
         src = bundle_dir / rel
@@ -653,9 +653,11 @@ def _bundle_hook_package(
         dest = stage / rel
         ensure_path_within(dest, stage)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # One read per file, as a copy makes; its bytes tell whether any hook input
-        # can name a plugin root (cost: substring scans, no I/O).
-        staged[rel] = data = read_regular_file(src)
+        # One read per file, as a copy makes, one file in memory at a time (an archive's
+        # members are capped by MAX_ZIP_UNCOMPRESSED); its bytes tell whether any hook
+        # input can name a plugin root (cost: substring scans, no I/O).
+        data = read_regular_file(src)
+        scan.add(rel, data)
         dest.write_bytes(data)
         shutil.copystat(src, dest, follow_symlinks=False)
     if errors := verify_bundle_integrity(stage, bundle_info.lockfile):
@@ -673,7 +675,7 @@ def _bundle_hook_package(
         )
     # After normalization: a descriptor it materialized is filtered too. Normalization
     # keeps references as authored, so staged bytes naming no root need no filter.
-    if staged_hooks_may_name_plugin_root(staged):
+    if scan.may_name_root:
         skip_unrewritable_hooks(stage, slug, fix, logger)
     return PackageInfo(
         package=validation.package,
