@@ -24,10 +24,12 @@ import yaml
 
 from apm_cli.policy._policy_http import POLICY_FETCH_TIMEOUT
 from tests.lifecycle import driver
+from tests.lifecycle.security.test_policy_source_selection import SOURCE_HOST, _document, _serve
 from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.services import DENIED_PACKAGE
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.counting_dead_proxy import CountingDeadProxy
+from tests.utils.host_split_proxy import HostSplitProxy
 
 pytestmark = [
     pytest.mark.e2e,
@@ -63,7 +65,7 @@ def _installed_world(world: World, *, block: bool) -> None:
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-def _route_through(world: World, proxy: CountingDeadProxy) -> None:
+def _route_through(world: World, proxy: CountingDeadProxy | HostSplitProxy) -> None:
     """Every connection of the next command goes to *proxy*; the update check is done."""
     stamp = Path(world.env["HOME"]) / ".cache" / "apm"
     stamp.mkdir(parents=True, exist_ok=True)
@@ -97,7 +99,7 @@ def test_a_silent_policy_host_is_waited_on_once_per_command(
 
     for result, elapsed in ((first, first_elapsed), (second, second_elapsed)):
         output = _output(result)
-        assert elapsed < POLICY_FETCH_TIMEOUT + 5, elapsed
+        assert elapsed < 2 * POLICY_FETCH_TIMEOUT, elapsed
         if block:
             assert result.returncode == 1, output
             assert _BLOCKED in output, output
@@ -135,3 +137,42 @@ def test_an_answering_policy_host_is_applied_as_before(lifecycle_world: World) -
 
     assert result.returncode == 1, _output(result)
     assert "denied by pattern" in _output(result), _output(result)
+
+
+@pytest.mark.parametrize("op", ["install-policy", "audit-policy-add"])
+def test_an_answering_explicit_policy_applies_while_discovery_is_silent(
+    lifecycle_world: World, op: str
+) -> None:
+    """Control (no fail-open): discovery's host B never answers while the explicit
+    policy's host A answers. B is asked once, A's deny is enforced as on main, and the
+    failed discovery is reported as on main."""
+    world = lifecycle_world
+    _installed_world(world, block=False)
+    if op == "audit-policy-add":
+        world.env["APM_POLICY_DISABLE"] = "1"
+        seeded = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec])
+        del world.env["APM_POLICY_DISABLE"]
+        assert seeded.returncode == 0, _output(seeded)
+    url = _serve(world, "deny.yml", _document("deny-pkg"))
+    argv = {
+        "install-policy": ["install", world.packages[DENIED_PACKAGE].spec, "--policy", url],
+        "audit-policy-add": ["audit", "--ci", "--policy-add", url],
+    }[op]
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "api.github.com")
+    _route_through(world, proxy)
+    started = time.monotonic()
+    try:
+        result = driver.run(world, argv)
+    finally:
+        proxy.close()
+    elapsed = time.monotonic() - started
+
+    output = _output(result)
+    # The lifecycle runner replays every read-only audit live (#4940): two commands.
+    commands = 2 if op == "audit-policy-add" else 1
+    assert proxy.silent_connections == commands, (proxy.silent_connections, output)
+    assert elapsed < commands * 2 * POLICY_FETCH_TIMEOUT, elapsed
+    assert result.returncode == 1, output
+    assert any(e["host"] == SOURCE_HOST for e in world.services.egress_log()), "A never asked"
+    assert ("denied by pattern" if op == "install-policy" else "dependency-denylist") in output
+    assert "Timeout fetching policy from policy-allow/.github-private" in output, output

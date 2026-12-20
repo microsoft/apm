@@ -80,6 +80,41 @@ def test_a_silent_policy_host_is_not_contacted_again_in_the_same_command() -> No
     ]
 
 
+def test_another_port_on_a_silent_host_is_still_asked() -> None:
+    """#7222: the record is per origin; a timeout on one port leaves another port askable."""
+    import requests
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.policy._policy_http import policy_get
+
+    sent: list[str] = []
+
+    def _send(_adapter, request, **_kwargs):
+        sent.append(request.url)
+        if ":8443/" in request.url:
+            raise requests.exceptions.ReadTimeout("no answer")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"name: org-policy\n"
+        response.url = request.url
+        response.request = request
+        return response
+
+    silent, answering = (
+        "https://policy.example.com:8443/p.yml",
+        "https://policy.example.com:9443/p.yml",
+    )
+    with patch("requests.adapters.HTTPAdapter.send", autospec=True, side_effect=_send):
+        with invocation_scope():
+            for _ in range(2):
+                with pytest.raises(requests.exceptions.Timeout):
+                    policy_get(silent)
+            answer = policy_get(answering).text
+
+    assert answer == "name: org-policy\n"
+    assert sent == [silent, answering]
+
+
 def test_a_refused_policy_host_is_still_asked_each_time() -> None:
     """#7222 control: only a timeout is remembered; a refused connection fails fast already."""
     import requests

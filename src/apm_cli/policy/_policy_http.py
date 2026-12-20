@@ -64,11 +64,13 @@ def policy_get(
     if route is not EgressRoute.DIRECT:
         raise requests.RequestException(f"policy fetch route is {route.value}")
     url, url_credentials = split_url_credentials(url)
-    host, silent = _silent_policy_hosts(url)
-    if host in silent:
-        # This host already let one request run into the timeout in this command
+    origin, silent = _silent_policy_origins(url)
+    if origin is not None and origin in silent:
+        # This origin already let one request run into the timeout in this command
         # (#7222): fail the same way at once instead of waiting for it again.
-        raise requests.exceptions.ConnectTimeout(f"{host} did not answer earlier in this command")
+        raise requests.exceptions.ConnectTimeout(
+            f"{origin[1]}:{origin[2]} did not answer earlier in this command"
+        )
     _announce_direct_policy_route(url)
     try:
         return unfollowed_redirect_request(
@@ -79,20 +81,23 @@ def policy_get(
             timeout=POLICY_FETCH_TIMEOUT,
         )
     except requests.exceptions.Timeout:
-        silent[host] = True
+        if origin is not None:
+            silent[origin] = True
         raise
 
 
-def _silent_policy_hosts(url: str) -> tuple[str, dict[str, bool]]:
-    """*url*'s host and the hosts that timed out on a policy fetch in this command.
+def _silent_policy_origins(
+    url: str,
+) -> tuple[tuple[str, str, int] | None, dict[tuple[str, str, int], bool]]:
+    """*url*'s origin and the origins that timed out on a policy fetch in this command.
 
-    Only a timeout is remembered: a refused connection fails fast already, and
-    nothing is remembered across commands (outside a command the record is empty).
+    Keyed by the canonical origin (scheme, host, effective port), so another
+    service on the same host is still asked. Only a timeout is remembered: a
+    refused connection fails fast already, and nothing is remembered across
+    commands (outside a command the record is empty).
     """
-    from urllib.parse import urlsplit
-
     from ..core.invocation_memo import invocation_memo
+    from ..utils.http_credentials import origin_key
 
-    host = (urlsplit(url).hostname or "").lower()
     memo = invocation_memo("policy-silent-hosts")
-    return host, memo if memo is not None else {}
+    return origin_key(url), memo if memo is not None else {}
