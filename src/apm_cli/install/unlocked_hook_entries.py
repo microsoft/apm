@@ -251,7 +251,7 @@ def _pending(project_root: Path, lockfile: Any, probe: list[Any]) -> bool:
     try:
         missing: list = []
         rows = _merged_targets(probe, project_root, missing)
-        if _unrecorded_claims(missing, lockfile):
+        if _unrecorded_claims(missing, lockfile, project_root):
             return True
         # An unreadable sidecar is work: the full install names it, changing nothing.
         return any(
@@ -262,13 +262,15 @@ def _pending(project_root: Path, lockfile: Any, probe: list[Any]) -> bool:
         return False
 
 
-def _unrecorded_claims(missing: list, lockfile: Any) -> bool:
-    """Whether a merged hook config without ``apm-hooks.json`` (*missing*) has hook scripts
-    the lock deploys beside it (#7320): only the full merge can prove its entries and
-    write the record, so the fast path never answers "up to date" for it.
+def _unrecorded_claims(missing: list, lockfile: Any, project_root: Path) -> bool:
+    """Whether a merged hook config without ``apm-hooks.json`` (*missing*) still has hook
+    scripts the lock claims on disk beside it (#7320): a kept entry may run them, and
+    only the full merge can prove the config's entries and write the record, so the
+    fast path never answers "up to date" for it. A record and scripts a retire removed
+    (a revoked or denied grant) leave nothing claimed on disk: no work, as before.
 
-    cost: no file access; the lock's deployed paths are scanned in memory only when
-    a record is missing.
+    cost: no file access unless a record is missing; then one ``os.path.lexists``
+    per lock-claimed path under that target's hook scripts folder.
     """
     if not missing:
         return False
@@ -281,6 +283,7 @@ def _unrecorded_claims(missing: list, lockfile: Any) -> bool:
     ]
     return any(
         path.startswith(hook_scripts_parent(config.target_key, target.root_dir))
+        and os.path.lexists(project_root / path)
         for target, config in missing
         for path in deployed
     )
