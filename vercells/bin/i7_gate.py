@@ -46,8 +46,10 @@ def one(b, bundle, t, scope, variant):
             cwd, args = proj, ["install", "--target", t, bundle]
         if variant == "default":
             (home / ".codex").mkdir()
-        elif variant == "relocated":
+        elif variant in ("relocated", "relocated-cfgdir"):
             r = base / "elsewhere" / "codex-root"; r.mkdir(parents=True); env["CODEX_HOME"] = str(r)
+            if variant == "relocated-cfgdir":  # config.toml is a folder (with a user file in it)
+                (r / "config.toml").mkdir(); (r / "config.toml" / "user.txt").write_text("mine\n")
         t0 = tree(base)
         rc, o, _ = run(b, args, cwd, env)
         t1 = tree(base)
