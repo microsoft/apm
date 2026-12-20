@@ -16,9 +16,9 @@
     "tests/integration/test_skill_frontmatter_hooks_gate_lifecycle.py::test_a_dissected_plugin_parks_its_hooked_skill_until_approved",
     "tests/spec_conformance/test_exec_decision_reqs.py::test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive",
     "tests/lifecycle/upgrade/test_skill_frontmatter_hooks_upgrade.py::test_a_package_approved_on_1_0_0_keeps_its_hooks_and_gates_only_the_hooked_skill",
-    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_a_parked_hooked_skill_deploys_nothing_from_its_folder",
-    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_an_approved_hooked_skill_deploys_its_whole_folder",
-    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_a_hooked_skill_script_changed_after_approval_is_parked_again"
+    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_a_waiting_bundle_deploys_none_of_its_files",
+    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_an_approved_bundle_deploys_whole",
+    "tests/integration/test_local_bundle_hooked_skill_folder_lifecycle.py::test_a_changed_bundle_file_waits_again_after_approval"
   ],
   "why_missed": "The executables inventory and every gate cell modelled hooks as hooks/*.json files, so no cell installed a dependency whose skill declared hooks in its frontmatter with the gate on and checked what the skill folder then held (law: only authorized content deploys).",
   "negative_control": "On main e9848120 the 8 gate cells in test_skill_frontmatter_hooks_gate_lifecycle.py fail: the hooked SKILL.md is deployed verbatim with the gate on at project scope, with -g and transitively, stays deployed after apm deny or a withdrawn approval, and apm approve finds nothing to pin; the req-sc-009 case fails with exec_types [] (no hooks item). The 2 controls (gate off, command frontmatter) pass on main and on the fix. Mutant: replacing 'if not markdown_declares_hooks(skill_file):' in install/deployable_source_plan.py with 'if True:' fails install-deployment-frontmatter-hooks-owner (MutationCase)."

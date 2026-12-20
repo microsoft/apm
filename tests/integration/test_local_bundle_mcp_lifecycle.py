@@ -4,6 +4,9 @@
 ``bundle:<owner>`` lock provenance. ``apm audit --ci`` and ``apm install
 --frozen`` must accept them as recorded baseline, and an unrelated
 dependency install or uninstall must keep them, like the bundle's files.
+
+D6 = B (#7186): Claude targets take the native route; the loose route's contract is
+proven on Copilot, whose CLI reads the same project .mcp.json.
 """
 
 from __future__ import annotations
@@ -72,7 +75,7 @@ def test_bundle_mcp_is_recorded_baseline_and_survives_unrelated_installs(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _mcp_package(world.isolated.work_root / "mcppkg", "mcppkg")
     bundle = _pack(world, producer, tmp_path / "out", "1.0.0")
-    consumer = world.consumer("bundle-consumer", targets=("claude",))
+    consumer = world.consumer("bundle-consumer", targets=("copilot",))
 
     text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
     assert "Wired 1 MCP server(s) from bundle .mcp.json" in text, text
@@ -88,7 +91,7 @@ def test_bundle_mcp_is_recorded_baseline_and_survives_unrelated_installs(
     text = output(world.apm(consumer, "install", str(other), "--no-policy"))
     assert "Removed stale MCP server" not in text, text
     assert _servers(consumer) == [_SERVER]
-    assert (consumer / ".claude" / "skills" / "ms" / "SKILL.md").is_file()
+    assert (consumer / ".agents" / "skills" / "ms" / "SKILL.md").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
     world.apm(consumer, "install", "--frozen", "--no-policy")
     world.apm(consumer, "install", "--no-policy")
@@ -109,7 +112,7 @@ def test_bundle_mcp_claims_survive_unrelated_mcp_installs(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _mcp_package(world.isolated.work_root / "mcppkg", "mcppkg")
     bundle = _pack(world, producer, tmp_path / "out", "1.0.0")
-    consumer = world.consumer("bundle-consumer", targets=("claude",))
+    consumer = world.consumer("bundle-consumer", targets=("copilot",))
     world.apm(consumer, "install", str(bundle), "--no-policy")
 
     manifest = load_yaml(consumer / "apm.yml")
@@ -121,12 +124,12 @@ def test_bundle_mcp_claims_survive_unrelated_mcp_installs(
     # Same target: the dependency server joins; the bundle server and its claim stay.
     world.apm(consumer, "install", "--no-policy")
     assert _servers(consumer) == ["bundle-server", "dep-server"]
-    assert _SERVER in world.lock(consumer)["mcp_target_servers"]["claude"]
+    assert _SERVER in world.lock(consumer)["mcp_target_servers"]["copilot"]
 
-    # Another target: the skipped claude runtime keeps the bundle server.
+    # Another target: the skipped copilot runtime keeps the bundle server.
     world.apm(consumer, "install", "--target", "cursor", "--no-policy")
     assert _SERVER in _servers(consumer)
-    assert _SERVER in world.lock(consumer)["mcp_target_servers"]["claude"]
+    assert _SERVER in world.lock(consumer)["mcp_target_servers"]["copilot"]
 
     # The kept claim lets a bundle that drops the server retire it.
     world.apm(consumer, "install", "--no-policy")
@@ -146,15 +149,15 @@ def test_user_scope_bundle_mcp_is_recorded_in_the_user_lock(
     producer = _mcp_package(world.isolated.work_root / "mcppkg", "mcppkg")
     bundle = _pack(world, producer, tmp_path / "out", "1.0.0")
     home, apm_home = world.isolated.home, world.isolated.config_root
-    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
-    (home / ".claude").mkdir(exist_ok=True)
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [copilot]\n")
+    (home / ".copilot").mkdir(exist_ok=True)
     cwd = world.isolated.work_root
 
-    world.apm(cwd, "install", "-g", str(bundle), "--target", "claude", "--no-policy")
+    world.apm(cwd, "install", "-g", str(bundle), "--target", "copilot", "--no-policy")
     assert not (home / "apm.lock.yaml").exists()
     assert world.lock(apm_home)["mcp_config_provenance"] == {_SERVER: "bundle:mcppkg"}
 
-    world.apm(cwd, "install", "-g", "--frozen", "--target", "claude", "--no-policy")
+    world.apm(cwd, "install", "-g", "--frozen", "--target", "copilot", "--no-policy")
     assert world.lock(apm_home)["mcp_config_provenance"] == {_SERVER: "bundle:mcppkg"}
 
 
@@ -214,26 +217,26 @@ def test_user_scope_bundle_reads_grants_from_the_user_manifest(
     )
     grant = f'executables:\n  allow:\n    "{key}":\n      mcp: true\n'
     home, apm_home = world.isolated.home, world.isolated.config_root
-    (home / ".claude").mkdir(exist_ok=True)
+    (home / ".copilot").mkdir(exist_ok=True)
     # A user deny entry turns the executables gate on.
     write(apm_home / "config.json", json.dumps({"executables": {"deny": {"o/x": {"hooks": True}}}}))
     user_manifest = apm_home / "apm.yml"
-    write(user_manifest, "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    write(user_manifest, "name: user\nversion: 1.0.0\ntargets: [copilot]\n")
     repo = world.isolated.work_root / "untrusted-repo"
     write(repo / "apm.yml", f"name: repo\nversion: 1.0.0\n{grant}")
 
     def user_servers() -> list[str]:
-        path = home / ".claude.json"
+        path = home / ".copilot" / "mcp-config.json"
         return sorted(json.loads(path.read_text()).get("mcpServers", {})) if path.exists() else []
 
-    text = output(world.apm(repo, "install", "-g", str(bundle), "--target", "claude"))
+    text = output(world.apm(repo, "install", "-g", str(bundle), "--target", "copilot"))
     assert user_servers() == [], text
     # Rich wraps long paths mid-token; compare without whitespace.
     grant_entry = f"Thesamegrantasthisentryintheusermanifest{user_manifest}:"
     assert grant_entry in "".join(text.split()), text
 
-    write(user_manifest, f"name: user\nversion: 1.0.0\ntargets: [claude]\n{grant}")
-    world.apm(repo, "install", "-g", str(bundle), "--target", "claude")
+    write(user_manifest, f"name: user\nversion: 1.0.0\ntargets: [copilot]\n{grant}")
+    world.apm(repo, "install", "-g", str(bundle), "--target", "copilot")
     assert user_servers() == [_SERVER]
 
 
@@ -244,17 +247,17 @@ def test_plain_audit_and_ci_agree_on_an_edited_bundle_file(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _mcp_package(world.isolated.work_root / "mcppkg", "mcppkg", mcp=False)
     bundle = _pack(world, producer, tmp_path / "out", "1.0.0")
-    consumer = world.consumer("bundle-consumer", targets=("claude",))
+    consumer = world.consumer("bundle-consumer", targets=("copilot",))
     world.apm(consumer, "install", str(bundle), "--no-policy")
     clean = output(world.apm(consumer, "audit", "--no-policy", expect=None))
     assert "No drift detected" in clean, clean
 
-    skill = consumer / ".claude" / "skills" / "ms" / "SKILL.md"
+    skill = consumer / ".agents" / "skills" / "ms" / "SKILL.md"
     skill.write_text(skill.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
 
     plain = output(world.apm(consumer, "audit", "--no-policy", expect=None))
     ci = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
     assert "No drift detected" not in plain, plain
-    assert ".claude/skills/ms/SKILL.md" in plain, plain
+    assert ".agents/skills/ms/SKILL.md" in plain, plain
     assert ci.returncode == 1, output(ci)
     assert "no drift detected against lockfile" not in output(ci), output(ci)

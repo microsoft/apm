@@ -4,6 +4,9 @@ A local bundle's command ``.md`` or ``SKILL.md`` whose frontmatter declares
 ``hooks`` is parked like a bundle ``hooks/`` file: ``apm install <bundle>``
 skips it and names it until the bundle's exact-content key is approved, then
 deploys it. Markdown without frontmatter ``hooks`` deploys as before.
+
+D6 = B (#7186): Claude targets take the native route; the loose route's contract is
+proven on Copilot, so these cells install for a Copilot consumer.
 """
 
 from __future__ import annotations
@@ -53,13 +56,24 @@ _PACKED = {
     "malformed": "commands/run.md",
 }
 _DEPLOYED = {
-    "command": ".claude/commands/run.md",
-    "upper-case-key": ".claude/commands/run.md",
-    **dict.fromkeys(_UNMARKED, ".claude/commands/run.md"),
-    "skill": ".claude/skills/hs/SKILL.md",
-    "agent": ".claude/agents/helper.md",
-    "malformed": ".claude/commands/run.md",
+    "command": ".github/prompts/run.prompt.md",
+    "upper-case-key": ".github/prompts/run.prompt.md",
+    **dict.fromkeys(_UNMARKED, ".github/prompts/run.prompt.md"),
+    "skill": ".agents/skills/hs/SKILL.md",
+    "agent": ".github/agents/helper.agent.md",
+    "malformed": ".github/prompts/run.prompt.md",
 }
+_TARGET = "copilot"
+_ROOTS = (".github", ".agents")  # where a Copilot loose install writes
+
+
+def _tree(consumer: Path) -> dict[str, bytes]:
+    """Every byte the Copilot loose route may write, keyed by consumer-relative path."""
+    return {
+        f"{root}/{rel}": data
+        for root in _ROOTS
+        for rel, data in tree_bytes(consumer / root).items()
+    }
 
 
 def _bundle(
@@ -117,8 +131,8 @@ def _bundle(
     return bundle, key
 
 
-def _consumer(world: MarketplacePackWorld, name: str) -> Path:
-    consumer = world.consumer(name, targets=("claude",))
+def _consumer(world: MarketplacePackWorld, name: str, target: str = _TARGET) -> Path:
+    consumer = world.consumer(name, targets=(target,))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, consumer / "apm.yml")
@@ -146,9 +160,9 @@ def test_bundle_markdown_with_frontmatter_hooks_is_parked_until_approved(
     assert commands == [key], pending.stdout
     approved = output(world.apm(consumer, "approve", commands[0]))
     assert "[+] Approved local bundle 'fmpkg': hooks" in approved, approved
-    before = tree_bytes(consumer / ".claude")
+    before = _tree(consumer)
     world.apm(consumer, "install", str(bundle), "--no-policy", "--dry-run")
-    assert tree_bytes(consumer / ".claude") == before
+    assert _tree(consumer) == before
 
     world.apm(consumer, "install", str(bundle), "--no-policy")
 
@@ -251,7 +265,8 @@ def test_converted_instruction_with_unreadable_frontmatter_deploys_nothing(
     lock = load_yaml(bundle / "apm.lock.yaml")
     lock["pack"]["bundle_files"][packed] = hashlib.sha256(_BAD_RULES[bad]).hexdigest()
     dump_yaml(lock, bundle / "apm.lock.yaml")
-    consumer = _consumer(world, "rule-consumer")
+    # Copilot deploys instructions verbatim; Cursor converts them (frontmatter read).
+    consumer = _consumer(world, "rule-consumer", target="cursor")
     if approved:
         info = detect_local_bundle(bundle)
         key = local_bundle_approval_key(
@@ -267,7 +282,7 @@ def test_converted_instruction_with_unreadable_frontmatter_deploys_nothing(
     text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
 
     assert "Skipped" in text and "style" in text, text
-    assert list((consumer / ".claude").rglob("style*")) == []
+    assert list((consumer / ".cursor").rglob("style*")) == []
     lock_path = consumer / "apm.lock.yaml"
     rows = (
         (load_yaml(lock_path) or {}).get("local_deployed_files") or [] if lock_path.exists() else []
@@ -291,7 +306,7 @@ def test_bundle_txt_command_with_frontmatter_hooks_is_parked(
     text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
 
     assert "Skipped packed bundle hooks file 'commands/run.txt'" in text, text
-    assert list((consumer / ".claude" / "commands").glob("run.txt*")) == []
+    assert list((consumer / ".github" / "prompts").glob("run.txt*")) == []
     rows = world.lock(consumer).get("local_deployed_files") or []
     assert not any("run.txt" in str(row) for row in rows), rows
 
@@ -310,7 +325,7 @@ def test_withdrawn_approval_retires_deployed_markdown_with_frontmatter_hooks(
     world.apm(consumer, "install", str(bundle), "--no-policy")
     hooked, plain = consumer / _DEPLOYED["command"], consumer / _DEPLOYED["skill"]
     assert hooked.is_file() and plain.is_file()
-    before = tree_bytes(consumer / ".claude")
+    before = _tree(consumer)
 
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {} if withdrawal == "revoked" else {"deny": {key: {"hooks": True}}}
@@ -319,12 +334,12 @@ def test_withdrawn_approval_retires_deployed_markdown_with_frontmatter_hooks(
 
     assert "Retired 1 Markdown file(s) with frontmatter hooks from local bundle 'fmpkg'" in text
     assert not hooked.exists()
-    after = tree_bytes(consumer / ".claude")
-    # Only the retired file and its emptied approval record leave .claude/.
-    record = "apm-bundle-markdown-hooks.json"
+    after = _tree(consumer)
+    # Only the retired file and its emptied approval record leave the target roots.
+    record = ".github/apm-bundle-markdown-hooks.json"
     assert record in before and record not in after
     assert {
-        rel: data for rel, data in before.items() if rel not in {"commands/run.md", record}
+        rel: data for rel, data in before.items() if rel not in {_DEPLOYED["command"], record}
     } == after
     lock = world.lock(consumer)
     assert _DEPLOYED["command"] not in lock["local_deployed_files"]
@@ -333,7 +348,7 @@ def test_withdrawn_approval_retires_deployed_markdown_with_frontmatter_hooks(
     # Converged: the next install retires nothing more and changes no bytes.
     again = output(world.apm(consumer, "install", "--no-policy"))
     assert "Retired" not in again, again
-    assert tree_bytes(consumer / ".claude") == after
+    assert _tree(consumer) == after
 
 
 @pytest.mark.parametrize(
@@ -361,14 +376,14 @@ def test_a_refused_manifest_retires_no_bundle_hooks(
     manifest["executables"] = {}
     manifest.setdefault("dependencies", {})["apm"] = ["./vendor/a", "./vendor/a/"]
     dump_yaml(manifest, consumer / "apm.yml")
-    before = tree_bytes(consumer / ".claude")
+    before = _tree(consumer)
     lock_before = (consumer / "apm.lock.yaml").read_bytes()
 
     result = world.apm(consumer, *command, expect=1)
 
     assert "declares the same local dependency directory twice" in output(result)
     assert (consumer / _DEPLOYED["command"]).is_file()
-    assert tree_bytes(consumer / ".claude") == before
+    assert _tree(consumer) == before
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
 
 
@@ -462,7 +477,7 @@ def test_an_unreadable_record_in_another_target_refuses_before_any_change(
     """#5254 R4/R6: every record is read before anything is retired, by every command."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
-    consumer = world.consumer("two-target-consumer", targets=("claude", "copilot"))
+    consumer = world.consumer("two-target-consumer", targets=("cursor", "copilot"))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, consumer / "apm.yml")
@@ -471,7 +486,7 @@ def test_an_unreadable_record_in_another_target_refuses_before_any_change(
     broken.write_text("{not json\n", encoding="utf-8")
     manifest["executables"] = {}
     dump_yaml(manifest, consumer / "apm.yml")
-    before = {root: tree_bytes(consumer / root) for root in (".claude", ".github")}
+    before = {root: tree_bytes(consumer / root) for root in (".cursor", ".github")}
     lock_before = (consumer / "apm.lock.yaml").read_bytes()
 
     args = (command, "--no-policy") if command == "install" else (command,)
@@ -480,7 +495,7 @@ def test_an_unreadable_record_in_another_target_refuses_before_any_change(
     text = output(result)
     assert "Traceback" not in result.stdout + result.stderr, text
     assert ".github/apm-bundle-markdown-hooks.json" in text, text
-    assert {root: tree_bytes(consumer / root) for root in (".claude", ".github")} == before
+    assert {root: tree_bytes(consumer / root) for root in (".cursor", ".github")} == before
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
 
 
@@ -495,17 +510,17 @@ def test_an_unreadable_record_refuses_before_bundle_hooks_are_retired(
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, consumer / "apm.yml")
     world.apm(consumer, "install", str(bundle), "--no-policy")
-    assert (consumer / ".claude" / "settings.json").is_file()
-    (consumer / ".claude" / "apm-bundle-markdown-hooks.json").write_text("{not json\n")
+    assert (consumer / ".github" / "hooks" / "fmpkg-hooks.json").is_file()
+    (consumer / ".github" / "apm-bundle-markdown-hooks.json").write_text("{not json\n")
     manifest["executables"] = {}
     dump_yaml(manifest, consumer / "apm.yml")
-    before = tree_bytes(consumer / ".claude")
+    before = _tree(consumer)
     lock_before = (consumer / "apm.lock.yaml").read_bytes()
 
     result = world.apm(consumer, "install", "--no-policy", expect=1)
 
-    assert ".claude/apm-bundle-markdown-hooks.json" in output(result), output(result)
-    assert tree_bytes(consumer / ".claude") == before
+    assert ".github/apm-bundle-markdown-hooks.json" in output(result), output(result)
+    assert _tree(consumer) == before
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
 
 
@@ -514,8 +529,7 @@ def test_retirement_stays_within_its_scope(tmp_path: Path, apm_binary_path: Path
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
     home = world.isolated.home
-    (home / ".claude").mkdir(exist_ok=True)
-    write(home / ".apm" / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [claude]\n")
+    write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\ntargets: [{_TARGET}]\n")
     for manifest_path in (home / ".apm" / "apm.yml",):
         manifest = load_yaml(manifest_path)
         manifest["executables"] = {"allow": {key: {"hooks": True}}}
@@ -526,7 +540,7 @@ def test_retirement_stays_within_its_scope(tmp_path: Path, apm_binary_path: Path
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, consumer / "apm.yml")
     world.apm(consumer, "install", str(bundle), "--no-policy")
-    user_file = home / ".claude" / "commands" / "run.md"
+    user_file = home / ".copilot" / "prompts" / "run.prompt.md"
     project_file = consumer / _DEPLOYED["command"]
     assert user_file.is_file() and project_file.is_file()
 
@@ -554,7 +568,7 @@ def test_retirement_stays_within_its_scope(tmp_path: Path, apm_binary_path: Path
     [
         pytest.param(["codex"], ["codex"], "skill", ".agents/skills/hs/SKILL.md", id="codex-skill"),
         pytest.param(
-            ["claude"], ["copilot"], "command", ".claude/commands/run.md", id="retargeted"
+            ["copilot"], ["codex"], "command", ".github/prompts/run.prompt.md", id="retargeted"
         ),
     ],
 )
@@ -618,13 +632,13 @@ def test_an_unresolvable_user_root_is_named_and_leaves_other_bundles_alone(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
     home = world.isolated.home
-    (home / ".claude").mkdir(exist_ok=True)
-    write(home / ".apm" / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [claude]\n")
+    (home / ".copilot").mkdir(exist_ok=True)
+    write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\ntargets: [{_TARGET}]\n")
     manifest = load_yaml(home / ".apm" / "apm.yml")
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, home / ".apm" / "apm.yml")
     world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy")
-    user_file = home / ".claude" / "commands" / "run.md"
+    user_file = home / ".copilot" / "prompts" / "run.prompt.md"
     assert user_file.is_file()
     for mount in ("OneDrive-Org", "OneDrive-SharedLibraries-Team"):
         (home / "Library" / "CloudStorage" / mount).mkdir(parents=True)
@@ -663,25 +677,25 @@ def test_a_fifo_in_the_pack_list_is_refused_by_name_without_blocking(
     assert stat.S_ISFIFO(packed.lstat().st_mode)
 
 
-def test_withdrawal_retires_hooked_markdown_under_a_relocated_claude_root(
+def test_withdrawal_retires_hooked_markdown_under_a_relocated_copilot_root(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5289: user scope with CLAUDE_CONFIG_DIR outside HOME records absolute rows;
+    """#5289: user scope with COPILOT_HOME outside HOME records absolute rows;
     the re-check keeps a granted file and retires a revoked one, dropping its row."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
-    claude_root = tmp_path / "relocated-claude"
-    claude_root.mkdir()
-    world.env["CLAUDE_CONFIG_DIR"] = str(claude_root)
+    copilot_root = tmp_path / "relocated-copilot"
+    copilot_root.mkdir()
+    world.env["COPILOT_HOME"] = str(copilot_root)
     home = world.isolated.home
     user_manifest_path = home / ".apm" / "apm.yml"
-    write(user_manifest_path, "name: user\nversion: 0.1.0\ntargets: [claude]\n")
+    write(user_manifest_path, f"name: user\nversion: 0.1.0\ntargets: [{_TARGET}]\n")
     user_manifest = load_yaml(user_manifest_path)
     user_manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(user_manifest, user_manifest_path)
     world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy")
-    hooked = claude_root / "commands" / "run.md"
-    plain = claude_root / "skills" / "hs" / "SKILL.md"
+    hooked = copilot_root / "prompts" / "run.prompt.md"
+    plain = copilot_root / "agents" / "helper.agent.md"
     assert hooked.is_file() and plain.is_file()
     lock_path = home / ".apm" / "apm.lock.yaml"
     assert hooked.as_posix() in (load_yaml(lock_path).get("local_deployed_files") or [])
@@ -769,3 +783,135 @@ def test_an_explicit_bundle_reinstall_reports_each_markdown_retirement_once(
         assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
     else:
         assert _DEPLOYED["command"] in world.lock(consumer)["local_deployed_files"]
+
+
+_ROOT_HOOKS = _HOOKS.replace("echo bundled", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_an_approved_bundle_file_that_needs_the_plugin_root_is_never_written(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
+) -> None:
+    """FU-6826a (#6826 Copilot local_bundle_hook_roots:150): the loose bundle route sets
+    no ${CLAUDE_PLUGIN_ROOT} and rewrites no Markdown, so an approved Markdown file
+    that runs a command from it would deploy broken. It is skipped and named with the
+    declared route; the bundle's other files still deploy."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    consumer = _consumer(world, f"root-{hooked}-consumer")
+    other = "command" if hooked == "skill" else "skill"
+    world.apm(consumer, "install", str(bundle), "--no-policy")
+    approved = output(world.apm(consumer, "approve", key))
+    assert "[+] Approved local bundle 'fmpkg': hooks" in approved, approved
+
+    text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
+
+    assert not (consumer / _DEPLOYED[hooked]).exists(), text
+    assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
+    named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
+    assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
+    assert (
+        "Install it for a Claude target (add claude to targets, with no skills: selection)"
+        in named[0]
+    ), text
+    assert (consumer / _DEPLOYED[other]).is_file(), text
+
+
+def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (A) for #7186: a project install with a skills: selection loads a packed
+    bundle with a root plugin.json loose (D6 = B: otherwise it is a native plugin),
+    where nothing sets ${CLAUDE_PLUGIN_ROOT}; a skill whose frontmatter hook runs
+    from it is withheld and named once with the Claude route, so no deployed file
+    carries the literal variable. The rest still installs."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, _ = _bundle(world, tmp_path, "skill")
+    packed = bundle / _PACKED["skill"]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED["skill"]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    consumer = world.consumer("declared-root-skill", targets=(_TARGET,))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"path": str(bundle), "skills": ["*"]}]}
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    result = world.apm(consumer, "install")
+
+    text = result.stdout + result.stderr
+    warned = [line for line in text.splitlines() if line.lstrip().startswith("[!]")]
+    assert len(warned) == 1, text
+    assert "Skipped skill 'hs'" in warned[0] and "${CLAUDE_PLUGIN_ROOT}" in warned[0], text
+    assert (
+        "Install it for a Claude target (add claude to targets, with no skills: selection)"
+        in warned[0]
+    ), text
+    assert not (consumer / _DEPLOYED["skill"]).exists(), text
+    assert (consumer / _DEPLOYED["command"]).is_file(), text
+    literal = [
+        path.relative_to(consumer).as_posix()
+        for path in consumer.rglob("*")
+        if path.is_file()
+        and not {"apm_modules", ".git"} & set(path.relative_to(consumer).parts)
+        and "${CLAUDE_PLUGIN_ROOT}" in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert literal == [], literal
+
+
+_REAPPROVE = re.compile(r"Re-approve: (apm approve -g \S+)")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
+) -> None:
+    """Copilot #7186 local_bundle_inventory.py:73: no route rewrites Markdown, so at -g
+    a packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT}
+    routes the bundle to the declared route, which loads the plugin whole: parked
+    until approved, never skipped, and the printed approval works (the packed
+    bundle's manifest is its root plugin.json, which approve now finds)."""
+    import shlex
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, _ = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    home, cwd = world.isolated.home, world.isolated.work_root
+    (home / ".claude").mkdir(exist_ok=True)
+    user_manifest = write(
+        home / ".apm" / "apm.yml",
+        "name: user\nversion: 0.1.0\ntargets: [claude]\nexecutables: {}\n",
+    )
+
+    first = world.apm(cwd, "install", "-g", str(bundle), "--no-policy")
+
+    text = output(first)
+    assert "Skipped packed bundle file" not in text, text
+    assert str(bundle) in user_manifest.read_text(encoding="utf-8"), text  # declared
+    assert not (home / _DEPLOYED[hooked]).exists(), text  # parked: nothing loose
+    hints = _REAPPROVE.findall(first.stdout + first.stderr)
+    assert len(hints) == 1, text
+    approved = world.apm(cwd, *shlex.split(hints[0])[1:])  # the hint as printed
+    assert "Approved" in output(approved), output(approved)
+
+    world.apm(cwd, "install", "-g", "--no-policy")
+
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, v in (settings.get("enabledPlugins") or {}).items() if v is True]
+    assert [k.split("@", 1)[0] for k in enabled] == ["fmpkg"], settings
+    plugin = home / ".agents" / "plugins" / "fmpkg"
+    assert "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh" in (plugin / _PACKED[hooked]).read_text("utf-8")
+    assert not (home / _DEPLOYED[hooked]).exists()  # loaded from the plugin, not loose

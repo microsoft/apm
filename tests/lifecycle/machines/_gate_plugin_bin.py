@@ -271,8 +271,9 @@ class GatePluginBin(StepRunner):
         """A consumer of the project's bundle gets nothing of the omitted plugin (#5253).
 
         The bundle's own lock names no ``native_plugin`` root it does not carry, and
-        installing the bundle deploys nothing under ``.agents/plugins`` and records no
-        such row.
+        installing the bundle deploys nothing of the omitted plugin and records no row
+        for it. D6 = B (#7186): the bundle itself loads natively for Claude under its own
+        name, so the consumer's ``.agents/plugins`` holds that bundle, never the plugin.
         """
         if self.dry:
             return
@@ -299,10 +300,12 @@ class GatePluginBin(StepRunner):
             ("install", str(bundle)), cwd=consumer, env=world.env, scenario_id="tripwire-bundle"
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert not (consumer / ".agents").exists(), sorted(map(str, consumer.rglob("*")))
+        tree = sorted(path.relative_to(consumer).as_posix() for path in consumer.rglob("*"))
+        assert not [path for path in tree if PLUGIN in path], tree
+        assert not (consumer / ".agents" / "plugins" / PLUGIN).exists(), tree
         lock = consumer / "apm.lock.yaml"
         text = lock.read_text(encoding="utf-8") if lock.exists() else ""
-        assert "native_plugin" not in text, text
+        assert PLUGIN not in text, text
         shutil.rmtree(out)
         shutil.rmtree(consumer)
 

@@ -213,6 +213,8 @@ _UNSUPPORTED_ROOTS = (
     "workflows",
 )
 _EXCLUDE_CLAUDE = "or exclude Claude from this dependency's targets"
+# A local bundle has no dependency entry: its remedy names the reinstall (#6826, QL).
+_EXCLUDE_CLAUDE_LOCAL_BUNDLE = "or reinstall with --target listing your harnesses without claude"
 
 
 def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None:
@@ -290,11 +292,55 @@ def native_policy_violation(root: Path, policy: Any, *, transitive: bool = False
     return native_policy_finding(root, policy, transitive=transitive)
 
 
+_CLAUDE_MANIFEST = ".claude-plugin/plugin.json"
+
+
+def claude_manifest_path(root: Path, *, sealed_root: bool = True) -> Path | None:
+    """The Claude plugin manifest under *root*, or ``None`` when it has none.
+
+    ``.claude-plugin/plugin.json`` is the manifest. ``apm pack --format
+    claude-plugin`` writes that file only when the plugin has hooks; a hook-less
+    bundle carries its manifest as the root ``plugin.json`` (#7152). That file
+    counts only when the bundle's own lock says APM packed it as a Claude plugin
+    and sealed exactly these bytes; Claude loads such a plugin from its standard
+    layout, since its manifest is optional.
+    """
+    root = Path(root)
+    canonical = root / _CLAUDE_MANIFEST
+    if canonical.is_file():
+        return canonical
+    if not sealed_root:
+        return None  # a remote dependency keeps 1.0.0's manifest (QL 03:07)
+    packed = root / "plugin.json"
+    if not packed.is_file() or packed.is_symlink():
+        return None
+    import hashlib
+
+    import yaml
+
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    try:
+        lock = load_yaml_str(read_lockfile_text(root / "apm.lock.yaml")) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    pack = lock.get("pack") if isinstance(lock, dict) else None
+    if not isinstance(pack, dict) or pack.get("format") != "claude-plugin":
+        return None
+    sealed = (pack.get("bundle_files") or {}).get("plugin.json")
+    try:
+        digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return packed if isinstance(sealed, str) and sealed == digest else None
+
+
 def native_policy_finding(root: Path, policy: Any, *, transitive: bool = False) -> str | None:
     """The org MCP policy finding on a native Claude plugin under any enforcement but
     ``off``: ``block`` parks it, ``warn`` admits it with a warning; else ``None``."""
-    manifest_path = Path(root) / ".claude-plugin/plugin.json"
-    if not manifest_path.is_file():
+    manifest_path = claude_manifest_path(Path(root))
+    if manifest_path is None:
         return None
     try:
         manifest = parse_plugin_manifest(manifest_path)
@@ -416,7 +462,7 @@ def locked_transitive_native_refusals(lockfile: Any, modules_dir: Path, policy: 
             refused.extend([f"{key}: MCP cannot be checked ({unverified})"] if unverified else [])
             continue
         try:
-            manifest = parse_plugin_manifest(root / ".claude-plugin/plugin.json")
+            manifest = parse_plugin_manifest(claude_manifest_path(root) or root / _CLAUDE_MANIFEST)
         except (OSError, ValueError):
             refused.append(f"{key}: MCP cannot be checked (plugin.json cannot be read)")
             continue
@@ -459,55 +505,70 @@ def refuse_disallowed_carried_native(ctx: Any, dep_key: str, package_info: Any) 
 
 
 def _intact_source(
-    root: Path, skill_subset: tuple[str, ...] | None, *, portable: bool = False
+    root: Path,
+    skill_subset: tuple[str, ...] | None,
+    *,
+    portable: bool = False,
+    route: str = "declared",
+    sealed_root: bool = True,
 ) -> _Ineligible | tuple[dict[str, Any], str, str]:
-    """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact."""
-    manifest_path = root / ".claude-plugin/plugin.json"
-    if not manifest_path.is_file():
+    """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact.
+
+    *route* picks the remedy's exclusion step, as in :func:`_unsupported_capability`.
+    """
+    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
+    manifest_path = claude_manifest_path(root, sealed_root=sealed_root)
+    if manifest_path is None:
         return _Ineligible(
             "it has no .claude-plugin/plugin.json, so Claude cannot load it intact",
-            f"Ask the publisher to add .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to add .claude-plugin/plugin.json, {exclude}",
         )
     if has_skill_selection(skill_subset):
         return _Ineligible(
             "Claude loads whole plugins, so its skills: selection cannot be honored",
-            f"Remove the skills: selection to install the complete plugin, {_EXCLUDE_CLAUDE}",
+            f"Remove the skills: selection to install the complete plugin, {exclude}",
         )
     if root.is_symlink() or has_symlink_component(root, manifest_path):
         return _Ineligible(
             "its .claude-plugin/plugin.json path contains a symlink",
-            f"Ask the publisher to ship the manifest as a regular file, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to ship the manifest as a regular file, {exclude}",
         )
     try:
         manifest = parse_plugin_manifest(manifest_path)
     except (OSError, ValueError):
         return _Ineligible(
             "its .claude-plugin/plugin.json cannot be read as a JSON object",
-            f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to fix the manifest, {exclude}",
         )
     name = manifest.get("name")
     if not is_safe_plugin_name(name):
         return _Ineligible(
             f"its plugin name {name!r} is missing or unsafe (letters, digits, '-', '_' and inner '.')",
-            f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {exclude}",
         )
     try:
         fingerprint = fingerprint_native_claude_source(root, portable=portable)
     except ClaudeNativePluginError:
         return _Ineligible(
             "it contains a symlink or an unreadable file, which an intact copy cannot carry",
-            f"Ask the publisher to replace symlinks with regular files, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to replace symlinks with regular files, {exclude}",
             name,
         )
     return manifest, name, fingerprint
 
 
-def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible | None:
-    """Name a capability this route cannot resolve or vet, else ``None``."""
+def _unsupported_capability(
+    root: Path, manifest: dict[str, Any], *, route: str = "declared"
+) -> _Ineligible | None:
+    """Name a capability this route cannot resolve or vet, else ``None``.
+
+    *route* picks the remedy's exclusion step: ``"local-bundle"`` names the reinstall.
+    """
+    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
     if manifest.get("dependencies"):
         return _Ineligible(
             "it declares plugin dependencies, which APM cannot resolve yet",
-            f"Install each required plugin as its own dependency, {_EXCLUDE_CLAUDE}",
+            f"Install each required plugin as its own dependency, {exclude}",
         )
     unknown = [
         key
@@ -519,7 +580,7 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
         return _Ineligible(
             "it ships " + ", ".join(sorted(unknown) + unsupported) + ", which APM cannot vet "
             "for Claude (supported: commands, skills, agents, hooks, bin/, MCP and LSP servers)",
-            f"Ask the publisher to drop them, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to drop them, {exclude}",
         )
     malformed = next(
         (f for f in _STRING_ONLY_FIELDS if not isinstance(manifest.get(f, ""), str)), None
@@ -530,13 +591,13 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
         else _escaping_component_path(root, manifest)
     )
     if escaping is not None:
-        return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}")
+        return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {exclude}")
     reserved = _reserved_server_name(root, manifest)
     if reserved is not None:
         return _Ineligible(
             f"its server name '{reserved}' is a reserved object key "
             "(__proto__, constructor, prototype)",
-            f"Ask the publisher to rename the server, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to rename the server, {exclude}",
         )
     return None
 
@@ -567,11 +628,14 @@ def native_claude_harnesses(
     targets: list[Any],
     scope: Any,
     skill_subset: tuple[str, ...] | None,
+    personal: Collection[str] = (),
 ) -> set[str]:
     """The Claude harnesses that load *package_info* whole as a native plugin (empty: loose).
 
     The one decision of the native Claude route, read by the plan and by the
     install trust question, which must ask for the whole-plugin pin (#6802).
+    *personal* are the developer's own harnesses: they never make a packed bundle
+    native, so install and the audit replay (which has none) take one route.
     """
     user_scope = is_user_scope(scope)
     harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
@@ -588,17 +652,96 @@ def native_claude_harnesses(
         and reference.is_virtual
         and has_normalized_plugin_skill_sources_receipt(root)
     )
-    # At project scope only a complete Claude-format plugin goes native; any
-    # other plugin (an `apm pack` bundle with a root plugin.json) and a
-    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
-    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope
-        and (
-            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
-        )
-    ):
+    if package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual:
+        return set()
+    if user_scope:
+        return harnesses
+    # At project scope a Claude plugin with a manifest goes native (an `apm pack`
+    # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
+    # which a whole-plugin load cannot honor, deploys loose.
+    # A packed bundle's sealed root manifest counts for a Claude target (D6 = B); with
+    # no Claude target every bundle keeps 1.0.0's route (QL 07:18).
+    sealed_root = is_local_source(package_info) and CLAUDE in harnesses - set(personal)
+    manifest = claude_manifest_path(root, sealed_root=sealed_root)
+    if manifest is None or has_skill_selection(skill_subset):
+        return set()
+    if manifest == root / "plugin.json" and getattr(package_info, "replay_recorded_loose", False):
+        # Audit judges the deployment the lock records (Regent A): a bundle 1.0.0
+        # installed loose replays loose until the next install switches it.
+        package_info.replay_route_switch = True
         return set()
     return harnesses
+
+
+def note_marketplace_provenance(package_info: Any, provenance: Any, lockfile: Any) -> None:
+    """Mark *package_info*'s reference as marketplace-resolved when this install's
+    marketplace provenance or its lock row records the marketplace that chose it: a
+    local catalog resolves to a plain local path (QL 03:07)."""
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not getattr(reference, "is_local", False):
+        return
+    key = reference.get_unique_key()
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if key in (provenance or {}) or getattr(row, "discovered_via", None):
+        reference.marketplace_resolved = True
+
+
+def is_local_source(package_info: PackageInfo) -> bool:
+    """Whether *package_info* comes from a local path (``apm install <bundle>`` or a
+    declared ``path:``): only there does an ``apm pack`` bundle's sealed root
+    ``plugin.json`` count as its manifest (D6 = B, QL 03:07). A git or marketplace
+    dependency keeps 1.0.0's route."""
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not getattr(reference, "is_local", False):
+        return False
+    # A marketplace entry resolved to a local folder is still marketplace-declared.
+    return not (
+        getattr(reference, "is_marketplace", False)
+        or getattr(reference, "marketplace_resolved", False)
+        or getattr(reference, "marketplace_name", None)
+    )
+
+
+def loads_whole_at_project(root: Path) -> bool:
+    """Whether a project install loads *root* whole: a Claude plugin with a manifest.
+
+    The manifest is ``.claude-plugin/plugin.json``, or the root ``plugin.json`` an
+    ``apm pack`` bundle seals (:func:`claude_manifest_path`); APM's copy of such a
+    plugin carries the materialized ``.claude-plugin/plugin.json`` (D6 = B).
+    """
+    return claude_manifest_path(root) is not None
+
+
+def materializes_manifest(root: Path) -> bool:
+    """Whether APM's native copy of *root* gets ``.claude-plugin/plugin.json`` written:
+    its manifest is the sealed root ``plugin.json`` of an ``apm pack`` bundle."""
+    return claude_manifest_path(root) == Path(root) / "plugin.json"
+
+
+def local_bundle_native_refusal(
+    root: Path, *, bundle_format: str | None, targets: list[Any], scope: Any
+) -> str | None:
+    """Why the Claude plugin a ``--format claude-plugin`` bundle carries cannot load whole.
+
+    The decision and admission are the declared route's (:func:`native_claude_harnesses`,
+    :func:`_intact_source`, :func:`_unsupported_capability`); where a declared dependency
+    parks with a warning, ``apm install <bundle>`` fails with this reason, because
+    nothing the command named was installed. ``None``: no refusal.
+    """
+    from apm_cli.bundle.formats import BundleFormat
+
+    user_scope = is_user_scope(scope)
+    if bundle_format != BundleFormat.CLAUDE_PLUGIN.value:
+        return None
+    if not plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {t.name for t in targets}:
+        return None
+    if claude_manifest_path(root) is None or (not user_scope and not loads_whole_at_project(root)):
+        return None  # not a whole Claude plugin here: the loose route, as on 1.0.0
+    intact = _intact_source(root, None, portable=not user_scope, route="local-bundle")
+    if isinstance(intact, _Ineligible):
+        return f"{intact.why}. {intact.step}."
+    unsupported = _unsupported_capability(root, intact[0], route="local-bundle")
+    return None if unsupported is None else f"{unsupported.why}. {unsupported.step}."
 
 
 def loads_whole(target_names: Collection[str], harnesses: Collection[str]) -> bool:
@@ -624,6 +767,7 @@ def plan_native_claude_plugin(
     deployed: Any = None,
     bin_denied: str | None = None,
     transitive: bool = False,
+    personal: Collection[str] = (),
 ) -> ClaudeNativePlugin | None:
     """Admit a complete, approved plugin without altering native selection.
 
@@ -651,7 +795,11 @@ def plan_native_claude_plugin(
     """
     user_scope = is_user_scope(scope)
     harnesses = native_claude_harnesses(
-        package_info, targets=targets, scope=scope, skill_subset=skill_subset
+        package_info,
+        targets=targets,
+        scope=scope,
+        skill_subset=skill_subset,
+        personal=personal,
     )
     if not harnesses:
         return None
@@ -676,7 +824,9 @@ def plan_native_claude_plugin(
             parked_status=status,
         )
 
-    intact = _intact_source(root, skill_subset, portable=not user_scope)
+    intact = _intact_source(
+        root, skill_subset, portable=not user_scope, sealed_root=is_local_source(package_info)
+    )
     if isinstance(intact, _Ineligible):
         return park(intact.why, intact.step, intact.name or root.name)
     manifest, name, fingerprint = intact
@@ -788,6 +938,92 @@ def native_service_runtimes(
     return frozenset()
 
 
+def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
+    """Refuse an explicit local bundle's MCP or LSP servers another owner holds (#7232).
+
+    The native route asks the loose route's owner decisions
+    (:func:`refuse_mcp_owner_conflicts`, :func:`refuse_bundle_lsp_owner_conflicts`)
+    before it declares anything. A bundle the lock does not record yet owns no
+    server; a recorded one owns the servers it recorded under its own token.
+    """
+    install_path = getattr(package_info, "install_path", None)
+    package = getattr(package_info, "package", None)
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    if lockfile is None or package is None or install_path is None:
+        return
+    if not is_local_source(package_info):
+        return
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+
+    names = {dependency.name for dependency in package.get_mcp_dependencies()}
+    lsp = list(package.get_lsp_dependencies())
+    bundle = detect_local_bundle(Path(install_path)) if (names or lsp) else None
+    if bundle is None:
+        return
+    key = package_info.dependency_ref.get_unique_key()
+    refuse_bundle_server_owners(
+        lockfile,
+        mcp_names=names,
+        lsp=lsp,
+        recorded=[key] if lockfile.get_dependency(key) is not None else [],
+        package_name=package.name,
+        package_dir=Path(install_path),
+        package_id=bundle.package_id,
+    )
+
+
+def refuse_bundle_server_owners(
+    lockfile: Any,
+    *,
+    mcp_names: Any,
+    lsp: list[Any],
+    recorded: list[str],
+    package_name: str,
+    package_dir: Path,
+    package_id: str,
+    inventory: tuple[Path, Path] | None = None,
+) -> None:
+    """The one identity rule for a local bundle's MCP and LSP server names (#7232).
+
+    A bundle the scope already declares (its *recorded* lock keys) owns the servers it
+    recorded; any other is the bundle an earlier loose install recorded under the loose
+    route's identity, its package id, so its own servers never conflict. *inventory*
+    (modules dir, lock dir) also holds names another locked package declares while its
+    servers are not yet live (QL 07:04).
+    """
+    from apm_cli.install.lsp.integration import (
+        declared_lsp_owners,
+        package_lsp_owner,
+        refuse_bundle_lsp_owner_conflicts,
+    )
+    from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
+    from apm_cli.integration.mcp_config_view import (
+        bundle_mcp_owner_token,
+        mcp_package_owner,
+        recorded_declaration_fingerprints,
+    )
+
+    token = (
+        mcp_package_owner(package_name, package_dir=package_dir)
+        if recorded
+        else bundle_mcp_owner_token(package_id)
+    )
+    if inventory is None:
+        refuse_mcp_owner_conflicts(lockfile, mcp_names, token)
+    else:
+        own = recorded_declaration_fingerprints(lockfile, recorded, *inventory)
+        refuse_mcp_owner_conflicts(lockfile, mcp_names, token, own_parked=own)
+    owners = {package_lsp_owner(key) for key in recorded}
+    rest = [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) not in owners]
+    if inventory is None or not lsp:
+        refuse_bundle_lsp_owner_conflicts(lockfile, rest, package_id)
+        return
+    from apm_cli.deps.lockfile import get_lockfile_path
+
+    declared = declared_lsp_owners(inventory[0], get_lockfile_path(inventory[1]), recorded)
+    refuse_bundle_lsp_owner_conflicts(lockfile, rest, package_id, declared=declared)
+
+
 def queue_native_claude(
     ctx: Any, package_name: str, plugin: Any, diagnostics: Any, whole_package: Any = None
 ) -> None:
@@ -800,6 +1036,7 @@ def queue_native_claude(
     """
     if plugin is None or ctx is None:
         return
+    refuse_owned_bundle_servers(ctx, whole_package)
     native_keys = getattr(ctx, "claude_native_keys", None)
     if native_keys is not None:
         native_keys.add(package_name)

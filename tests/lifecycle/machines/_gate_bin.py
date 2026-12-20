@@ -230,10 +230,16 @@ class GateBin(StepRunner):
             def change() -> None:
                 config = self.bench.world.apm_home / "config.json"
                 data = json.loads(config.read_text(encoding="utf-8"))
+                dropped = []
                 for store in ("allow", "deny"):
                     entries = (data.get("executables") or {}).get(store) or {}
                     for key in [k for k in entries if PLUGIN in k]:
                         del entries[key]
+                        dropped.append(key)
+                # A modelled decision must be found and removed, never a silent no-op.
+                assert dropped or self.state.decision is None, (
+                    f"no decision on {PLUGIN} to revoke in {data.get('executables')}"
+                )
                 config.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
             self.edit("revoke-" + PLUGIN, change)
