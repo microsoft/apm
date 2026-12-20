@@ -5048,6 +5048,20 @@
       ]
     },
     {
+      "id": "src/apm_cli/integration/hook_merge_keeps.py::_name_withheld | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "J32:8",
+      "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
+    },
+    {
+      "id": "src/apm_cli/integration/hook_merge_keeps.py::_name_withheld | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J07:11",
+      "outcome": "the user lockfile records the declaration kept: ~/.apm/apm.lock.yaml has discovered_via: lifecycle-mirror and no longer lifecycle-market"
+    },
+    {
       "id": "src/apm_cli/integration/hook_shared_scope.py::_name_kept_for_unreadable | apm install",
       "command": "apm install",
       "placeholders": [],
