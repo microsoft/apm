@@ -10,10 +10,14 @@
     "hooks.translatable_guard_kept"
   ],
   "why_missed": "the bundle hook cells always created the harness root first, and the one cell with a missing CODEX_HOME pinned the silent skip as expected; no cell compared the bundle route with the registry route for a selected target whose root is missing",
-  "negative_control": "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_target_the_user_did_not_select_gets_no_root",
+  "negative_control": "Red on main: in Cloud A's world (main 9168c1d9, targets [codex], CODEX_HOME absent) the bundle install exits 0 with no root and no hooks, so test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks[codex-manifest] fails at its root-and-hooks assertion. Mutation: restoring deploy_put_back_on_failure() in place of deploy_with_selected_roots in install/local_bundle_handler.py turns the same matrix cells red. test_a_target_the_user_did_not_select_gets_no_root stays green on both.",
   "regression_tests": [
     "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks",
     "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_missing_codex_home",
-    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_the_registry_route_creates_the_same_root"
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_the_registry_route_creates_the_same_root",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_targets_that_need_no_existing_root_behave_as_before",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_auto_detected_target_plans_what_it_installs",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_target_the_user_did_not_select_gets_no_root",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_existing_root_is_kept"
   ]
 }

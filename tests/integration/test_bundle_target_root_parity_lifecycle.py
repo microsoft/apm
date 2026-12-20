@@ -110,6 +110,33 @@ def _install(world: MarketplacePackWorld, bundle: Path, select: list[str], *extr
     return _apm(world, "install", "-g", str(bundle), *select, *extra, expect=0)
 
 
+def _apm_state(world: MarketplacePackWorld) -> tuple[str, ...]:
+    """APM's own bookkeeping, which no dry-run list names."""
+    home = world.isolated.home.relative_to(world.isolated.root).as_posix()
+    return (f"{home}/.apm/", f"{home}/.apm-local/", f"{home}/.cache/")
+
+
+def _written(world: MarketplacePackWorld, before: dict[str, str]) -> set[Path]:
+    """Every file the command changed, outside APM's own bookkeeping."""
+    root, keep = world.isolated.root, _apm_state(world)
+    return {
+        root / c
+        for c in _changed(before, _state(world))
+        if not f"{c}/".startswith(keep) and (root / c).is_file()
+    }
+
+
+def _plan(world: MarketplacePackWorld, planned) -> set[Path]:
+    home = world.isolated.home
+    return {p if p.is_absolute() else home / p for p in _listed(planned.stdout)}
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    if not root.is_dir():
+        return {}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
 @pytest.mark.parametrize("select", ["manifest", "flag"])
 @pytest.mark.parametrize("target", _ROOT_NEEDED)
 def test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks(
@@ -124,17 +151,18 @@ def test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks(
     planned = _install(world, bundle, flag, "--dry-run")
 
     assert _state(world) == before, evidence(planned)
-    listed = {p if p.is_absolute() else world.isolated.home / p for p in _listed(planned.stdout)}
     installed = _install(world, bundle, flag)
 
     hooks = _hook_files(root)
     assert root.is_dir() and hooks, evidence(installed)
-    assert hooks <= listed, evidence(planned)  # the dry run lists the hook writes
+    # The dry run lists exactly the install's write set, the hook writes included.
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
     assert "not a primitive file APM deploys" not in installed.stdout, evidence(installed)
     again = _state(world)
     _install(world, bundle, flag)
-    home_state = (f"{world.isolated.home.relative_to(world.isolated.root).as_posix()}/.apm/",)
-    assert not {c for c in _changed(again, _state(world)) if not c.startswith(home_state)}
+    assert not {
+        c for c in _changed(again, _state(world)) if not f"{c}/".startswith(_apm_state(world))
+    }
 
 
 def test_a_bundle_creates_a_missing_codex_home(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -149,21 +177,35 @@ def test_a_bundle_creates_a_missing_codex_home(tmp_path: Path, apm_binary_path: 
     installed = _install(world, bundle, [])
 
     assert (profile / "hooks.json").is_file(), evidence(installed)
-    assert profile / "hooks.json" in _listed(planned.stdout), evidence(planned)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
     assert not (world.isolated.home / ".codex").exists()
+    again = _state(world)
+    _install(world, bundle, [])
+    assert not {
+        c for c in _changed(again, _state(world)) if not f"{c}/".startswith(_apm_state(world))
+    }
 
 
-@pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
+@pytest.mark.parametrize("target", _ROOT_NEEDED)
 def test_the_registry_route_creates_the_same_root(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """Control: a local package (the registry route) gets the same root and hooks."""
-    world, _bundle = _world(tmp_path, apm_binary_path, target)
+    """Parity: a local package (the registry route) and its bundle write the same root files.
+
+    The hook scripts are byte-equal; a merged config and its sidecar name their
+    owner (the package or the bundle), so those are compared by path.
+    """
+    world, _bundle = _world(tmp_path / "registry", apm_binary_path, target)
     producer = world.isolated.work_root / "hookpkg"
-
     installed = _apm(world, "install", "-g", str(producer), expect=0)
+    bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
+    bundled = _install(bundled_world, bundle, [])
 
-    assert _hook_files(_root(world, target)), evidence(installed)
+    registry, local = _tree(_root(world, target)), _tree(_root(bundled_world, target))
+    assert registry and set(registry) == set(local), f"{evidence(installed)}\n{evidence(bundled)}"
+    scripts = [rel for rel in registry if not rel.endswith(".json")]
+    assert scripts, sorted(registry)
+    assert {rel: registry[rel] for rel in scripts} == {rel: local[rel] for rel in scripts}
 
 
 @pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
@@ -183,12 +225,37 @@ def test_an_existing_root_is_kept(tmp_path: Path, apm_binary_path: Path, target:
 def test_targets_that_need_no_existing_root_behave_as_before(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
+    """Controls, as on main: a root-creating writer deploys its hooks, others write none."""
     world, bundle = _world(tmp_path, apm_binary_path, target)
+    before = _state(world)
 
     planned = _install(world, bundle, [], "--dry-run")
+    assert _state(world) == before, evidence(planned)
     installed = _install(world, bundle, [])
 
     assert planned.returncode == installed.returncode == 0, evidence(installed)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
+    hooks = _hook_files(_root(world, target)) if target in _user_profiles() else set()
+    assert bool(hooks) is (target in _ROOT_CREATING), evidence(installed)
+
+
+@pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
+def test_an_auto_detected_target_plans_what_it_installs(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """No targets: and no --target: an existing root is detected, and the plan (which
+    treats a selected target as explicit) lists exactly what the install writes."""
+    world, bundle = _world(tmp_path, apm_binary_path, target, manifest_targets=False)
+    root = _root(world, target)
+    root.mkdir(parents=True)
+    before = _state(world)
+
+    planned = _install(world, bundle, [], "--dry-run")
+    assert _state(world) == before, evidence(planned)
+    installed = _install(world, bundle, [])
+
+    assert _hook_files(root), evidence(installed)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
 
 
 @pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
