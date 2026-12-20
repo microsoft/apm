@@ -36,6 +36,7 @@ from .local_bundle_paths import bundle_rule_format_id as _bundle_rule_format
 from .local_bundle_paths import bundle_slug_validation_error as _bundle_slug_error
 from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack_files
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
+from .local_bundle_paths import report_bundle_skip as _report_skip
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
@@ -1017,11 +1018,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    if diagnostics is not None:
-                        diagnostics.warn(message=_skip_warning, package=str(slug))
-                    elif logger is not None:
-                        logger.warning(_skip_warning)
-                    skipped += 1
+                    skipped += _report_skip(_skip_warning, src, diagnostics, logger, str(slug))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
