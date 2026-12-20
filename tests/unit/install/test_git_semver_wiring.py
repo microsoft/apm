@@ -45,6 +45,10 @@ def _make_dep_ref(*, reference="^1.2.0", source="github", is_local=False, artifa
     )
 
 
+class _StopAtSelect(Exception):
+    """Raised by a fake transport selector once it has seen the candidate URL."""
+
+
 class TestMaybeResolveGitSemver:
     @pytest.mark.parametrize(
         ("source", "is_local", "artifactory_prefix", "reference", "expected"),
@@ -311,15 +315,10 @@ class TestMaybeResolveGitSemver:
         )
         dep.explicit_scheme = None
         selector = MagicMock()
-        selector.select.return_value = TransportPlan(
-            attempts=[TransportAttempt(scheme="ssh", use_token=False, label="SSH")],
-            strict=True,
-        )
+        # Stop at the transport choice: the candidate is decided, nothing is resolved.
+        selector.select.side_effect = _StopAtSelect
 
-        with (
-            patch("apm_cli.marketplace.ref_resolver.RefResolver"),
-            patch("apm_cli.deps.git_semver_resolver.GitSemverResolver"),
-        ):
+        with pytest.raises(_StopAtSelect):
             _maybe_resolve_git_semver(
                 dep_ref=dep,
                 existing_lockfile=None,
