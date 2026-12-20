@@ -381,6 +381,10 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
         client = ClientFactory.create_client(target, project_root=project, user_scope=False)
         config = Path(client.peek_config_path())
         assert config.is_file(), evidence(first)  # the reported write is real
+        # Guard: every "wrote:" line names a file the install left behind.
+        reported = re.findall(r"wrote: (\S+)", first.stdout + first.stderr)
+        assert reported, evidence(first)
+        assert [p for p in reported if not (project / Path(p).expanduser()).is_file()] == []
         assert _SERVER["name"] in config.read_text(encoding="utf-8"), evidence(first)
         configs[route] = config.relative_to(project).as_posix()
     assert configs["bundle"] == configs["registry"]
