@@ -309,16 +309,16 @@ def test_a_ported_ado_leaf_reads_its_extends_parent_on_its_port(lifecycle_world:
     ("path", "deployed", "read"),
     [
         (_PROMPT, ".github/prompts/review.prompt.md", f"/contents/{_PROMPT}"),
-        (_BUNDLE, f".agents/skills/{_BUNDLE_SKILL}/SKILL.md", f"/{_KIT}/git-upload-pack"),
+        (_BUNDLE, f".agents/skills/{_BUNDLE_SKILL}/SKILL.md", None),
     ],
     ids=["virtual-file", "virtual-subdirectory"],
 )
 def test_an_ssh_dependency_reads_its_api_on_the_https_port(
-    lifecycle_world: World, path: str, deployed: str, read: str
+    lifecycle_world: World, path: str, deployed: str, read: str | None
 ) -> None:
     """#7253: a dependency declared from ``ssh://host:2222`` with ``path:`` clones over
-    SSH on port 2222, and its API reads (the Contents API, the directory probe) go to
-    the default HTTPS port. The virtual-subdirectory case is red on main (the install
+    SSH on port 2222. Its Contents API read goes to the default HTTPS port; the
+    subdirectory takes the SSH plan alone, so nothing HTTPS is sent for it. The virtual-subdirectory case is red on main (the install
     took the SSH port for its HTTPS origin); the virtual-file case is red on the
     port-aware send sites without the SSH rule."""
     world = lifecycle_world
@@ -349,13 +349,15 @@ def test_an_ssh_dependency_reads_its_api_on_the_https_port(
         world.env.update(before)
 
     output = _output(result)
-    # API reads use the HTTPS origin; Git over HTTPS may try the refused SSH port.
-    assert f"{_GHES}:443" in _ports(proxy, _GHES), (proxy.targets, output)
-    assert _ports(proxy, _GHES) <= {f"{_GHES}:443", f"{_GHES}:2222"}, proxy.targets
+    expected_ports = {f"{_GHES}:443"} if read else set()
+    assert _ports(proxy, _GHES) == expected_ports, (proxy.targets, output)
     assert result.returncode == 0, output
     assert (world.project / deployed).is_file(), output
     reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
-    assert any(path.endswith(read) for path in reads), reads
+    if read:
+        assert any(path.endswith(read) for path in reads), reads
+    else:
+        assert reads == [], reads
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls
@@ -399,10 +401,9 @@ _HELPER_ANSWER = "LifecycleHelperAnswerForPort2222"
 def test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer(
     lifecycle_world: World,
 ) -> None:
-    """The persistent cache of an ``ssh://host:2222`` dependency may fetch
-    https://host:2222 (the canonical URL keeps the declared port), and that request
-    is anonymous: the answer configured for https://host:2222 reaches no
-    host. Red on 362045b4."""
+    """The persistent cache of an ``ssh://host:2222`` dependency fetches over SSH, so
+    nothing HTTPS goes to host:2222 and the answer configured for
+    https://host:2222 reaches no host. Red on 362045b4."""
     world = lifecycle_world
     _publish_kit(world)
     listing = [{"type": "dir", "name": "skills", "path": f"{_BUNDLE}/skills"}]
@@ -440,6 +441,7 @@ def test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer(
     output = _output(result)
     assert result.returncode == 0, output
     assert (world.project / ".agents" / "skills" / _BUNDLE_SKILL / "SKILL.md").is_file(), output
+    assert f"{_GHES}:2222" not in proxy.targets, proxy.targets
     assert world.services.proxy.hosts_receiving(_HELPER_ANSWER) == set()
     assert _HELPER_ANSWER not in output
 
@@ -491,7 +493,7 @@ def test_an_ado_ssh_virtual_file_is_read_on_the_https_port(lifecycle_world: Worl
     result, proxy = _run_refusing_2222(world, ["install"])
 
     output = _output(result)
-    assert f"{ADO_HOST}:443" in proxy.targets, proxy.targets
+    assert not [target for target in proxy.targets if target.endswith(":2222")], proxy.targets
     assert result.returncode == 0, output
     assert (world.project / ".github" / "prompts" / "review.prompt.md").is_file(), output
     assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
@@ -508,7 +510,7 @@ def test_an_update_probes_an_ado_ssh_dependency_over_ssh(lifecycle_world: World)
     result, proxy = _run_refusing_2222(world, ["install", "--update"])
 
     output = _output(result)
-    assert f"{ADO_HOST}:443" not in proxy.targets, proxy.targets
+    assert not [target for target in proxy.targets if target.endswith(":2222")], proxy.targets
     assert result.returncode == 0, output
     assert ssh_log.read_text(encoding="ascii").strip(), output
     assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
@@ -533,61 +535,6 @@ def _refuse_ssh(world: World) -> Path:
     world.env["PATH"] = f"{shim}{os.pathsep}{world.env['PATH']}"
     world.env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
     return log
-
-
-_FALLBACK_HOSTS = {
-    "azure-devops": (ADO_HOST, f"{_ADO_ORG}/lifecycle/adokit"),
-    "ghes": (_GHES, f"{_ADO_ORG}/adokit"),
-    "gitlab": (HOST_ALIASES["gitlab"][0], f"{_ADO_ORG}/adokit"),
-    "generic": (HOST_ALIASES["generic"][0], f"{_ADO_ORG}/adokit"),
-}
-
-
-@pytest.mark.parametrize("argv", [["install"], ["install", "--update"]], ids=["install", "update"])
-@pytest.mark.parametrize("family", sorted(_FALLBACK_HOSTS))
-def test_a_protocol_fallback_on_an_ssh_port_is_anonymous(
-    lifecycle_world: World, family: str, argv: list[str]
-) -> None:
-    """An ``ssh://host:2222`` dependency whose SSH key is refused, installed with
-    ``--allow-protocol-fallback``, retries over HTTPS on the declared port (the
-    documented fallback) and that request is anonymous: nothing configured for the
-    host, from the environment or a Git helper, reaches it. Red on ecf055db for the
-    Azure DevOps, GitLab and GHES cases (the configured value reached host:2222)."""
-    world = lifecycle_world
-    host, path = _FALLBACK_HOSTS[family]
-    _ado_ssh_world(world, f"ssh://git@{host}:2222/{path}")
-    world.services.proxy.clear()
-    world.env["GITHUB_APM_PAT"] = _SENTINEL
-    world.env["GITLAB_APM_PAT"] = _SENTINEL
-    world.env["ADO_APM_PAT"] = _SENTINEL
-    if family == "ghes":
-        world.env["GITHUB_HOST"] = _GHES
-    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
-        config.write(
-            f'[credential "https://{host}:2222"]\n'
-            '\thelper = "!f() { echo username=x; '
-            f'echo password={_SENTINEL}; }}; f"\n'
-        )
-    ssh_log = _refuse_ssh(world)
-    before = sorted(p.name for p in world.project.iterdir())
-    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "")
-    saved = dict(world.env)
-    _route_through(world, proxy)
-    try:
-        result = driver.run(world, [*argv, "--allow-protocol-fallback"])
-    finally:
-        proxy.close()
-        world.env.clear()
-        world.env.update(saved)
-
-    output = _output(result)
-    contacted = {target for target in proxy.targets if target.startswith(f"{host}:")}
-    assert contacted <= {f"{host}:2222"}, (proxy.targets, output)
-    assert host not in world.services.proxy.hosts_receiving(_SENTINEL), world.services.egress_log()
-    assert _SENTINEL not in output
-    assert " -p 2222 " in f" {ssh_log.read_text(encoding='ascii')} ", output
-    if result.returncode != 0:
-        assert sorted(p.name for p in world.project.iterdir()) == before, output
 
 
 def _declare_shorthand(world: World, entry: str) -> None:

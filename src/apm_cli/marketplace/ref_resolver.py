@@ -406,6 +406,7 @@ class RefResolver:
                 port=self._port,
             )
         from apm_cli.core.auth import AuthResolver
+        from apm_cli.core.ssh_origins import is_ssh_origin
 
         if self._git_env is not None:
             env = dict(self._git_env)
@@ -423,6 +424,11 @@ class RefResolver:
                 host_kind="ado",
                 base_env=env,
             )
+        if not use_ssh and is_ssh_origin(url):
+            # An HTTPS listing on an ssh:// port carries nothing configured (#7253).
+            from apm_cli.core.auth_chain import anonymous_git_env
+
+            env = anonymous_git_env(AuthResolver(), None)
         if use_ssh:
             from ..utils.git_env import clear_git_auth_env
 

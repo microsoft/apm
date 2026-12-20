@@ -30,7 +30,7 @@ import re
 from pathlib import Path
 
 from ..core.auth import AuthResolver
-from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
+from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog, attempt_git_env
 from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
 from ..core.tls_trust import tls_failure_guidance
 from ..deps.github_rate_limit import GitHubThrottleError, raise_for_github_throttle
@@ -488,7 +488,7 @@ def _validate_ado_git_package(
             )
         if attempt_ctx is None:
             raise RuntimeError("Git validation could not resolve host authentication policy")
-        probe_env = auth_resolver.git_env_for_remote(attempt_ctx, policy_url)
+        probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)
         attempts.append((attempt, probe_url, probe_env))
 
     if verbose_log:
@@ -603,7 +603,7 @@ def _validate_ado_git_package(
             None,
         )
         for attempt, probe_url, probe_env in attempts:
-            if is_ado and _scheme_of(probe_url) == "https":
+            if is_ado and _scheme_of(probe_url) == "https" and not attempt.anonymous:
                 outcome = _probe_ado_https(attempt, probe_url)
             else:
                 outcome = _probe_attempts([(attempt, probe_url, probe_env)])
@@ -695,7 +695,7 @@ def _validate_github_package(
     from ..deps.egress_route import EgressSurface, is_refused
 
     host = dep_ref.host or default_host()
-    port = dep_ref.port
+    port = dep_ref.https_port  # the REST API origin, never an ssh:// port (#7253)
     org = dependency_repository_owner(dep_ref)
     host_info = auth_resolver.classify_host(host, port=port)
 

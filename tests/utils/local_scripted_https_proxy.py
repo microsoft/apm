@@ -52,6 +52,8 @@ class ScriptedRequest:
     headers: tuple[tuple[str, str], ...]
     body: bytes
     status: int = 0
+    # The CONNECT port the request arrived on (#7269): an SSH port is not the API port.
+    port: int = 443
 
     @property
     def path(self) -> str:
@@ -209,8 +211,11 @@ class _OriginHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: _ScriptedServer
 
-    def __init__(self, request, client_address, server, *, target_host: str) -> None:
+    def __init__(
+        self, request, client_address, server, *, target_host: str, target_port: int = 443
+    ) -> None:
         self.target_host = target_host
+        self.target_port = target_port
         super().__init__(request, client_address, server)
 
     def log_message(self, _format: str, *_args: object) -> None:
@@ -241,6 +246,7 @@ class _OriginHandler(BaseHTTPRequestHandler):
             target=self.path,
             headers=tuple(self.headers.items()),
             body=self._read_body(),
+            port=self.target_port,
         )
         try:
             response = self.server.handlers[self.target_host](request)
@@ -270,11 +276,13 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         """Keep hermetic test output silent."""
 
     def do_CONNECT(self) -> None:
-        host = self.path.rsplit(":", 1)[0].lower()
+        host, _, port_text = self.path.rpartition(":")
+        host = host.lower()
+        port = int(port_text) if port_text.isdigit() else 443
         if host not in self.server.handlers:
             with self.server.observations_lock:
                 self.server.observations.append(
-                    ScriptedRequest(host, "CONNECT", self.path, (), b"")
+                    ScriptedRequest(host, "CONNECT", self.path, (), b"", port=port)
                 )
             self.send_error(502, "Hermetic fixture does not proxy external hosts")
             return
@@ -290,7 +298,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         try:
-            _OriginHandler(tls, self.client_address, self.server, target_host=host)
+            _OriginHandler(
+                tls, self.client_address, self.server, target_host=host, target_port=port
+            )
         except (ssl.SSLError, OSError):
             pass
         finally:
@@ -344,8 +354,13 @@ class ScriptedHttpsProxy:
             self._server.connects = 0
             self._server.requests = 0
 
-    def requests_to(self, host: str) -> tuple[ScriptedRequest, ...]:
-        return tuple(o for o in self.observations if o.host == host and o.method != "CONNECT")
+    def requests_to(self, host: str, port: int | None = None) -> tuple[ScriptedRequest, ...]:
+        """Requests answered for *host*, on any port or only on *port*."""
+        return tuple(
+            o
+            for o in self.observations
+            if o.host == host and o.method != "CONNECT" and port in (None, o.port)
+        )
 
     def clear(self) -> None:
         with self._server.observations_lock:
@@ -355,6 +370,14 @@ class ScriptedHttpsProxy:
         """Return every host that received *secret* in any header value."""
         return {
             observation.host
+            for observation in self.observations
+            if any(secret in value for value in observation.header_values())
+        }
+
+    def authorities_receiving(self, secret: str) -> set[str]:
+        """Return every ``host:port`` that received *secret* in any header value."""
+        return {
+            f"{observation.host}:{observation.port}"
             for observation in self.observations
             if any(secret in value for value in observation.header_values())
         }

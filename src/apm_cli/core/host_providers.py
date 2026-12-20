@@ -30,6 +30,8 @@ class GitTransportPolicy:
     preserve_config_isolation: bool = False
     suppress_credential_helpers: bool = False
     reject_https_downgrade: bool = False
+    # An origin declared by an ssh:// source: the child also gets an empty HOME.
+    isolate_home: bool = False
 
 
 @dataclass(frozen=True)
@@ -311,6 +313,17 @@ def git_transport_policy(host_kind: str, remote_url: str) -> GitTransportPolicy:
     suppresses every credential channel. Generic SSH is token-free and lets
     AuthResolver preserve its noninteractive SSH command.
     """
+    from .ssh_origins import is_ssh_origin
+
+    if is_ssh_origin(remote_url):
+        # The port came from an ssh:// source: nothing is attached (#7253).
+        return GitTransportPolicy(
+            use_resolved_credentials=False,
+            allow_native_credential_lookup=False,
+            preserve_config_isolation=True,
+            suppress_credential_helpers=True,
+            isolate_home=True,
+        )
     scheme = urllib.parse.urlsplit(remote_url).scheme.lower()
     if host_kind == "ado":
         return GitTransportPolicy(

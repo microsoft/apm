@@ -71,6 +71,7 @@
         "src/apm_cli/core/credential_handle.py",
         "src/apm_cli/core/host_providers.py",
         "src/apm_cli/core/listing_route.py",
+        "src/apm_cli/core/ssh_origins.py",
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",
@@ -150,8 +151,12 @@
     {
       "id": "git-cache-key-normalization",
       "decision": "Git repository cache-key normalization",
-      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key)",
-      "selectors": ["src/apm_cli/cache/url_normalize.py", "src/apm_cli/cache/git_cache.py"],
+      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key); deps/cache_remote.py (cache_remote: the one remote every persistent Git cache reader and writer keys and contacts for a dependency)",
+      "selectors": [
+        "src/apm_cli/cache/url_normalize.py",
+        "src/apm_cli/cache/git_cache.py",
+        "src/apm_cli/deps/cache_remote.py"
+      ],
       "guards": ["transport-platform-git-cache-identity"]
     },
     {

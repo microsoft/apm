@@ -115,7 +115,8 @@ _EGRESS_EXEMPTIONS: Mapping[tuple[str, str], tuple[int, str]] = MappingProxyType
             2,
             "shared download retry transport. Callers pass AuthResolver or RegistryConfig"
             " headers. redirect_base callers go through the redirect owner; allow_netrc=False"
-            " callers use the no-netrc session; other callers (GitHub contents, generic"
+            " callers use the no-netrc session; an origin an ssh:// source declared is sent"
+            " anonymously (_anonymous_for_ssh_origin); other callers (GitHub contents, generic"
             " hosts) still use requests defaults for netrc and redirects -- follow-up",
         ),
         ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate.try_raw_download"): (

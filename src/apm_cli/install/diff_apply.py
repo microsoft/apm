@@ -283,7 +283,9 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # The full run materializes the selected subdirectory: only a proven copy replays.
             raise Decline("virtual package copy missing")
         try:
-            checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
+            from ..deps.cache_remote import cache_remote
+
+            checkout = cache.get_checkout(cache_remote(ref), dep.resolved_ref, locked_sha=sha)
         except Exception:
             raise Decline("package not in the git cache") from None
         plan.append((checkout, install_path, sha))

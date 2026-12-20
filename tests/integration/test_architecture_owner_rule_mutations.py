@@ -6189,10 +6189,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
-        path="src/apm_cli/deps/github_downloader.py",
-        old="        if dep_ref is None or _ssh_derived(dep_ref):",
-        new="        if dep_ref is None:",
-        intent="A dependency's auth context is resolved for a port taken from its SSH URL.",
+        path="src/apm_cli/core/host_providers.py",
+        old="    if is_ssh_origin(remote_url):",
+        new="    if False:",
+        intent="The Git credential policy stops fencing origins declared by ssh:// sources.",
     ),
     MutationCase(
         guard_id="transport-platform-tls-trust-injection",
@@ -7340,10 +7340,86 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
-        path="src/apm_cli/deps/download_strategies.py",
-        old='anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)',
-        new="anonymous = False",
-        intent="A GitLab HTTPS attempt on an SSH-derived port is not anonymous.",
+        path="src/apm_cli/models/dependency/reference.py",
+        old="            note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)\n",
+        new="",
+        intent="An ssh:// dependency's port is no longer noted as an SSH origin.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/transport_selection.py",
+        old="        return _fence_ssh_port(dep_ref, plan)\n",
+        new="        return plan\n",
+        intent="The transport plan stops marking HTTPS attempts on an ssh:// port anonymous.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/auth_chain.py",
+        old="    isolate_home(env)\n    return env\n",
+        new="    return env\n",
+        intent="The anonymous Git environment keeps the user's home directory files.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/install/validation.py",
+        old="probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)",
+        new="probe_env = auth_resolver.git_env_for_remote(attempt_ctx, policy_url)",
+        intent="Package validation probes a marked attempt with the host's configured access.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="                return anonymous_git_env(host.auth_resolver, None)\n",
+        new="                return host._build_noninteractive_git_env()\n",
+        intent="The clone runs a marked attempt with the downloader's own environment.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            if attempt.anonymous:\n",
+        new="            if attempt.anonymous and False:\n",
+        intent="The clone keeps the anonymous branch but never takes it.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            if attempt.anonymous:\n                from ..core.auth_chain",
+        new=(
+            "            if attempt.use_token and dep_auth_ctx is not None:\n"
+            "                return host.auth_resolver.git_env_for_remote(dep_auth_ctx, attempt_url)\n"
+            "            if attempt.anonymous:\n                from ..core.auth_chain"
+        ),
+        intent="The clone builds the host's access env before it checks the anonymous mark.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/github_downloader_validation.py",
+        old="    if is_ado and not anonymous_https:\n",
+        new="    if is_ado:\n",
+        intent="Azure DevOps validation of an ssh:// port probes HTTPS with the host's access.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/auth_chain.py",
+        old="    resolver._inherit_ambient_github_tls(env)\n",
+        new="",
+        intent="The anonymous Git environment drops the user's TLS trust configuration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/lockfile.py",
+        old="            transport_unknown=self.port not in (None, 443) and not self.source,\n",
+        new="",
+        intent="A lock row on a port no manifest declares replays with the host's access.",
     ),
     MutationCase(
         guard_id="transport-platform-https-api-port",
@@ -7371,6 +7447,52 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Requests sent to an origin an ssh:// source declared go anonymously at send time,
+# and the GitLab REST read uses the HTTPS origin (#7269); these edges extend the
+# existing guards and allocate no competing one.
+SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/http_credentials.py",
+        old='        kept = _anonymous_for_ssh_origin(request.url or "", request.headers)\n',
+        new="        kept = None\n",
+        intent="A scoped session sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            host, port=dep_ref.https_port, host_type=dep_ref.host_type\n",
+        new="            host, port=dep_ref.port, host_type=dep_ref.host_type\n",
+        intent="The GitLab REST read of an ssh:// dependency goes to its SSH port.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-cache-identity",
+        rule_id="transport-platform-git-cache-identity",
+        path="src/apm_cli/deps/tiered_ref_resolver.py",
+        old="        recorded, sha = self._git_cache.read_resolved_ref(remote, ref)\n",
+        new="        recorded, sha = self._git_cache.read_resolved_ref(dep_ref.to_github_url(), ref)\n",
+        intent="Tiered ref lookups read a cache key the cache writer never fills.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            anonymous = _anonymous_for_ssh_origin(url, headers or {})\n",
+        new="            anonymous = None\n",
+        intent="The shared download retry sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/ssh_origins.py",
+        old='    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))\n',
+        new="",
+        intent="An isolated child resolves the user's ~/ TLS paths inside the empty home.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
@@ -7378,6 +7500,7 @@ _EDGE_MUTATIONS = (
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
     + POLICY_ORIGIN_EDGE_MUTATIONS
+    + SSH_ORIGIN_SEND_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

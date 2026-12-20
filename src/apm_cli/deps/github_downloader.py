@@ -68,11 +68,11 @@ from .git_remote_ops import (
     sort_remote_refs,
 )
 from .github_rate_limit import GitHubThrottleError
+from .host_backends import anonymous_https_transport as _anonymous_https
 from .host_backends import ssh_derived_https_port as _ssh_derived
 from .transport_selection import (
     ProtocolPreference,
     TransportSelector,
-    initial_transport_scheme,
 )
 from .virtual_file import materialize_virtual_file_package
 
@@ -300,20 +300,14 @@ class GitHubPackageDownloader:
         return GitAuthEnvBuilder.subprocess_env_dict(self.git_env)
 
     def _persistent_cache_remote(self, dep_ref: DependencyReference, repository_url: str) -> str:
-        """Return the remote the persistent Git cache contacts for ``dep_ref``.
+        """Return the remote the persistent Git cache keys and contacts for ``dep_ref``.
 
-        An SSH-declared dependency on a non-GitHub, non-ADO host keeps its
-        declared SSH transport so a cold cache never tries HTTPS first (#3513).
-        Every other dependency keeps the canonical ``repository_url``.
+        One owner for every cache reader and writer (``deps/cache_remote.py``).
         """
-        from .host_backends import backend_for
+        from .cache_remote import cache_remote
 
-        if dep_ref.artifactory_prefix or initial_transport_scheme(dep_ref) != "ssh":
-            return repository_url
-        backend = backend_for(dep_ref, self.auth_resolver)
-        if backend.is_github_family or backend.kind == "ado":
-            return repository_url
-        return self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+        remote = cache_remote(dep_ref, self.auth_resolver)
+        return repository_url if remote == dep_ref.to_github_url() else remote
 
     def _cache_git_env(
         self, dep_ref: DependencyReference, remote_url: str | None = None
@@ -340,6 +334,12 @@ class GitHubPackageDownloader:
                 base_env=self.git_env,
             )
 
+        if _anonymous_https(dep_ref):
+            from ..core.auth_chain import anonymous_git_env
+
+            return GitAuthEnvBuilder.subprocess_env_dict(
+                anonymous_git_env(self.auth_resolver, None)
+            )
         auth_ctx = self._resolve_dep_auth_ctx(dep_ref)
         if remote_url is None:
             remote_url = self._build_repo_url(
@@ -373,19 +373,6 @@ class GitHubPackageDownloader:
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
-        if cache_remote == repository_url and _ssh_derived(dep_ref):
-            # The https:// canonical remote carries the SSH port: it goes anonymously,
-            # with Git helpers suppressed (#7253).
-            env = self._build_noninteractive_git_env(suppress_credential_helpers=True)
-            checkout = cache.get_checkout(
-                cache_remote,
-                ref,
-                locked_sha=locked_sha,
-                env=GitAuthEnvBuilder.subprocess_env_dict(env),
-                sparse_paths=sparse_paths,
-                label=dep_ref.get_unique_key(),
-            )
-            return checkout
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
@@ -394,6 +381,7 @@ class GitHubPackageDownloader:
             )
             is True
             and not dep_ref.is_insecure
+            and not _ssh_derived(dep_ref)
         ):
             org = dependency_repository_owner(dep_ref)
 
@@ -443,7 +431,7 @@ class GitHubPackageDownloader:
             and dep_ref.reference
             and resolver.remotely_resolved(dep_ref, locked_sha) is True
         ):
-            cache.remember_resolved_ref(repository_url, dep_ref.reference, locked_sha)
+            cache.remember_resolved_ref(cache_remote, dep_ref.reference, locked_sha)
         return checkout
 
     def _setup_git_environment(self) -> dict[str, Any]:
@@ -605,8 +593,8 @@ class GitHubPackageDownloader:
         """
         if dep_ref is None:
             return self.github_token
-        if _ssh_derived(dep_ref):
-            return None  # a port taken from an SSH URL goes anonymously (#7253)
+        if _anonymous_https(dep_ref):
+            return None  # an ssh:// or unrecovered port goes anonymously (#7253)
 
         if self._is_generic_dependency_host(dep_ref):
             return None
@@ -622,8 +610,8 @@ class GitHubPackageDownloader:
         Returns the AuthContext from AuthResolver, or None for generic hosts
         or when no dep_ref is provided.
         """
-        if dep_ref is None or _ssh_derived(dep_ref):
-            return None  # a port taken from an SSH URL goes anonymously (#7253)
+        if dep_ref is None or _anonymous_https(dep_ref):
+            return None  # an ssh:// or unrecovered port goes anonymously (#7253)
 
         dep_host = dep_ref.host
         if self._is_generic_dependency_host(dep_ref):
@@ -1153,6 +1141,8 @@ class GitHubPackageDownloader:
 
         Returns True on success. Falls back silently on failure.
         """
+        if _ssh_derived(dep_ref):
+            return False  # an HTTPS optimization; an ssh:// port takes the SSH plan (#7253)
         try:
             temp_clone_path.mkdir(parents=True, exist_ok=True)
 
@@ -1165,7 +1155,6 @@ class GitHubPackageDownloader:
 
             public_github_anonymous_first = (
                 not dep_ref.is_insecure
-                and not _ssh_derived(dep_ref)
                 and self.auth_resolver.uses_public_github_anonymous_first(
                     dep_ref.host or default_host(),
                     port=dep_ref.port,
@@ -1280,10 +1269,7 @@ class GitHubPackageDownloader:
                 use_ssh=False,
                 dep_ref=dep_ref,
             )
-            if _ssh_derived(dep_ref):
-                # The https:// URL carries the SSH port: anonymous (#7253).
-                env = self._build_noninteractive_git_env(suppress_credential_helpers=True)
-            elif dep_auth_ctx is not None:
+            if dep_auth_ctx is not None:
                 env = self.auth_resolver.git_env_for_remote(
                     dep_auth_ctx,
                     auth_url,

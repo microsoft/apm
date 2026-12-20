@@ -49,6 +49,7 @@ from .transport_selection import (
     TransportAttempt,
     TransportPlan,
     fallback_port_warning,
+    first_fallback_notice,
     initial_transport_scheme,
 )
 
@@ -359,13 +360,10 @@ class CloneEngine:
                 clear_git_platform_token_env(env, remove=True)
                 return env
 
-            if anonymous_https and attempt.scheme == "https":
-                return _without_platform_credentials(
-                    host._build_noninteractive_git_env(
-                        preserve_config_isolation=True,
-                        suppress_credential_helpers=True,
-                    )
-                )
+            if attempt.anonymous:
+                from ..core.auth_chain import anonymous_git_env
+
+                return anonymous_git_env(host.auth_resolver, None)
             if attempt.use_token:
                 if dep_auth_ctx is not None:
                     return host.auth_resolver.git_env_for_remote(
@@ -509,11 +507,12 @@ class CloneEngine:
                     continue
 
             if not plan.strict and prev_label and prev_scheme and prev_scheme != attempt.scheme:
-                _rich_warning(
+                notice = (
                     f"Protocol fallback: {prev_label} clone of {repo_url_base} "
-                    f"failed; retrying with {attempt.label}.",
-                    symbol="warning",
+                    f"failed; retrying with {attempt.label}."
                 )
+                if first_fallback_notice(notice):
+                    _rich_warning(notice, symbol="warning")
 
             try:
                 _debug(f"Attempting clone with {attempt.label} (URL sanitized)")

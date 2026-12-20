@@ -392,6 +392,62 @@ def _exhausted(
     return error
 
 
+def ssh_origin_fence(
+    resolver: AuthResolver,
+    host: str,
+    port: int | None,
+    remote_url: str | None,
+    operation: Callable[[str | None, dict[str, str]], T],
+    base_env: dict[str, str] | None,
+) -> tuple[bool, T | None]:
+    """Run *operation* once, anonymously, when its origin was declared by ssh:// (#7253).
+
+    No token, bearer or helper answer is ever selected for such an origin, and the
+    child gets an empty HOME. Returns ``(False, None)`` for every other origin.
+    """
+    from apm_cli.core.ssh_origins import is_ssh_host_port, is_ssh_origin
+
+    if not (is_ssh_origin(remote_url) or is_ssh_host_port(host, port)):
+        return False, None
+    return True, operation(None, anonymous_git_env(resolver, base_env))
+
+
+def attempt_git_env(
+    resolver: AuthResolver, attempt: Any, ctx: Any, remote_url: str
+) -> dict[str, str]:
+    """The Git environment of one transport-plan attempt (anonymous when it is marked so)."""
+    if getattr(attempt, "anonymous", False):
+        return anonymous_git_env(resolver, None)
+    return resolver.git_env_for_remote(ctx, remote_url)
+
+
+def anonymous_git_env(resolver: AuthResolver, base_env: dict[str, str] | None) -> dict[str, str]:
+    """The one Git environment for a request that carries nothing configured (#7253).
+
+    No token or header, no credential helper, no platform token variable, and an
+    empty HOME so libcurl reads no ``~/.netrc``.
+    """
+    from apm_cli.core.ssh_origins import isolate_home
+    from apm_cli.utils.git_env import real_git_proxy_config
+
+    env = resolver.build_noninteractive_git_env(
+        base_env=resolver.hardened_git_base_env() if base_env is None else dict(base_env),
+        preserve_config_isolation=True,
+        suppress_credential_helpers=True,
+    )
+    resolver._clear_platform_token_env(env, remove=True)
+    # TLS trust and the proxy that reaches the network survive the isolation;
+    # origin access never does.
+    resolver._inherit_ambient_github_tls(env)
+    for key, value in real_git_proxy_config().items():
+        if not resolver._has_git_config_key(env, key):
+            resolver._append_git_config(env, key, value)
+    resolver._append_git_config(env, "http.extraheader", "")
+    env.pop("NETRC", None)
+    isolate_home(env)
+    return env
+
+
 def run_ado_chain(
     resolver: AuthResolver,
     host_info: HostInfo,

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
@@ -84,6 +84,8 @@ class TransportAttempt:
         requested_url: Original URL Git must receive so it applies a configured
             rewrite exactly once.
         effective_url: Resolved rewrite target used for policy and diagnostics.
+        anonymous: An HTTP(S) attempt whose port came from an ``ssh://`` source
+            (#7253): the orchestrator sends nothing configured for the host.
     """
 
     scheme: str
@@ -91,6 +93,7 @@ class TransportAttempt:
     label: str
     requested_url: str | None = None
     effective_url: str | None = None
+    anonymous: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,29 @@ def initial_transport_scheme(
     if explicit:
         return explicit
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
+
+
+_FALLBACK_NOTICES: set[str] = set()
+_FALLBACK_NOTICES_LOCK = threading.Lock()
+
+
+def first_fallback_notice(message: str) -> bool:
+    """True the first time this run reaches a protocol fallback notice.
+
+    The one emission owner: a dependency resolved and then downloaded walks its
+    transport plan twice, and the user sees the notice once per run.
+    """
+    with _FALLBACK_NOTICES_LOCK:
+        if message in _FALLBACK_NOTICES:
+            return False
+        _FALLBACK_NOTICES.add(message)
+        return True
+
+
+def forget_fallback_notices() -> None:
+    """Start a new run's notice record (tests run many installs per process)."""
+    with _FALLBACK_NOTICES_LOCK:
+        _FALLBACK_NOTICES.clear()
 
 
 def fallback_port_warning(
@@ -371,6 +397,28 @@ def _permissive_plan(
     return TransportPlan(attempts=attempts, strict=False, fallback_hint=None)
 
 
+def _fence_ssh_port(dep_ref, plan: TransportPlan) -> TransportPlan:
+    """Mark every HTTP(S) attempt anonymous for an anonymous-HTTPS dependency."""
+    from .host_backends import anonymous_https_transport
+
+    if dep_ref is None or not anonymous_https_transport(dep_ref):
+        return plan
+    attempts: list[TransportAttempt] = []
+    for attempt in plan.attempts:
+        if attempt.scheme in ("https", "http"):
+            label = "plain HTTPS" if attempt.label == _AUTH_HTTPS.label else attempt.label
+            attempt = replace(attempt, use_token=False, anonymous=True, label=label)
+            # Token and plain HTTPS legs collapse into one anonymous request.
+            if any(
+                (seen.scheme, seen.requested_url, seen.anonymous)
+                == (attempt.scheme, attempt.requested_url, True)
+                for seen in attempts
+            ):
+                continue
+        attempts.append(attempt)
+    return replace(plan, attempts=attempts)
+
+
 class TransportSelector:
     """Pure decision engine. Maps inputs to a :class:`TransportPlan`.
 
@@ -387,6 +435,22 @@ class TransportSelector:
         self._resolver: InsteadOfResolver = insteadof_resolver or GitConfigInsteadOfResolver()
 
     def select(
+        self,
+        dep_ref,
+        cli_pref: ProtocolPreference = ProtocolPreference.NONE,
+        allow_fallback: bool = False,
+        has_token: bool = False,
+        candidate_url: str | None = None,
+    ) -> TransportPlan:
+        """Compute the transport plan for ``dep_ref`` (see :meth:`_plan`).
+
+        Every HTTP(S) attempt of a dependency whose port came from an ``ssh://``
+        URL is marked ``anonymous`` here, the one owner of that decision (#7253).
+        """
+        plan = self._plan(dep_ref, cli_pref, allow_fallback, has_token, candidate_url)
+        return _fence_ssh_port(dep_ref, plan)
+
+    def _plan(
         self,
         dep_ref,
         cli_pref: ProtocolPreference = ProtocolPreference.NONE,

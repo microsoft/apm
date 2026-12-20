@@ -16,7 +16,18 @@
     "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_remote_policy_is_read_on_its_https_origin",
     "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ado_ssh_virtual_file_is_read_on_the_https_port",
     "tests/lifecycle/security/test_ported_origin_requests.py::test_an_update_probes_an_ado_ssh_dependency_over_ssh",
-    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_protocol_fallback_on_an_ssh_port_is_anonymous"
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_a_fallback_retry_on_an_ssh_port_is_anonymous",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_without_the_fallback_flag_a_refused_key_sends_nothing_to_the_ssh_port",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_an_accepted_key_installs_over_ssh_alone",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_an_accepted_key_virtual_subdirectory_installs_with_no_https_on_its_ssh_port",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_an_update_of_an_ado_ssh_dependency_sends_nothing_to_its_ssh_port",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_an_https_dependency_on_an_ssh_declared_port_is_anonymous",
+    "tests/unit/utils/test_http_credentials.py::test_a_port_an_ssh_source_declared_is_sent_anonymously",
+    "tests/unit/utils/test_http_credentials.py::test_a_declared_origin_matches_every_spelling",
+    "tests/lifecycle/security/test_ssh_port_fence.py::test_an_ado_ssh_virtual_path_fallback_sends_nothing_configured_to_its_ssh_port",
+    "tests/unit/install/test_replay_transport.py::test_a_three_level_chain_recovers_each_transport_from_its_parent",
+    "tests/unit/install/test_replay_transport.py::test_a_ported_row_no_manifest_declares_is_fetched_anonymously_with_one_notice",
+    "tests/unit/install/test_replay_transport.py::test_outdated_on_a_fresh_clone_keeps_a_ported_transitive_row_anonymous"
   ],
   "why_missed": "No cell declared an ssh:// dependency with a port: the lifecycle world had no SSH server and only allowed file and https transports, and no proxy recorded which port each HTTPS connection used.",
   "negative_control": "On main ab1a3638 the virtual-subdirectory case fails (an HTTPS CONNECT to ghes.lifecycle.test:2222 is recorded) and the virtual-file case passes. With the port-aware Contents API read but without the SSH rule (b42aeedd), both cases fail. Both pass on the fix, and every ssh call the shim records carries -p 2222. On 362045b4 the ssh marketplace audit cell, the cache-fetch cell, and the GitLab and Azure DevOps SSH legs of the policy cell fail (a CONNECT to host:2222, or the host:2222 answer sent to host:443); the GHES SSH and GitLab https:8443 controls pass on both. The transport-platform-https-api-port MutationCase re-injects marketplace_source.port in audit.py and fires. On 1a314132 the Azure DevOps ssh virtual-file cell and the install --update cell fail (CONNECTs to dev.azure.com:2222); both pass on the fix. A MutationCase that puts dep_ref.port back into download_ado_file fires transport-platform-https-api-port."

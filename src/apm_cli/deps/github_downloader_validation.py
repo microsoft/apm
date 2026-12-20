@@ -44,6 +44,7 @@ import requests
 from git.exc import GitCommandError
 
 from ..config import get_apm_temp_dir
+from ..core.auth_chain import anonymous_git_env
 from ..models.dependency.host_virtual import (
     dependency_repository_owner,
     repository_owner_and_repo,
@@ -388,6 +389,15 @@ def _directory_exists_at_ref(
         return False
 
 
+def _ssh_clone_env(downloader: GitHubPackageDownloader) -> dict[str, str]:
+    """The SSH env the install clone uses: the user's Git and SSH configuration."""
+    from ..utils.git_env import clear_git_platform_token_env
+
+    env = downloader._build_noninteractive_git_env()
+    clear_git_platform_token_env(env, remove=True)
+    return env
+
+
 def _build_validation_attempts(
     downloader: GitHubPackageDownloader,
     dep_ref: DependencyReference,
@@ -403,8 +413,12 @@ def _build_validation_attempts(
     if dep_ref.is_artifactory():
         return []
 
-    # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
+    # An ssh:// port is contacted over HTTPS only by the opt-in protocol fallback,
+    # and then anonymously (#7253); otherwise the probe runs over SSH alone.
     anonymous_https = ssh_derived_https_port(dep_ref)
+    if anonymous_https and not getattr(downloader, "_allow_fallback", False):
+        ssh_url = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+        return [AttemptSpec("SSH", ssh_url, _ssh_clone_env(downloader))]
     is_insecure: bool = bool(getattr(dep_ref, "is_insecure", False))
     is_ado: bool = dep_ref.is_azure_devops()
     host_info = (
@@ -436,7 +450,7 @@ def _build_validation_attempts(
         dep_auth_ctx = downloader._resolve_dep_auth_ctx(dep_ref)
         dep_auth_scheme = dep_auth_ctx.auth_scheme if dep_auth_ctx else "basic"
 
-    if is_ado:
+    if is_ado and not anonymous_https:
         ado_url = downloader._build_repo_url(
             dep_ref.repo_url,
             use_ssh=False,
@@ -507,10 +521,7 @@ def _build_validation_attempts(
         dep_ref=dep_ref,
     )
     if anonymous_https:
-        plain_env = downloader._build_noninteractive_git_env(
-            preserve_config_isolation=True,
-            suppress_credential_helpers=True,
-        )
+        plain_env = anonymous_git_env(downloader.auth_resolver, None)
     elif public_github_anonymous_first:
         plain_env = downloader.auth_resolver.build_public_github_anonymous_git_env(
             base_env=downloader.git_env,
@@ -526,7 +537,9 @@ def _build_validation_attempts(
             suppress_credential_helpers=is_insecure,
         )
     plain_label = (
-        "anonymous GitHub HTTPS"
+        "anonymous HTTPS"
+        if anonymous_https
+        else "anonymous GitHub HTTPS"
         if public_github_anonymous_first
         else ("ADO HTTPS without credential" if is_ado else "plain HTTPS w/ credential helper")
     )
@@ -542,12 +555,19 @@ def _build_validation_attempts(
                 use_ssh=True,
                 dep_ref=dep_ref,
             )
-            ssh_env = dict(plain_env)
-            ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"
+            if anonymous_https:
+                # Never the anonymous HTTPS env: its HOME has no ~/.ssh.
+                ssh_env = _ssh_clone_env(downloader)
+            else:
+                ssh_env = dict(plain_env)
+                ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"
             attempts.append(AttemptSpec("SSH", ssh_url, ssh_env))
         except Exception as exc:
             log(f"  [!] SSH URL build skipped: {exc}")
 
+    if anonymous_https:
+        # The SSH route is the declared one; anonymous HTTPS is only its fallback.
+        attempts.sort(key=lambda attempt: attempt.label != "SSH")
     return attempts
 
 
@@ -607,6 +627,8 @@ def _ref_exists_via_ls_remote(
     host = dep_ref.host or default_host()
     if (
         not dep_ref.is_insecure
+        # An ssh:// port probes through the attempts below, never this HTTPS branch.
+        and not ssh_derived_https_port(dep_ref)
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host,
             port=dep_ref.https_port,

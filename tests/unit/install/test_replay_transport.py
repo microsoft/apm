@@ -264,3 +264,137 @@ def test_recording_many_packages_selects_declarations_once(tmp_path: Path) -> No
 
     assert {_apply(index, row).explicit_scheme for row in [*rows.values(), *children]} == {"ssh"}
     assert index.selection_passes == 1
+
+
+def _replay_chain(
+    tmp_path: Path, host: str, manifests: dict[str, list]
+) -> tuple[dict, list, DeclaredTransportIndex]:
+    """Lock rows root -> g/a -> g/b -> g/c replayed as the scratch replay does.
+
+    Rows are walked in lock order (depth first), each row's transport applied before
+    its package's manifest is recorded, so a child sees its parent's declarations.
+    """
+    _write_manifest(tmp_path, "consumer", [f"https://{host}/g/a.git"])
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows: dict[str, LockedDependency] = {}
+    ports = {"g/a": None, "g/b": 2222, "g/c": 8443}
+    parent = None
+    for depth, repo_url in enumerate(("g/a", "g/b", "g/c"), start=1):
+        rows[repo_url] = LockedDependency(
+            repo_url=repo_url,
+            host=host,
+            port=ports[repo_url],
+            resolved_commit=_SHA,
+            depth=depth,
+            resolved_by=rows[parent].get_unique_key() if parent else None,
+        )
+        lockfile.add_dependency(rows[repo_url])
+        parent = repo_url
+    index = DeclaredTransportIndex(modules_dir=modules)
+    index.record([DependencyReference.parse(f"https://{host}/g/a.git")])
+    replayed = []
+    for lock_dep in lockfile.get_package_dependencies():
+        replayed.append(_apply(index, lock_dep))
+        installed = lock_dep.to_dependency_ref().get_install_path(modules)
+        _write_manifest(installed, lock_dep.repo_url, manifests.get(lock_dep.repo_url, []))
+        index.record_package(installed, lock_dep)
+    return rows, replayed, index
+
+
+def test_a_three_level_chain_recovers_each_transport_from_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7253 G3: parents replay before children, so the SSH port of g/b and the
+    HTTPS port of g/c are both recovered from the parent that declares them: g/b
+    goes SSH first with nothing configured on HTTPS, g/c keeps the host's access."""
+    from apm_cli.deps.transport_selection import TransportSelector
+
+    warnings: list[str] = []
+    monkeypatch.setattr("apm_cli.utils.console._rich_warning", lambda m, **_: warnings.append(m))
+    host = "replay-chain.example"
+    _rows, replayed, _index = _replay_chain(
+        tmp_path,
+        host,
+        {
+            "g/a": [f"ssh://git@{host}:2222/g/b.git"],
+            "g/b": [f"https://{host}:8443/g/c.git"],
+        },
+    )
+
+    assert [(r.repo_url, r.explicit_scheme, r.port) for r in replayed] == [
+        ("g/a", "https", None),
+        ("g/b", "ssh", 2222),
+        ("g/c", "https", 8443),
+    ]
+    assert not any(r.transport_unknown for r in replayed)
+    b_plan = TransportSelector().select(replayed[1], allow_fallback=True, has_token=True)
+    assert b_plan.attempts[0].scheme == "ssh"
+    assert all(a.anonymous for a in b_plan.attempts if a.scheme == "https")
+    c_plan = TransportSelector().select(replayed[2], has_token=True)
+    first = c_plan.attempts[0]
+    assert (first.scheme, first.use_token, first.anonymous) == ("https", True, False)
+    assert warnings == []
+
+
+def test_a_ported_row_no_manifest_declares_is_fetched_anonymously_with_one_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7253 G3: g/b's row names port 2222 but g/a's manifest no longer declares it
+    (an edited lock). The port may be an SSH port: every HTTPS attempt of its plan is
+    anonymous, and one notice names the row and its parent. Install would not select
+    g/b, so its child g/c is not recovered either and fails closed the same way."""
+    from apm_cli.deps.transport_selection import TransportSelector
+
+    warnings: list[str] = []
+    monkeypatch.setattr("apm_cli.utils.console._rich_warning", lambda m, **_: warnings.append(m))
+    host = "replay-missing.example"
+    rows, replayed, index = _replay_chain(tmp_path, host, {"g/b": [f"https://{host}:8443/g/c.git"]})
+    _apply(index, rows["g/b"])
+
+    assert [r.explicit_scheme for r in replayed] == ["https", None, None]
+    for dep in replayed[1:]:
+        attempts = TransportSelector().select(dep, has_token=True).attempts
+        assert attempts and all(a.anonymous and not a.use_token for a in attempts)
+    keys = {name: rows[name].get_unique_key() for name in rows}
+    assert warnings == [
+        f"Transport for {keys['g/b']} could not be recovered from {keys['g/a']}; "
+        "fetching it anonymously.",
+        f"Transport for {keys['g/c']} could not be recovered from {keys['g/b']}; "
+        "fetching it anonymously.",
+    ]
+
+
+def test_outdated_on_a_fresh_clone_keeps_a_ported_transitive_row_anonymous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7253 G3-b: ``apm outdated`` with no apm_modules records only the root manifest,
+    so a transitive row on port 2222 has no recovered scheme. Its listing plan sends
+    nothing configured over HTTPS, and one notice names it."""
+    from apm_cli.deps.transport_selection import TransportSelector
+
+    warnings: list[str] = []
+    monkeypatch.setattr("apm_cli.utils.console._rich_warning", lambda m, **_: warnings.append(m))
+    host = "outdated-fresh.example"
+    _write_manifest(tmp_path, "consumer", [f"https://{host}/g/a.git"])
+    lockfile = LockFile()
+    parent = LockedDependency(repo_url="g/a", host=host, resolved_commit=_SHA, depth=1)
+    child = LockedDependency(
+        repo_url="g/b",
+        host=host,
+        port=2222,
+        resolved_commit=_SHA,
+        depth=2,
+        resolved_by=parent.get_unique_key(),
+    )
+    lockfile.add_dependency(parent)
+    lockfile.add_dependency(child)
+
+    index = project_declared_transports(tmp_path, tmp_path / "apm_modules", lockfile)
+    replayed = _apply(index, child)
+
+    assert replayed.transport_unknown and replayed.explicit_scheme is None
+    attempts = TransportSelector().select(replayed, has_token=True).attempts
+    assert attempts and all(a.anonymous and not a.use_token for a in attempts)
+    assert len(warnings) == 1 and child.get_unique_key() in warnings[0], warnings
+    assert not _apply(index, parent).transport_unknown
