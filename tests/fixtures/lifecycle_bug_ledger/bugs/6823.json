@@ -4,7 +4,7 @@
     7186
   ],
   "fixed_in": "Unreleased",
-  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin, folder or archive, wrote the plugin's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started, and reported success. Such a bundle now installs exactly as declaring its path in apm.yml does: whole, as a native Claude plugin in the scope's .agents/plugins catalog, where Claude can load it, and loose with resolved paths where it cannot; a declared .zip or .tar.gz resolves to its root extracted through the archive guard; apm uninstall <bundle> retires it; a bundle whose plugin the declared route would park fails the command before any write. Every other bundle keeps the undeclared local-bundle route.",
+  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin, folder or archive, wrote the plugin's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started, and reported success. Such a bundle now installs exactly as declaring its path in apm.yml does: whole, as a native Claude plugin in the scope's .agents/plugins catalog, where Claude can load it, and loose with resolved paths where it cannot; a declared .zip or .tar.gz resolves to its root extracted through the archive guard; apm uninstall <bundle> retires it; a bundle whose plugin the declared route could not load fails the command before any write. A bundle without a root plugin.json keeps the undeclared local-bundle route.",
   "failure_modes": [
     "routing",
     "outcome",
@@ -20,7 +20,7 @@
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_hookless_packed_plugin_starts_its_server_from_the_printed_install",
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry",
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_bundle_that_cannot_be_admitted_exits_non_zero",
-    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_bundle_that_needs_no_plugin_root_keeps_the_undeclared_route",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_bundle_that_needs_no_plugin_root_also_installs_natively",
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_declared_archive_reinstalls_as_a_no_op_and_re_extracts_when_it_changes",
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_archive_with_an_escaping_member_is_refused_before_any_write",
     "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_declared_archive_is_locked_by_its_path_like_a_folder",

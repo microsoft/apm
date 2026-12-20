@@ -2,7 +2,7 @@
   "issue": 6899,
   "pr": 7186,
   "fixed_in": "Unreleased",
-  "summary": "Follow-ups to #6826 on the loose apm install <bundle> route. (a) An approved packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT} was written, although that route sets no plugin root and never rewrites Markdown, so the hook could not run; the file is now skipped and named with the declared route, and the bundle's other files still deploy. (b) apm pack --format claude-plugin keeps its documented share line, the one command apm install ./build/<bundle> (#7186): the dependencies.apm block an earlier lane printed, which pasted into an apm init manifest added a second dependencies: key, is retired with the local-bundle native registration. (c) A hook that needs only the plugin root to reach a folder the bundle ships keeps the native-route remedy.",
+  "summary": "Follow-ups to #6826 on the loose apm install <bundle> route. (a) An approved packed Markdown file that runs a command from ${CLAUDE_PLUGIN_ROOT} was written, although that route sets no plugin root and never rewrites Markdown, so the command could not run; the file is now skipped and named with the declared route, and the bundle's other files still deploy. (b) apm pack --format claude-plugin keeps its documented share line, the one command apm install ./build/<bundle> (#7186): the dependencies.apm block an earlier lane printed, which pasted into an apm init manifest added a second dependencies: key, is retired with the local-bundle native registration. (c) A hook that needs only the plugin root to reach a folder the bundle ships keeps the native-route remedy.",
   "failure_modes": [
     "outcome",
     "observation"
@@ -13,8 +13,8 @@
   ],
   "why_missed": "the #6826 plugin-root skip covered hook JSON files and MCP servers only; no cell put a ${CLAUDE_PLUGIN_ROOT} hook in a packed Markdown frontmatter, and the share-line cell ran only against a manifest with no dependencies: key",
   "regression_tests": [
-    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written",
+    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_an_approved_bundle_file_that_needs_the_plugin_root_is_never_written",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_root_reference_to_a_shipped_folder_keeps_the_native_route"
   ],
-  "negative_control": "#6826 5e2f760d src: test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written fails for both command and skill (the file is deployed with the unresolved ${CLAUDE_PLUGIN_ROOT} hook and no skip line prints)"
+  "negative_control": "#6826 5e2f760d src: test_an_approved_bundle_file_that_needs_the_plugin_root_is_never_written fails for both Markdown kinds (the file is deployed with the unresolved ${CLAUDE_PLUGIN_ROOT} command and no skip line prints)"
 }

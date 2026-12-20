@@ -1,13 +1,11 @@
-"""A parked hooked skill waits as a whole folder on the local bundle route (#7197).
+"""A local bundle that needs approval deploys whole or not at all (#7197).
 
-With the executables gate on, a packed skill whose ``SKILL.md`` frontmatter declares
-``hooks`` waits for the bundle's approval like a bundle hook file: nothing from its
-folder deploys (its scripts included) until the exact-content key is approved, at
-project scope and with ``-g``. Approval deploys the whole folder; a later change to
-any of its bytes parks it again and keeps the approved bytes. A skill without hooks
-deploys as usual. With a Claude target the packed plugin loads natively (#7186): the
-whole plugin waits, approval registers it with the hooked skill's folder in its root,
-and a changed byte retires it, as a native plugin with hook files is retired.
+With the executables policy on, a bundle that needs approval deploys none of the
+files it groups until its exact-content key is approved, at project scope and with
+``-g``. Approval deploys them whole; a later change to any of their bytes withdraws
+them again and keeps the approved bytes. Other files deploy as usual. With a Claude
+target the packed plugin loads natively (#7186): the whole plugin waits, approval
+registers it, and a changed byte retires it.
 """
 
 from __future__ import annotations
@@ -152,7 +150,7 @@ _CELLS = pytest.mark.parametrize(
 
 
 @_CELLS
-def test_a_waiting_skill_deploys_nothing_from_its_folder(
+def test_a_waiting_bundle_deploys_none_of_its_files(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(a) Parked: no file of the hooked skill's folder lands anywhere outside APM's
@@ -189,7 +187,7 @@ def test_a_waiting_skill_deploys_nothing_from_its_folder(
 
 
 @_CELLS
-def test_a_trusted_skill_deploys_its_whole_folder(
+def test_an_approved_bundle_deploys_whole(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(b) After `apm approve`, the next install deploys every file of the hooked
@@ -217,7 +215,7 @@ def test_a_trusted_skill_deploys_its_whole_folder(
 
 
 @_CELLS
-def test_a_skill_script_changed_after_trust_waits_again(
+def test_a_changed_bundle_file_waits_again_after_approval(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(c) A republished bundle whose hooked skill script changed is a new exact
@@ -252,7 +250,7 @@ def test_a_skill_script_changed_after_trust_waits_again(
 
 
 @_CELLS
-def test_with_the_gate_off_a_skill_deploys_its_whole_folder(
+def test_with_the_gate_off_a_bundle_deploys_whole(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """Gate off: nothing waits; every file of both skill folders deploys with its bytes."""

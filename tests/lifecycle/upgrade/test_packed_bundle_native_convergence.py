@@ -110,7 +110,7 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     loose = _loose_servers(scope)
     assert loose[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"], loose
     skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
-    assert skill.is_file(), _evidence(previous)  # gate off: 1.0.0 deployed it loose
+    assert skill.is_file(), _evidence(previous)  # 1.0.0 deployed it loose
     assert _loose_hooks(scope), _evidence(previous)
 
     upgraded = _candidate(scope, bundle)
@@ -182,8 +182,8 @@ def test_an_edited_loose_file_is_kept_and_named_when_the_plugin_replaces_it(
 def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     tmp_path: Path, scope_name: str
 ) -> None:
-    """QL (3)(e): with the executables gate on the plugin parks, unregistered, so
-    the loose skill stays as 1.0.0 left it (the gate itself withdraws the loose
+    """QL (3)(e): with the executables policy on the plugin stays unregistered, so
+    the loose install stays as 1.0.0 left it (the policy itself withdraws the loose
     hooks, as on any install that turns it on). Narrowed under rule (e) (I4, QL
     02:51): this bundle's skill is one the executables policy allows
     (test_a_parked_plugin_keeps_only_the_loose_files_the_policy_allows)."""

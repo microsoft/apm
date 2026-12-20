@@ -789,13 +789,13 @@ _ROOT_HOOKS = _HOOKS.replace("echo bundled", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh
 
 
 @pytest.mark.parametrize("hooked", ["command", "skill"])
-def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written(
+def test_an_approved_bundle_file_that_needs_the_plugin_root_is_never_written(
     tmp_path: Path, apm_binary_path: Path, hooked: str
 ) -> None:
     """FU-6826a (#6826 Copilot local_bundle_hook_roots:150): the loose bundle route sets
-    no ${CLAUDE_PLUGIN_ROOT} and rewrites no Markdown, so an approved command or skill
-    whose frontmatter hook runs from it would deploy broken. It is skipped and named
-    with the declared route; the bundle's other files still deploy."""
+    no ${CLAUDE_PLUGIN_ROOT} and rewrites no Markdown, so an approved Markdown file
+    that runs a command from it would deploy broken. It is skipped and named with the
+    declared route; the bundle's other files still deploy."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, hooked)
     packed = bundle / _PACKED[hooked]

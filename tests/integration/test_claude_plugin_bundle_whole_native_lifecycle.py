@@ -627,7 +627,7 @@ def _gated(scope: _Scope) -> None:
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_native_plugin_skill_waits_for_the_package_trust(
+def test_a_native_plugin_waits_for_the_package_trust(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
     """#7186 with the executables gate (#7197): a packed bundle whose only hook is its
@@ -666,8 +666,8 @@ def test_a_native_plugin_skill_waits_for_the_package_trust(
 
 
 def _unapproved_scripts(scope: _Scope) -> list[str]:
-    """The hooked skill's script anywhere under the scope root outside APM's stores
-    and the bundle source: none may exist while the plugin waits for approval."""
+    """The bundle's run.sh anywhere under the scope root outside APM's stores and
+    the bundle source: none may exist while the plugin is not yet approved."""
     skip = _apm_and_source_roots(scope)
     return [
         path.relative_to(scope.root).as_posix()
@@ -679,13 +679,13 @@ def _unapproved_scripts(scope: _Scope) -> list[str]:
 
 @pytest.mark.parametrize("targets", ["claude", "claude-copilot"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_waiting_native_plugin_skill_keeps_waiting_when_its_script_changes(
+def test_a_waiting_native_plugin_keeps_waiting_when_a_bundle_file_changes(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
-    """#7186 with #7197: a bundle parked for approval and then re-sealed with a changed
-    script stays parked on the next install: not registered, no loose copy of the
-    skill (Copilot's .agents/skills included when the manifest targets it), and none of
-    its unapproved bytes outside APM's own store."""
+    """#7186 with #7197: a bundle not yet approved and then re-sealed with a changed
+    file stays unregistered on the next install, with no loose copy of its files
+    (Copilot's .agents/skills included when the manifest targets it) and none of its
+    unapproved bytes outside APM's own store."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
@@ -770,11 +770,11 @@ def _skill_copies(scope: _Scope) -> dict[str, list[Path]]:
 def test_one_install_for_claude_and_copilot_parks_both_then_loads_each_once(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
-    """#7186 D6=B with #7197: one install of a bundle whose skill declares hooks, into a
-    manifest that targets Claude and Copilot, parks both: no harness can load the skill,
-    no unapproved byte lands outside APM's stores, and `apm approve --pending` and the
-    printed remedy name the bundle once. After the printed approval, each harness loads
-    the skill from exactly one place, with the approved bytes."""
+    """#7186 D6=B with #7197: one install of a bundle that needs approval, into a
+    manifest that targets Claude and Copilot, loads it for neither harness, writes no
+    unapproved byte outside APM's stores, and `apm approve --pending` and the printed
+    remedy name the bundle once. After the printed approval, each harness loads the
+    bundle's files from exactly one place, with the approved bytes."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
@@ -810,13 +810,13 @@ def test_one_install_for_claude_and_copilot_parks_both_then_loads_each_once(
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_trusted_native_plugin_skill_whose_script_changes_waits_again(
+def test_a_trusted_native_plugin_whose_bundle_file_changes_waits_again(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
-    """#7186 with #7197: the approval binds the hooked skill's supporting script.
-    A re-sealed bundle whose run.sh changed after approval is not served from the
-    approved state: the next install parks the plugin again and unregisters it, so the
-    changed script never runs from the plugin root."""
+    """#7186 with #7197: the approval binds every file of the bundle. A re-sealed
+    bundle whose run.sh changed after approval is not served from the approved state:
+    the next install unregisters the plugin until it is approved again, so the changed
+    file never runs from the plugin root."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
