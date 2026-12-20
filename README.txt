@@ -28,6 +28,13 @@ Seat-F changes vs Cloud D:
                          added flag) under the same oracles. steps.json overrides the legs.
                          v1.0.0 Linux: gh release download v1.0.0 -p apm-linux-x86_64.tar.gz(+.sha256);
                          sha256 19e4091189cbd644d55b9371a9b5f6b55a627b974d7ca3c59d1176e979e7a50d (tarball).
+  xver/test_xver7352_cloudf.py  #7352/#7389 legs X1 (v1.0.0 writes, RC reads), X2 (RC writes, v1.0.0 reads) and
+                         X3 (v1.0.0 restores on the RC cache), on the PR fixture (tree-10 + 0o755 script),
+                         policy ON, CI=1, APM_INSTALL_FAST_PATH=trace, umask 0022|0002; copy into
+                         tests/integration/ of the RC worktree; env XVER_OLD XVER_NEW XVER_LOG.
+                         Printed hints (Run '...' and "Approve for everyone: apm ...") run verbatim after
+                         the leg, without CI (under CI the install is --frozen).
+  vrun                   VRUN_BASETEMP=<dir> passes --basetemp (keep it inside a vernew marker dir).
   mutations:             patch the worktree, then `uv pip install --reinstall --no-deps ./t` into the build venv so apm carries it;
                          restore with `git checkout [HEAD] -- <file>` (never stash) and reinstall.
   cloudd-run-b2.sh, cloudd-safe_rm.sh: inherited unchanged from Cloud D, not used by seat F.
