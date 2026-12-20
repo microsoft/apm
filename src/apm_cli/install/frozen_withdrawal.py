@@ -322,7 +322,11 @@ def kept_lines(kept: Mapping[str, str]) -> list[str]:
 
 
 def refusal_tip(
-    kept: Mapping[str, str], *, removed: bool = True, stayed: Sequence[str] = ()
+    kept: Mapping[str, str],
+    *,
+    removed: bool = True,
+    stayed: Sequence[str] = (),
+    user_scope: bool = False,
 ) -> str:
     """The refusal's tip: what was withdrawn, and how to record the deployment.
 
@@ -336,10 +340,8 @@ def refusal_tip(
         done = "no file was removed"
     if stayed:
         done = f"{done}, {', '.join(stayed)} {'stays' if len(stayed) == 1 else 'stay'} as it was"
-    return (
-        f"Tip: {done} and apm.lock.yaml is unchanged. "
-        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
-    )
+    withheld = remediation.FROZEN_LOCKFILE_WITHHELD.for_scope(user_scope=user_scope)
+    return f"Tip: {done} and apm.lock.yaml is unchanged. {withheld.sentence()}"
 
 
 def refuse_unrecorded_deployments(
@@ -379,5 +381,7 @@ def refuse_unrecorded_deployments(
     return FrozenInstallError(
         "--frozen: apm.lock.yaml does not record everything this install deploys.",
         reasons=reasons,
-        tip=refusal_tip(outcome.kept, removed=bool(outcome.removed), stayed=stayed),
+        tip=refusal_tip(
+            outcome.kept, removed=bool(outcome.removed), stayed=stayed, user_scope=user_scope
+        ),
     )

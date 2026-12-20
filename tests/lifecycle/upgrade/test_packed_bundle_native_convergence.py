@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -336,6 +337,26 @@ def test_an_approved_loose_install_registers_and_frozen_agrees(
     rerun = scope.apm(*install)
     assert rerun.returncode == 0, _evidence(rerun)
     assert law_c.capture(roots) == before, _evidence(rerun)
+    # Every hint the candidate printed runs verbatim and keeps the converged state;
+    # at user scope an install hint names -g (QL 18:40, VER hint rule B5).
+    printed = "\n".join(r.stdout + r.stderr for r in (pending, approved, converged, frozen, rerun))
+    hints = sorted(
+        {
+            hint.strip()
+            for hint in re.findall(r"[Rr]un '(apm [^']+)'|^\s+(apm [^\n]+)$", printed, re.M)
+            for hint in hint
+            if hint and "<" not in hint
+        }
+    )
+    for hint in hints:
+        argv = shlex.split(hint)
+        if scope.user and argv[1] == "install":
+            assert "-g" in argv or "--global" in argv, (hint, printed)
+        ran = scope.apm(*argv[1:])
+        assert ran.returncode == 0, (hint, _evidence(ran))
+    assert law_c.capture(roots) == before, hints
+    again = scope.apm("install", *scope.flags, "--no-policy", "--frozen")
+    assert again.returncode == 0, _evidence(again)
 
 
 def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Path) -> None:
