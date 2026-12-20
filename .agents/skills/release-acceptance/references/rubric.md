@@ -10,8 +10,10 @@
 | blocker (pre-existing, security) | An approval, policy, integrity or credential defect that also reproduces on the previous release | a denied executable stays registered after reinstall on both N-1 and the candidate |
 
 A NON-SECURITY finding that already reproduces on the previous release
-is PRE-EXISTING. It is a known issue for the release notes, not a cut
-blocker, unless the release claims to fix it.
+is PRE-EXISTING. It is never listed in the release notes as a known
+issue. A pre-existing blocker is fixed before the tag: it blocks the
+cut. A pre-existing should-fix or nit goes to the backlog as an
+ordinary issue and is not mentioned in the notes.
 
 A trust, integrity or credential finding (lens L4, or any approval,
 policy, integrity or credential issue) is never a release-notes known
@@ -26,8 +28,11 @@ advisory is published instead of a fix.
 
 - GO: no blocker is open, verified, still-open or changed at the exact
   SHA.
-- A pre-existing security finding counts as an open blocker until it is
-  fixed; a pre-existing non-security one does not.
+- A pre-existing blocker, security or not, counts as an open blocker
+  until it is fixed. A blocker can never take status `known-issue`
+  (`findings.py` refuses it, and counts one from an old ledger as an
+  open blocker). Only a should-fix or nit may be `known-issue`: backlog,
+  never the release notes.
 - NO-GO: at least one such blocker, listed by id.
 
 The row also lists blockers still awaiting verification and every
