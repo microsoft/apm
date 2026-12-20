@@ -480,6 +480,20 @@ def https_port_of(dep_ref: object) -> int | None:
     return getattr(dep_ref, "port", None)
 
 
+def noted_ssh_reference(dep_ref):
+    """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
+    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
+    if dep_ref is None or not getattr(dep_ref, "transport_unknown", False):
+        return dep_ref
+    from ..core.ssh_origins import is_ssh_host_port
+
+    if not is_ssh_host_port(dep_ref.host, https_port_of(dep_ref)):
+        return dep_ref
+    from dataclasses import replace
+
+    return replace(dep_ref, explicit_scheme="ssh", transport_unknown=False)
+
+
 def anonymous_https_transport(dep_ref: object) -> bool:
     """Whether HTTPS requests of *dep_ref* carry nothing configured for the host (#7253).
 

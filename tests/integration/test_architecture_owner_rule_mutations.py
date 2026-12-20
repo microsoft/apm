@@ -7417,7 +7417,10 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/lockfile.py",
-        old="            transport_unknown=self.port not in (None, 443) and not self.source,\n",
+        old=(
+            "            transport_unknown=self.port not in (None, 443)"
+            ' and self.source in (None, "git"),\n'
+        ),
         new="",
         intent="A lock row on a port no manifest declares replays with the host's access.",
     ),

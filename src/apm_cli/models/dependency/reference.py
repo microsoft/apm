@@ -1944,7 +1944,8 @@ class DependencyReference(ProviderCoordinateMixin):
         if self.skill_subset or self.target_subset or ssh_port:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
             if ssh_port:
-                netloc = f"{self.ssh_user or 'git'}@{self.host}:{self.port}"
+                host = f"[{self.host}]" if ":" in (self.host or "") else self.host
+                netloc = f"{self.ssh_user or 'git'}@{host}:{self.port}"
                 entry = {"git": f"ssh://{netloc}/{self.repo_url}"}
                 if self.virtual_path:
                     entry["path"] = self.virtual_path

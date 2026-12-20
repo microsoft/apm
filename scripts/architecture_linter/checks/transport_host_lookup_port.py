@@ -296,7 +296,7 @@ _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/deps/lockfile.py",
         "LockedDependency.to_dependency_ref",
-        ("transport_unknown=self.port not in (None, 443) and (not self.source)",),
+        ("transport_unknown=self.port not in (None, 443) and self.source in (None, 'git')",),
     ),
     (
         "src/apm_cli/deps/host_backends.py",

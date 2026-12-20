@@ -123,6 +123,11 @@ class DeclaredTransportIndex:
             return dep_ref
         declared = self._selection().get(lock_dep.get_unique_key())
         if declared is None:
+            from apm_cli.deps.host_backends import noted_ssh_reference
+
+            noted = noted_ssh_reference(dep_ref)
+            if noted is not dep_ref:
+                return noted
             self._unrecovered_port(lock_dep, dep_ref)
             return dep_ref
         scheme = (declared.explicit_scheme or "").lower()
