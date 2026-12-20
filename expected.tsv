@@ -1,4 +1,6 @@
-# cell	fixing-PR	note (VER 17:20 ruling: still RED on the final head is a FAIL only if its PR is in the train)
+# cell	fixing-PR	[pre	]note (pre = FAIL-PRE until the PR lands, else EXPECTED) (VER 17:20 ruling: still RED on the final head is a FAIL only if its PR is in the train)
 D9-7244	7260	declaring_parent re-anchor on uninstall; RED on v1.0.0/main/train until #7260 lands
 D9-APMHOME	7296	symlinked APM_HOME (~/.apm -> dotfiles); RED until #7296 lands
 D9-APMHOME-guard	7296	CONF cell; base expects post-#7296 behaviour
+A6-wording	7294	pre	audit config-consistency wording overclaims (QL 18:31, in 1.0.1); rides #7294 final push (lane 54141577)
+F1-hint	7294	pre	#7338 hooks-sidecar FIFO refusal gets a remedy; rides #7294 final push (lane 54141577)

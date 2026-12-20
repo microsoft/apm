@@ -7,8 +7,10 @@ ev, sha = sys.argv[1], sys.argv[2]
 exp = {}
 for line in open("/opt/ver/expected.tsv"):
     if line.strip() and not line.startswith("#"):
-        cell, pr, note = line.rstrip("\n").split("\t", 2)
-        exp[cell] = (pr, note)
+        parts = line.rstrip("\n").split("\t")
+        cell, pr = parts[0], parts[1]
+        mode = parts[2] if len(parts) > 3 and parts[2] == "pre" else "expected"
+        exp[cell] = (pr, parts[-1], mode)
 log = subprocess.run(["git", "-C", REPO, "log", "--format=%s", sha], capture_output=True, text=True, check=True).stdout
 
 
@@ -31,10 +33,13 @@ for line in open(ev):
         continue
     cell = line.split()[0]
     if cell in exp:
-        pr, note = exp[cell]
+        pr, note, mode = exp[cell]
         if landed(pr):
             fails += 1
             print(f"FAIL     {cell}: #{pr} IS in {sha[:8]} and the cell is still RED -- {note}")
+        elif mode == "pre":
+            pre += 1
+            print(f"FAIL-PRE {cell}: #{pr} not in {sha[:8]} yet (pre-existing) -- {note}")
         else:
             print(f"EXPECTED {cell}: #{pr} not in {sha[:8]} -- {note}")
     elif re.search(r" main=RED\(", line):
