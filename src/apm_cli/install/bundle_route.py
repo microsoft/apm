@@ -120,7 +120,12 @@ def _packed_folder(folder: Path) -> bool:
 
 
 def _refuse_owned_servers(
-    bundle_info: Any, path: Path, global_: bool, earlier: dict[str, str]
+    bundle_info: Any,
+    path: Path,
+    global_: bool,
+    earlier: dict[str, str],
+    *,
+    inventory: bool = True,
 ) -> None:
     """Refuse the bundle's MCP or LSP server names another owner holds (#7232), with
     the identity the native caller uses: a bundle this scope already declares (by this
@@ -161,8 +166,73 @@ def _refuse_owned_servers(
         package_name=str(bundle_info.plugin_json.get("name") or bundle_info.package_id),
         package_dir=source,
         package_id=bundle_info.package_id,
-        inventory=(get_modules_dir(scope), lock_dir),
+        # Before a bundle is declared, names other locked packages declare count too.
+        inventory=(get_modules_dir(scope), lock_dir) if inventory else None,
     )
+
+
+def refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any) -> None:
+    """Refuse, before the command writes anything, a declared local bundle whose server
+    names another owner holds: the named route's check (#7232), so the scope's hook
+    re-check never writes ahead of the integrate-time refusal."""
+    try:
+        _refuse_declared_bundle_servers(scope, apm_package, cli_target)
+    except ValueError as exc:
+        import click
+
+        raise click.ClickException(str(exc)) from exc
+
+
+def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any) -> None:
+    """The named route's owner preflight for each packed bundle apm.yml declares, where
+    the bundle loads natively (a Claude target, QL 07:18)."""
+    import shutil
+
+    from ..bundle.formats import BundleFormat
+    from ..core.scope import get_deploy_root, is_user_scope
+    from ..native_plugins.scopes import CLAUDE
+
+    base = getattr(apm_package, "package_path", None)
+    if base is None:
+        return
+    global_ = is_user_scope(scope)
+    try:
+        _, names = bundle_targets(
+            get_deploy_root(scope),
+            target=cli_target,
+            global_=global_,
+            create_config=False,
+            validate=False,
+        )
+    except Exception:
+        return  # the pipeline names an unreadable manifest
+    if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
+        return
+    for dependency in apm_package.get_apm_dependencies():
+        if not getattr(dependency, "is_local", False) or not dependency.local_path:
+            continue
+        path = Path(dependency.local_path).expanduser()
+        path = (path if path.is_absolute() else Path(base) / path).resolve()
+        info = _declared_bundle(path)
+        if info is None:
+            continue
+        try:
+            if info.format == BundleFormat.CLAUDE_PLUGIN.value:
+                # The integrate-time rule, before the hook re-check writes anything.
+                _refuse_owned_servers(info, path, global_, {}, inventory=False)
+        finally:
+            if info.temp_dir is not None:
+                shutil.rmtree(info.temp_dir, ignore_errors=True)
+
+
+def _declared_bundle(path: Path) -> Any:
+    """The packed bundle at a declared *path*, or None (the pipeline reports the rest)."""
+    from ..bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
+
+    try:
+        return detect_local_bundle(path) if looks_like_local_bundle(path) else None
+    except Exception:
+        return None
 
 
 def _resolved(spelled: str, lock_dir: Path) -> Path:

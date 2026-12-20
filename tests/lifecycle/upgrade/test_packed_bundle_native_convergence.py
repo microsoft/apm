@@ -800,3 +800,34 @@ def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_relea
             for p, data in state.items()
             if data and _VARIABLE.encode() in data and not p.startswith("apm_modules/")
         ], sorted(state)
+
+
+def test_a_declared_bundle_naming_a_loose_install_s_server_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A plain `apm install` whose declared bundle names a server another bundle's 1.0.0
+    loose install holds is refused before the executables policy retires anything."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    other, _other_key = scope.world.pack(plugin="rh-other")
+    scope.grant(None)
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + f"dependencies:\n  apm:\n    - {other}\n",
+        encoding="utf-8",
+    )
+    roots = law_c.world_roots(_Roots(scope))
+    before = law_c.capture(roots)
+
+    refused = driver.run(
+        _Roots(scope),
+        ["install", "--no-policy"],
+        scope="project",
+        entry_point=candidate_engine().command,
+    )
+
+    assert refused.returncode == 1, _evidence(refused)
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert f"Bundle MCP server name conflicts with another owner: {_SERVER}" in said, said
+    assert law_c.capture(roots) == before, _evidence(refused)
