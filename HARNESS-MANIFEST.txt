@@ -27,3 +27,6 @@ UPDATE (B2 oracle commits c02aa556 + 745cba1b from ver/harness-b2, applied as a 
 7ac113ca3befd6e7fa6c64d85619e943f6631e78671482b0ff6b88260c97d519  b2h/nb_cells.py (installed; CONF cells unchanged)
 UPDATE (B2 hint-rule commit 401d16ce, 745cba1b..401d16ce nb_cells.py diff applied; AST-identical to public except the trust_dialog rename):
 53cecc80f3f36a06a56312f8981f754ca4f8933877e64976879e4bf6935f109d  b2h/nb_cells.py (installed; CONF cells unchanged)
+UPDATE (B2 fb0115b3: 401d16ce..fb0115b3 nb_cells.py diff; final-expected.tsv stale rows dropped (= public c7e5ab69); N3GG added to PORTABLE in my run-portable.sh):
+efb7c860ffccfa7f7851b265e650bcc0d3dad1aa981ae3aa267cb4d6d179726d  b2h/nb_cells.py (installed; CONF cells unchanged)
+c7e5ab69020952fc0a724a539661bae3a1a47271059fd4dc9b9eaaf7bc4f15b5  b2h/final-expected.tsv (now identical to public; no CONF row left)
