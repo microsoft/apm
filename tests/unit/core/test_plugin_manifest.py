@@ -519,6 +519,203 @@ class TestBuildPluginManifest:
             assert token not in raw
 
 
+_LITERAL_PAT = "ghp_" + "x" * 36
+_REFERENCE = "${MY_TOKEN}"
+_SENTINEL = "***REDACTED***"
+
+
+class TestPureReferencesSurvivePack:
+    """#7314: a pure ``${VAR}`` reference names a secret held elsewhere, so pack keeps it.
+
+    Shapes 1-5 are the ones Cloud A packed on v1.0.0 and main a2aabb9c (1-3 were
+    redacted); literals and non-pure references are withheld exactly as before, and
+    the warning names only what was withheld.
+    """
+
+    @pytest.mark.parametrize(
+        ("server", "expected", "withheld"),
+        [
+            pytest.param(
+                {"command": "node", "args": ["--token", _REFERENCE]},
+                {"command": "node", "args": ["--token", _REFERENCE]},
+                [],
+                id="1-flag-then-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": [f"--token={_REFERENCE}"]},
+                {"command": "node", "args": [f"--token={_REFERENCE}"]},
+                [],
+                id="2-inline-flag-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--stdio"], "env": {"MY_TOKEN": _REFERENCE}},
+                {"command": "node", "args": ["--stdio"], "env": {"MY_TOKEN": _REFERENCE}},
+                [],
+                id="3-env-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": [_REFERENCE]},
+                {"command": "node", "args": [_REFERENCE]},
+                [],
+                id="4-positional-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--path", "${PROJECT_DIR}"]},
+                {"command": "node", "args": ["--path", "${PROJECT_DIR}"]},
+                [],
+                id="5-non-secret-flag-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "$MY_VAR"]},
+                {"command": "node", "args": ["--token", "$MY_VAR"]},
+                [],
+                id="bare-dollar-reference",
+            ),
+            pytest.param(
+                {"command": "node", "env": {"MY_VAR": "${env:MY_VAR}"}},
+                {"command": "node", "env": {"MY_VAR": "${env:MY_VAR}"}},
+                [],
+                id="env-prefixed-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}"]},
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}"]},
+                [],
+                id="expression-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}-literal42"]},
+                {"command": "node", "args": ["--token", _SENTINEL]},
+                ["srv.args[1]"],
+                id="expression-joined-to-literal",
+            ),
+            pytest.param(
+                {
+                    "command": "node",
+                    "args": [
+                        "--token=${{ secrets.MY_TOKEN }}",
+                        "--key ${{ secrets.MY_KEY }}",
+                        "TOKEN=${{ secrets.X }}",
+                    ],
+                },
+                {
+                    "command": "node",
+                    "args": [
+                        "--token=${{ secrets.MY_TOKEN }}",
+                        "--key ${{ secrets.MY_KEY }}",
+                        "TOKEN=${{ secrets.X }}",
+                    ],
+                },
+                [],
+                id="expression-in-flag-and-assignment-values",
+            ),
+            pytest.param(
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv"},
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv"},
+                [],
+                id="command-expression-prefix-keeps-launcher",
+            ),
+            pytest.param(
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }}abc npx srv"},
+                {"command": f"MY_TOKEN={_SENTINEL} npx srv"},
+                ["srv.command"],
+                id="command-expression-joined-to-literal",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token=${{ secrets.X }} plainsecret"]},
+                {"command": "node", "args": [f"--token={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="expression-then-literal-word-withheld-whole",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["TOKEN=${{ secrets.X }}abc"]},
+                {"command": "node", "args": [f"TOKEN={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="assignment-expression-joined-to-literal",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token=${{ secrets.MY_TOKEN }}-literal42"]},
+                {"command": "node", "args": [f"--token={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="inline-expression-joined-to-literal",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", _LITERAL_PAT]},
+                {"command": "node", "args": ["--token", _SENTINEL]},
+                ["srv.args[1]"],
+                id="literal-pat-control",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/skills/s/server.js"]},
+                {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/skills/s/server.js"]},
+                [],
+                id="plugin-root-path",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "${MY_TOKEN:-" + _LITERAL_PAT + "}"]},
+                {"command": "node", "args": ["--token", _SENTINEL]},
+                ["srv.args[1]"],
+                id="reference-with-literal-default",
+            ),
+            pytest.param(
+                {"command": "node", "env": {"MY_TOKEN": _REFERENCE, "LITERAL_KEY": "abc"}},
+                {"command": "node", "env": {"MY_TOKEN": _REFERENCE}},
+                ["srv.env.LITERAL_KEY"],
+                id="env-keeps-only-references",
+            ),
+            pytest.param(
+                {"command": "node", "env": {"LITERAL_KEY": "abc"}},
+                {"command": "node"},
+                ["srv.env"],
+                id="env-of-literals-dropped-whole",
+            ),
+            pytest.param(
+                {
+                    "type": "http",
+                    "url": "https://mcp.example.com/",
+                    "headers": {"X-Api-Key": "${API_KEY}", "Authorization": "Bearer ${API_KEY}"},
+                },
+                {
+                    "type": "http",
+                    "url": "https://mcp.example.com/",
+                    "headers": {"X-Api-Key": "${API_KEY}"},
+                },
+                ["srv.headers.Authorization"],
+                id="headers-keep-only-references",
+            ),
+            pytest.param(
+                {"command": "MY_TOKEN=${MY_TOKEN} node", "apiKey": "$API_KEY"},
+                {"command": "MY_TOKEN=${MY_TOKEN} node", "apiKey": "$API_KEY"},
+                [],
+                id="env-prefix-and-credential-key-reference",
+            ),
+        ],
+    )
+    def test_pack_keeps_pure_references_and_withholds_the_rest(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        server: dict,
+        expected: dict,
+        withheld: list[str],
+    ) -> None:
+        apm = _minimal_apm_yml(tmp_path)
+        (tmp_path / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"srv": server}}), encoding="utf-8"
+        )
+
+        manifest = build_plugin_manifest(tmp_path, apm, "claude")
+
+        assert manifest["mcpServers"]["srv"] == expected
+        printed = " ".join(capsys.readouterr().out.split())
+        assert _LITERAL_PAT not in json.dumps(manifest)
+        if not withheld:
+            assert "Secrets withheld" not in printed, printed
+            return
+        listed = printed.split("before writing: ", 1)[1].split(". Use ", 1)[0]
+        assert listed == ", ".join(withheld), printed
+
+
 class TestApmManagedMcpExcludedFromPack:
     """Root .mcp.json servers that ``apm install`` manages never reach pack output (#3966)."""
 
