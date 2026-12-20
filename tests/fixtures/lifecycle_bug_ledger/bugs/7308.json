@@ -1,0 +1,22 @@
+{
+  "issue": 7308,
+  "pr": 7311,
+  "fixed_in": "Unreleased",
+  "summary": "Installing a packed claude-plugin bundle whose hook runs ${CLAUDE_PLUGIN_ROOT}/scripts/start.sh printed \"Skipped packed bundle path 'scripts/start.sh' ... not a primitive file\" and then deployed that script with the hooks (since 1.0.0). One decision, primitive_classification.runs_as_hook_script (the hook integrator's hook-file finder and script resolvers), now tells the file router which non-primitive files the hook integrator deploys, so they are not reported as skipped.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[claude-project]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[claude-user]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[codex-project]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[codex-user]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[copilot-project]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[copilot-user]"
+  ],
+  "why_missed": "The bundle skip-report cells covered non-primitive files nothing deploys (plugin.json) and hooks without scripts; no cell installed a claude-plugin bundle whose hook runs a ${CLAUDE_PLUGIN_ROOT} script and checked the skip lines against the deployed files.",
+  "negative_control": "mutation: bundle_deploy_skip_warning ignores runs_as_hook_script -> test_a_hook_script_the_install_deploys_is_never_reported_skipped[claude-project] red ('scripts/start.sh' in the skip lines while start.sh is deployed)"
+}
