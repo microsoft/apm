@@ -1624,3 +1624,58 @@ def test_user_scope_drop_only_reinstall_under_a_foreign_link_is_incomplete_then_
     again = world.apm("install", "-g", cwd=home, expect=None)
     assert again.returncode == 0
     assert lock_path.read_bytes() == settled
+
+
+def _packed_hook_bundle(world: ReplayWorld) -> Path:
+    """A packed hooks-only bundle (E2's #7276 layout): one hook config and its script."""
+    source = world.isolated.package_root / "hooked"
+    write(
+        source / "apm.yml",
+        "name: hooked\nversion: 1.0.0\ndescription: d\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    hook = {"type": "command", "command": "${PLUGIN_ROOT}/scripts/check.sh", "timeout": 5}
+    write(
+        source / ".apm" / "hooks" / "guard.json",
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}, indent=2) + "\n",
+    )
+    write(source / "scripts" / "check.sh", "#!/bin/sh\nexit 0\n")
+    world.apm("install", "--no-policy", "--target", "copilot", cwd=source)
+    world.apm("pack", "-o", "dist", cwd=source)
+    return source / "dist" / "hooked-1.0.0"
+
+
+@pytest.mark.parametrize("where", ["under-home", "outside-home"])
+@pytest.mark.parametrize("target", ["copilot", "claude"])
+def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
+    tmp_path: Path, apm_binary_path: Path, target: str, where: str
+) -> None:
+    """#7276: ~/.<harness>/hooks links to a dotfiles folder; install -g writes the bundle's
+    hooks through it, and uninstall -g removes them through it, exit 0, keeping the link
+    under HOME, and drops the bundle from the user lock. Outside HOME is the control."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    bundle = _packed_hook_bundle(world)
+    dump_yaml(
+        {"name": "me", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+    folder = home / "dotfiles" / "hooks" if where == "under-home" else tmp_path / "dotfiles-hooks"
+    folder.mkdir(parents=True)
+    link = home / _root(target) / "hooks"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(folder, link, target_is_directory=True)
+    world.apm("install", "-g", str(bundle), cwd=home)
+    placed = sorted(path for path in folder.rglob("*") if path.is_file())
+    assert any(path.name == "check.sh" for path in placed), placed
+    lock = world.isolated.config_root / "apm.lock.yaml"
+
+    removed = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert "Removed hooks from local bundle 'hooked'" in said, said
+    assert [path for path in folder.rglob("*") if path.is_file()] == [], said
+    assert "hooked" not in lock.read_text(encoding="utf-8"), said
+    assert folder.is_dir(), said
+    assert link.is_symlink() and Path(os.readlink(link)) == folder, said
+    _assert_logical_lock_rows(world)
