@@ -423,3 +423,27 @@ def moved_copy_settled(row, current: Path, target: Path) -> bool:
         return compute_local_package_hash(target, framed=framed) == recorded
     except (OSError, ValueError, TypeError):
         return False
+
+
+def settled_moved_copies(lockfile, kept_keys, apm_modules_dir: Path, candidates) -> set[str]:
+    """Orphan candidates that are a kept row's copy an interrupted re-anchor already
+    moved (#7250): the row's own copy is gone and the candidate hashes as the row
+    records. Read only when a kept local row's copy is missing."""
+    settled: set[str] = set()
+    if lockfile is None or not candidates:
+        return settled
+    for key in sorted(kept_keys):
+        row = lockfile.get_dependency(key)
+        if row is None or row.source != "local":
+            continue
+        try:
+            current = row.to_dependency_ref().get_install_path(apm_modules_dir)
+        except (ValueError, OSError):
+            continue
+        if os.path.lexists(current):
+            continue
+        for path in sorted(set(candidates) - settled):
+            if moved_copy_settled(row, current, apm_modules_dir / path):
+                settled.add(path)
+                break
+    return settled

@@ -20,7 +20,6 @@ read from product code, and any entry-point call that omits an input.
 from __future__ import annotations
 
 import enum
-import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -499,6 +498,7 @@ def _decide_installed_paths(
     reachability: ReachabilityProbe,
 ) -> OrphanRemovalDecision:
     """Select installed roots unrelated to the retained graph (prune, inspection)."""
+    from ..core.deployment_reanchor import settled_moved_copies
     from ..deps.reachability import drawn_under_promoted, retained_lock_keys, standing_rekeys
 
     declared = [entry for entry in intended if not isinstance(entry, str)]
@@ -542,7 +542,7 @@ def _decide_installed_paths(
         _lock_keys_by_install_path(lockfile, apm_modules_dir) if lockfile is not None else {}
     )
     orphaned = set(_find_orphaned_packages(installed | set(lock_keys_by_path), expected))
-    orphaned -= _settled_moves(
+    orphaned -= settled_moved_copies(
         lockfile, {*retained, *rekeys}, apm_modules_dir, installed & orphaned
     )
     expected_keys = declared_keys | retained
@@ -593,32 +593,6 @@ def _decide_installed_paths(
         rescued_dev=MappingProxyType(_walked_dev_status(lockfile, walk, removed_keys)),
         reachability=walk,
     )
-
-
-def _settled_moves(lockfile, kept_keys, apm_modules_dir: Path, candidates) -> set[str]:
-    """Orphan candidates that are a kept row's copy an interrupted re-anchor already
-    moved (#7250): the row's own copy is gone and the candidate hashes as the row
-    records. Read only when a kept local row's copy is missing."""
-    from ..core.deployment_reanchor import moved_copy_settled
-
-    settled: set[str] = set()
-    if lockfile is None or not candidates:
-        return settled
-    for key in sorted(kept_keys):
-        row = lockfile.get_dependency(key)
-        if row is None or row.source != "local":
-            continue
-        try:
-            current = row.to_dependency_ref().get_install_path(apm_modules_dir)
-        except (ValueError, OSError):
-            continue
-        if os.path.lexists(current):
-            continue
-        for path in sorted(set(candidates) - settled):
-            if moved_copy_settled(row, current, apm_modules_dir / path):
-                settled.add(path)
-                break
-    return settled
 
 
 def _walked_dev_status(lockfile, walk, removed_keys) -> dict[str, bool]:
