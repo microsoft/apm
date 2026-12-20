@@ -1,0 +1,18 @@
+{
+  "issue": 7230,
+  "pr": 7247,
+  "fixed_in": "Unreleased",
+  "summary": "After apm compile --single-agents, apm audit --ci failed agents-md-current with 'Run apm compile to update AGENTS.md'; following it replaced the single-file AGENTS.md with the distributed one, so the remedy never converged for a single-file user. agents_md_check now plans a single-file dry run when it finds drift, and when every stale AGENTS.md holds exactly that output the finding names 'compilation: {strategy: single-file}' in apm.yml instead; with the setting audit passes. Verdict and exit code are unchanged; a stale default compile keeps the apm compile remedy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_audit_names_the_single_file_setting_after_a_single_file_compile",
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_stale_default_compile_keeps_the_compile_remedy"
+  ],
+  "why_missed": "agents-md-current cells only compiled with the default strategy; printed_remedy_converges was never crossed with --single-agents, so following the remedy after a single-file compile was never executed.",
+  "negative_control": "On main edcf0b0b test_audit_names_the_single_file_setting_after_a_single_file_compile fails (the finding says 'Run apm compile') while test_a_stale_default_compile_keeps_the_compile_remedy passes on main and the fix (the remedy is byte-equal). Mutation: the single-file detection in agents_md_check disabled -> only the single-file cell fails."
+}

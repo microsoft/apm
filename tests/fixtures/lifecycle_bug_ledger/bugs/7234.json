@@ -1,0 +1,17 @@
+{
+  "issue": 7234,
+  "pr": 7247,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci run from the home folder after apm install -g found ~/.apm (user-scope state) and reported manifest-missing as a deleted project manifest with 'Run apm init --yes to create apm.yml', which would turn the home folder into a project. From the home folder the finding now says apm audit checks a project and does not cover user-scope installs and names running it from a project root; the exit code is unchanged (exit 1 in --ci, as audit.md documents). Every other folder keeps its advice byte for byte. The manifest-missing decision moved from ci_checks.run_baseline_checks to policy/manifest_missing_check.py.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_audit_in_the_home_folder_after_a_user_install_names_project_scope"
+  ],
+  "why_missed": "manifest-missing cells ran only in project folders (a deleted apm.yml, a subdirectory); no cell ran audit from HOME after a user-scope install, where ~/.apm looks like a project's .apm folder.",
+  "negative_control": "On main edcf0b0b the home cell fails (the finding suggests 'apm init --yes'); a project folder with .apm/ and no apm.yml keeps 'apm init --yes' (tests/unit/policy/test_ci_checks.py stays green). Mutation: the home detection disabled -> only the home cell fails."
+}
