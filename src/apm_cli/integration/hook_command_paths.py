@@ -29,6 +29,10 @@ _PLUGIN_ROOT_REFERENCE = re.compile(rf"{_PLUGIN_ROOT_TOKEN}[^\s\"']*")
 _RELATIVE_SCRIPT_PATH = re.compile(r"(?<![.$])(\.[\\/][^\s\"']+)")
 
 
+# Every supported name ends in the shortest one, so its bytes find any of them.
+_ROOT_SUFFIX = min(PLUGIN_ROOT_NAMES, key=len).encode()
+
+
 class PluginRootScan:
     """Whether any hook input among a plugin's files could hold a supported
     plugin-root reference once parsed, judged one file at a time (no bytes kept).
@@ -52,7 +56,7 @@ class PluginRootScan:
         if self._found:
             return
         unread = b"\\" in data or b"\x00" in data
-        self._found = b"PLUGIN_ROOT" in data or (unread and rel.endswith(".json"))
+        self._found = _ROOT_SUFFIX in data or (unread and rel.endswith(".json"))
         self._escaped = self._escaped or unread
         self._manifest_hooks = self._manifest_hooks or (rel in self._manifests and b"hooks" in data)
 
