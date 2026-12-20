@@ -287,11 +287,13 @@ def test_a_home_folder_named_like_a_preview_stand_in_is_left_alone(
     assert mine.read_text() == "{}\n"
 
 
-@pytest.mark.xfail(strict=True, reason="pending a bundle-route run on whether the root is created")
 def test_a_missing_codex_home_plans_and_installs_no_hooks(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The Codex hook writer skips a root that does not exist; the dry run plans the same."""
+    """The Codex hook writer skips a root that does not exist; the dry run plans the same.
+
+    Whether that skip is named is #7295; this cell holds the dry run to the install.
+    """
     world, bundle = _world(tmp_path, apm_binary_path, "codex")
     profile = world.isolated.root / "codex-profile"  # never created
     world.env["CODEX_HOME"] = str(profile)
@@ -371,3 +373,14 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     assert f": {script} -> {elsewhere}. " in line, line
     assert _state(world) == before
     assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    # The printed remedy: remove the link, then retry.
+    assert "Replace the symlink with a regular file or remove it, then retry." in line
+    script.unlink()
+    retried = _apm(world, "install", "-g", str(bundle), expect=0)
+    assert retried.returncode == 0
+    assert script.is_file() and not script.is_symlink(), evidence(retried)
+    assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    converged = _state(world)
+    _apm(world, "install", "-g", str(bundle), expect=0)
+    apm_state = _apm_state(world)
+    assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
