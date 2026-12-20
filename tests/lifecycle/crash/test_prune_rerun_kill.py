@@ -20,6 +20,7 @@ import pytest
 
 from tests.lifecycle.crash import seam
 from tests.lifecycle.crash.kill_points import SIDES
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_evidence import expect_output_violation
@@ -117,7 +118,8 @@ class _World:
         (hook / "sitecustomize.py").write_text(hook_source, encoding="utf-8")
         return {
             **self.env,
-            "COLUMNS": "4000",  # each restore line on one line, long paths unwrapped
+            # A restore line names two absolute paths: keep each on one line.
+            "COLUMNS": str(WORLD_COLUMNS * 10),
             "PYTHONPATH": os.pathsep.join([str(hook), self.env.get("PYTHONPATH", "")]),
         }
 
