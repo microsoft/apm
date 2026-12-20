@@ -39,7 +39,6 @@ from .unmanaged_projection import (
     _unclaimed_projected_writes,
     _unmanaged_deny_conflict,
 )
-from .unmanaged_remedy import DIRECTORIES_FLOOR_NOTE, EXCLUDE_FLOOR_NOTE, unmanaged_next_action
 
 if TYPE_CHECKING:
     pass
@@ -1252,6 +1251,9 @@ def _check_unmanaged_files(
         )
 
     floors = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged, _planned)
+    # Lazy: the advice text is needed only when a report is rendered (import budget).
+    from .unmanaged_remedy import DIRECTORIES_FLOOR_NOTE, EXCLUDE_FLOOR_NOTE, unmanaged_next_action
+
     floor_only = floors.files
     refused = [*scan.refused, *(line for line, _ in floors.refused)]
     for rel in sorted(floor_only):
