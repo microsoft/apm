@@ -1,0 +1,43 @@
+{
+  "issue": 7262,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "An `apm install <bundle>` (project or -g) interrupted with Ctrl+C after its deploy kept what it had written, MCP configuration included, with no lockfile: the local-bundle deploy journal (install/transaction.py _local_bundle_journal) discarded itself when the command was abandoned instead of putting the writes back. The rerun then found the Copilot per-file hook config or the MCP servers unrecorded, skipped them as user content, and never wrote the hook record (apm-hooks.json) or their lockfile rows. An abandoned bundle install (an interrupt or a check refusal, per lockfile_write_authority.commits_on_failure) now restores its journal in process, as the install transaction's rollback does (install/transaction_journal.py bind_bundle_journal), and so does a staged lockfile that never reaches disk. Separately, an install stopped between creating apm_modules for its unfinished-install marker and removing it again left that folder, which no later install removed: the stopping run now removes a folder it made before its marker is durable or after unlinking it, and the next install removes a folder a stopped run left holding only its marker (install/unfinished_marker.py mark/clear).",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "transaction.failed_command_progress_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.copilot/hooks/nb-hooked-hooks.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.copilot/hooks/nb-hooked-hooks.json#2]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.copilot/hooks/scripts/nb-hooked/scripts/start.sh]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.copilot/apm-hooks.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.claude.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.copilot/mcp-config.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[.apm-local/installation]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun[@commit]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[.github/hooks/nb-hooked-hooks.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[.github/hooks/scripts/nb-hooked/scripts/start.sh]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[.github/apm-hooks.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[.mcp.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[.apm-local/installation]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_project_hooked_bundle_install_converges_on_one_rerun[@commit]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_bundle_without_hooks_converges_on_one_rerun[.claude.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_bundle_without_hooks_converges_on_one_rerun[.copilot/mcp-config.json]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_bundle_without_hooks_converges_on_one_rerun[.apm-local/installation]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_interrupted_user_scope_bundle_without_hooks_converges_on_one_rerun[@commit]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_uninterrupted_bundle_without_hooks_installs_once_and_repeats_byte_equal",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_org_policy_refusal_mid_bundle_install_leaves_the_scope_byte_identical[user]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_an_org_policy_refusal_mid_bundle_install_leaves_the_scope_byte_identical[project]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_the_install_after_an_interrupted_bundle_reinstall_removes_its_apm_modules[apm_cli.install.unfinished_marker:_fsync_dir:before]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_the_install_after_an_interrupted_bundle_reinstall_removes_its_apm_modules[apm_cli.install.unfinished_marker:mark:after]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_the_install_after_an_interrupted_bundle_reinstall_removes_its_apm_modules[apm_cli.install.unfinished_marker:clear:before]",
+    "tests/integration/test_interrupted_bundle_install_lifecycle.py::test_the_install_after_an_interrupted_bundle_reinstall_removes_its_apm_modules[apm_cli.install.unfinished_marker:_unlink_marker:after]"
+  ],
+  "why_missed": "(a) Interrupt: the local-bundle journal cells (#5046, #4863) only killed the process (os._exit), which leaves the journal for the next install's replay; #7229 puts back a deploy that raises, but stops at the deploy. No cell interrupted the command in process (SIGINT, KeyboardInterrupt) after the deploy, where the journal settled and discarded itself, nor compared the scope after one rerun byte for byte with a clean install, hook record and lockfile included (law: a failed command preserves state; its progress converges). (b) Refusal: no cell drove a check refusal after a bundle deploy and its MCP wiring had written. (c) apm_modules: the unfinished-marker cells checked that a run removes the folder it created, never a folder an earlier stopped run left.",
+  "negative_control": "On main bb21d378, 17 of the 25 cells are red: every interrupt cell at an MCP write, the installation record or the lockfile commit point (user hooked 4, project hooked 3, user without hooks 4) and both refusal cells fail their first oracle (the scope is not as before) and leave the rerun short of a clean install (hook record missing or lockfile different); the 4 marker cells keep an apm_modules folder after the rerun. The 7 interrupt cells at a deploy write (Copilot hook config, script and record at both scopes) are forward guards: red on main ab1a3638, green since #7229 puts back a raising deploy; the uninterrupted no-hooks control passes on main and on the fix. Isolating mutants: main's install/transaction.py and transaction_journal.py alone turn exactly the 13 interrupt and refusal cells red; main's install/unfinished_marker.py alone turns exactly the 4 apm_modules cells red."
+}

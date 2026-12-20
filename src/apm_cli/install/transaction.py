@@ -96,8 +96,8 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
     The journal follows the bundle's lockfile: it names the lockfile once it
-    is on disk and settles, or settles when
-    the command ends without one, so in process nothing is restored. Only a
+    is on disk and settles; an abandoned command (an interrupt, a refusal, an
+    uncommitted lockfile) puts every journaled path back in process (#7262). Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
     under the lifecycle lock; a dry run writes nothing and is not journaled.
@@ -117,15 +117,15 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
 def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
     from apm_cli.deps import lockfile_write_authority as authority
+    from apm_cli.install import transaction_journal as journals
     from apm_cli.install.deploy_snapshot import DeployJournal
-    from apm_cli.install.transaction_journal import _deploy_root_of, local_bundle_deploy_journal
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     workspace = Path(os.path.abspath(apm_modules_dir)).parent
     journal = DeployJournal(
         get_apm_home() / "install-snapshots",
-        root=_deploy_root_of(apm_modules_dir),
+        root=journals._deploy_root_of(apm_modules_dir),
         workspace=workspace,
     )
 
@@ -142,13 +142,15 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
 
     write_seam.listen(seam, journal.after_write)
     try:
-        with local_bundle_deploy_journal(journal, workspace, seam):
+        with journals.local_bundle_deploy_journal(journal, workspace, seam):
             yield
-    finally:
+    except BaseException as error:
         write_seam.stop_listening(seam)
-        authority.unless_lockfile_commits(journal.discard)
-        authority.before_lockfile_write(journal._note_intent)
-        authority.after_lockfile_commit(settle, first=True)
+        abandoned = not authority.commits_on_failure(error)
+        journals.bind_bundle_journal(journal, settle, abandoned=abandoned)
+        raise
+    write_seam.stop_listening(seam)
+    journals.bind_bundle_journal(journal, settle)
 
 
 def _committed_lockfile(apm_dir: Path) -> str | None:
