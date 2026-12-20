@@ -133,7 +133,9 @@ def declared_route_targets(
         return None
     if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
         return None
-    root = Path.home() if global_ else Path.cwd()
+    from ..core.scope import InstallScope, get_deploy_root
+
+    root = get_deploy_root(InstallScope.USER if global_ else InstallScope.PROJECT)
     # Routing reads target names only; the route that installs validates its roots.
     _, names = bundle_targets(
         root, target=target, global_=global_, create_config=False, validate=False

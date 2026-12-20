@@ -21,7 +21,9 @@ def retire_on_publication(
     ctx: Any, bundle_info: Any, targets: list[Any], *, global_: bool, logger: Any
 ) -> None:
     """Retire *bundle_info*'s loose install when the command exits with its plugin loaded."""
-    root = Path.home() if global_ else Path.cwd()
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+
+    root = get_deploy_root(InstallScope.USER if global_ else InstallScope.PROJECT)
     ctx.call_on_close(lambda: retire_superseded(bundle_info, targets, root, global_, logger))
 
 
@@ -33,7 +35,11 @@ def retire_superseded(
 
     plugin = str((getattr(bundle_info, "plugin_json", None) or {}).get("name") or "")
     slug = str(bundle_info.package_id)
-    if not _registered(root / ".claude" / "settings.json", plugin or slug):
+    from apm_cli.native_plugins.scopes import CLAUDE, settings_path
+
+    # The settings the registrar wrote: CLAUDE_CONFIG_DIR's at user scope.
+    settings = settings_path(CLAUDE, user_scope=user_scope, project_root=root)
+    if not _registered(settings, plugin or slug):
         return  # parked, refused or failed: the loose install stays
     lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     hooks = _retire_hooks(root, targets, slug, lock_dir, user_scope, logger)
