@@ -319,8 +319,9 @@ class RefResolver:
                     host=self._host,
                     owner_repo=owner_repo,
                 )
-                ssh_host = "ssh.dev.azure.com" if self._host == "dev.azure.com" else self._host
-                canonical_ssh_url = build_ado_ssh_url(org, project, repo, host=ssh_host)
+                canonical_ssh_url = build_ado_ssh_url(
+                    org, project, repo, host=self._host, port=self._port
+                )
             else:
                 canonical_ssh_url = build_ssh_url(
                     self._host,

@@ -346,6 +346,11 @@ Without a lockfile, nothing proves which skill directories APM deployed, so unin
 ([Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs)).
 When it changes the user lockfile, it keeps the previous `apm.yml` and lockfile in
 `~/.apm/previous/`: see [Roll back a user-scope update](../update/#roll-back-a-user-scope-update).
+It removes files through the dotfiles links `apm install -g` wrote through. A link on
+the way that now resolves nowhere (a loop, or a missing target) is refused before any
+change and named: point it back at its directory, then retry.
+
+Uninstalling a package that is not installed exits 1, names it, and changes nothing.
 
 ## Related
 

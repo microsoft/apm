@@ -667,9 +667,10 @@ def _validate_uninstall_packages(
             else:
                 logger.error(
                     _mcp_server_hint(package, lockfile)
-                    or f"Invalid package format: {package}. "
-                    "Use 'owner/repo', 'plugin-name@marketplace', a local path, "
-                    "or a key copied from 'apm deps list'."
+                    # A bare name: an installed local bundle was selected before this.
+                    or f"{package} is not installed: no apm.yml dependency or local bundle "
+                    "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
+                    "path, or a key copied from 'apm deps list'."
                 )
                 packages_not_found.append(package)
                 continue

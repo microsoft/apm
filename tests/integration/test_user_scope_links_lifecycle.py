@@ -891,13 +891,13 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
     assert _tree_bytes(guarded) == guarded_before, "wrote into a package or APM tree"
     assert link.is_symlink() and os.readlink(link) == pointer
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
-    if destination == "package-source":  # R153: an apm.yml found is named, with the way out
-        remedy = (
-            f"It resolves into the APM package at {package.resolve() / 'apm.yml'}: point "
-            f".claude/{kind} at a directory without an apm.yml, or install at project scope "
-            "(without -g)."
-        )
     refusal = f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
+    if destination == "package-source":  # R153, #7259: one message, whichever guard meets it
+        refusal = (
+            f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+            f"package at {package.resolve() / 'apm.yml'}: point {link} at a directory without "
+            "an apm.yml, or install at project scope (without -g)."
+        )
     assert text.count(refusal) == 1, text
 
 
@@ -955,13 +955,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
-    assert (
-        text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.")
-        == 1
-    )
     remedy = (
-        f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
-        " at a directory without an apm.yml, or install at project scope (without -g)."
+        f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+        f"package at {dotfiles.resolve() / 'apm.yml'}: point {link} at a directory without "
+        "an apm.yml, or install at project scope (without -g)."
     )
     assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out
 
