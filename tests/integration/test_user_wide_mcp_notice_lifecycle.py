@@ -271,10 +271,7 @@ def _windsurf_install(world: _World, route: str, scope: str) -> tuple[str, ...]:
     return ("install", *scope_flag, *source, "--target", "windsurf")
 
 
-# A -g dry run of the apm.yml route prints each policy line twice (I9, already on main
-# c398a101, reported separately), so that leg is left out; it names no user-wide
-# config anyway (the line is project-scope only).
-_ROUTES = [("bundle", "project"), ("bundle", "user"), ("apm.yml", "project")]
+_ROUTES = [("bundle", "project"), ("bundle", "user"), ("apm.yml", "project"), ("apm.yml", "user")]
 
 
 @pytest.mark.parametrize(("route", "scope"), _ROUTES)
@@ -292,7 +289,8 @@ def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
 
     assert dry.returncode == 0, _evidence(dry)
     output = _words(dry)
-    assert "Would be blocked by policy: srv" in output, _evidence(dry)
+    # One line per policy finding, though two gates judge srv in a preview (#7353).
+    assert output.count("Would be blocked by policy: srv") == 1, _evidence(dry)
     assert "user-wide MCP config" not in output, _evidence(dry)
     assert "Would configure MCP server" not in output, _evidence(dry)
     assert self_config.read_bytes() == original
@@ -320,6 +318,7 @@ def test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes(
 
     assert dry.returncode == 0, _evidence(dry)
     output = _words(dry)
+    assert output.count("Policy warning: srv") == 1, _evidence(dry)
     if route == "bundle":
         assert "Would configure MCP server srv for: windsurf" in output, _evidence(dry)
     else:
