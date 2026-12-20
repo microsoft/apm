@@ -1310,11 +1310,12 @@ class DependencyReference(ProviderCoordinateMixin):
         the ``owner/repo`` (or ``org/project/repo`` for ADO) portion.
 
         Returns:
-            ``(host, repo_url)`` where *host* may be ``None``.
+            ``(host, port, repo_url)`` where *host* may be ``None`` and *port* is
+            the port the shorthand names (``host:8443/owner/repo/path``, #7264).
         """
         host_reference = cls.parse_host_qualified_reference(repo_url)
         if host_reference is not None and host_reference.subpath is not None:
-            return host_reference.host, host_reference.repo_url
+            return host_reference.host, host_reference.port, host_reference.repo_url
 
         parts = repo_url.split("/")
 
@@ -1346,7 +1347,7 @@ class DependencyReference(ProviderCoordinateMixin):
             else:
                 repo_url = "/".join(parts[:2])
 
-        return host, repo_url
+        return host, None, repo_url
 
     @classmethod
     def _resolve_shorthand_to_parsed_url(cls, repo_url, host):
@@ -1600,8 +1601,9 @@ class DependencyReference(ProviderCoordinateMixin):
         repo_url_lower = repo_url.lower()
 
         # For virtual packages without a URL scheme, narrow to just owner/repo
+        shorthand_port = None
         if is_virtual_package and not repo_url_lower.startswith(("https://", "http://")):
-            host, repo_url = cls._resolve_virtual_shorthand_repo(
+            host, shorthand_port, repo_url = cls._resolve_virtual_shorthand_repo(
                 repo_url, validated_host, virtual_path
             )
 
@@ -1617,6 +1619,7 @@ class DependencyReference(ProviderCoordinateMixin):
                 port = None
         else:
             parsed_url, host, port = cls._resolve_shorthand_to_parsed_url(repo_url, host)
+            port = port or shorthand_port
 
         repo_url, url_virtual_path = cls._validate_url_repo_path(parsed_url)
 

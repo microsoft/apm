@@ -358,3 +358,92 @@ def test_an_ssh_port_is_never_used_as_an_https_port(
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls
+
+
+def _declare_shorthand(world: World, entry: str) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [entry]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _locked_ports(world: World, repo_url: str) -> set[int | None]:
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return {
+        entry.get("port")
+        for entry in lock.get("dependencies") or []
+        if entry.get("repo_url") == repo_url
+    }
+
+
+@pytest.mark.parametrize("github_host", [True, False], ids=["github-host", "no-github-host"])
+def test_a_shorthand_with_a_port_is_resolved_on_that_port(
+    lifecycle_world: World, github_host: bool
+) -> None:
+    """#7264: ``host:8443/owner/repo/<path>`` in apm.yml resolves on host:8443, as its
+    https://host:8443 twin does. Red on main: the virtual-path shorthand dropped the
+    port, so every request went to host:443 and the lock named no port. The printed
+    pin (``declare the dependency at that commit as shown``) is executed and keeps
+    the port too."""
+    world = lifecycle_world
+    _publish_kit(world)
+    if github_host:
+        _on_ghes(world)
+    shorthand = f"{_GHES}:{_PORT}/{_KIT}/{_PROMPT}"
+    _declare_shorthand(world, shorthand)
+    result, proxy = _run_refusing_443(world, _GHES, ["install"])
+
+    output = _output(result)
+    assert _ports(proxy, _GHES) == {f"{_GHES}:{_PORT}"}, (proxy.targets, output)
+    assert result.returncode == 0, output
+    assert (world.project / ".github" / "prompts" / "review.prompt.md").is_file(), output
+    assert f"{_GHES}:{_PORT}/{_KIT}/{_PROMPT}" in output, output
+    assert _locked_ports(world, _KIT) == {_PORT}
+    if github_host:
+        assert _carrying(world, _GHES, f"/contents/{_PROMPT}"), world.services.egress_log()
+        assert world.services.proxy.hosts_receiving(_SENTINEL) == {_GHES}
+        assert _SENTINEL not in output
+
+    unpinned = [line for line in output.splitlines() if "dependency unpinned:" in line]
+    assert len(unpinned) == 1, output
+    pinned = unpinned[0].split("dependency unpinned:", 1)[1].split(" -- ", 1)[0].strip()
+    assert pinned.startswith(f"{shorthand}#"), pinned
+    _declare_shorthand(world, pinned)
+    result, proxy = _run_refusing_443(world, _GHES, ["install"])
+
+    output = _output(result)
+    assert _ports(proxy, _GHES) <= {f"{_GHES}:{_PORT}"}, (proxy.targets, output)
+    assert result.returncode == 0, output
+    assert "dependency unpinned" not in output, output
+    assert (world.project / ".github" / "prompts" / "review.prompt.md").is_file(), output
+    assert _locked_ports(world, _KIT) == {_PORT}
+
+
+@pytest.mark.parametrize(
+    ("entry", "port", "deployed"),
+    [
+        (
+            f"{_GHES}:{_PORT}/{ORG}/p-skill#v1.0.0",
+            _PORT,
+            ".agents/skills/p-skill/SKILL.md",
+        ),
+        (f"{_GHES}/{_KIT}/{_PROMPT}", 443, ".github/prompts/review.prompt.md"),
+    ],
+    ids=["repository-with-port", "virtual-path-without-port"],
+)
+def test_a_shorthand_resolves_where_main_resolves_it(
+    lifecycle_world: World, entry: str, port: int, deployed: str
+) -> None:
+    """#7264 controls, the same on main: a repository shorthand with a port already
+    kept it, and a virtual-path shorthand without one resolves on the default port."""
+    world = lifecycle_world
+    _publish_kit(world)
+    _on_ghes(world)
+    _declare_shorthand(world, entry)
+    with _refusing_443(world, "refused.invalid") as proxy:
+        result = driver.run(world, ["install"])
+
+    output = _output(result)
+    assert _ports(proxy, _GHES) == {f"{_GHES}:{port}"}, (proxy.targets, output)
+    assert result.returncode == 0, output
+    assert (world.project / deployed).is_file(), output
