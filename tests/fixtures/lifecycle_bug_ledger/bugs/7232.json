@@ -2,7 +2,7 @@
   "issue": 7232,
   "pr": 7237,
   "fixed_in": "Unreleased",
-  "summary": "apm install <bundle> refused a local bundle whose MCP server name another dependency already owned only after it had written the bundle's other files, so the refused install (exit 1) left them in the project. The conflict now has one owner per kind, install/mcp/ownership.py refuse_mcp_owner_conflicts and install/lsp/integration.py refuse_bundle_lsp_owner_conflicts, which the local bundle install calls before it writes anything; the owned MCP and LSP reconciles keep them as their backstop.",
+  "summary": "apm install <bundle> refused a local bundle whose MCP or LSP server name another dependency already owned only after it had written the bundle's other files (its skills and tool config files), so the refused install (exit 1) left them in the project. The conflict now has one owner per kind, install/mcp/ownership.py refuse_mcp_owner_conflicts and install/lsp/integration.py refuse_bundle_lsp_owner_conflicts, which the local bundle install calls before it writes anything; the owned MCP and LSP reconciles keep them as their backstop.",
   "failure_modes": [
     "transaction"
   ],
@@ -13,5 +13,5 @@
     "tests/integration/test_bundle_server_name_conflict_lifecycle.py::test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing"
   ],
   "why_missed": "The cross-owner server name cells asserted the exit code and the refusal text but never compared the project tree before and after the refused bundle install (law: a refused command leaves durable state as it found it).",
-  "negative_control": "On main 970ee2ed, [owned-name-mcp] fails: the refused install exits 1 with the conflict text but changes project files. [owned-name-lsp] and the [free-name-*] controls pass on main and on the fix. Deleting the _refuse_bundle_owner_conflicts call in install/local_bundle_handler.py turns [owned-name-mcp] red again and fails install-deployment-bundle-server-name-owner (MutationCase)."
+  "negative_control": "On main 970ee2ed the three owned-name cells ([owned-name-mcp], [owned-name-mcp-two-targets], [owned-name-lsp]) fail: the refused install exits 1 with the conflict text but writes the bundle's skill k (.agents/skills/k, .claude/skills/k) and tool config files. The [free-name-*] controls pass on main and on the fix. Deleting the _refuse_bundle_owner_conflicts call, or either owner call inside it, in install/local_bundle_handler.py fails install-deployment-bundle-server-name-owner (MutationCase and deletion cases), and deleting the wrapper call turns [owned-name-mcp] red again."
 }
