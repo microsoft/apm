@@ -262,8 +262,8 @@ def test_a_bundle_lands_its_instructions_only_for_the_project_targets(
 ) -> None:
     """D6 = B (#7186): the instructions a bundle lands beside its plugin follow the
     project's targets. A [copilot]-only project gets Copilot's instructions, as the
-    loose route lands them, and nothing under .claude, also when the developer has
-    a personal Claude in their home folder."""
+    loose route lands them, and nothing under .claude; a developer's personal Claude
+    gets no rules from the bundle either, on the native or the loose route."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     artifact = _packed_bundle(world, tmp_path, archive=False, hooked=hooked)
     twin = world.project.parent / "twin"
@@ -289,7 +289,9 @@ def test_a_bundle_lands_its_instructions_only_for_the_project_targets(
     world.apm("install", *((str(artifact),) if route == "explicit" else ()), NO_POLICY)
 
     claude = sorted(p.relative_to(project).as_posix() for p in (project / ".claude").rglob("*"))
-    assert claude == [".claude/settings.json"], claude
+    assert not (project / ".claude/rules").exists(), claude
+    if home == "no-claude":
+        assert claude == [".claude/settings.json"], claude
     assert _rules(project) == loose
     world.audit_clean()
 

@@ -61,6 +61,8 @@ class PackageDeploymentPlan:
     # Personal harnesses (the developer's own, outside the team targets): a native
     # plugin is never turned on for them (overlay_notes.name_native_withheld).
     personal_harnesses: frozenset[str] = frozenset()
+    # An `apm pack` bundle: its sealed instructions reach team targets only (#7186).
+    packed_bundle: bool = False
 
     def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
@@ -81,11 +83,15 @@ class PackageDeploymentPlan:
         """The targets *primitive* deploys to loose: the loose projection, plus every
         native Claude harness for a primitive no plugin format carries (instructions:
         they land as on the loose route beside the registered plugin, #7186). A
-        personal harness the plugin is withheld from gets none of them either."""
+        personal harness the plugin is withheld from gets none of them either, nor
+        does any personal harness get a packed bundle's instructions."""
         projection = self.projection_targets
-        if primitive not in _UNCARRIED_BY_PLUGINS or not self.loose_beside_native:
+        if primitive not in _UNCARRIED_BY_PLUGINS:
             return projection
-        withheld = self.personal_harnesses & self.claude_native.harnesses
+        withheld = self.personal_harnesses if self.packed_bundle else frozenset()
+        if not self.loose_beside_native:
+            return [t for t in projection if t.name not in withheld]
+        withheld |= self.personal_harnesses & self.claude_native.harnesses
         return [t for t in self.target_selection.targets if t.name not in withheld]
 
     @property
@@ -451,6 +457,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.native_plugins.scopes import native_skill_selection
 
     native_subset = native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    personal = frozenset(getattr(ctx, "personal_targets", ()) or ())
     if empty_team.declared(ctx):
         native_subset = native_subset or ("*",)  # personal skills deploy loose (req-mf-030 (f))
     from apm_cli.claude_plugins.admission import native_claude_harnesses
@@ -463,6 +470,7 @@ def prepare_package_deployment(  # noqa: PLR0913
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
             skill_subset=native_subset,
+            personal=personal,
         )
     )
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
@@ -565,6 +573,7 @@ def prepare_package_deployment(  # noqa: PLR0913
             else None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
+            personal=personal,
         )
     )
     projection_targets = PackageDeploymentPlan(
@@ -642,7 +651,19 @@ def prepare_package_deployment(  # noqa: PLR0913
         source_plan,
         claude,
         recheck,
-        personal_harnesses=frozenset(getattr(ctx, "personal_targets", ()) or ()),
+        personal_harnesses=personal,
+        packed_bundle=bool(personal) and _is_packed_bundle(package_info),
+    )
+
+
+def _is_packed_bundle(package_info: Any) -> bool:
+    """Whether *package_info* is a local `apm pack` bundle."""
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.claude_plugins.admission import is_local_source
+
+    path = getattr(package_info, "install_path", None)
+    return (
+        bool(path) and is_local_source(package_info) and detect_local_bundle(Path(path)) is not None
     )
 
 

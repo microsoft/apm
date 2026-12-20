@@ -510,9 +510,8 @@ def integrate_package_primitives(  # noqa: PLR0913
         _agg_hook_payloads: list = []
         _label = _prim_name
         for _target in targets:
-            if _target not in projection_targets:
-                if _target not in deployment_plan.loose_targets(_prim_name):
-                    continue
+            if _target not in deployment_plan.loose_targets(_prim_name):
+                continue
             _mapping = _target.primitives.get(_prim_name)
             if _mapping is None:
                 continue

@@ -628,11 +628,14 @@ def native_claude_harnesses(
     targets: list[Any],
     scope: Any,
     skill_subset: tuple[str, ...] | None,
+    personal: Collection[str] = (),
 ) -> set[str]:
     """The Claude harnesses that load *package_info* whole as a native plugin (empty: loose).
 
     The one decision of the native Claude route, read by the plan and by the
     install trust question, which must ask for the whole-plugin pin (#6802).
+    *personal* are the developer's own harnesses: they never make a packed bundle
+    native, so install and the audit replay (which has none) take one route.
     """
     user_scope = is_user_scope(scope)
     harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
@@ -658,7 +661,7 @@ def native_claude_harnesses(
     # which a whole-plugin load cannot honor, deploys loose.
     # A packed bundle's sealed root manifest counts for a Claude target (D6 = B); with
     # no Claude target every bundle keeps 1.0.0's route (QL 07:18).
-    sealed_root = is_local_source(package_info) and CLAUDE in harnesses
+    sealed_root = is_local_source(package_info) and CLAUDE in harnesses - set(personal)
     manifest = claude_manifest_path(root, sealed_root=sealed_root)
     if manifest is None or has_skill_selection(skill_subset):
         return set()
@@ -764,6 +767,7 @@ def plan_native_claude_plugin(
     deployed: Any = None,
     bin_denied: str | None = None,
     transitive: bool = False,
+    personal: Collection[str] = (),
 ) -> ClaudeNativePlugin | None:
     """Admit a complete, approved plugin without altering native selection.
 
@@ -791,7 +795,11 @@ def plan_native_claude_plugin(
     """
     user_scope = is_user_scope(scope)
     harnesses = native_claude_harnesses(
-        package_info, targets=targets, scope=scope, skill_subset=skill_subset
+        package_info,
+        targets=targets,
+        scope=scope,
+        skill_subset=skill_subset,
+        personal=personal,
     )
     if not harnesses:
         return None
