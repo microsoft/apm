@@ -1752,6 +1752,8 @@ def test_a_rescued_row_never_names_a_parent_the_lock_does_not_hold(
 
     world.apm("uninstall", "./vendor/p", expect=None)
 
+    lock_text = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "declaring_parent: ./vendor/q" not in lock_text, lock_text
     rows = _rows(world)
     assert "_local/q" not in rows, sorted(rows)
     child = rows.get("_local/c", before)
