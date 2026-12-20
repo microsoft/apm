@@ -294,3 +294,80 @@ def _unknown_agent_schema_warning(source: Path, source_root: Path, schema: str) 
         f"Unrecognized agent source $schema in {_display_path(source, source_root)}: "
         f"{printable_ascii_text(schema)}. APM classified the file by structure instead."
     )
+
+
+def runs_as_hook_script(rel_path: str, source: Path | None) -> bool:
+    """Whether bundle file *rel_path* is a script the bundle's hooks run (#7308).
+
+    The one decision of which non-primitive bundle files deploy anyway: the hook
+    integrator copies every file a hook command names, resolved by the same
+    resolvers it uses, so the file router never reports such a file as skipped.
+    """
+    parts = Path(rel_path).parts
+    if source is None or not parts or len(parts) > len(source.parents):
+        return False
+    return rel_path.replace("\\", "/") in packed_hook_scripts(source.parents[len(parts) - 1])
+
+
+def packed_hook_scripts(bundle_root: Path) -> frozenset[str]:
+    """Bundle-relative files the bundle's hook commands run, read once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("packed-hook-scripts")
+    key = str(bundle_root)
+    if memo is not None and key in memo:
+        return memo[key]
+    found = frozenset(_hook_script_files(bundle_root))
+    if memo is not None:
+        memo[key] = found
+    return found
+
+
+def _hook_script_files(bundle_root: Path):
+    import json
+
+    from apm_cli.integration.hook_command_paths import (
+        iter_plugin_root_paths,
+        iter_relative_script_paths,
+        normalize_quoted_plugin_root,
+        plugin_root_relative_path,
+    )
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_selection import (
+        resolve_plugin_root_hook_script,
+        resolve_relative_hook_script,
+    )
+    from apm_cli.utils.path_security import PathTraversalError
+
+    for hook_file in HookIntegrator().find_hook_files(bundle_root):
+        try:
+            data = json.loads(hook_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for command in _hook_commands(data, HookIntegrator.HOOK_COMMAND_KEYS):
+            command = normalize_quoted_plugin_root(command)
+            for match in iter_plugin_root_paths(command):
+                try:
+                    rel = plugin_root_relative_path(match.group(1))
+                    source = resolve_plugin_root_hook_script(bundle_root, rel)
+                except PathTraversalError:
+                    continue
+                if source.is_file():
+                    yield portable_relpath(source, bundle_root)
+            for match in iter_relative_script_paths(command):
+                rel = match.group(1)[2:].replace("\\", "/")
+                source = resolve_relative_hook_script(bundle_root, hook_file.parent, rel)
+                if source is not None and source.is_file():
+                    yield portable_relpath(source, bundle_root)
+
+
+def _hook_commands(data: Any, keys: tuple[str, ...]):
+    """Every hook command string, flat (Copilot) or nested (Claude), as the integrator reads."""
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
+    for matchers in hooks.values() if isinstance(hooks, dict) else ():
+        for matcher in matchers if isinstance(matchers, list) else ():
+            if not isinstance(matcher, dict):
+                continue
+            for hook in [matcher, *(matcher.get("hooks") or [])]:
+                if isinstance(hook, dict):
+                    yield from (hook[k] for k in keys if isinstance(hook.get(k), str))
