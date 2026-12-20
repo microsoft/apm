@@ -3451,6 +3451,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Local bundle routing branches on target names instead of target primitives.",
     ),
     MutationCase(
+        guard_id="install-deployment-bundle-server-name-owner",
+        rule_id="install-deployment-bundle-server-name-owner",
+        path="src/apm_cli/install/local_bundle_handler.py",
+        old="        _refuse_bundle_owner_conflicts(bundle_info, bundle_mcp_deps, bundle_lsp_deps, global_)\n",
+        new="",
+        intent="The local bundle install deploys before it refuses a server name owned by "
+        "another dependency, so a refused install leaves files behind (#7232).",
+    ),
+    MutationCase(
         guard_id="install-deployment-bundle-user-scope-root",
         rule_id="install-deployment-bundle-user-scope-root",
         path="src/apm_cli/install/local_bundle_handler.py",
@@ -7280,11 +7289,33 @@ REPLACING_POLICY_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# The local bundle preflight must refuse through both server name owners (#7232);
+# these edges extend that guard and allocate no competing one.
+BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-bundle-server-name-owner",
+        rule_id="install-deployment-bundle-server-name-owner",
+        path="src/apm_cli/install/local_bundle_handler.py",
+        old="    refuse_mcp_owner_conflicts(lockfile, names, bundle_mcp_owner_token(owner))\n",
+        new="",
+        intent="The bundle preflight skips the MCP server name owner, so the refusal comes after deploy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-bundle-server-name-owner",
+        rule_id="install-deployment-bundle-server-name-owner",
+        path="src/apm_cli/install/local_bundle_handler.py",
+        old="    refuse_bundle_lsp_owner_conflicts(lockfile, lsp_deps, owner)\n",
+        new="",
+        intent="The bundle preflight skips the LSP server name owner, so the refusal comes after deploy.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS
+    + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
