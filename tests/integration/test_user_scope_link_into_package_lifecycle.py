@@ -10,6 +10,7 @@ link are named by ``apm uninstall -g``, with a way out that works.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -80,6 +81,7 @@ def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
     link = home / f".{target}/hooks"
     link.symlink_to(pointed)
     bundle_before, user_before = tree_digest(bundle), _user_state(home)
+    folders_before = (_folders(bundle), _folders(home / ".apm"), _folders(home / f".{target}"))
     lock = home / ".apm/apm.lock.yaml"
     lock_before = lock.read_bytes() if lock.exists() else None
 
@@ -89,6 +91,10 @@ def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
     assert tree_digest(bundle) == bundle_before
     assert _user_state(home) == user_before
     assert (lock.read_bytes() if lock.exists() else None) == lock_before
+    assert link.is_symlink() and os.readlink(link) == str(pointed)
+    assert (_folders(bundle), _folders(home / ".apm"), _folders(home / f".{target}")) == (
+        folders_before
+    )
     output = " ".join((refused.stdout + refused.stderr).split())
     # One message, from one owner, for every target (#7259).
     expected = (
@@ -124,14 +130,11 @@ def test_a_link_into_a_folder_that_is_no_package_is_written_through_as_before(
     assert "hooked" not in (home / ".apm/apm.lock.yaml").read_text()
 
 
-def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that_works(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Upgrade: 1.0.0 wrote through ~/.copilot/hooks -> the bundle root. Reproduced with
-    this build: install through a plain folder, move what it placed into the bundle,
-    then link the folder to the bundle, as 1.0.0 left it."""
+def _placed_through_link(tmp_path: Path, apm_binary_path: Path):
+    """1.0.0's end state, rebuilt with this build: install through a plain hooks folder,
+    move what it placed into the bundle, then link the folder to the bundle root."""
     world, bundle, home = _user_world(tmp_path, apm_binary_path)
-    pristine, pristine_folders = tree_digest(bundle), _folders(bundle)
+    pristine = (tree_digest(bundle), _folders(bundle))
     hooks = home / ".copilot/hooks"
     world.apm("install", "-g", str(bundle))
     placed = sorted(p.relative_to(hooks).as_posix() for p in hooks.rglob("*") if p.is_file())
@@ -141,6 +144,19 @@ def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that
         shutil.copy2(hooks / rel, bundle / rel)
     shutil.rmtree(hooks)
     hooks.symlink_to(bundle)
+    return world, bundle, home, hooks, placed, pristine
+
+
+def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that_works(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Upgrade: 1.0.0 wrote through ~/.copilot/hooks -> the bundle root. Reproduced with
+    this build: install through a plain folder, move what it placed into the bundle,
+    then link the folder to the bundle, as 1.0.0 left it."""
+    world, bundle, home, hooks, placed, pristine_both = _placed_through_link(
+        tmp_path, apm_binary_path
+    )
+    pristine, pristine_folders = pristine_both
     with_placed = tree_digest(bundle)
     lock = home / ".apm/apm.lock.yaml"
     lock_before = lock.read_bytes()
@@ -150,6 +166,7 @@ def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that
     # Nothing removed and the lock unchanged, before the message is read.
     assert tree_digest(bundle) == with_placed
     assert lock.read_bytes() == lock_before
+    assert hooks.is_symlink() and os.readlink(hooks) == str(bundle)
     output = " ".join((refused.stdout + refused.stderr).split())
     real = bundle.resolve()
     made = sorted(set(_folders(bundle)) - set(pristine_folders), key=lambda d: -d.count("/"))
@@ -186,3 +203,50 @@ def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that
     assert (tree_digest(bundle), _folders(bundle)) == (pristine, pristine_folders)
     assert not (home / ".copilot/hooks/hooked-hooks.json").exists()
     assert "hooked" not in lock.read_text()
+
+
+def test_a_placed_file_swapped_for_a_link_never_names_the_bundles_own_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A placed script replaced by a link to the bundle's own original (same bytes) is
+    not APM's file: the refusal never names the original, which stays."""
+    world, bundle, _home, _hooks, placed, _pristine = _placed_through_link(
+        tmp_path, apm_binary_path
+    )
+    real = bundle.resolve()
+    (script,) = [rel for rel in placed if rel.endswith(".sh")]
+    (original,) = [
+        p for p in real.rglob(Path(script).name) if p.relative_to(real).as_posix() != script
+    ]
+    (real / script).unlink()
+    (real / script).symlink_to(original)
+    kept = original.read_bytes()
+
+    refused = world.apm("uninstall", "-g", str(bundle), expect=1)
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert str(original) not in output, output
+    assert original.read_bytes() == kept and not original.is_symlink()
+
+
+def test_a_folder_holding_anything_else_is_never_offered_for_removal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only folders APM made that the named files leave EMPTY are offered: one that also
+    holds another folder is not, so running the printed steps always succeeds."""
+    world, bundle, _home, _hooks, placed, _pristine = _placed_through_link(
+        tmp_path, apm_binary_path
+    )
+    real = bundle.resolve()
+    (script,) = [rel for rel in placed if rel.endswith(".sh")]
+    keep = real / Path(script).parent / "keep"
+    keep.mkdir()
+
+    refused = world.apm("uninstall", "-g", str(bundle), expect=1)
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    for folder in (keep, *keep.parents):
+        if folder == real:
+            break
+        assert f"{folder}," not in output and f"{folder}." not in output, (folder, output)
+    assert keep.is_dir()
