@@ -489,6 +489,11 @@ def reconcile_native_plugins(
         for harness, change in changes.items()
         if change.changed
     }
+    # A harness loads a plugin after a reload only where its file holds true (#7204).
+    loading = {
+        name: frozenset(h for h in on if h not in changes or name not in changes[h].off)
+        for name, on in harnesses.items()
+    }
     _report(
         logger,
         harnesses,
@@ -498,6 +503,7 @@ def reconcile_native_plugins(
         rewritten,
         _display_root(root, user_scope),
         restored,
+        loading,
     )
     _hint_project_root(logger, changes.get(CLAUDE), marketplace, user_scope)
     return {name: frozenset(on) for name, on in harnesses.items()}
@@ -1039,7 +1045,15 @@ def _display_path(path: Path, base: Path, user_scope: bool) -> str:
 
 
 def _report(
-    logger, harnesses, retiring, kept, changed, settings_changed, root: str, restored=()
+    logger,
+    harnesses,
+    retiring,
+    kept,
+    changed,
+    settings_changed,
+    root: str,
+    restored=(),
+    loading=None,
 ) -> None:
     if not logger:
         return
@@ -1057,21 +1071,28 @@ def _report(
         )
     if harnesses and (changed or settings_changed):
         # A settings write can also disable a plugin on an excluded harness.
-        enabled = frozenset().union(*harnesses.values())
+        enabled = frozenset().union(*(harnesses if loading is None else loading).values())
         files = " and ".join(
             f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
             for h in HARNESSES
             if h in settings_changed
         )
         where = f" in {files}" if files else ""
-        hint = ""
-        if COPILOT in enabled:
-            hint = " Start a new session in GitHub Copilot."
-        if CLAUDE in enabled:
-            hint += " Start a new session, or run /reload-plugins in Claude, to load them."
         logger.tree_item(
-            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
+            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}."
+            f"{_reload_hint(enabled)}"
         )
+
+
+def _reload_hint(enabled: frozenset[str]) -> str:
+    """One reload step per harness that will load a plugin, the phrase said once (#7224)."""
+    if COPILOT in enabled and CLAUDE in enabled:
+        return " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+    if COPILOT in enabled:
+        return " Start a new session in GitHub Copilot."
+    if CLAUDE in enabled:
+        return " Start a new session, or run /reload-plugins in Claude, to load them."
+    return ""
 
 
 def native_deployed_drift(deploy_root: Path, lockfile: Any) -> list[Any]:
