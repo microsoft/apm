@@ -57,7 +57,13 @@ def one(b, bsrc, shape):
                "dry_lines": [norm(l.strip(), base) for l in od.splitlines() if l.strip().startswith(("[x]", "[!]"))][:4],
                "link_after": t2.get("home/.agents/plugins"), "target_untouched": all(not k.startswith(("elsewhere/", "home/dotfiles/", "gone", "home/.apm/linked", "bundles/")) for k in changed)}
         rec["followed"] = {"OUT": True, "IN": True}.get(shape, False)
-        refused = rcd != 0 and rcr != 0 and t0 == t1 and not changed and not skills
+        allout = od + orl
+        rec["errno"] = "Errno" in allout or "Traceback" in allout
+        rec["refusal_real"] = [norm(l.strip(), base) for l in orl.splitlines() if l.strip().startswith("[x]")][:2]
+        rec["refusal_dry"] = [norm(l.strip(), base) for l in od.splitlines() if l.strip().startswith(("[x]", "[!] Would fail"))][:2]
+        rec["names_link"] = ".agents/plugins" in " ".join(rec["refusal_real"])
+        refused = (rcd != 0 and rcr != 0 and rcd == rcr and t0 == t1 and not changed and not skills
+                   and not rec["errno"] and rec["names_link"])
         wrote_through = rcr == 0 and t0 == t1
         rec["verdict"] = ("PASS(write-through, #5578)" if wrote_through else "FAIL") if rec["followed"] else ("PASS" if refused else "FAIL")
         return rec
@@ -70,7 +76,7 @@ def main():
         for shape in os.environ.get("PLUG_SHAPES", "OUT IN DANG APM PKG").split():
             r = one(b, bsrc, shape); res[f"{lab}|{shape}"] = r
             print(f"PLUG [{lab}] {shape:4} {r['verdict']} dry rc{r['dry_rc']} unch={r['dry_unchanged']} real rc{r['real_rc']} changed={len(r['changed'])} loose_skills={len(r['loose_skills'])} link={r['link_after']}", flush=True)
-            print("   real: " + " || ".join(r["real_lines"])[:700], flush=True)
+            print("   real-x: " + " || ".join(r.get("refusal_real", []))[:400] + " | dry-x: " + " || ".join(r.get("refusal_dry", []))[:300] + f" | errno={r.get('errno')} changed={r['changed'][:4]}", flush=True)
     Path(out).write_text(json.dumps(res, indent=1))
 
 if __name__ == "__main__":
