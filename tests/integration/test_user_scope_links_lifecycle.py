@@ -1676,6 +1676,6 @@ def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     assert "Removed hooks from local bundle 'hooked'" in said, said
     assert [path for path in folder.rglob("*") if path.is_file()] == [], said
     assert "hooked" not in lock.read_text(encoding="utf-8"), said
-    if where == "under-home":
-        assert link.is_symlink() and Path(os.readlink(link)) == folder, said
+    assert folder.is_dir(), said
+    assert link.is_symlink() and Path(os.readlink(link)) == folder, said
     _assert_logical_lock_rows(world)
