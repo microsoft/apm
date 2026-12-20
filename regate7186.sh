@@ -1,5 +1,5 @@
 #!/bin/bash
-# regate7186.sh <cand-full-sha> [main-full-sha]  -- #7186 re-gate (VER/QL 21:12): re-pack cells + re-measure set vs main.
+# regate7186.sh <cand-full-sha> [main-full-sha]   (VER_REPACK_BINDING=1 on the #7375 push makes the re-pack cells bind)  -- #7186 re-gate (VER/QL 21:12): re-pack cells + re-measure set vs main.
 set -e
 S=$1; S8=${S:0:8}; MAIN=${2:-c398a101d271fa783a0707f39a6db8a81dcd5b8b}; M8=${MAIN:0:8}; E=/opt/ver/evidence; TS=$(date +%H%M)
 OUT=$E/regate7186-$S8-$TS.txt; export VER_LEDGER=$E/worlds-regate-$S8-$TS.log VER_CTRL_MAIN=$M8 VER_EVID=$E/7235; : > $VER_LEDGER

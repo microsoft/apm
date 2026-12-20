@@ -617,43 +617,124 @@ def a6_mcp_drift(b, wording_only=False):
 
 
 # INFO cells: reported, never a FAIL line (QL 18:31: the deployed-MCP-entry audit check is a 1.1 feature).
-INFO_CELLS = {"A6-mcp-drift", "D9-7262-res-samepack", "D9-7262-journal-samepack"}
+INFO_CELLS = {"A6-mcp-drift", "D9-7262-res-freshpack", "D9-7262-journal-freshpack"}
+# VER 21:5x: the re-pack cells are INFO until C2's #7375 push; set VER_REPACK_BINDING=1 for that push.
+if os.environ.get("VER_REPACK_BINDING") != "1":
+    INFO_CELLS |= {"D9-7262-res", "D9-7262-journal", "D9-repack-identical", "D9-repack-changed"}
+
+
+_REMEDY_SENT = re.compile(r"'(apm install[^']*)'([^|\n]*)")  # the quoted remedy and its clause (dots in paths are fine)
+
+
+def _remedies(out):
+    return [("'" + m.group(1) + "'" + m.group(2)).rstrip(" .") for m in _REMEDY_SENT.finditer(out)]
+_LOCK_ROW_KEYS = ("content_hash:", "fingerprint:")
+
+
+def _repack_world(w, b, change=False):
+    import time as _t
+    prod = w.root / "producer"
+    w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
+    for i in range(3):
+        w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\nrule {i}\n", prod)
+        w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
+    w.run(b, "install", cwd=prod)
+    w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+    bundle = w.root / "dist/producer-1.0.0"
+    w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    r0 = w.run(b, "install", str(bundle))
+    _t.sleep(1.1)
+    if change:
+        w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill 0!\n", prod)
+        w.run(b, "install", cwd=prod)
+    w.rm_in(w.root / "dist")
+    w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+    return bundle, r0.rc
+
+
+def _refusals(w, b, bundle):
+    """#7375 bar: frozen rc 1 before any write, [x] naming the bundle + apm.lock.yaml, exactly ONE remedy
+    ('apm install'), ASCII, no duplicate lines; audit --ci non-zero, ONE finding naming the bundle, remedy text
+    byte-equal to frozen's (I3)."""
+    names = (str(bundle), "producer-1.0.0")
+    s0 = snapshot(w.proj, SKIP)
+    fr = w.run(b, "install", "--frozen")
+    fr_wrote = diff(s0, snapshot(w.proj, SKIP))
+    au = w.run(b, "audit", "--ci")
+    fr_lines = [l.strip() for l in fr.out.splitlines() if l.strip()]
+    fr_x = [l for l in fr_lines if any(n in l for n in names)]
+    fr_cmds = sorted(set(printed_commands(fr.out)) - {"apm compile"})
+    fr_rem = _remedies(fr.out)
+    au_rows = [l for l in au.out.splitlines() if "[x]" in l and any(n in l for n in names)]
+    au_rem = _remedies(au.out)
+    checks = {
+        "frozen-rc1": fr.rc == 1,
+        "frozen-before-any-write": not fr_wrote,
+        "frozen-names-bundle+lock": bool(fr_x) and "apm.lock.yaml" in fr.out,
+        "frozen-one-remedy-apm-install": fr_cmds == ["apm install"] and len(fr_rem) == 1,
+        "frozen-ascii": all(ord(ch) < 128 for ch in fr.out),
+        "frozen-no-dup-lines": len(fr_lines) == len(set(fr_lines)),
+        "audit-nonzero": au.rc != 0,
+        "audit-one-finding": len(au_rows) == 1,
+        "audit-remedy-equal(I3)": len(au_rem) >= 1 and len(set(au_rem)) == 1 and fr_rem[:1] == au_rem[:1],
+    }
+    return checks, {"frozen_cmds": fr_cmds, "frozen_remedy": fr_rem, "audit_remedy": au_rem, "audit_rows": len(au_rows),
+                    "frozen_wrote": fr_wrote[:2]}, (fr_cmds or [""])[0]
+
+
+def _changed_set(w, before_raw, before_text):
+    """Paths changed + for the consumer lock, the KEYS of changed lines (allowed: content_hash / fingerprint)."""
+    d = diff(before_raw, snapshot(w.proj, SKIP))
+    paths = sorted({x.split(":")[0] for x in d})
+    now = (w.proj / "apm.lock.yaml").read_text().splitlines()
+    import difflib
+    keys = sorted({l[1:].strip().split(" ")[0] for l in difflib.unified_diff(before_text, now, lineterm="", n=0)
+                   if l[:1] in "+-" and l[:3] not in ("+++", "---")})
+    return paths, keys
+
+
+def _allowed(paths, keys):
+    bundle_locks = [p for p in paths if p != "apm.lock.yaml" and p.endswith("/apm.lock.yaml") and "producer" in p]
+    other = [p for p in paths if p != "apm.lock.yaml" and p not in bundle_locks]
+    return not other and all(k in _LOCK_ROW_KEYS for k in keys), other
+
+
+def _converged(w, b):
+    rows, ok = [], True
+    for name, args in (("frozen", ("install", "--frozen")), ("audit", ("audit", "--ci")), ("rerun", ("install",))):
+        s1 = snapshot(w.proj, SKIP)
+        r = w.run(b, *args)
+        d = diff(s1, snapshot(w.proj, SKIP))
+        ok = ok and r.rc == 0 and not d
+        rows.append(f"{name} rc={r.rc} changed={d[:2]}")
+    return ok, rows
 
 
 def d9_repack_identical(b):
-    """#7186 regression trap (QL 20:58): the producer re-packs IDENTICAL content (only the wall-clock packed_at
-    changes); the consumer's install --frozen and audit --ci must stay rc 0 and a plain install must change nothing."""
-    import time as _t
-    with World("rpk") as w:
-        prod = w.root / "producer"
-        w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
-        for i in range(3):
-            w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\nrule {i}\n", prod)
-            w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
-        w.run(b, "install", cwd=prod)
-        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
-        bundle = w.root / "dist/producer-1.0.0"
-        w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
-        r0 = w.run(b, "install", str(bundle))
-        _t.sleep(1.1)
-        w.rm_in(w.root / "dist")
-        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
-        rows, ok = [], r0.rc == 0
-        lock = w.proj / "apm.lock.yaml"
-        lock0 = lock.read_bytes()
-        for name, args in (("frozen", ("install", "--frozen")), ("audit", ("audit", "--ci")), ("install", ("install",))):
-            s0 = nsnap(w.proj, w.root, mask_packed=True)
-            raw0 = snapshot(w.proj, SKIP)
-            r = w.run(b, *args)
-            d = diff(s0, nsnap(w.proj, w.root, mask_packed=True))  # everything but the ONE exempt packed_at line
-            exempt = [x for x in diff(raw0, snapshot(w.proj, SKIP)) if x not in d]
-            ok = ok and r.rc == 0 and not d
-            x = (xlines(r.out) or [""])[0].replace(str(w.root), "<W>")
-            rows.append(f"{name}: rc={r.rc} changed-beyond-exempt={d[:3]} exempt-packed_at-only={[e.split(':')[0] for e in exempt][:3]}"
-                        + (f" x='{short(x, 110)}'" if r.rc else ""))
-        lock_same = lock.read_bytes() == lock0
-        ok = ok and lock_same
-        return ok, "-", "re-pack of identical content: " + " | ".join(rows) + f" | consumer apm.lock.yaml bytes+hash equal={lock_same}"
+    """#7375 bar (QL D14 via VER): identical re-pack -> honest refusal, verbatim remedy rewrites only the bundle's
+    lock row values + its deployed lock copy, then converged; a plain install behaves exactly like the remedy."""
+    out, ok, sets = [], True, {}
+    for leg in ("remedy", "plain"):
+        with World("rpk") as w:
+            bundle, r0 = _repack_world(w, b)
+            checks, info, remedy = _refusals(w, b, bundle)
+            if leg == "remedy":
+                ok = ok and r0 == 0 and all(checks.values())
+                out.append("refusal: " + " ".join(f"{k}={v}" for k, v in checks.items()) +
+                           f" | frozen-cmds={info['frozen_cmds']} remedy={info['frozen_remedy'][:1]} audit-remedy={info['audit_remedy'][:2]}")
+            raw0, txt0 = snapshot(w.proj, SKIP), (w.proj / "apm.lock.yaml").read_text().splitlines()
+            r = w.run(b, *hint_argv(remedy)) if (leg == "remedy" and remedy) else w.run(b, "install")
+            paths, keys = _changed_set(w, raw0, txt0)
+            allowed, other = _allowed(paths, keys)
+            conv, rows = _converged(w, b)
+            sets[leg] = (paths, keys)
+            ok = ok and r.rc == 0 and allowed and conv
+            out.append(f"{leg} leg ('{remedy if leg == 'remedy' else 'apm install'}'): rc={r.rc} changed={paths} lock-keys={keys} "
+                       f"only-allowed={allowed}{' other=' + str(other) if other else ''} then {'; '.join(rows)}")
+    same = sets.get("remedy") == sets.get("plain")
+    ok = ok and same
+    out.append(f"plain install == remedy changed-set: {same}")
+    return ok, "-", "identical re-pack: " + " || ".join(out)
 
 
 def _samepack(fn):
@@ -667,37 +748,18 @@ def _samepack(fn):
 
 
 def d9_repack_changed(b):
-    """Negative control for D9-repack-identical (QL): a 1-byte content change, re-packed, IS a change:
-    --frozen refuses, audit --ci flags it, and a plain install picks the new byte up."""
-    import time as _t
+    """Negative control (#7375 bar): a 1-byte change re-packed -> the same refusal shape (frozen rc 1 before any
+    write, audit non-zero, equal remedy), and the change is visible in the deployed skill after the verbatim remedy."""
     with World("rpc") as w:
-        prod = w.root / "producer"
-        w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
-        for i in range(3):
-            w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\nrule {i}\n", prod)
-            w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
-        w.run(b, "install", cwd=prod)
-        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
-        bundle = w.root / "dist/producer-1.0.0"
-        w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
-        r0 = w.run(b, "install", str(bundle))
-        _t.sleep(1.1)
-        w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill 0!\n", prod)  # +1 byte
-        w.run(b, "install", cwd=prod)
-        w.rm_in(w.root / "dist")
-        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
-        s0 = snapshot(w.proj, SKIP)
-        fr = w.run(b, "install", "--frozen")
-        fr_same = not diff(s0, snapshot(w.proj, SKIP))
-        au = w.run(b, "audit", "--ci")
-        m0 = nsnap(w.proj, w.root, mask_packed=True)
-        ins = w.run(b, "install")
-        beyond = diff(m0, nsnap(w.proj, w.root, mask_packed=True))  # the change must show beyond the exempt line
-        picked = [p for p in w.proj.rglob("SKILL.md") if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
-        lock_moved = any(x.startswith("apm.lock.yaml:") for x in beyond)
-        ok = r0.rc == 0 and fr.rc != 0 and fr_same and au.rc != 0 and ins.rc == 0 and bool(picked) and lock_moved
-        return ok, f"{fr.rc}/{au.rc}/{ins.rc}", (f"1-byte change re-packed: --frozen rc={fr.rc} (refuses, wrote nothing={fr_same}) | audit --ci rc={au.rc} | "
-                                               f"install rc={ins.rc} deployed new byte={[str(p.relative_to(w.proj)) for p in picked][:2]} consumer-lock-changed={lock_moved} beyond-exempt={beyond[:3]}")
+        bundle, r0 = _repack_world(w, b, change=True)
+        checks, info, remedy = _refusals(w, b, bundle)
+        shape = all(checks[k] for k in ("frozen-rc1", "frozen-before-any-write", "audit-nonzero", "audit-remedy-equal(I3)"))
+        r = w.run(b, *hint_argv(remedy)) if remedy else None
+        picked = [str(p.relative_to(w.proj)) for p in w.proj.rglob("SKILL.md")
+                  if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
+        ok = r0 == 0 and shape and r is not None and r.rc == 0 and bool(picked)
+        return ok, f"{r.rc if r else '-'}", ("1-byte change re-packed: " + " ".join(f"{k}={v}" for k, v in checks.items()) +
+                                           f" | remedy='{remedy}' rc={r.rc if r else '-'} deployed new byte={picked[:2]}")
 
 
 def f1_hint(b):
@@ -1668,7 +1730,7 @@ def d9_7262_res(b):
         bundle = _producer(w)
         _consumer(w)
         w.run(b, "install", bundle)
-        ref = nsnap(w.proj, w.root, mask_packed=True)
+        ref = nsnap(w.proj, w.root)
     for mode in ("reinstall", "first"):
         for kind, seam, v in PLAN:
             with World("r62") as w:
@@ -1683,7 +1745,7 @@ def d9_7262_res(b):
                 if am.is_dir() and sorted(os.listdir(am)) == [MARK]:
                     marker_only_left += 1
                 r2 = w.run(b, "install", bundle)
-                d = diff(ref, nsnap(w.proj, w.root, mask_packed=True))
+                d = diff(ref, nsnap(w.proj, w.root))
                 if r2.rc != 0 or d or has_tb(out + r2.out):
                     res[mode].append((kind, seam, v, rc, r2.rc, d[:2]))
     n = len(PLAN)
@@ -1701,9 +1763,9 @@ def d9_7262_journal(b):
         b2 = _producer(w, variant=2)
         _consumer(w)
         w.run(b, "install", b1)
-        ref1 = nsnap(w.proj, w.root, mask_packed=True)
+        ref1 = nsnap(w.proj, w.root)
         w.run(b, "install", b2)
-        ref2 = nsnap(w.proj, w.root, mask_packed=True)
+        ref2 = nsnap(w.proj, w.root)
     bad, mixed, hits = [], [], 0
     for kind, seam, v in PLAN:
         with World("j62") as w:
@@ -1714,14 +1776,14 @@ def d9_7262_journal(b):
             seams = _seams_bundle(w)
             hit, rc, out = _interrupt(w, b, ("install", b2), kind, seam, v, seams)
             hits += bool(hit)
-            mid = nsnap(w.proj, w.root, (MARK,), mask_packed=True)
+            mid = nsnap(w.proj, w.root, (MARK,))
             dep = {k: x for k, x in mid.items() if k.startswith((".claude/", ".github/", ".agents/"))}
             is1 = all(ref1.get(k) == x for k, x in dep.items()) and all(k in dep for k in ref1 if k.startswith((".claude/", ".github/", ".agents/")))
             is2 = all(ref2.get(k) == x for k, x in dep.items()) and all(k in dep for k in ref2 if k.startswith((".claude/", ".github/", ".agents/")))
             if not is1 and not is2:
                 mixed.append((kind, seam, v))
             r2 = w.run(b, "install", b2)
-            d = diff(ref2, nsnap(w.proj, w.root, mask_packed=True))
+            d = diff(ref2, nsnap(w.proj, w.root))
             p = invariants(w, b, None)
             if r2.rc != 0 or d or p or has_tb(out + r2.out):
                 bad.append((kind, seam, v, rc, r2.rc, d[:2], p))
@@ -1803,5 +1865,9 @@ _conf("apmhome_guard2")
 
 # Pack-once variants (harness-artifact isolation only): one bundle copied into every world. Binding are the
 # per-world-pack D9-7262-res/-journal cells (VER 21:0x): identical content packed twice must compare equal.
-CELLS["D9-7262-res-samepack"] = _samepack(d9_7262_res)
-CELLS["D9-7262-journal-samepack"] = _samepack(d9_7262_journal)
+# D14 (QL): two packs of identical content are different content (packed_at is in the digest), so the binding
+# reference is a clean install of the SAME pack, compared raw. Fresh pack per world = INFO only.
+CELLS["D9-7262-res"] = _samepack(d9_7262_res)
+CELLS["D9-7262-journal"] = _samepack(d9_7262_journal)
+CELLS["D9-7262-res-freshpack"] = d9_7262_res
+CELLS["D9-7262-journal-freshpack"] = d9_7262_journal
