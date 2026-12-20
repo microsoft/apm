@@ -123,14 +123,23 @@ def probe_listing(host: str, port: int | None, repo_path: str) -> ListingProbe:
     later repository there is withheld too) and OPEN per repository, both for
     the command.
     """
-    from apm_cli.core.host_providers import url_authority
+    url = listing_repo_url(host, port, repo_path)
+    return ListingProbe.UNKNOWN if url is None else probe_listing_url(url)
+
+
+def listing_repo_url(host: str, port: int | None, repo_path: str) -> str | None:
+    """The logical ``https`` repository URL :func:`probe_listing` asks, or ``None``.
+
+    The host is case-folded as it always was here (memo keys and ``insteadOf``
+    prefixes read it); :func:`url_authority` adds the port and IPv6 brackets.
+    """
+    from apm_cli.core.host_providers import bare_host, url_authority
 
     parts = [part for part in repo_path.strip("/").split("/") if part]
     if len(parts) < 2:
-        return ListingProbe.UNKNOWN
+        return None
     owner, repo = parts[0], parts[1].removesuffix(".git")
-    authority = url_authority(host, port)
-    return probe_listing_url(f"https://{authority}/{owner}/{repo}.git")
+    return f"https://{url_authority(bare_host(host), port)}/{owner}/{repo}.git"
 
 
 def probe_listing_url(repo_url: str) -> ListingProbe:
