@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
@@ -84,6 +84,8 @@ class TransportAttempt:
         requested_url: Original URL Git must receive so it applies a configured
             rewrite exactly once.
         effective_url: Resolved rewrite target used for policy and diagnostics.
+        anonymous: An HTTP(S) attempt whose port came from an ``ssh://`` source
+            (#7253): the orchestrator sends nothing configured for the host.
     """
 
     scheme: str
@@ -91,6 +93,7 @@ class TransportAttempt:
     label: str
     requested_url: str | None = None
     effective_url: str | None = None
+    anonymous: bool = False
 
 
 @dataclass(frozen=True)
@@ -371,6 +374,21 @@ def _permissive_plan(
     return TransportPlan(attempts=attempts, strict=False, fallback_hint=None)
 
 
+def _fence_ssh_port(dep_ref, plan: TransportPlan) -> TransportPlan:
+    """Mark every HTTP(S) attempt anonymous when the dep's port came from ssh://."""
+    from .host_backends import ssh_derived_https_port
+
+    if dep_ref is None or not ssh_derived_https_port(dep_ref):
+        return plan
+    attempts = [
+        replace(attempt, use_token=False, anonymous=True)
+        if attempt.scheme in ("https", "http")
+        else attempt
+        for attempt in plan.attempts
+    ]
+    return replace(plan, attempts=attempts)
+
+
 class TransportSelector:
     """Pure decision engine. Maps inputs to a :class:`TransportPlan`.
 
@@ -387,6 +405,22 @@ class TransportSelector:
         self._resolver: InsteadOfResolver = insteadof_resolver or GitConfigInsteadOfResolver()
 
     def select(
+        self,
+        dep_ref,
+        cli_pref: ProtocolPreference = ProtocolPreference.NONE,
+        allow_fallback: bool = False,
+        has_token: bool = False,
+        candidate_url: str | None = None,
+    ) -> TransportPlan:
+        """Compute the transport plan for ``dep_ref`` (see :meth:`_plan`).
+
+        Every HTTP(S) attempt of a dependency whose port came from an ``ssh://``
+        URL is marked ``anonymous`` here, the one owner of that decision (#7253).
+        """
+        plan = self._plan(dep_ref, cli_pref, allow_fallback, has_token, candidate_url)
+        return _fence_ssh_port(dep_ref, plan)
+
+    def _plan(
         self,
         dep_ref,
         cli_pref: ProtocolPreference = ProtocolPreference.NONE,

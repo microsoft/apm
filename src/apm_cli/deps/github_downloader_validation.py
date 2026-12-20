@@ -616,6 +616,8 @@ def _ref_exists_via_ls_remote(
     host = dep_ref.host or default_host()
     if (
         not dep_ref.is_insecure
+        # An ssh:// port probes through the attempts below, never this HTTPS branch.
+        and not ssh_derived_https_port(dep_ref)
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host,
             port=dep_ref.https_port,

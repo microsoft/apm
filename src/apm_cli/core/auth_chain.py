@@ -409,13 +409,22 @@ def ssh_origin_fence(
 
     if not (is_ssh_origin(remote_url) or is_ssh_host_port(host, port)):
         return False, None
+    return True, operation(None, anonymous_git_env(resolver, base_env))
+
+
+def anonymous_git_env(resolver: AuthResolver, base_env: dict[str, str] | None) -> dict[str, str]:
+    """The one Git environment for a request that carries nothing configured (#7253).
+
+    No token or header, no credential helper, no platform token variable, and an
+    empty HOME so libcurl reads no ``~/.netrc``.
+    """
     env = resolver.build_noninteractive_git_env(
-        base_env=base_env,
+        base_env=resolver.hardened_git_base_env() if base_env is None else dict(base_env),
         preserve_config_isolation=True,
         suppress_credential_helpers=True,
     )
     resolver._clear_platform_token_env(env, remove=True, isolate_home=True)
-    return True, operation(None, env)
+    return env
 
 
 def run_ado_chain(
