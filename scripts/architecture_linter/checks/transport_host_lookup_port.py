@@ -55,14 +55,54 @@ def _check_host_lookup_port(provider: FactsProvider) -> tuple[Violation, ...]:
 
 
 _HTTPS_RULE_ID = "transport-platform-https-api-port"
-# Closed world: every port these modules send to is an HTTPS API port.
+# Closed world: every port these modules send an HTTPS API request to is read
+# through the HTTPS accessor. The allow-list names each function that reads a
+# declared port on purpose, with its exact read count: a Git transport that
+# keeps the dependency's own transport and port (#786), or a function that
+# already holds the HTTPS view (``https_api_reference``).
 _HTTPS_API_MODULES = frozenset(
     {
+        "src/apm_cli/deps/download_strategies.py",
         "src/apm_cli/deps/github_downloader_validation.py",
+        "src/apm_cli/install/pipeline.py",
         "src/apm_cli/marketplace/audit.py",
     }
 )
-_SOURCES = frozenset({"dep_ref", "marketplace_source", "source", "ref", "ssh_ref"})
+_DECLARED_PORT_READS: dict[tuple[str, str], int] = {
+    # Rebound to https_api_reference(dep_ref) on entry.
+    ("src/apm_cli/deps/download_strategies.py", "_download_github_file_via_git"): 2,
+    ("src/apm_cli/deps/download_strategies.py", "_git_file_transport_key"): 1,
+    # GitLab: the Git plan's own transport; REST only same-origin with its HTTPS attempt.
+    ("src/apm_cli/deps/download_strategies.py", "download_gitlab_file"): 3,
+    ("src/apm_cli/deps/download_strategies.py", "_gitlab_escalate"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "_gitlab_rest_credential"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "_download_gitlab_file_via_rest"): 2,
+    # The probe dedupe key; the probe itself follows the dependency's transport.
+    ("src/apm_cli/install/pipeline.py", "_preflight_auth_check"): 1,
+}
+_SOURCES = frozenset({"dep", "dep_ref", "marketplace_source", "source", "ref", "ssh_ref"})
+
+
+def _declared_port_reads(root: ast.AST) -> list[tuple[str, ast.Attribute]]:
+    """``(enclosing function, node)`` of each ``<source>.port`` read under *root*."""
+    reads: list[tuple[str, ast.Attribute]] = []
+
+    def _walk(node: ast.AST, function: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _walk(child, child.name)
+                continue
+            if (
+                isinstance(child, ast.Attribute)
+                and child.attr == "port"
+                and isinstance(child.value, ast.Name)
+                and child.value.id in _SOURCES
+            ):
+                reads.append((function, child))
+            _walk(child, function)
+
+    _walk(root, "<module>")
+    return reads
 
 
 def _check_https_api_port(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -71,22 +111,20 @@ def _check_https_api_port(provider: FactsProvider) -> tuple[Violation, ...]:
         index = provider.tree_index(path)
         if index is None or index.root is None:
             continue
-        for node in ast.walk(index.root):
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr == "port"
-                and isinstance(node.value, ast.Name)
-                and node.value.id in _SOURCES
-            ):
-                findings.append(
-                    violation(
-                        _HTTPS_RULE_ID,
-                        path,
-                        f"{node.value.id}.port may be an SSH port; an HTTPS API call reads "
-                        f"{node.value.id}.https_port (or https_api_reference)",
-                        line=node.lineno,
-                    )
+        seen: dict[str, int] = {}
+        for function, node in _declared_port_reads(index.root):
+            seen[function] = seen.get(function, 0) + 1
+            if seen[function] <= _DECLARED_PORT_READS.get((path, function), 0):
+                continue
+            findings.append(
+                violation(
+                    _HTTPS_RULE_ID,
+                    path,
+                    f"{node.value.id}.port in {function}() may be an SSH port; an HTTPS API "
+                    f"call reads {node.value.id}.https_port (or https_api_reference)",
+                    line=node.lineno,
                 )
+            )
     return tuple(findings)
 
 

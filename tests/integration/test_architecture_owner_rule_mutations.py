@@ -7330,6 +7330,14 @@ BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
 # edges extend the remote-origin guard and allocate no competing one.
 POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            host,\n            dep_ref.https_port,\n        )\n\n        resolver = self._host.auth_resolver",
+        new="            host,\n            dep_ref.port,\n        )\n\n        resolver = self._host.auth_resolver",
+        intent="An Azure DevOps virtual file from an ssh:// remote is read on its SSH port.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-remote-origin-owner",
         rule_id="install-deployment-policy-remote-origin-owner",
         path="src/apm_cli/policy/discovery.py",

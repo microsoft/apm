@@ -441,3 +441,74 @@ def test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer(
     assert f"{_GHES}:2222" not in proxy.targets, proxy.targets
     assert world.services.proxy.hosts_receiving(_HELPER_ANSWER) == set()
     assert _HELPER_ANSWER not in output
+
+
+_ADO_KIT = f"{_ADO_ORG}/adokit"
+
+
+def _ado_ssh_world(world: World, entry: object) -> Path:
+    """Serve ``_ADO_KIT`` over the SSH shim and declare *entry*; return the ssh call log."""
+    tree = world.root / "ado-kit"
+    prompt = tree / _PROMPT
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("---\ndescription: review\n---\n\nReview the change.\n", encoding="ascii")
+    (tree / "apm.yml").write_text("name: adokit\nversion: 1.0.0\n", encoding="ascii")
+    packaged = tree / ".apm" / "prompts" / "review.prompt.md"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(prompt.read_text(encoding="ascii"), encoding="ascii")
+    world.services.publish(_ADO_KIT, tree)
+    world.env["ADO_APM_PAT"] = _SENTINEL
+    log = _serve_over_ssh(world, world.services.served_repository(_ADO_KIT))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [entry]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return log
+
+
+def _run_refusing_2222(world: World, argv: list[str]) -> tuple[CommandResult, HostSplitProxy]:
+    refused = (f"{ADO_HOST}:2222", f"ssh.{ADO_HOST}:2222")
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=refused)
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        return driver.run(world, argv), proxy
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+
+def test_an_ado_ssh_virtual_file_is_read_on_the_https_port(lifecycle_world: World) -> None:
+    """An Azure DevOps virtual file declared from ``ssh://dev.azure.com:2222`` is
+    read through the Items API on the default HTTPS port: nothing opens host:2222
+    over HTTPS and the configured value reaches only dev.azure.com. Red on
+    1a314132 (the Items API read took the SSH port)."""
+    world = lifecycle_world
+    remote = f"ssh://git@{ADO_HOST}:2222/{_ADO_ORG}/lifecycle/adokit"
+    _ado_ssh_world(world, {"git": remote, "path": _PROMPT})
+    result, proxy = _run_refusing_2222(world, ["install"])
+
+    output = _output(result)
+    assert not [target for target in proxy.targets if target.endswith(":2222")], proxy.targets
+    assert result.returncode == 0, output
+    assert (world.project / ".github" / "prompts" / "review.prompt.md").is_file(), output
+    assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
+    assert _SENTINEL not in output
+
+
+def test_an_update_probes_an_ado_ssh_dependency_over_ssh(lifecycle_world: World) -> None:
+    """``apm install --update`` probes an explicit ``ssh://`` Azure DevOps dependency over
+    SSH, as its install does: no HTTPS request goes to its SSH port. Red on 1a314132
+    (the pre-flight probed https://host:2222)."""
+    world = lifecycle_world
+    remote = f"ssh://git@{ADO_HOST}:2222/{_ADO_ORG}/lifecycle/adokit"
+    ssh_log = _ado_ssh_world(world, remote)
+    result, proxy = _run_refusing_2222(world, ["install", "--update"])
+
+    output = _output(result)
+    assert not [target for target in proxy.targets if target.endswith(":2222")], proxy.targets
+    assert result.returncode == 0, output
+    assert ssh_log.read_text(encoding="ascii").strip(), output
+    assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
+    assert _SENTINEL not in output

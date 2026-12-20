@@ -699,7 +699,7 @@ class DownloadDelegate:
             file_path,
             ref,
             host,
-            dep_ref.port,
+            dep_ref.https_port,
         )
 
         resolver = self._host.auth_resolver
@@ -726,7 +726,7 @@ class DownloadDelegate:
                 host,
                 _request,
                 org=dep_ref.ado_organization,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
             )
             return response.content
@@ -754,7 +754,7 @@ class DownloadDelegate:
                     file_path,
                     fallback_ref,
                     host,
-                    dep_ref.port,
+                    dep_ref.https_port,
                 )
                 try:
                     return _fetch(fallback_url)
@@ -769,7 +769,7 @@ class DownloadDelegate:
                 host,
                 "download",
                 org=dep_ref.ado_organization,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 dep_url=dep_ref.repo_url,
                 attempts=exhausted.attempts,
             )
@@ -846,7 +846,12 @@ class DownloadDelegate:
         file_path: str,
         ref: str,
     ) -> GitFileFetchResult:
-        """Fetch a throttled GitHub virtual file through one sparse Git transport."""
+        """Fetch a throttled GitHub virtual file through one sparse Git transport.
+
+        It replaces a Contents API read, so it uses the same HTTPS origin: an SSH
+        dependency's port never names it (#7253).
+        """
+        dep_ref = https_api_reference(dep_ref)
         host = dep_ref.host or default_host()
         if (
             self._host.auth_resolver.uses_public_github_anonymous_first(
