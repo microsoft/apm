@@ -752,6 +752,7 @@ install-deployment-policy-mcp-transport-projection
 install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-rule-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-pre-install-deferral

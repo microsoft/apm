@@ -50,8 +50,8 @@ from .inventory import CompileInventory
 from .link_resolver import (
     UnifiedLinkResolver,
     instruction_link_inliner,
+    primitive_link_errors,
     resolve_markdown_links,
-    validate_link_targets,
 )
 from .managed_section import ManagedSectionError
 from .output_writer import output_error_message, refuse_unsafe_output
@@ -853,8 +853,13 @@ class AgentsCompiler:
         if not write_blocked and written and output_file.name == "AGENTS.md":
             self._agents_md_outputs.add(output_file)
             if config.dry_run:
+                from .injector import ConstitutionInjector  # the CLI's final bytes (#7230)
+
+                final = ConstitutionInjector(str(self.base_dir)).inject(
+                    content, with_constitution=config.with_constitution, output_path=output_file
+                )[0]
                 self.planned_agents_md[output_file] = self._prepare_output_content_with_config(
-                    output_path, content, config
+                    output_path, final, config
                 )
             if not config.dry_run and self._claude_consumes_agents_md:
                 record_compiled_instructions(
@@ -1392,14 +1397,7 @@ class AgentsCompiler:
 
             # Validate markdown links in each primitive's content using its own directory as base
             if hasattr(primitive, "content") and primitive.content:
-                primitive_dir = primitive.file_path.parent
-                link_errors = validate_link_targets(
-                    primitive.content,
-                    primitive_dir,
-                    resolver=resolver,
-                    source_file=primitive.file_path,
-                    single_file=single_file,
-                )
+                link_errors = primitive_link_errors(primitive, resolver, single_file)
                 if link_errors:
                     file_path = portable_relpath(primitive.file_path, self.source_dir)
 
@@ -1421,11 +1419,15 @@ class AgentsCompiler:
         # Links resolve while the template data is built, per instruction (#6035).
         return generate_agents_md_template(template_data, config.agents_md_mode)
 
-    def _instruction_link_inliner(self, primitives: PrimitiveCollection, config: CompilationConfig):
-        """Per-instruction single-file link resolution (#6035), or ``None``."""
+    def _instruction_link_inliner(
+        self, primitives: PrimitiveCollection, config: CompilationConfig, output_dir: Path
+    ):
+        """Single-file link resolution (#6035) for a file in *output_dir* (#7219)."""
         if not config.resolve_links:
             return None
-        return instruction_link_inliner(self.source_dir, primitives, self.warnings, self.base_dir)
+        return instruction_link_inliner(
+            self.source_dir, primitives, self.warnings, self.base_dir, output_dir
+        )
 
     def _generate_template_data(
         self, primitives: PrimitiveCollection, config: CompilationConfig
@@ -1445,7 +1447,9 @@ class AgentsCompiler:
         instructions_content = build_conditional_sections(
             primitives.instructions,
             source_dir=self.source_dir,
-            resolve_links=self._instruction_link_inliner(primitives, config),
+            resolve_links=self._instruction_link_inliner(
+                primitives, config, (self.base_dir / config.output_path).parent
+            ),
         )
 
         # Metadata (version only; timestamp intentionally omitted for determinism)
@@ -1627,7 +1631,9 @@ class AgentsCompiler:
     ) -> str:
         """Generate root Copilot instructions content from global instruction primitives."""
         inline = self._instruction_link_inliner(
-            primitives if primitives is not None else PrimitiveCollection(), config
+            primitives if primitives is not None else PrimitiveCollection(),
+            config,
+            self.base_dir / ".github",
         )
         # Functional marker and Build ID are always present (injection/drift/cleanup coupling).
         sections = [

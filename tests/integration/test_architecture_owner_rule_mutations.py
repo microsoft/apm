@@ -4072,6 +4072,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second git-remote origin read appears outside the single canonical reader.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-rule-origin-owner",
+        rule_id="install-deployment-policy-rule-origin-owner",
+        path="src/apm_cli/policy/attribution.py",
+        old='    if origin := policy.unmanaged_files.origin:\n        fields["unmanaged_origin"] = origin\n',
+        new="",
+        intent="The policy cache drops the layer a rule owes its action to, so a cached run "
+        "stops naming it (#7210).",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-violation-attribution",
         rule_id="install-deployment-policy-violation-attribution",
         path="src/apm_cli/commands/audit.py",

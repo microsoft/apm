@@ -211,6 +211,61 @@ class TestValidateLinkTargetsWithTheCompileLookup:
         assert errors == [f"Referenced file not found: {link} (in link 'bad')"]
 
 
+class TestSingleFileSuffixedContextLinks:
+    """#7219: single-file compile rewrites a suffixed context link with an explicit path
+    for the file it writes, and validation agrees; a bare suffixed name stays as
+    written and is still named missing (#7162)."""
+
+    @staticmethod
+    def _world(tmp_path: Path) -> tuple[UnifiedLinkResolver, Path]:
+        source = tmp_path / ".apm" / "instructions" / "rules.instructions.md"
+        source.parent.mkdir(parents=True)
+        context = tmp_path / ".apm" / "context" / "arch.context.md"
+        context.parent.mkdir(parents=True)
+        context.write_text("# Arch\n", encoding="utf-8")
+        resolver = UnifiedLinkResolver(tmp_path)
+        resolver.context_registry["arch.context.md"] = context
+        resolver.context_candidates["arch.context.md"] = [context]
+        return resolver, source
+
+    @pytest.mark.parametrize(
+        ("output_dir", "expected"),
+        [(".", ".apm/context/arch.context.md"), (".github", "../.apm/context/arch.context.md")],
+    )
+    def test_an_explicit_path_is_written_for_the_output_file(
+        self, tmp_path: Path, output_dir: str, expected: str
+    ) -> None:
+        resolver, source = self._world(tmp_path)
+        content = "[a](../context/arch.context.md#intro) [b](arch.context.md?view=1)"
+
+        out = resolver.inline_instruction_links(
+            content, source, tmp_path, output_dir=tmp_path / output_dir
+        )
+
+        assert out == f"[a]({expected}#intro) [b](arch.context.md?view=1)"
+
+    @pytest.mark.parametrize(
+        ("link", "errors"),
+        [
+            (".apm/context/arch.context.md#intro", []),
+            (
+                "arch.context.md#intro",
+                ["Referenced file not found: arch.context.md (in link 'x')"],
+            ),
+        ],
+    )
+    def test_validation_agrees_with_the_single_file_rewrite(
+        self, tmp_path: Path, link: str, errors: list[str]
+    ) -> None:
+        resolver, source = self._world(tmp_path)
+
+        found = validate_link_targets(
+            f"[x]({link})", source.parent, resolver=resolver, source_file=source, single_file=True
+        )
+
+        assert found == errors
+
+
 class TestCompileLookupContainment:
     """#7162: a ``../`` link out of the package is refused on its lexical path, before
     any filesystem call outside the package; a symlink out is refused once resolved."""
@@ -392,3 +447,52 @@ class TestCompileLookup:
         (warning,) = resolver.ambiguous_link_warnings()
         assert "first/.apm/context/arch.context.md" in warning
         assert "second/.apm/context/arch.context.md" in warning
+
+
+class TestInstallSplitsTheLinkBeforeAnyNameLookup:
+    """#7211, #7220: install classifies a link by its path part, as compile does (#7162),
+    so a #fragment or ?query never reaches install's lookup by name."""
+
+    def _install(self, tmp_path: Path, link: str) -> str:
+        other = tmp_path / "shared" / ".apm" / "context" / "other.context.md"
+        other.parent.mkdir(parents=True)
+        other.write_text("# other\n", encoding="ascii")
+        resolver = _registered(tmp_path, other)
+        source = _instruction(tmp_path, "shared")
+        target = tmp_path / ".github" / "instructions" / "rules.instructions.md"
+        return resolver.resolve_links_for_installation(f"See [it]({link}).", source, target)
+
+    @pytest.mark.parametrize(
+        "link",
+        [
+            "../context/missing.context.md#sub/other.context.md",
+            "../context/missing.context.md?f=other.context.md",
+            "../guide.md#other.context.md",
+            "arch.context.md#" + "a" * 290 + ".context.md",
+        ],
+        ids=["fragment-names-a-file", "query-names-a-file", "non-context-path", "long-fragment"],
+    )
+    def test_a_suffix_never_selects_a_file(self, tmp_path: Path, link: str) -> None:
+        assert self._install(tmp_path, link) == f"See [it]({link})."
+
+    def test_a_link_without_a_suffix_still_takes_the_registered_file(self, tmp_path: Path) -> None:
+        rendered = self._install(tmp_path, "../context/missing/other.context.md")
+        assert rendered == "See [it](../../shared/.apm/context/other.context.md)."
+
+    @pytest.mark.parametrize(
+        ("link", "install", "compile"),
+        [
+            ("arch.context.md", True, True),
+            ("arch.context.md#intro", False, True),
+            ("arch.context.md?v=1", False, True),
+            ("missing.context.md#sub/other.context.md", False, True),
+            ("guide.md#sub/other.context.md", False, False),
+            ("#other.context.md", False, False),
+        ],
+    )
+    def test_the_path_part_alone_classifies_a_context_link(
+        self, link: str, install: bool, compile: bool
+    ) -> None:
+        resolver = UnifiedLinkResolver(Path("/project"))
+        assert resolver._is_context_link(link, compile_lookup=False) is install
+        assert resolver._is_context_link(link, compile_lookup=True) is compile
