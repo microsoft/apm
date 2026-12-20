@@ -286,47 +286,50 @@ def _project_world(tmp_path: Path, apm_binary_path: Path, target: str):
     return world, bundle
 
 
-def _project_config_folder(target: str, project: Path) -> tuple[Path, bool] | None:
-    """(the project MCP config's folder, whether its client declares it creates it)."""
+def _project_folder_targets() -> list[str]:
+    """Project MCP targets whose config sits in a project sub-folder (collection time)."""
     from apm_cli.factory import ClientFactory
 
-    client = ClientFactory.create_client(target, project_root=project, user_scope=False)
-    folder = Path(client.peek_config_path()).parent
-    if folder == project or not folder.is_relative_to(project):
-        return None  # a file at the project root, or a user-home config
-    return folder, bool(getattr(client, "creates_config_dir", False))
+    project = Path("/nonexistent-apm-project")
+    names = []
+    for name in _project_mcp_targets():
+        client = ClientFactory.create_client(name, project_root=project, user_scope=False)
+        folder = Path(client.peek_config_path()).parent
+        if folder != project and folder.is_relative_to(project):
+            names.append(name)
+    return names
 
 
-@pytest.mark.parametrize("target", _project_mcp_targets())
-def test_only_a_writer_that_declares_it_creates_its_missing_project_config_folder(
+@pytest.mark.parametrize("target", _project_folder_targets())
+def test_a_project_config_folder_is_created_exactly_as_the_dry_run_plans(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """Pins creates_config_dir (read by the dry-run planner) to the writer's behaviour."""
-    world, bundle = _project_world(tmp_path, apm_binary_path, target)
-    found = _project_config_folder(target, world.isolated.work_root)
-    if found is None:
-        pytest.skip(f"{target} keeps no project MCP config in a project folder")
-    folder, declared = found
-    assert not folder.exists()
-    planned = _apm(world, "install", str(bundle), "--dry-run", expect=0)
-    group = planned.stdout.split("Would deploy", 1)[1].splitlines()[1:]
-    deployed = [
-        line.strip()
-        for line in group[
-            : next((i for i, line in enumerate(group) if line.lstrip().startswith("[")), len(group))
-        ]
-    ]
-    # A writer that needs its target root (Kiro writes .kiro/settings/ once .kiro/
-    # exists) is judged only where the bundle's own files do not create that root.
-    top = folder.relative_to(world.isolated.work_root).parts[0]
-    if any(path == top or path.startswith(f"{top}/") for path in deployed):
-        pytest.skip(f"the bundle's own files create {top}/ for {target}")
+    """A missing project config folder is written exactly when the plan lists its config.
 
+    The writer reaches the folder when its client declares creates_config_dir, or
+    when the bundle's own files create the target's root (Kiro writes
+    .kiro/settings/ once .kiro/ exists); the dry run lists the config then, and only then.
+    """
+    from apm_cli.factory import ClientFactory
+
+    world, bundle = _project_world(tmp_path, apm_binary_path, target)
+    project = world.isolated.work_root
+    client = ClientFactory.create_client(target, project_root=project, user_scope=False)
+    config = Path(client.peek_config_path())
+    folder = config.parent
+    assert not folder.exists()
+
+    planned = _apm(world, "install", str(bundle), "--dry-run", expect=0)
+    count, listed = _plan(planned.stdout)
     installed = _apm(world, "install", str(bundle), expect=None)
 
-    assert folder.is_dir() is declared, evidence(installed)
-    if declared:
-        assert installed.returncode == 0, evidence(installed)
+    top = folder.relative_to(project).parts[0]
+    root_from_files = any(p == top or p.startswith(f"{top}/") for p in listed)
+    declared = bool(getattr(client, "creates_config_dir", False))
+    assert folder.is_dir() is (declared or root_from_files), evidence(installed)
+    rel = config.relative_to(project).as_posix()
+    assert (rel in listed) is config.is_file(), f"{evidence(planned)}\n{evidence(installed)}"
+    assert count == len(listed), evidence(planned)
 
 
 @pytest.mark.parametrize(
