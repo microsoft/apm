@@ -192,10 +192,14 @@ def native_source_current(locked: Any, source_root: Path) -> bool:
         ClaudeNativePluginError,
         fingerprint_native_claude_source,
     )
+    from apm_cli.install.local_archive_source import local_source_root
 
     record = locked.native_plugin
     try:
-        source = (Path(source_root) / locked.to_dependency_ref().local_path).resolve()
+        # A bundle archive is read at its extracted root, as install reads it.
+        source = local_source_root(
+            (Path(source_root) / locked.to_dependency_ref().local_path).resolve()
+        )
         observed = fingerprint_native_claude_source(
             source, portable=is_project_path(record.marketplace_path)
         )
