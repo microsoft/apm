@@ -141,13 +141,17 @@ class _World:
         lock = load_yaml(self.lock)
         lock["apm_version"] = "0.39.2"
         digest = compute_file_hash(self.hook)
+        rewritten = 0
         for dependency in lock.get("dependencies", []):
             hashes = dependency.get("deployed_file_hashes") or {}
             if _COPILOT in hashes:
                 hashes[_COPILOT] = digest
+                rewritten += 1
         for record in lock.get("deployments", []):
             if record.get("value") == _COPILOT:
                 record["content_hash"] = digest
+                rewritten += 1
+        assert rewritten, f"no recorded hash of {_COPILOT} to rewrite in {self.lock}"
         dump_yaml(lock, self.lock)
         # The deployment receipt that install wrote on this machine.
         for receipt in self.home.rglob("deployment-receipts/*.json"):
@@ -541,13 +545,17 @@ class _UserWorld(_World):
         lock["apm_version"] = "0.39.2"
         digest = compute_file_hash(self.hook)
         value = f"hooks/{self.hook.name}"
+        rewritten = 0
         for dependency in lock.get("dependencies", []):
             hashes = dependency.get("deployed_file_hashes") or {}
             if str(self.hook) in hashes:
                 hashes[str(self.hook)] = digest
+                rewritten += 1
         for record in lock.get("deployments", []):
             if (record.get("kind"), record.get("value")) == ("target-relative", value):
                 record["content_hash"] = digest
+                rewritten += 1
+        assert rewritten, f"no recorded hash of {self.hook} or {value} to rewrite in {self.lock}"
         dump_yaml(lock, self.lock)
         for receipt in self.root.rglob("deployment-receipts/*.json"):
             data = json.loads(receipt.read_text(encoding="utf-8"))

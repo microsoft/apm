@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from apm_cli.core.command_logger import InstallLogger
     from apm_cli.core.target_detection import EffectiveTargetDecision
@@ -373,13 +373,31 @@ def _clean_target_differences(
     )
 
 
+def declared_lsp_owners(
+    modules_dir: Path, lock_path: Path, exclude: "Collection[str]"
+) -> dict[str, str]:
+    """LSP server names the locked packages (but *exclude*) declare, with their owners."""
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    owners: dict[str, str] = {}
+    for dependency in LSPIntegrator.collect_transitive(modules_dir, lock_path):
+        if dependency.resolved_by not in exclude:
+            owners.setdefault(dependency.name, package_lsp_owner(dependency.resolved_by))
+    return owners
+
+
 def refuse_bundle_lsp_owner_conflicts(
-    lockfile: "LockFile", dependencies: "Sequence[LSPDependency]", owner: str
+    lockfile: "LockFile",
+    dependencies: "Sequence[LSPDependency]",
+    owner: str,
+    *,
+    declared: Any = None,
 ) -> None:
     """Refuse a bundle's LSP servers whose names another owner holds (#7232).
 
     The one decision for every bundle route: install calls it before it writes
     anything, and :func:`run_owned_lsp_integration` keeps it as its backstop.
+    *declared* maps names other locked packages declare (approved or not) to owners.
     """
     from apm_cli.integration.lsp_integrator import LSPIntegrator
 
@@ -391,17 +409,16 @@ def refuse_bundle_lsp_owner_conflicts(
     }
     dependencies = list(dependencies)
     new_names = LSPIntegrator.get_server_names(dependencies)
+    recorded = lockfile.lsp_config_provenance
+    held = {**(declared or {}), **{n: recorded.get(n) for n in lockfile.lsp_servers}}
     conflicts = {
         name
         for name in new_names
-        if name in lockfile.lsp_servers
-        and name not in old_owned
-        and lockfile.lsp_config_provenance.get(name) not in owner_aliases
+        if name in held and name not in old_owned and held[name] not in owner_aliases
     }
     if conflicts:
         conflict_details = ", ".join(
-            f"{name} (owned by {lockfile.lsp_config_provenance.get(name, 'legacy lock state')})"
-            for name in sorted(conflicts)
+            f"{name} (owned by {held[name] or 'legacy lock state'})" for name in sorted(conflicts)
         )
         raise ValueError(
             "Bundle LSP server name conflicts with another owner: "

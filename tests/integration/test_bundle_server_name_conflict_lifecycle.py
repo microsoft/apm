@@ -153,3 +153,162 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     frozen = _apm(world, "install", "--frozen")
     assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
     assert _tree(world.project) == before
+
+
+def _other_bundle(world: World) -> str:
+    """p-exec repacked as ``p-other``: another package declaring the same MCP server name."""
+    source = world.root / "authored-p-other"
+    shutil.copytree(world.root / "packages" / "p-exec", source)
+    manifest = source / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["name"] = "p-other"
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return _pack_bundle(source, world.root / "bundles-p-other", world.env).as_posix()
+
+
+@pytest.mark.parametrize(
+    ("package", "variant"),
+    [("p-exec", "same-name"), ("p-exec", "other-name"), ("p-lsp", "same-name")],
+    ids=["mcp-same-name", "mcp-other-name", "lsp-same-name"],
+)
+def test_a_native_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
+    lifecycle_world: World,  # noqa: F811
+    package: str,
+    variant: str,
+) -> None:
+    """With a Claude target the bundle loads natively (#7186); the same owners refuse it first.
+
+    Nothing is declared to Claude or written: the git dependency keeps its MCP
+    or LSP server entry, the lock and apm.yml are unchanged, and audit and
+    --frozen agree.
+    """
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = ["claude", "copilot"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _trust(world, world.packages[f"{package}:git"].spec)
+    bundle = (
+        world.packages[f"{package}:bundle"].spec if variant == "same-name" else _other_bundle(world)
+    )
+    _approve_held(world, bundle)
+    before = _tree(world.project)
+    server = _CONFLICT[package].rsplit(": ", 1)[1]
+    assert server in before["apm.lock.yaml"].decode("utf-8"), sorted(before)
+
+    result = _apm(world, "install", bundle)
+
+    assert result.returncode == 1, _evidence(result)
+    assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
+    after = _tree(world.project)
+    assert after == before, sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    audit = _apm(world, "audit", "--ci")
+    frozen = _apm(world, "install", "--frozen")
+    assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
+    assert _tree(world.project) == before
+
+
+def _approve_held(world: World, bundle: str) -> None:
+    """Install *bundle* while its plugin waits for approval, as 1.0.0 did (#7186: the
+    local-bundle route, rc 0, its server held), then approve the exact-content key that
+    install records, so the next ``apm install <bundle>`` takes the native route."""
+    owners = _owners(world)
+    _ok(world, "install", bundle)
+    assert _owners(world) == owners, (owners, _owners(world))
+    pending = _ok(world, "approve", "--pending")
+    keys = re.findall(r"^\s*apm approve '([^']+)'\s*$", pending.stdout, re.M)
+    assert keys, _evidence(pending)
+    for key in keys:
+        _ok(world, "approve", key)
+
+
+def _owners(world: World) -> dict:
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8")) if lock_path.is_file() else {}
+    return {key: (lock or {}).get(key) for key in _PROVENANCE}
+
+
+_PROVENANCE = ("mcp_config_provenance", "lsp_config_provenance")
+
+
+def _native_targets(world: World) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = ["claude", "copilot"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _approve_pending(world: World) -> None:
+    """Accept every key ``approve --pending`` prints, then approve every package."""
+    pending = _ok(world, "approve", "--pending")
+    for key in re.findall(r"^\s*apm approve '([^']+)'\s*$", pending.stdout, re.M):
+        _ok(world, "approve", key)
+    _ok(world, "approve", "--all")
+
+
+@pytest.mark.parametrize("package", ["p-exec", "p-lsp"], ids=["mcp", "lsp"])
+def test_a_native_bundle_refuses_a_server_name_a_parked_dependency_declares(
+    lifecycle_world: World,  # noqa: F811
+    package: str,
+) -> None:
+    """The git dependency is installed but not approved, so its server is parked: the
+    native bundle is refused at admission, nothing is written, and once every package is
+    approved a plain install still succeeds with the git dependency owning the name.
+
+    Without the refusal the bundle was admitted and, once approved, its own p-exec-mcp
+    replaced the git dependency's (ledger N12(a), the N9 takeover through the gate); the
+    LSP twin left every later plain install refusing.
+    """
+    world = lifecycle_world
+    _native_targets(world)
+    _ok(world, "install", world.packages[f"{package}:git"].spec)
+    _approve_held(world, world.packages[f"{package}:bundle"].spec)
+    before = _tree(world.project)
+
+    result = _apm(world, "install", world.packages[f"{package}:bundle"].spec)
+
+    assert result.returncode == 1, _evidence(result)
+    assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
+    after = _tree(world.project)
+    assert after == before, sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    _approve_pending(world)
+    _ok(world, "install")
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    server = _CONFLICT[package].rsplit(": ", 1)[1]
+    kind = "mcp" if package == "p-exec" else "lsp"
+    owner = (lock.get(f"{kind}_config_provenance") or {}).get(server)
+    assert owner is not None and not owner.startswith("bundle:"), lock
+    assert f"{package}-1.0.0" not in (world.project / "apm.yml").read_text(encoding="utf-8")
+    audit = _apm(world, "audit", "--ci")
+    frozen = _apm(world, "install", "--frozen")
+    assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
+
+
+@pytest.mark.parametrize("package", ["p-exec", "p-lsp"], ids=["mcp", "lsp"])
+def test_a_dependency_added_after_a_native_bundle_never_leaves_install_refusing(
+    lifecycle_world: World,  # noqa: F811
+    package: str,
+) -> None:
+    """The reverse order: the native bundle is installed first with its server parked,
+    then a git dependency declaring the same server name. That install either refuses
+    with nothing written or succeeds; either way, once every package is approved a plain
+    install succeeds."""
+    world = lifecycle_world
+    _native_targets(world)
+    _ok(world, "install", world.packages[f"{package}:bundle"].spec)
+    before = _tree(world.project)
+
+    added = _apm(world, "install", world.packages[f"{package}:git"].spec)
+
+    if added.returncode != 0:
+        after = _tree(world.project)
+        assert after == before, sorted(
+            name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+        )
+    _approve_pending(world)
+    plain = _apm(world, "install")
+    assert plain.returncode == 0, (_evidence(added), _evidence(plain))

@@ -351,6 +351,18 @@ dependencies mentioned in prose are collected. Use a directory package with
 `apm.yml` for companion files. `--root` does not change source anchors;
 `--global` still requires an absolute or expanded `~/...` path.
 
+A local path can also name a bundle archive that `apm pack` made (`.zip`,
+`.tar.gz` or `.tgz`): APM extracts it through its archive checks and installs
+the extracted bundle as it installs a folder. A changed archive is extracted
+again on the next install. For a Claude target, `apm install <bundle>` declares a
+bundle made by `apm pack --format claude-plugin` this way, at project and user
+scope, and Claude loads it whole as a native plugin. Without a Claude target it
+keeps the loose local-bundle route. Where APM 1.0.0 installed such a bundle loose,
+a declared bundle switches on the next `apm install` (APM retires the loose files
+it recorded; an edited file is kept and named) and `apm audit --ci` passes until
+then, printing `[i] Run 'apm install' to switch <bundle> to a native plugin.`; a
+bundle installed with `apm install <bundle>` switches when that command is re-run.
+
 ```yaml
 - path: ./packages/my-skills
 - path: ./ai/agents/xyz.agent.md

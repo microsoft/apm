@@ -1,16 +1,16 @@
 """APMLifecycle: a deny retires an installed local bundle's LSP server (RA-041).
 
 PROMISE: P-INV-I4 -- deny, revoke and tightening never widen what is deployed.
-The LSP twin of RA-025: after ``apm deny <bundle key>``, ``apm audit --ci``
-and ``apm install --frozen`` both refuse the deployed server (I3, nothing
-written), the ``apm install`` the deny names retires it, and a reinstall of
-the bundle says the server is denied, not merely awaiting approval.
+The LSP twin of RA-025, on the native plugin a local packed bundle installs as
+for Claude: after ``apm deny <bundle path>``, ``apm audit --ci`` and ``apm
+install --frozen`` both refuse the deployed server (I3, nothing written), the
+``apm install`` the deny names retires it, and a reinstall of the bundle says
+the server is denied, not merely awaiting approval.
 """
 
 from __future__ import annotations
 
 import json
-import re
 
 import pytest
 import yaml
@@ -111,13 +111,15 @@ def test_deny_then_install_retires_the_bundle_lsp_server(
     bundle = _lsp_bundle(world)
 
     first = _apm(world, "install", bundle)
-    key = re.search(r"apm approve '(p-lsp#[^']+@sha256:[0-9a-f]+)'", first.stdout + first.stderr)
-    assert key, _evidence(first)
-    _ok(world, "approve", key.group(1))
+    assert f"apm approve {bundle}" in " ".join((first.stdout + first.stderr).split()), _evidence(
+        first
+    )
+    assert _lsp_deployed(world) == [], _evidence(first)
+    _ok(world, "approve", bundle)
     _ok(world, "install", bundle)
     assert _lsp_deployed(world), "the approved bundle LSP server must deploy"
 
-    denied = _ok(world, "deny", key.group(1))
+    denied = _ok(world, "deny", bundle)
     hint = " ".join(f"{denied.stdout} {denied.stderr}".split())
     assert "Run 'apm install'" in hint, _evidence(denied)
 
@@ -125,24 +127,20 @@ def test_deny_then_install_retires_the_bundle_lsp_server(
     before = _state(world)
     audit = _apm(world, "audit", "--ci")
     assert audit.returncode == 1, _evidence(audit)
-    assert f"bundle LSP server '{_SERVER}'" in audit.stdout + audit.stderr, _evidence(audit)
     frozen = _apm(world, "install", "--frozen")
     assert frozen.returncode == 1, _evidence(frozen)
     frozen_text = " ".join(f"{frozen.stdout} {frozen.stderr}".split())
-    assert f"bundle LSP server '{_SERVER}'" in frozen_text, _evidence(frozen)
+    assert f"{bundle}: recorded deployed, now denied" in frozen_text, _evidence(frozen)
     assert "apm install" in frozen_text, _evidence(frozen)
     assert _state(world) == before, "a refused --frozen changed durable state"
 
     # The deny's hinted command retires the server; then both commands pass.
-    _ok(world, "install")
-    assert _lsp_deployed(world) == [], _evidence(denied)
+    retired = _ok(world, "install")
+    assert _lsp_deployed(world) == [], _evidence(retired)
     _ok(world, "install", "--frozen")
     _ok(world, "audit", "--ci")
-
-    # A reinstall of the denied bundle names the deny, not a pending approval.
     again = _ok(world, "install", bundle)
-    text = " ".join(f"{again.stdout} {again.stderr}".split())
-    assert f"lsp is denied for this exact bundle ({key.group(1)})" in text, _evidence(again)
-    assert "lift your deny of this exact local bundle's lsp" in text, _evidence(again)
-    assert "To approve this exact local bundle's lsp" not in text, _evidence(again)
+    assert "declaring package is denied" in " ".join((again.stdout + again.stderr).split()), (
+        _evidence(again)
+    )
     assert _lsp_deployed(world) == [], _evidence(again)

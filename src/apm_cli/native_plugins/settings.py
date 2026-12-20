@@ -80,12 +80,41 @@ class SettingsChange:
         return bool(self.added or self.removed)
 
 
-def read_settings(path: Path) -> dict[str, Any]:
-    """Read a settings document, returning ``{}`` when it does not exist."""
-    if not path.exists():
-        return {}
+def _settings_bytes(path: Path) -> bytes | None:
+    """The settings document's bytes through any link, ``None`` when absent.
+
+    Never blocks: a FIFO, socket, device or directory in its place is refused
+    by name with the hook config refusal (#5561), before anything is written.
+    """
+    from apm_cli.utils.path_security import NotRegularFileError, read_regular_file
+
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        return read_regular_file(path, follow_links=True)
+    except FileNotFoundError:
+        return None
+    except NotRegularFileError:
+        raise NativeSettingsError(_not_regular_refusal(path)) from None
+
+
+def _not_regular_refusal(path: Path) -> str:
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.integration.hook_event_validation import special_hook_config_refusal
+    from apm_cli.utils.paths import relative_posix
+
+    project = Path.cwd()
+    user_scope = relative_posix(path, project) is None and bool(
+        relative_posix(path, get_deploy_root(InstallScope.USER))
+    )
+    return special_hook_config_refusal(path, project, user_scope=user_scope)
+
+
+def read_settings(path: Path) -> dict[str, Any]:
+    """Read a settings document through any link, returning ``{}`` when it does not exist."""
+    try:
+        data = _settings_bytes(path)
+        if data is None:
+            return {}
+        document = json.loads(data.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         from apm_cli.core.remediation import NATIVE_SETTINGS_INVALID
 
@@ -188,13 +217,12 @@ def settings_target(path: Path) -> Path:
 def preview_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:
     """What :func:`write_declaration` would change, without writing anything."""
     target = settings_target(path)
-    return apply_declaration(copy.deepcopy(read_settings(target)), declaration, target)
+    return apply_declaration(copy.deepcopy(read_settings(path)), declaration, target)
 
 
 def snapshot_settings(path: Path) -> bytes | None:
     """The settings document's exact bytes, or ``None`` when it does not exist."""
-    target = settings_target(path)
-    return target.read_bytes() if target.exists() else None
+    return _settings_bytes(path)
 
 
 def restore_settings(path: Path, snapshot: bytes | None) -> None:
@@ -233,7 +261,7 @@ def write_settings_document(path: Path, document: dict[str, Any]) -> None:
 def write_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:
     """Apply *declaration* to the settings file at *path*, writing only on change."""
     target = settings_target(path)
-    document = read_settings(target)
+    document = read_settings(path)
     change = apply_declaration(document, declaration, target)
     if change.changed:
         target.parent.mkdir(parents=True, exist_ok=True)
