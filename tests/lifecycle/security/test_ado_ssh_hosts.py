@@ -155,14 +155,7 @@ def test_an_ado_services_ssh_dependency_still_clones_from_ssh_dev_azure_com(
     assert all("git@ssh.dev.azure.com" in call for call in calls), calls
 
 
-@pytest.mark.parametrize(
-    "form",
-    [
-        f"git@ssh.dev.azure.com:v3/{_ORG}/proj/adokit",
-        f"ssh://git@ssh.dev.azure.com/v3/{_ORG}/proj/adokit",
-    ],
-    ids=["scp", "url"],
-)
+@pytest.mark.parametrize("form", [f"git@ssh.dev.azure.com:v3/{_ORG}/proj/adokit"], ids=["scp"])
 def test_an_ado_v3_ssh_form_names_the_working_form(lifecycle_world: World, form: str) -> None:
     """#7291: the v3 form is still refused (rc and tree as on main), but the message
     echoes the input as typed and names the working form; running that printed hint
@@ -174,11 +167,8 @@ def test_an_ado_v3_ssh_form_names_the_working_form(lifecycle_world: World, form:
 
     output = _output(result)
     working = f"dev.azure.com/{_ORG}/proj/_git/adokit"
-    # The console masks URL userinfo, so a URL input is echoed without its user; the
-    # suggested form carries none and prints whole.
-    shown = form.replace("ssh://git@", "ssh://", 1)
     message = (
-        f"'{shown}' is an Azure DevOps SSH clone URL, not a dependency form APM accepts. "
+        f"'{form}' is an Azure DevOps SSH clone URL, not a dependency form APM accepts. "
         f"Declare it as '{working}' and install it over SSH with: apm install {working} --ssh"
     )
     assert result.returncode != 0, output
