@@ -1,0 +1,11 @@
+# allowlist: only harness sources are tracked
+/*
+!/.gitignore
+!/*.py
+!/*.sh
+!/cells/
+!/conf/
+/conf/*
+!/conf/README.txt
+__pycache__/
+*.pyc

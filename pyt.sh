@@ -1,0 +1,8 @@
+#!/bin/bash
+# pyt.sh <tree-dir> <apm-binary> <pytest args...>   (runs as vscode). Temp HOME via safe_rm scoped (r0.3.6).
+T=$1; B=$2; shift 2
+cd "$T" || exit 2
+APM_LIFECYCLE_DRIVER=binary APM_BINARY_PATH="$B" PYTHONPATH="$T/src:$T" UV_NO_CONFIG=1 \
+  python3 /opt/ver/safe_rm.py scoped --owner 58c22465-f9ae-4757-8da3-2d7b4611904f --dir --as-home -- \
+  /opt/ver/tv/bin/python -m pytest -p no:cacheprovider -n 1 -q -rA "$@" 2>&1 \
+  | grep -E "^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) |passed|failed|error"
