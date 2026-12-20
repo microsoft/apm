@@ -91,6 +91,9 @@ class DependencyReference(ProviderCoordinateMixin):
     explicit_scheme: str | None = (
         None  # User-stated transport: "ssh", "https", "http", or None for shorthand
     )
+    # A lock row on an explicit port whose declared scheme was not recovered (#7253):
+    # the port may be an SSH port, so its HTTPS requests go anonymously.
+    transport_unknown: bool = field(default=False, compare=False, repr=False)
     reference: str | None = None  # e.g., "main", "v1.0.0", "abc123"
     alias: str | None = None  # Optional alias for the dependency
     virtual_path: str | None = None  # Path for virtual packages (e.g., "prompts/file.prompt.md")

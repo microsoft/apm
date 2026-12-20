@@ -68,6 +68,7 @@ from .git_remote_ops import (
     sort_remote_refs,
 )
 from .github_rate_limit import GitHubThrottleError
+from .host_backends import anonymous_https_transport as _anonymous_https
 from .host_backends import ssh_derived_https_port as _ssh_derived
 from .transport_selection import (
     ProtocolPreference,
@@ -342,6 +343,12 @@ class GitHubPackageDownloader:
                 base_env=self.git_env,
             )
 
+        if _anonymous_https(dep_ref):
+            from ..core.auth_chain import anonymous_git_env
+
+            return GitAuthEnvBuilder.subprocess_env_dict(
+                anonymous_git_env(self.auth_resolver, None)
+            )
         auth_ctx = self._resolve_dep_auth_ctx(dep_ref)
         if remote_url is None:
             remote_url = self._build_repo_url(
@@ -595,8 +602,8 @@ class GitHubPackageDownloader:
         """
         if dep_ref is None:
             return self.github_token
-        if _ssh_derived(dep_ref):
-            return None  # a port taken from an SSH URL goes anonymously (#7253)
+        if _anonymous_https(dep_ref):
+            return None  # an ssh:// or unrecovered port goes anonymously (#7253)
 
         if self._is_generic_dependency_host(dep_ref):
             return None
@@ -612,8 +619,8 @@ class GitHubPackageDownloader:
         Returns the AuthContext from AuthResolver, or None for generic hosts
         or when no dep_ref is provided.
         """
-        if dep_ref is None or _ssh_derived(dep_ref):
-            return None  # a port taken from an SSH URL goes anonymously (#7253)
+        if dep_ref is None or _anonymous_https(dep_ref):
+            return None  # an ssh:// or unrecovered port goes anonymously (#7253)
 
         dep_host = dep_ref.host
         if self._is_generic_dependency_host(dep_ref):

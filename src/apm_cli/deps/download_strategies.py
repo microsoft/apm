@@ -56,7 +56,7 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import backend_for, https_api_reference
+from .host_backends import anonymous_https_transport, backend_for, https_api_reference
 from .transport_selection import (
     fallback_port_warning,
     first_fallback_notice,
@@ -1515,6 +1515,8 @@ class DownloadDelegate:
         # does not attach managed PATs to ad-hoc HTTP requests.
         # The API origin's port, never an SSH dependency's SSH port (#7253).
         file_ctx = self._host._resolve_dep_auth_ctx(https_api_reference(dep_ref))
+        if file_ctx is None:
+            file_ctx = self._declared_https_origin_ctx(dep_ref, owner)
         token = file_ctx.token if file_ctx else None
 
         # --- CDN fast-path for github.com without a token ---
@@ -1866,6 +1868,25 @@ class DownloadDelegate:
                 )
             )
         return backend.build_contents_api_urls(owner, repo, file_path, ref)
+
+    def _declared_https_origin_ctx(self, dep_ref, owner: str):
+        """The access git uses for an explicit ``https://host:PORT`` source (#7236).
+
+        A declared HTTPS port names an HTTPS origin: its single-file read resolves
+        what ``git ls-remote`` of the same origin resolves, keyed on that port, and
+        sends it only there. Never for a port taken from an ``ssh://`` URL or one
+        whose scheme a lock row could not recover (#7253).
+        """
+        if (
+            getattr(dep_ref, "explicit_scheme", None) != "https"
+            or dep_ref.https_port is None
+            or anonymous_https_transport(dep_ref)
+        ):
+            return None
+        remote_url = self._host._build_repo_url(dep_ref.repo_url, use_ssh=False, dep_ref=dep_ref)
+        return self._host.auth_resolver.resolve_for_remote(
+            dep_ref.host, remote_url, owner, port=dep_ref.https_port, host_type=dep_ref.host_type
+        )
 
     @staticmethod
     def _build_generic_host_auth_headers(

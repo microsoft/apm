@@ -86,6 +86,7 @@ _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
     ("src/apm_cli/deps/host_backends.py", "https_api_reference"): 1,
     ("src/apm_cli/deps/host_backends.py", "https_port_of"): 1,
     ("src/apm_cli/deps/host_backends.py", "ssh_derived_https_port"): 1,
+    ("src/apm_cli/deps/host_backends.py", "anonymous_https_transport"): 1,
     # The probe dedupe key; the probe itself follows the dependency's transport.
     ("src/apm_cli/install/pipeline.py", "_preflight_auth_check"): 1,
 }
@@ -178,6 +179,12 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "_anonymous_for_ssh_origin",
     ),
 )
+# (replay_transport) apply fails closed when no manifest declares a ported row.
+_REPLAY_APPLY = (
+    "src/apm_cli/install/replay_transport.py",
+    "DeclaredTransportIndex.apply",
+    ("self._unrecovered_port(lock_dep, dep_ref)",),
+)
 # Every consumer of a marked attempt (G2) or noted origin: an ``if`` on the exact
 # guard whose body returns or assigns the one anonymous environment (C7), or, with
 # no needle, a guard that keeps a marked attempt off the configured-access path (C1).
@@ -256,10 +263,23 @@ def _guarded(function: ast.AST, test: str, needle: str | None) -> bool:
 
 # The anonymous attempt and environment themselves (F2: shape, not mentions).
 _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    _REPLAY_APPLY,
     (
         "src/apm_cli/deps/transport_selection.py",
         "_fence_ssh_port",
-        ("ssh_derived_https_port(dep_ref)", "use_token=False, anonymous=True"),
+        ("anonymous_https_transport(dep_ref)", "use_token=False, anonymous=True"),
+    ),
+    # A lock row on an explicit port starts transport-unknown (G3-b); only a
+    # recovered declaration clears it.
+    (
+        "src/apm_cli/deps/lockfile.py",
+        "LockedDependency.to_dependency_ref",
+        ("transport_unknown=self.port not in (None, 443) and (not self.source)",),
+    ),
+    (
+        "src/apm_cli/deps/host_backends.py",
+        "anonymous_https_transport",
+        ("ssh_derived_https_port(dep_ref)", "'transport_unknown'"),
     ),
     (
         "src/apm_cli/core/auth_chain.py",

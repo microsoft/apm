@@ -398,10 +398,10 @@ def _permissive_plan(
 
 
 def _fence_ssh_port(dep_ref, plan: TransportPlan) -> TransportPlan:
-    """Mark every HTTP(S) attempt anonymous when the dep's port came from ssh://."""
-    from .host_backends import ssh_derived_https_port
+    """Mark every HTTP(S) attempt anonymous for an anonymous-HTTPS dependency."""
+    from .host_backends import anonymous_https_transport
 
-    if dep_ref is None or not ssh_derived_https_port(dep_ref):
+    if dep_ref is None or not anonymous_https_transport(dep_ref):
         return plan
     attempts: list[TransportAttempt] = []
     for attempt in plan.attempts:

@@ -480,6 +480,17 @@ def https_port_of(dep_ref: object) -> int | None:
     return getattr(dep_ref, "port", None)
 
 
+def anonymous_https_transport(dep_ref: object) -> bool:
+    """Whether HTTPS requests of *dep_ref* carry nothing configured for the host (#7253).
+
+    Its port came from an ``ssh://`` URL, or it is a lock row on an explicit port
+    whose declared scheme was not recovered (``transport_unknown``).
+    """
+    return ssh_derived_https_port(dep_ref) or bool(
+        getattr(dep_ref, "transport_unknown", False) and getattr(dep_ref, "port", None)
+    )
+
+
 def ssh_derived_https_port(dep_ref: object) -> bool:
     """Whether an HTTPS Git URL of *dep_ref* carries a port taken from its SSH URL.
 

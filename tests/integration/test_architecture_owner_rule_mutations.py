@@ -7402,6 +7402,14 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The anonymous Git environment drops the user's TLS trust configuration.",
     ),
     MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/lockfile.py",
+        old="            transport_unknown=self.port not in (None, 443) and not self.source,\n",
+        new="",
+        intent="A lock row on a port no manifest declares replays with the host's access.",
+    ),
+    MutationCase(
         guard_id="transport-platform-https-api-port",
         rule_id="transport-platform-https-api-port",
         path="src/apm_cli/deps/download_strategies.py",

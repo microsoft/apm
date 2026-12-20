@@ -979,6 +979,7 @@ class LockedDependency:
             host=self.host,
             host_type=self.host_type,
             port=self.port,
+            transport_unknown=self.port not in (None, 443) and not self.source,
             reference=ref,
             virtual_path=self.virtual_path,
             is_virtual=self.is_virtual,

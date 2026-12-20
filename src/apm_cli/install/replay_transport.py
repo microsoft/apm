@@ -61,6 +61,7 @@ class DeclaredTransportIndex:
     _children: dict[tuple[str, int], list[DependencyReference]] = field(default_factory=dict)
     _selected: dict[str, DependencyReference] | None = field(default=None, repr=False)
     _resolver: APMDependencyResolver | None = field(default=None, repr=False)
+    _unrecovered: set[str] = field(default_factory=set, repr=False)
     selection_passes: int = field(default=0, repr=False)
 
     def record(self, dependencies: Iterable[DependencyReference]) -> None:
@@ -121,10 +122,36 @@ class DeclaredTransportIndex:
         if lock_dep.replacement is not None or dep_ref.explicit_scheme:
             return dep_ref
         declared = self._selection().get(lock_dep.get_unique_key())
-        scheme = (declared.explicit_scheme or "").lower() if declared is not None else ""
-        if not scheme or declared.is_local:
+        if declared is None:
+            self._unrecovered_port(lock_dep, dep_ref)
             return dep_ref
-        return replace(dep_ref, explicit_scheme=scheme, ssh_user=declared.ssh_user)
+        scheme = (declared.explicit_scheme or "").lower()
+        if not scheme or declared.is_local:
+            return replace(dep_ref, transport_unknown=False)
+        return replace(
+            dep_ref, explicit_scheme=scheme, ssh_user=declared.ssh_user, transport_unknown=False
+        )
+
+    def _unrecovered_port(self, lock_dep: LockedDependency, dep_ref: DependencyReference) -> None:
+        """Notice for a locked remote dependency on a port no manifest declares (#7253).
+
+        The lock pins host and port, not the scheme. Parents replay before their
+        children, so this happens only for an edited lock or a parent not on disk;
+        the row keeps ``transport_unknown`` and its HTTPS requests go anonymously.
+        """
+        if not dep_ref.transport_unknown:
+            return
+        key = lock_dep.get_unique_key()
+        if key in self._unrecovered:
+            return
+        self._unrecovered.add(key)
+        from apm_cli.utils.console import _rich_warning
+
+        parent = lock_dep.resolved_by or "the project manifest"
+        _rich_warning(
+            f"Transport for {key} could not be recovered from {parent}; fetching it anonymously.",
+            symbol="warning",
+        )
 
     def _selection(self) -> dict[str, DependencyReference]:
         if self._selected is None:
