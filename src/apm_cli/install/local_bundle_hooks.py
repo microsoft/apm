@@ -399,8 +399,9 @@ def _preview_hook_claims(
         # in the install (#6927); a user-scope run seeds only roots inside HOME.
         for root in reached or ():  # reached roots (nested or linked) exist before seeding
             (scratch / root).mkdir(parents=True, exist_ok=True)
+        in_home = [t for t in hook_targets if _target_root(t) not in stand_ins]
         spec_files = _seed_preview_destinations(
-            project_root, scratch, hook_targets, materialized, through_links=user
+            project_root, scratch, in_home, materialized, through_links=user
         )
         seed_stand_ins(scratch, stand_ins, _is_seedable)
         seeded = _file_hashes(scratch)

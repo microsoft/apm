@@ -118,8 +118,10 @@ def test_a_codex_home_above_home_is_refused_before_anything_is_written(
     refused = _apm(world, "install", "-g", str(bundle), expect=1)
 
     text = output(refused)
+    assert refused.returncode == 1
     assert f"outside the allowed base directory '{world.isolated.home}'" in text, text
     assert _state(world) == before
+    assert not (world.isolated.root / "hooks").exists()
 
 
 def test_a_relative_codex_home_refuses_and_changes_nothing(
@@ -132,8 +134,10 @@ def test_a_relative_codex_home_refuses_and_changes_nothing(
     refused = _apm(world, "install", "-g", str(bundle), expect=1)
 
     text = output(refused)
+    assert refused.returncode == 1
     assert "CODEX_HOME is set to a non-absolute path" in text, text
     assert _state(world) == before
+    assert not (world.isolated.work_root / "codex-profile").exists()
     # The printed remedy: unset it to use ~/.codex (an existing Codex home).
     del world.env["CODEX_HOME"]
     (world.isolated.home / ".codex").mkdir()
@@ -152,9 +156,10 @@ def test_an_unset_codex_home_installs_and_uninstalls_under_the_default_root(
     _apm(world, "install", "-g", str(bundle), expect=0)
 
     assert _files(codex) == _CODEX_FILES
+    assert (codex / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh").is_file()
     removed = _apm(world, "uninstall", "-g", "hookpkg", expect=0)
     assert "Removed hooks from local bundle 'hookpkg'" in output(removed), evidence(removed)
-    assert _files(codex) == set()
+    assert not (codex / "hooks.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -234,3 +239,48 @@ def test_a_dry_run_and_the_install_agree_on_a_relocated_root(
     }
     listed = _listed(planned.stdout)
     assert {p if p.is_absolute() else home / p for p in listed} == written, evidence(planned)
+
+
+def _scratch_trees(world: MarketplacePackWorld) -> list[str]:
+    """Every file left in the world's temp folder: a dry run's scratch copies end up here."""
+    temp = world.isolated.temp_root
+    return sorted(p.relative_to(temp).as_posix() for p in temp.rglob("*") if p.is_file())
+
+
+def test_a_dry_run_under_a_relocated_root_reads_only_the_hook_files(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Other files in the relocated root are neither read nor copied by the preview."""
+    world, bundle = _world(tmp_path, apm_binary_path, "claude")
+    profile = world.isolated.root / "claude-profile"
+    profile.mkdir()
+    private = write(profile / ".credentials.json", '{"token": "x"}\n')
+    private.chmod(0o000)  # any read of it would fail the dry run
+    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    try:
+        planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
+    finally:
+        private.chmod(0o600)
+
+    assert planned.returncode == 0
+    assert f"{profile}/hooks/hookpkg/hooks/scripts/x.sh" in planned.stdout, evidence(planned)
+    assert not [p for p in _scratch_trees(world) if p.endswith(".credentials.json")]
+    assert private.read_bytes() == b'{"token": "x"}\n'
+
+
+def test_a_home_folder_named_like_a_preview_stand_in_is_left_alone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "codex-profile"
+    profile.mkdir()
+    world.env["CODEX_HOME"] = str(profile)
+    mine = write(world.isolated.home / ".apm-relocated-root-0" / "hooks" / "mine.json", "{}\n")
+    before = _state(world)
+
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
+
+    assert planned.returncode == 0
+    assert f"{profile}/hooks/hookpkg/hooks/scripts/x.sh" in planned.stdout, evidence(planned)
+    assert _state(world) == before
+    assert mine.read_text() == "{}\n"

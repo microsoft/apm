@@ -40,23 +40,36 @@ def relocated_stand_ins(project_root: Path, hook_targets: Any) -> dict[str, tupl
 
 
 def seed_stand_ins(scratch: Path, stand_ins: dict[str, tuple[str, Any]], seedable) -> None:
-    """Copy each relocated root's hook folder and top-level config files into its stand-in."""
+    """Copy into each stand-in only what the hook writers read: hooks/ and the named configs.
+
+    The named configs are the merge targets' native config and ownership
+    sidecar (``merge_hook_config_projection_specs``), as the in-HOME preview
+    seeds them; no other file of the relocated root is read or copied.
+    """
+    from .manifest_reconcile import merge_hook_config_projection_specs
+
+    targets = [target for _root, target in stand_ins.values()]
+    specs = merge_hook_config_projection_specs(targets)
+    named = {*specs, *(sidecar for sidecar, _key in specs.values())}
     for key, (root, _target) in stand_ins.items():
         source, destination = Path(root), scratch / key
         destination.mkdir(parents=True, exist_ok=True)
-        if not source.is_dir():
-            continue
-        for entry in source.iterdir():
-            if entry.name == "hooks" and entry.is_dir():
-                shutil.copytree(
-                    entry,
-                    destination / "hooks",
-                    ignore=lambda folder, names: [
-                        name for name in names if not seedable(Path(folder) / name)
-                    ],
-                )
-            elif entry.suffix == ".json" and seedable(entry) and entry.is_file():
-                shutil.copy2(entry, destination / entry.name)
+        hooks = source / "hooks"
+        if seedable(hooks) and hooks.is_dir():
+            shutil.copytree(  # sealed-source-exempt: deployed hook files
+                hooks,
+                destination / "hooks",
+                ignore=lambda folder, names: [
+                    name for name in names if not seedable(Path(folder) / name)
+                ],
+            )
+        for rel in named:
+            path = PurePosixPath(rel)
+            if not path.is_relative_to(key):
+                continue
+            config = source / path.relative_to(key)
+            if seedable(config) and config.is_file():
+                shutil.copy2(config, scratch / rel)  # sealed-source-exempt: deployed config
 
 
 def relocated_record(record: str, stand_ins: dict[str, tuple[str, Any]]) -> str:

@@ -77,7 +77,8 @@
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/integration/hook_root_rule.py",
-        "src/apm_cli/install/local_bundle_hooks.py"
+        "src/apm_cli/install/local_bundle_hooks.py",
+        "src/apm_cli/install/local_bundle_relocated_preview.py"
       ],
       "guards": [
         "contracts-tooling-hook-target-regular-read",
