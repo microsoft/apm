@@ -400,7 +400,7 @@ class InstallService:
             allow_insecure=request.allow_insecure,
             allow_insecure_hosts=request.allow_insecure_hosts,
             marketplace_provenance=request.marketplace_provenance,
-            retired_dep_keys=request.retired_dep_keys | _superseded_bundle_keys(),
+            retired_dep_keys=request.retired_dep_keys,
             protocol_pref=request.protocol_pref,
             allow_protocol_fallback=request.allow_protocol_fallback,
             no_policy=request.no_policy,
@@ -1002,9 +1002,3 @@ def _frozen_lockfile_path(request: InstallRequest) -> Path:
     else:
         project_dir = Path(manifest_path)
     return project_dir / "apm.lock.yaml"
-
-
-def _superseded_bundle_keys() -> frozenset[str]:
-    from apm_cli.install.bundle_route import superseded_bundle_keys
-
-    return superseded_bundle_keys()

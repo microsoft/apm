@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
@@ -970,34 +970,22 @@ def reconcile_legacy_truncated_key(
             )
 
 
-# Holder of a server another dependency declares but has not been approved to write.
-_PARKED_OWNER = "parked:"
-
-
 def refuse_mcp_owner_conflicts(
-    lockfile: Any,
-    names: Iterable[str],
-    owner_token: str,
-    *,
-    own_parked: Collection[str] | None = None,
+    lockfile: Any, names: Iterable[str], owner_token: str, *, own_parked: Any = None
 ) -> None:
     """Refuse MCP server *names* another owner holds in *lockfile* (#7232).
 
     The one decision for every route that installs a bundle's servers: install
     calls it before it writes anything, and the owned MCP reconcile keeps it as
     its backstop. *owner_token* is the provenance the installing owner records.
-
-    With *own_parked* (the installing owner's declaration fingerprints), a server
-    the lock records as parked (``mcp_omissions``) is held too unless its
-    recorded declaration is one of them: a dependency's unapproved server still
-    owns its name, so a bundle never takes it before that dependency is approved.
+    With *own_parked* (the installer's declaration fingerprints) a parked server holds too.
     """
     held = dict(lockfile.mcp_config_provenance)
     if own_parked is not None:
         for name, evidence in (lockfile.mcp_omissions or {}).items():
             declaration = evidence.get("declaration") if isinstance(evidence, dict) else None
             if name not in held and declaration not in own_parked:
-                held[name] = _PARKED_OWNER
+                held[name] = "parked:"  # a dependency's unapproved server owns its name
     conflicts = {
         name
         for name in names

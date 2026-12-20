@@ -376,11 +376,7 @@ def _clean_target_differences(
 def declared_lsp_owners(
     modules_dir: Path, lock_path: Path, exclude: "Collection[str]"
 ) -> dict[str, str]:
-    """The LSP server names the locked packages declare, with their owner token.
-
-    Read with the collector integrate uses, written or not yet approved; the
-    rows in *exclude* (the installing bundle's own) are left out.
-    """
+    """LSP server names the locked packages (but *exclude*) declare, with their owners."""
     from apm_cli.integration.lsp_integrator import LSPIntegrator
 
     owners: dict[str, str] = {}
@@ -395,16 +391,13 @@ def refuse_bundle_lsp_owner_conflicts(
     dependencies: "Sequence[LSPDependency]",
     owner: str,
     *,
-    declared: "Mapping[str, str] | None" = None,
+    declared: Any = None,
 ) -> None:
     """Refuse a bundle's LSP servers whose names another owner holds (#7232).
 
     The one decision for every bundle route: install calls it before it writes
     anything, and :func:`run_owned_lsp_integration` keeps it as its backstop.
-
-    *declared* maps the LSP server names other locked packages declare to their
-    owner: a server the gate has not let a package write still owns its name, so
-    a bundle never takes it before that package is approved.
+    *declared* maps names other locked packages declare (approved or not) to owners.
     """
     from apm_cli.integration.lsp_integrator import LSPIntegrator
 
@@ -416,8 +409,8 @@ def refuse_bundle_lsp_owner_conflicts(
     }
     dependencies = list(dependencies)
     new_names = LSPIntegrator.get_server_names(dependencies)
-    held = dict(declared or {})
-    held.update({name: lockfile.lsp_config_provenance.get(name) for name in lockfile.lsp_servers})
+    recorded = lockfile.lsp_config_provenance
+    held = {**(declared or {}), **{n: recorded.get(n) for n in lockfile.lsp_servers}}
     conflicts = {
         name
         for name in new_names

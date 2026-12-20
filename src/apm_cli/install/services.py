@@ -510,8 +510,11 @@ def integrate_package_primitives(  # noqa: PLR0913
         _agg_hook_payloads: list = []
         _label = _prim_name
         for _target in targets:
-            if _target not in deployment_plan.loose_targets(_prim_name):
-                continue
+            if _target not in projection_targets:
+                if _target not in deployment_plan.loose_targets(_prim_name):
+                    continue
+            elif _target not in deployment_plan.loose_targets(_prim_name):
+                continue  # a personal harness keeps no packed bundle's instructions
             _mapping = _target.primitives.get(_prim_name)
             if _mapping is None:
                 continue
@@ -646,7 +649,6 @@ def integrate_package_primitives(  # noqa: PLR0913
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
     _paths.log_hook_state(_log_integration, _hook_state, _verbose)
-    # A plugin that loads whole (or is held) deploys only what no plugin carries (#7186).
     from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
     if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
