@@ -50,7 +50,10 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     _git_remote_origin_url,
     _parse_remote_url,
     _remote_url_parts,
+    extends_origin_crossed,
     github_policy_host,
+    github_policy_origin,
+    github_policy_refs,
     github_policy_repo,
 )
 from .discovery_support import (
@@ -556,7 +559,9 @@ def _extract_extends_host(ref: str, leaf_host: str | None = None) -> str | None:
     return None
 
 
-def _validate_extends_host(leaf_host: str | None, extends_ref: str) -> None:
+def _validate_extends_host(
+    leaf_host: str | None, extends_ref: str, leaf_port: int | None = None
+) -> None:
     """Reject ``extends:`` refs that point at a different host than the leaf.
 
     Raises :class:`PolicyInheritanceError` (imported lazily to avoid a
@@ -587,6 +592,8 @@ def _validate_extends_host(leaf_host: str | None, extends_ref: str) -> None:
             f"(leaf host: {leaf_host}, extends host: {extends_host}); "
             f"cross-host policy chains are not allowed"
         )
+    if crossed := extends_origin_crossed(leaf_host, leaf_port, extends_ref):
+        raise _inheritance_mod.PolicyInheritanceError(crossed)
 
 
 def _resolve_ado_parent_ref(
@@ -701,7 +708,7 @@ def _fetch_chain_parent(
     normalized_ref = parent_ref
     if leaf_host and leaf_host != "github.com" and _extract_extends_host(parent_ref) is None:
         if "/" in parent_ref:
-            normalized_ref = f"{leaf_host}/{parent_ref}"
+            normalized_ref = f"{github_policy_origin(leaf_host, leaf_port)}/{parent_ref}"
     return discover_policy(
         project_root,
         policy_override=normalized_ref,
@@ -783,7 +790,7 @@ def _resolve_and_persist_chain(
             next_ref = _ref_kind.extends_from(current.extends, segment[-1][1])
             # Host pin enforcement: must validate BEFORE any fetch so we never
             # call git credential fill against an attacker-controlled host.
-            _validate_extends_host(leaf_host, next_ref)
+            _validate_extends_host(leaf_host, next_ref, leaf_port)
             if _inheritance_mod.detect_cycle(visited, next_ref):
                 raise _chain_error("cycle", visited, next_ref)
             parent_result = None
@@ -1125,7 +1132,7 @@ def _auto_discover(
                 cache_only=cache_only,
             )
         else:
-            repo_ref = f"{api_host}/{org}/{candidate_repo}".removeprefix("github.com/")
+            repo_ref = github_policy_refs(org, api_host, (candidate_repo,))[0]
             result = _fetch_from_repo(
                 repo_ref,
                 project_root,

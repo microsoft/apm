@@ -25,7 +25,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World, use_policy
-from tests.lifecycle.world.services import DENIED_PACKAGE, HOST_ALIASES, policy_org
+from tests.lifecycle.world.services import CHAIN_DENY, DENIED_PACKAGE, HOST_ALIASES, policy_org
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.host_split_proxy import HostSplitProxy
 
@@ -192,3 +192,32 @@ def test_every_request_for_the_ported_host_stays_on_its_origin(lifecycle_world: 
     ]
     assert elsewhere == [], elsewhere
     assert _SENTINEL not in output
+
+
+def test_a_ported_leaf_reads_its_extends_parent_on_the_same_origin(lifecycle_world: World) -> None:
+    """Red on main: the leaf's shorthand ``extends:`` parent was read on host:443. Here
+    the parent is read on host:8443 too, its deny applies, and nothing reaches 443."""
+    world = lifecycle_world
+    _ghes_remote(world, CHAIN_DENY, ":8443")
+    world.env["GITHUB_APM_PAT"] = _SENTINEL
+    world.env["GITHUB_HOST"] = _GHES
+    world.services.reset()
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "")
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec])
+    finally:
+        proxy.close()
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    assert "denied by pattern" in output, output
+    assert set(_ghes_targets(proxy)) == {_PORTED}, proxy.targets
+    paths = [request.path for request in world.services.proxy.requests_to(_GHES)]
+    assert any(f"/{policy_org('deny-pkg')}/" in path for path in paths), paths
+    elsewhere = [
+        request.host
+        for request in world.services.proxy.observations
+        if request.host != _GHES and any(_SENTINEL in value for _, value in request.headers)
+    ]
+    assert elsewhere == [], elsewhere

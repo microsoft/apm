@@ -134,6 +134,24 @@ _REMOTE_PARSER_DEF_COUNT = 4
 _REMOTE_ORIGIN_READ_COUNT = 1
 
 
+# The origin a GitHub-family policy is fetched from, port included (#7236), and the
+# ref built on it: one owner, so no caller drops the port again.
+_POLICY_ORIGIN_DEFS = re.compile(
+    r"^def (github_policy_origin|github_policy_host|remote_policy_origin"
+    r"|github_policy_refs|github_policy_repo|extends_origin_crossed)\("
+)
+_POLICY_ORIGIN_DEF_COUNT = 6
+_POLICY_REF_BUILD = re.compile(
+    r'f"\{(?:leaf_host|host|prefix)\}(?:\{org\})?/|repo_ref\.split\("/"\)'
+)
+_POLICY_REF_BUILDERS = (
+    "src/apm_cli/policy/discovery.py",
+    "src/apm_cli/policy/discovery_support.py",
+    "src/apm_cli/policy/_cached_candidates.py",
+    "src/apm_cli/install/verdict_policy.py",
+)
+
+
 _REMOTE_MODULE = "src/apm_cli/policy/_remote.py"
 
 
@@ -172,6 +190,16 @@ def check_policy_remote_origin_owner(provider: FactsProvider) -> tuple[Violation
                 f"(found {definitions})",
             )
         )
+    origin_defs = _count_re(owner, _POLICY_ORIGIN_DEFS)
+    if origin_defs != _POLICY_ORIGIN_DEF_COUNT:
+        findings.append(
+            _report(
+                rule_id,
+                _REMOTE_MODULE,
+                f"policy/_remote.py must define the {_POLICY_ORIGIN_DEF_COUNT} policy origin "
+                f"helpers (found {origin_defs})",
+            )
+        )
     origin_reads = _count_re(owner, _REMOTE_ORIGIN_ARGV)
     if origin_reads != _REMOTE_ORIGIN_READ_COUNT:
         findings.append(
@@ -201,6 +229,29 @@ def check_policy_remote_origin_owner(provider: FactsProvider) -> tuple[Violation
             paths=_tree_python_paths(provider, _POLICY_TREE, excluded=(_REMOTE_MODULE,)),
             pattern=_REMOTE_PARSER_DEFS,
             message="Remote-URL split/parse owner is _remote.py; do not redefine these helpers",
+            configured=False,
+            respect_exempt=True,
+        )
+    )
+    findings.extend(
+        _banned(
+            provider,
+            rule_id=rule_id,
+            paths=_tree_python_paths(provider, _POLICY_TREE, excluded=(_REMOTE_MODULE,)),
+            pattern=_POLICY_ORIGIN_DEFS,
+            message="The policy origin owner is _remote.py; do not redefine its helpers",
+            configured=False,
+            respect_exempt=True,
+        )
+    )
+    findings.extend(
+        _banned(
+            provider,
+            rule_id=rule_id,
+            paths=_POLICY_REF_BUILDERS,
+            pattern=_POLICY_REF_BUILD,
+            message="Build and split policy refs only through _remote.py (github_policy_refs, "
+            "github_policy_origin, github_policy_repo), so the port is kept (#7236)",
             configured=False,
             respect_exempt=True,
         )

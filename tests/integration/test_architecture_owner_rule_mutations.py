@@ -7310,12 +7310,34 @@ BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# The policy origin owner (#7236) keeps the remote's port in every policy ref; these
+# edges extend the remote-origin guard and allocate no competing one.
+POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-policy-remote-origin-owner",
+        rule_id="install-deployment-policy-remote-origin-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old='normalized_ref = f"{github_policy_origin(leaf_host, leaf_port)}/{parent_ref}"',
+        new='normalized_ref = f"{leaf_host}/{parent_ref}"',
+        intent="An extends parent of a ported policy is read on the host's default port.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-remote-origin-owner",
+        rule_id="install-deployment-policy-remote-origin-owner",
+        path="src/apm_cli/policy/_cached_candidates.py",
+        old="    return github_policy_refs(org, host, candidates)",
+        new='    return [f"{host}/{org}/{repo}" for repo in candidates]',
+        intent="The cached policy candidates build their own refs beside the origin owner.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
+    + POLICY_ORIGIN_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
