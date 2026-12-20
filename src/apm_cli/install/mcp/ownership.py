@@ -968,3 +968,22 @@ def reconcile_legacy_truncated_key(
                 f"record of writing it for '{dep_name}'. Remove it manually if it is "
                 f"an outdated copy of '{dep_name}'."
             )
+
+
+def refuse_mcp_owner_conflicts(lockfile: Any, names: Iterable[str], owner_token: str) -> None:
+    """Refuse MCP server *names* another owner holds in *lockfile* (#7232).
+
+    The one decision for every route that installs a bundle's servers: install
+    calls it before it writes anything, and the owned MCP reconcile keeps it as
+    its backstop. *owner_token* is the provenance the installing owner records.
+    """
+    conflicts = {
+        name
+        for name in names
+        if (existing := lockfile.mcp_config_provenance.get(name)) is not None
+        and existing != owner_token
+    }
+    if conflicts:
+        raise ValueError(
+            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
+        )
