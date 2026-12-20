@@ -44,7 +44,7 @@ from ..install.orphans import (
 )
 from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
-from ..install.transaction import ApplyRestoreIncomplete, journaled_apply
+from ..install.transaction_journal import ApplyRestoreIncomplete, journaled_apply
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from ..models.apm_package import APMPackage, package_target_selection
@@ -569,8 +569,9 @@ def prune(ctx, dry_run):
         except Exception as e:
             logger.error(f"Failed to parse {APM_YML_FILENAME}: {e}")
             sys.exit(1)
+        orphaned_packages = list(decision.removed_paths)
         orphaned_packages = _without_settled_copies(
-            list(decision.removed_paths), lockfile, decision, declared_deps, project_root
+            orphaned_packages, lockfile, decision, declared_deps, project_root
         )
         for package in decision.retained_paths:
             logger.progress(f"Retained {package}: required package content.")
