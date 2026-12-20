@@ -218,7 +218,8 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
     """``(file, root)`` for a row install recorded through the user's ``<root>/hooks`` link
     at its resolved spelling (#7289), or ``None``. Only at ``-g``, only through a hooks
     folder that is a link the ``-g`` link policy follows (the user's, never into a
-    package), only below its target, and never a row with a ``.``/``..`` segment."""
+    package), only below its target, never a row with a ``.``/``..`` segment, and never
+    through a folder below the hooks root that is a link the same policy refuses."""
     from apm_cli.utils.path_security import package_source_reached, user_owned_link
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
@@ -237,8 +238,32 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
         real = os.path.realpath(hooks)
         if key.startswith(os.path.normcase(real) + os.sep):
             spelled = Path(value) if Path(value).is_absolute() else Path(project_root) / value
+            if not _links_admitted(spelled.parent, (Path(real), hooks)):
+                return None
             return Path(os.path.realpath(spelled.parent)) / spelled.name, Path(real)
     return None
+
+
+def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
+    """Whether every link between a hooks root in *bases* and *folder* is one the ``-g``
+    link policy follows: the user's own and never into a package. Resolving *folder*
+    whole would hide such a link from the removal guard."""
+    from apm_cli.utils.path_security import package_source_reached, user_owned_link
+
+    for base in bases:
+        try:
+            parts = folder.relative_to(base).parts
+        except ValueError:
+            continue
+        current = base
+        for part in parts:
+            current = current / part
+            if current.is_symlink() and (
+                not user_owned_link(current) or package_source_reached(str(current)) is not None
+            ):
+                return False
+        return True
+    return False
 
 
 def config_key(project_root: Path, value: str) -> str:

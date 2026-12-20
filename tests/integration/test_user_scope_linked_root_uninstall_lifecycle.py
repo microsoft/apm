@@ -300,6 +300,30 @@ def test_a_hooks_link_into_a_package_never_removes_from_the_package(
     assert script.is_file(), "removed a file inside a package"
 
 
+@pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
+def test_a_folder_below_the_hooks_link_linked_into_a_package_is_never_followed(
+    tmp_path: Path, apm_binary_path: Path, harness: str
+) -> None:
+    """A link BELOW the user's hooks link, into a package, is refused like the root one:
+    uninstall removes nothing inside the package (#7331 review)."""
+    world, bundle, home, _root, _links = _world(tmp_path, apm_binary_path, harness, "linkhooks")
+    world.apm("install", "-g", "--target", harness, str(bundle))
+    (script,) = list((home / "dotfiles").rglob("start.sh"))
+    hooks = next(p for p in script.parents if p.parent == home / "dotfiles")
+    folder = hooks / script.relative_to(hooks).parts[0]  # the first folder below the root
+    package = hooks / "pkg"
+    write(package / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    folder.rename(package / folder.name)
+    folder.symlink_to(package / folder.name, target_is_directory=True)
+    inside = {p: p.read_bytes() for p in package.rglob("*") if p.is_file()}
+    assert any(p.name == "start.sh" for p in inside)  # the hash-matching script
+
+    world.apm("uninstall", "-g", _NAME, expect=None)
+
+    assert {p: p.read_bytes() for p in package.rglob("*") if p.is_file()} == inside
+    assert folder.is_symlink(), "the user's link was replaced"
+
+
 def test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
