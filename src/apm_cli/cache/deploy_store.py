@@ -412,6 +412,19 @@ def plain_file_mode() -> int:
     return 0o666 & ~process_umask()
 
 
+def replayable_file_modes() -> frozenset[int]:
+    """The modes APM gives a non-executable deployed file in this process (#7351).
+
+    A file copied from the git cache keeps the ``0o644`` the cache wrote it with;
+    a file APM renders is a new file, ``0o666``; the umask applies to both. Under
+    umask 0022 they agree; under 0002 one package deploys both. A deploy record
+    binds only files with one of these modes, and its replay writes
+    :func:`plain_file_mode`, so it never adds an exec bit.
+    """
+    mask = process_umask()
+    return frozenset({0o644 & ~mask, 0o666 & ~mask})
+
+
 def package_record_key(
     repo_url: str,
     resolved_commit: str,
