@@ -379,10 +379,10 @@ class TestInstallLocalBundleE2E:
 
         clean = _make_project(tmp_path / "clean")
         installed = _invoke_install(
-            clean, str(bundle), "--target", "claude", monkeypatch=monkeypatch
+            clean, str(bundle), "--target", "copilot", monkeypatch=monkeypatch
         )
         assert installed.exit_code == 0, f"stdout={installed.output!r}\nstderr={installed.stderr!r}"
-        assert (clean / ".claude" / "skills" / "foo" / "SKILL.md").read_bytes() == (
+        assert (clean / ".agents" / "skills" / "foo" / "SKILL.md").read_bytes() == (
             skill_path.read_bytes()
         )
 
@@ -393,12 +393,12 @@ class TestInstallLocalBundleE2E:
         consumer = _make_project(tmp_path / "consumer")
 
         rejected = _invoke_install(
-            consumer, str(tampered), "--target", "claude", monkeypatch=monkeypatch
+            consumer, str(tampered), "--target", "copilot", monkeypatch=monkeypatch
         )
 
         assert rejected.exit_code != 0
         assert "skills/foo/SKILL.md" in " ".join(rejected.output.split())
-        assert not (consumer / ".claude" / "skills" / "foo").exists()
+        assert not (consumer / ".agents" / "skills" / "foo").exists()
         assert not (consumer / "apm.lock.yaml").exists()
 
     @pytest.mark.lifecycle_smoke
