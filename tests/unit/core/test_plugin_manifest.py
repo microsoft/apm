@@ -566,6 +566,30 @@ class TestPureReferencesSurvivePack:
                 id="5-non-secret-flag-reference",
             ),
             pytest.param(
+                {"command": "node", "args": ["--token", "$MY_VAR"]},
+                {"command": "node", "args": ["--token", "$MY_VAR"]},
+                [],
+                id="bare-dollar-reference",
+            ),
+            pytest.param(
+                {"command": "node", "env": {"MY_VAR": "${env:MY_VAR}"}},
+                {"command": "node", "env": {"MY_VAR": "${env:MY_VAR}"}},
+                [],
+                id="env-prefixed-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}"]},
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}"]},
+                [],
+                id="expression-reference",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token", "${{ secrets.MY_TOKEN }}-literal42"]},
+                {"command": "node", "args": ["--token", _SENTINEL]},
+                ["srv.args[1]"],
+                id="expression-joined-to-literal",
+            ),
+            pytest.param(
                 {"command": "node", "args": ["--token", _LITERAL_PAT]},
                 {"command": "node", "args": ["--token", _SENTINEL]},
                 ["srv.args[1]"],

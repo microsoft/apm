@@ -47,40 +47,52 @@ def _evidence(result: CommandResult) -> str:
     )
 
 
-def _bundle_and_consumer(
-    tmp_path: Path, apm_binary_path: Path, args: list[str]
-) -> tuple[ApmLifecycleRunner, dict[str, str], Path, Path, Path]:
-    """Pack ``nb-pack`` whose stdio server ``srv`` takes *args*; return the pieces."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-    env = isolated.subprocess_env()
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
-    policy = isolated.work_root / "org-policy.yml"
-    policy.write_text(_POLICY, encoding="ascii")
-    source = isolated.work_root / "nb-pack"
-    skill = source / ".apm" / "skills" / "s" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: s\ndescription: s\n---\n# s\n", encoding="ascii")
-    (skill.parent / "server.js").write_text("console.log('srv')\n", encoding="ascii")
-    server = {"name": "srv", "registry": False, "transport": "stdio", "command": "node"}
-    manifest = {
-        "name": "nb-pack",
-        "version": "1.0.0",
-        "license": "MIT",
-        "description": "d",
-        "targets": ["claude"],
-        "dependencies": {"apm": [], "mcp": [{**server, "args": args}]},
-    }
-    (source / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    installed = runner.run(("install", "--policy", str(policy)), cwd=source, env=env)
-    assert installed.returncode == 0, _evidence(installed)
-    packed = runner.run(("pack", "--format", "claude-plugin", "-o", "dist"), cwd=source, env=env)
-    assert packed.returncode == 0, _evidence(packed)
-    bundle = source / "dist" / "nb-pack-1.0.0"
-    consumer = isolated.work_root / "consumer"
-    consumer.mkdir()
-    consumer_manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
-    (consumer / "apm.yml").write_text(yaml.safe_dump(consumer_manifest), encoding="utf-8")
-    return runner, env, policy, bundle, consumer
+class _World:
+    """A source package ``nb-pack`` with one stdio server ``srv``, and a consumer."""
+
+    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        self.env = isolated.subprocess_env()
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+        self.policy = isolated.work_root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
+        self.source = isolated.work_root / "nb-pack"
+        skill = self.source / ".apm" / "skills" / "s" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: s\ndescription: s\n---\n# s\n", encoding="ascii")
+        (skill.parent / "server.js").write_text("console.log('srv')\n", encoding="ascii")
+        self.consumer = isolated.work_root / "consumer"
+        self.consumer.mkdir()
+        consumer_manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+        (self.consumer / "apm.yml").write_text(yaml.safe_dump(consumer_manifest), "utf-8")
+
+    def pack(self, args: list[str], output: str) -> tuple[CommandResult, Path]:
+        """Declare ``srv`` with *args*, install and pack; return the pack and the bundle."""
+        server = {"name": "srv", "registry": False, "transport": "stdio", "command": "node"}
+        manifest = {
+            "name": "nb-pack",
+            "version": "1.0.0",
+            "license": "MIT",
+            "description": "d",
+            "targets": ["claude"],
+            "dependencies": {"apm": [], "mcp": [{**server, "args": args}]},
+        }
+        (self.source / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        installed = self.run(self.source, "install", "--policy", str(self.policy))
+        assert installed.returncode == 0, _evidence(installed)
+        packed = self.run(self.source, "pack", "--format", "claude-plugin", "-o", output)
+        assert packed.returncode == 0, _evidence(packed)
+        return packed, self.source / output / "nb-pack-1.0.0"
+
+    def install(self, bundle: Path) -> CommandResult:
+        return self.run(self.consumer, "install", str(bundle), "--policy", str(self.policy))
+
+    def run(self, cwd: Path, *argv: str) -> CommandResult:
+        return self.runner.run(argv, cwd=cwd, env=self.env)
+
+
+def _words(result: CommandResult) -> str:
+    return " ".join((result.stdout + result.stderr).split())
 
 
 def _server(path: Path) -> dict:
@@ -92,19 +104,19 @@ def test_a_packed_reference_reaches_the_deployed_mcp_config(
 ) -> None:
     """Shape 1: ``--token ${MY_TOKEN}`` is packed and deployed as written (main: the
     bundle and the deployed ``.mcp.json`` held ``***REDACTED***``), with no warning."""
-    runner, env, policy, bundle, consumer = _bundle_and_consumer(
-        tmp_path, apm_binary_path, ["--token", "${MY_TOKEN}"]
-    )
+    world = _World(tmp_path, apm_binary_path)
+    packed, bundle = world.pack(["--token", "${MY_TOKEN}"], "dist")
+    assert "Secrets withheld" not in _words(packed), _evidence(packed)
     assert _server(bundle / ".mcp.json")["args"] == ["--token", "${MY_TOKEN}"]
 
-    result = runner.run(("install", str(bundle), "--policy", str(policy)), cwd=consumer, env=env)
+    result = world.install(bundle)
 
     assert result.returncode == 0, _evidence(result)
-    output = result.stdout + result.stderr
-    assert output.isascii(), _evidence(result)
-    assert _server(consumer / ".mcp.json")["args"] == ["--token", "${MY_TOKEN}"]
-    assert _SENTINEL not in (consumer / ".mcp.json").read_text(encoding="utf-8")
-    assert _WARNING not in " ".join(output.split()), _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+    deployed = world.consumer / ".mcp.json"
+    assert _server(deployed)["args"] == ["--token", "${MY_TOKEN}"]
+    assert _SENTINEL not in deployed.read_text(encoding="utf-8")
+    assert _WARNING not in _words(result), _evidence(result)
 
 
 def test_installing_a_bundle_that_deploys_the_sentinel_warns_once(
@@ -112,18 +124,30 @@ def test_installing_a_bundle_that_deploys_the_sentinel_warns_once(
 ) -> None:
     """A bundle carrying ``***REDACTED***`` (what APM 1.0.0 packed for shape 1) deploys
     it as written, so install prints one warning naming ``srv.args[1]`` with the
-    remedy (main: silent)."""
-    runner, env, policy, bundle, consumer = _bundle_and_consumer(
-        tmp_path, apm_binary_path, ["--token", _SENTINEL]
-    )
+    remedy (main: silent). The remedy is then run: the reference re-packed with this
+    CLI and reinstalled deploys ``${MY_TOKEN}`` with no warning."""
+    world = _World(tmp_path, apm_binary_path)
+    packed, bundle = world.pack(["--token", _SENTINEL], "dist")
+    # Pack withholds the value after --token and names that path.
+    listed = _words(packed).split("before writing: ", 1)[1].split(". Use ", 1)[0]
+    assert listed == "srv.args[1]", _evidence(packed)
     assert _server(bundle / ".mcp.json")["args"] == ["--token", _SENTINEL]
 
-    result = runner.run(("install", str(bundle), "--policy", str(policy)), cwd=consumer, env=env)
+    result = world.install(bundle)
 
     assert result.returncode == 0, _evidence(result)
-    output = " ".join((result.stdout + result.stderr).split())
+    output = _words(result)
     assert output.count(_WARNING) == 1, _evidence(result)
     warning = output.split(_WARNING, 1)[1]
     assert warning.split(" Re-pack", 1)[0].endswith("that text: srv.args[1]."), output
     assert _REMEDY in warning, output
-    assert _server(consumer / ".mcp.json")["args"] == ["--token", _SENTINEL]
+    assert _server(world.consumer / ".mcp.json")["args"] == ["--token", _SENTINEL]
+
+    # The remedy: re-pack the reference with this CLI and reinstall.
+    repacked, rebuilt = world.pack(["--token", "${MY_TOKEN}"], "dist-repacked")
+    assert "Secrets withheld" not in _words(repacked), _evidence(repacked)
+    again = world.install(rebuilt)
+
+    assert again.returncode == 0, _evidence(again)
+    assert _WARNING not in _words(again), _evidence(again)
+    assert _server(world.consumer / ".mcp.json")["args"] == ["--token", "${MY_TOKEN}"]
