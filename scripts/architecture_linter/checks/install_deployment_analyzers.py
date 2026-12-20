@@ -39,6 +39,12 @@ from scripts.architecture_linter.checks.install_bundle_compile_staging import (
 from scripts.architecture_linter.checks.install_bundle_compile_staging import (
     check_bundle_compile_staging,
 )
+from scripts.architecture_linter.checks.install_bundle_server_name_owner import (
+    GUARD as _GUARD_BUNDLE_SERVER_NAME,
+)
+from scripts.architecture_linter.checks.install_bundle_server_name_owner import (
+    check_bundle_server_name_owner,
+)
 from scripts.architecture_linter.checks.install_carry_equivalence import (
     GUARD_CARRY_EQUIVALENCE,
     check_carry_equivalence,
@@ -559,6 +565,12 @@ RULES: tuple[Rule, ...] = (
         _GUARD_BUNDLE_STAGING,
         "Local bundle compile staging is lockfile-proven input, never a deployment claim.",
         check_bundle_compile_staging,
+    ),
+    _rule(
+        _GUARD_BUNDLE_SERVER_NAME,
+        "A bundle's MCP or LSP server name owned by another dependency is refused by one "
+        "owner, before the local bundle install writes anything.",
+        check_bundle_server_name_owner,
     ),
     _rule(
         _GUARD_LOCKED_CONTENT_VERDICT,

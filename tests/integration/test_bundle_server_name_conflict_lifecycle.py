@@ -74,26 +74,37 @@ def _tree(root: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("package", ["p-exec", "p-lsp"], ids=["mcp", "lsp"])
-@pytest.mark.parametrize("owned", [True, False], ids=["owned-name", "free-name"])
+@pytest.mark.parametrize(
+    ("package", "owned", "targets"),
+    [
+        pytest.param("p-exec", True, ("copilot",), id="owned-name-mcp"),
+        pytest.param("p-exec", True, ("claude", "copilot"), id="owned-name-mcp-two-targets"),
+        pytest.param("p-lsp", True, ("copilot",), id="owned-name-lsp"),
+        pytest.param("p-exec", False, ("copilot",), id="free-name-mcp"),
+        pytest.param("p-lsp", False, ("copilot",), id="free-name-lsp"),
+    ],
+)
 def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     lifecycle_world: World,  # noqa: F811
     package: str,
     owned: bool,
+    targets: tuple[str, ...],
 ) -> None:
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    # Claude loads a packed bundle natively (#7186): the loose route runs for Copilot.
-    data["targets"] = ["copilot"]
+    data["targets"] = list(targets)
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     if owned:
         _trust(world, world.packages[f"{package}:git"].spec)
     bundle = world.packages[f"{package}:bundle"].spec
-    first = _ok(world, "install", bundle)
-    key = re.search(r"apm approve '?([^'\s]+)", first.stdout + first.stderr)
-    assert key is not None, _evidence(first)
-    _ok(world, "approve", key.group(1))
+    # A Claude target loads the packed bundle natively (#7186): the owner refuses
+    # its first install, so only the loose route installs and approves it first.
+    if not (owned and "claude" in targets):
+        first = _ok(world, "install", bundle)
+        key = re.search(r"apm approve '?([^'\s]+)", first.stdout + first.stderr)
+        assert key is not None, _evidence(first)
+        _ok(world, "approve", key.group(1))
     before = _tree(world.project)
 
     result = _apm(world, "install", bundle)

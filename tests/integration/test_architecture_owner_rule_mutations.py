@@ -3433,6 +3433,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bundle install re-derives staged instructions from deployed claim paths.",
     ),
     MutationCase(
+        guard_id="install-deployment-bundle-server-name-owner",
+        rule_id="install-deployment-bundle-server-name-owner",
+        path="src/apm_cli/install/local_bundle_handler.py",
+        old="        _refuse_bundle_owner_conflicts(bundle_info, bundle_mcp_deps, bundle_lsp_deps, global_)\n",
+        new="",
+        intent="The local bundle install deploys before it refuses a server name owned by "
+        "another dependency, so a refused install leaves files behind (#7232).",
+    ),
+    MutationCase(
         guard_id="install-deployment-bundle-markdown-recheck-once",
         rule_id="install-deployment-bundle-markdown-recheck-once",
         path="src/apm_cli/install/services.py",
