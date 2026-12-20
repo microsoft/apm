@@ -328,7 +328,7 @@ class InstallService:
 
         with marketplace_scope, runner.hold_pre_install(request):
             reject_manifest_before_write(  # before scripts
-                request.apm_package, request.logger, scope=request.scope
+                request.apm_package, request.logger, cli_target=request.target, scope=request.scope
             )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
