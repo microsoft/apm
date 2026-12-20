@@ -25,6 +25,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -61,15 +63,13 @@ _VOLATILE = (
     ".apm-local/installation",
 )
 
-# The native writes, by journaled path suffix.
-_NATIVE_COMMON = (
-    _PLUGIN,
-    f".agents/plugins/{_NAME}/scripts/start.sh",
-    ".agents/plugins/.claude-plugin/marketplace.json",
-    ".claude/settings.json",
+# The native registration is not journaled: it is stopped at its phases (SIGINT).
+_PROJECT_SEAMS = (
+    "apm_cli.native_plugins.layout:deploy_plugin:after",
+    "apm_cli.native_plugins.layout:write_catalog:after",
+    "apm_cli.native_plugins.settings:write_declaration:after",
     "@commit",
 )
-_PROJECT_SEAMS = (*_NATIVE_COMMON, ".github/copilot/settings.json")
 
 
 def _evidence(result: CommandResult | subprocess.CompletedProcess) -> str:
@@ -209,10 +209,20 @@ class _NativeWorld:
         assert result.returncode == 0, _evidence(result)
         return result
 
-    def faulted(self, seam: str, *, refuse: bool = False) -> subprocess.CompletedProcess:
+    def faulted(
+        self, seam: str, *, refuse: bool = False, kill: bool = False
+    ) -> subprocess.CompletedProcess:
+        """The install stopped at *seam*: a journaled path suffix (SIGINT, or with
+        *refuse* an injected refusal), or with *kill* a ``module:function:side`` phase
+        where the process dies as SIGKILL would (``os._exit``), with no rollback."""
         path, _, nth = seam.partition("#")
         env = {**self.env, "APM_TEST_INTERRUPT_NTH": nth or "1"}
-        env["APM_TEST_REFUSE_AFTER" if refuse else "APM_TEST_INTERRUPT_AFTER"] = path
+        if kill:
+            env["APM_TEST_KILL_PHASE"] = seam
+        elif seam.startswith("apm_cli."):
+            env["APM_TEST_INTERRUPT_PHASE"] = seam
+        else:
+            env["APM_TEST_REFUSE_AFTER" if refuse else "APM_TEST_INTERRUPT_AFTER"] = path
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
         )
@@ -271,7 +281,8 @@ def test_a_refusal_after_the_native_project_registration_leaves_the_scope_byte_i
     world = _NativeWorld(tmp_path, apm_binary_path, "project")
     before, clean, lock = _clean(world)
 
-    refused = world.faulted(".claude/settings.json", refuse=True)
+    # At the lockfile commit: after the plugin is copied and declared.
+    refused = world.faulted("@commit", refuse=True)
 
     assert refused.returncode == 1, _evidence(refused)
     assert "injected org-policy refusal" in _text(refused), _evidence(refused)
@@ -316,8 +327,50 @@ def test_an_org_executables_deny_keeps_the_hooked_bundle_off_the_native_route(
     text = _text(result)
     assert result.returncode == 0, _evidence(result)
     assert "Policy: file:" in text, text
+    # B5: no approval lifts an org deny, so none is offered; the bundle route names the
+    # rule, the declared route (-g) points at `apm policy explain`. Each printed hint,
+    # run verbatim, exits 0 and names the deny.
+    assert "apm approve" not in text, text
+    if scope == "project":
+        assert "denied by your organization's policy (executables.deny_all)" in text, text
+    hints = re.findall(r"Run '(apm [^']+)'", text)
+    assert scope == "project" or hints, text
+    for hint in hints:
+        ran = world.runner.run(
+            tuple(shlex.split(hint)[1:]), cwd=world.cwd, env=world.env, scenario_id=hint
+        )
+        assert ran.returncode == 0, _evidence(ran)
+        assert "deny" in _text(ran).lower(), _evidence(ran)
     # The module store (apm_modules) holds the source, never a deployment.
     state = {k: v for k, v in world.state().items() if "apm_modules/" not in k}
     assert not [key for key in state if "/.agents/plugins/" in f"/{key.split(':', 1)[1]}"], state
     assert not [key for key in state if key.endswith(("start.sh", "hooks.json"))], state
     assert any(key.endswith("skills/s/SKILL.md") for key in state), state
+
+
+_REGISTRATION_KILLS = (
+    "apm_cli.native_plugins.layout:deploy_plugin:after",
+    "apm_cli.native_plugins.settings:write_declaration:after",
+)
+
+
+@pytest.mark.parametrize("phase", _REGISTRATION_KILLS, ids=["plugin-copied", "declared"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_install_killed_mid_registration_converges_on_one_rerun(
+    tmp_path: Path, apm_binary_path: Path, scope: str, phase: str
+) -> None:
+    """QL 18:42 (C): the process dies (SIGKILL, no rollback) after the plugin copy or
+    after its declaration, before the lock commits; one plain rerun converges to the
+    clean install, byte for byte, and a repeat changes nothing."""
+    world = _NativeWorld(tmp_path, apm_binary_path, scope)
+    _before, clean, lock = _clean(world)
+
+    killed = world.faulted(phase, kill=True)
+
+    assert killed.returncode != 0, _evidence(killed)
+    rerun = world.install()
+    assert world.state() == clean, _evidence(rerun)
+    assert world.lockfile() == lock, _evidence(rerun)
+    assert "not managed by APM" not in rerun.stdout + rerun.stderr, _evidence(rerun)
+    world.install()
+    assert world.state() == clean

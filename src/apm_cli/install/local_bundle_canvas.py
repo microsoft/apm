@@ -118,7 +118,9 @@ def _reason(allow_executables: Any, approval_key: str | None, *, user_scope: boo
     from .local_bundle_handler import bundle_denied_hint, bundle_type_denied
 
     if approval_key is not None and bundle_type_denied(allow_executables, approval_key, "canvas"):
-        return bundle_denied_hint(approval_key, "canvas", user_scope=user_scope)
+        return bundle_denied_hint(
+            approval_key, "canvas", user_scope=user_scope, org=allow_executables
+        )
     return (
         "canvas extensions are executable extension.mjs code and are not approved for "
         "this exact bundle content. "

@@ -64,11 +64,15 @@ _VOLATILE = (
 )
 
 # Every named write after which main left the rerun short of a clean install.
-_USER_HOOKED = (  # -g takes the native route (#7186): the plugin copy and Copilot's loose hook
-    ".agents/plugins/nb-hooked/.claude-plugin/plugin.json",
-    ".agents/plugins/nb-hooked/scripts/start.sh",
-    ".agents/plugins/.claude-plugin/marketplace.json",
-    ".claude/settings.json",
+# -g takes the native route (#7186). Its registration (plugin copy, catalog, settings) is
+# not journaled, so it is stopped at its phases; Copilot's loose hook and config by path.
+_NATIVE_PHASES = (
+    "apm_cli.native_plugins.layout:deploy_plugin:after",
+    "apm_cli.native_plugins.layout:write_catalog:after",
+    "apm_cli.native_plugins.settings:write_declaration:after",
+)
+_USER_HOOKED = (
+    *_NATIVE_PHASES,
     ".copilot/hooks/nb-hooked-1.0.0-hooks.json",
     ".copilot/hooks/scripts/nb-hooked-1.0.0/scripts/start.sh",
     ".copilot/mcp-config.json",
@@ -82,13 +86,7 @@ _PROJECT_HOOKED = (
     ".apm-local/installation",
     "@commit",
 )
-_USER_MCP = (
-    ".agents/plugins/nb-mcp/.claude-plugin/plugin.json",
-    ".agents/plugins/.claude-plugin/marketplace.json",
-    ".claude/settings.json",
-    ".copilot/mcp-config.json",
-    "@commit",
-)
+_USER_MCP = (*_NATIVE_PHASES, ".copilot/mcp-config.json", "@commit")
 
 
 def _evidence(result: CommandResult | subprocess.CompletedProcess) -> str:
@@ -248,7 +246,7 @@ def _clean(world: _World) -> tuple[dict[str, str], dict[str, str], bytes]:
 def _assert_interrupt_converges(world: _World, seam: str) -> None:
     before, clean, lock = _clean(world)
 
-    stopped = world.faulted(seam)
+    stopped = world.faulted(seam, phase=seam.startswith("apm_cli."))
 
     # I7: the interrupted command fails and leaves the scope as it found it, put back
     # once: no restore is reported as failed.
