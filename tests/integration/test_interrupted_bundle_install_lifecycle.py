@@ -110,7 +110,7 @@ class _World:
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
         self.scope = scope
         self.home = self.isolated.home
-        bundle = self._pack(shape)
+        bundle = self._pack(shape, plain_server=scope == "project")
         if scope == "user":
             _write(
                 self.home / ".apm" / "apm.yml",
@@ -121,14 +121,16 @@ class _World:
             self.args = ("install", "-g", str(bundle))
         else:
             self.cwd = self.isolated.work_root / "project"
-            _write(self.cwd / "apm.yml", "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+            # No Claude target: the local-bundle route these cells prove (#7186 loads a
+            # Claude-format bundle natively where Claude is targeted).
+            _write(self.cwd / "apm.yml", "name: c\nversion: 1.0.0\ntargets: [copilot]\n")
             self.roots = (self.cwd, self.home)
             self.args = ("install", str(bundle))
         self._seed = self.isolated.root / "seed"
         for index, root in enumerate(self.roots):
             shutil.copytree(root, self._seed / str(index), symlinks=True)
 
-    def _pack(self, shape: str) -> Path:
+    def _pack(self, shape: str, *, plain_server: bool = False) -> Path:
         """Author ``nb-<shape>`` (two skills, an MCP server, hooks if hooked) and pack it."""
         name = f"nb-{shape}"
         src = self.isolated.work_root / f"src-{shape}"
@@ -147,7 +149,8 @@ class _World:
             "registry": False,
             "transport": "stdio",
             "command": "node",
-            "args": [f"{_VAR}/skills/s/server.js"],
+            # The loose route skips a plugin-root server (#7186); a plain one it writes.
+            "args": ["server.js" if plain_server else f"{_VAR}/skills/s/server.js"],
         }
         _write(
             src / "apm.yml",
