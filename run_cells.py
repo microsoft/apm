@@ -24,6 +24,8 @@ with_main = "--main-control" in sys.argv
 
 
 def run(cell, lab):
+    import os
+    os.environ["VER_CELL"] = cell
     t = time.time()
     try:
         ok, rc, fact = cells.CELLS[cell](bin_for(lab))
@@ -61,6 +63,7 @@ for cell in ORDER:
 for k, f in cells.CROSS.items():
     if only and k not in only:
         continue
+    __import__("os").environ["VER_CELL"] = k
     t = time.time()
     ok, rc, fact = f(cand)
     print(f"{k:8} {cand} vs v1.0.0={'GREEN' if ok else 'RED'}(rc {rc}) [{round(time.time()-t)}s] {fact}", flush=True)
@@ -68,12 +71,14 @@ for k, f in cells.CROSS.items():
 for k, f in cells.CROSS_MAIN.items():
     if only and not any(c.startswith(k) for c in only):
         continue
+    __import__("os").environ["VER_CELL"] = "CROSS_MAIN-" + k
     for cell, (ok, fact) in f(cand).items():
         print(f"{cell:8} {cand} vs main {cells.CTRL_MAIN}={'GREEN' if ok else 'RED'} {fact}", flush=True)
 
 if not only or only & {"U0", "U1", "U1b", "U2", "U3", "U4", "U5"}:
     agg = {}
     for shape in cells.SHAPES:
+        __import__("os").environ["VER_CELL"] = "U-" + shape
         t = time.time()
         try:
             res = cells.upgrade(shape, cand)

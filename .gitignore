@@ -3,6 +3,7 @@
 !/.gitignore
 !/*.py
 !/*.sh
+!/expected.tsv
 !/cells/
 !/conf/
 !/lstat_trace/

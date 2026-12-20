@@ -19,3 +19,4 @@ for tgt in opencode claude; do
 done
 echo "S130 ledger: $(grep -c ^created $VER_LEDGER) created, $(grep -c ^removed $VER_LEDGER) removed, $(grep -c ^LEFT $VER_LEDGER) left" | tee -a $OUT
 echo "wall: $(( $(date +%s) - T0 ))s  evidence: $OUT" | tee -a $OUT
+python3 /opt/ver/judge.py $OUT $S 2>&1 | tee -a $OUT || true

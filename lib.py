@@ -115,6 +115,17 @@ class World:
         return p
 
     def run(self, binary, *args, cwd=None, timeout=180, sigint_at=None, env=None):
+        r = self._run(binary, *args, cwd=cwd, timeout=timeout, sigint_at=sigint_at, env=env)
+        log = os.environ.get("VER_HINTLOG")
+        if log:
+            hints = printed_commands(r.out)
+            if hints:
+                with open(log, "a") as fh:
+                    fh.write(json.dumps({"cell": os.environ.get("VER_CELL", "?"), "argv": [os.path.basename(str(binary)), *map(str, args)],
+                                         "rc": r.rc, "signalled": r.signalled, "hints": hints}) + "\n")
+        return r
+
+    def _run(self, binary, *args, cwd=None, timeout=180, sigint_at=None, env=None):
         e = dict(self.env)
         if env:
             e.update(env)
@@ -168,6 +179,22 @@ class World:
             os.killpg(p.pid, signal.SIGKILL)
             out, _ = p.communicate()
             return Result(-9, out.decode("utf-8", "replace"), time.time() - t0, True)
+
+
+_PRINTED = re.compile(r"""['`"](apm(?: [^'`"\n]*)?)['`"]""")
+
+
+def printed_commands(out: str) -> list:
+    """Every apm command the output prints in quotes ('apm ...', `apm ...`, "apm ..."), verbatim, in order."""
+    return [m.group(1) for m in _PRINTED.finditer(out)]
+
+
+def hint_argv(cmd: str) -> list:
+    """S-rule (#7324): the argv of a printed command, shell quoting removed and nothing added."""
+    import shlex
+    argv = shlex.split(cmd)
+    assert argv and argv[0] == "apm", cmd
+    return argv[1:]
 
 
 def snapshot(root: Path, skip=()) -> dict:
