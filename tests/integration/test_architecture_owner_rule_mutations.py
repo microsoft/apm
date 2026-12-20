@@ -7425,6 +7425,14 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="                    and attempt.anonymous is not True\n",
+        new="                    and not ssh_derived_https_port(dep_ref)\n",
+        intent="The Azure DevOps clone gates the auth chain on a narrower predicate than the plan.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/github_downloader_validation.py",
         old="    if is_ado and not anonymous_https:\n",
         new="    if is_ado:\n",
