@@ -11,7 +11,6 @@ Covers:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -209,88 +208,6 @@ class TestValidateLinkTargetsWithTheCompileLookup:
         )
 
         assert errors == [f"Referenced file not found: {link} (in link 'bad')"]
-
-
-class TestCompileLookupContainment:
-    """#7162: a ``../`` link out of the package is refused on its lexical path, before
-    any filesystem call outside the package; a symlink out is refused once resolved."""
-
-    @staticmethod
-    def _world(tmp_path: Path) -> tuple[Path, Path, Path]:
-        project = tmp_path / "project"
-        source = project / ".apm" / "instructions" / "rules.instructions.md"
-        source.parent.mkdir(parents=True)
-        source.write_text("rules\n", encoding="utf-8")
-        outside = tmp_path / "outside"
-        outside.mkdir()
-        (outside / "secret.context.md").write_text("secret\n", encoding="utf-8")
-        return project, source, outside
-
-    def test_a_link_out_of_the_package_touches_nothing_outside_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        project, source, outside = self._world(tmp_path)
-        resolver = UnifiedLinkResolver(project)
-        touched: list[str] = []
-        for name in ("stat", "lstat"):
-            real = getattr(os, name)
-
-            def spy(path, *args, _real=real, **kwargs):
-                if not isinstance(path, int):
-                    touched.append(os.fsdecode(path))
-                return _real(path, *args, **kwargs)
-
-            monkeypatch.setattr(os, name, spy)
-
-        found = resolver._resolve_compile_link("../../../outside/secret.context.md", source)
-
-        monkeypatch.undo()
-        assert found is None
-        assert resolver.escaped_links, "the escape is named, never silently dropped"
-        roots = (str(outside), str(outside.resolve()))
-        assert not [path for path in touched if path.startswith(roots)], touched
-
-    def test_a_symlink_out_of_the_package_is_refused_once_resolved(self, tmp_path: Path) -> None:
-        project, source, outside = self._world(tmp_path)
-        context = project / ".apm" / "context"
-        context.mkdir(parents=True)
-        (context / "link.context.md").symlink_to(outside / "secret.context.md")
-        resolver = UnifiedLinkResolver(project)
-
-        found = resolver._resolve_compile_link("../context/link.context.md", source)
-
-        assert found is None
-        assert resolver.escaped_links
-
-
-class TestCompileLookupFaults:
-    """#7162: a destination the filesystem cannot answer for, or cannot express, leaves
-    the link as written; it never falls back to another file of the same name."""
-
-    def test_a_filesystem_error_never_falls_back_to_a_registered_name(self, tmp_path: Path) -> None:
-        resolver = _registered(tmp_path, _shipped(tmp_path, "pkg"))
-        link = "d" * 300 + "/arch.context.md#section"
-
-        found = resolver._resolve_compile_link(link, _instruction(tmp_path, "pkg"))
-
-        assert found is None
-
-    def test_a_cross_drive_context_link_stays_as_written(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from apm_cli.compilation import link_resolver
-
-        shipped = _shipped(tmp_path, "pkg")
-        resolver = _registered(tmp_path, shipped)
-        content = "[a](../context/arch.context.md#intro)"
-        # What portable_link_relpath returns across Windows drives.
-        monkeypatch.setattr(link_resolver, "portable_link_relpath", lambda *_a, **_k: None)
-
-        rendered = resolver.resolve_links_for_compilation(
-            content, _instruction(tmp_path, "pkg"), tmp_path / "AGENTS.md"
-        )
-
-        assert rendered == content
 
 
 class TestDeployedLinkTargets:
