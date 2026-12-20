@@ -53,3 +53,20 @@ def test_a_linked_lock_file_below_the_apm_home_folder_is_still_refused(
         lifecycle_lock()
     assert referent.read_bytes() == b"not a lock\n"
     assert (real / ".apm-lifecycle.lock").is_symlink()
+
+
+def test_the_apm_home_manifest_is_not_a_package_a_link_resolves_into(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7284: a -g link into a dotfiles APM home does not name its user manifest a package."""
+    from apm_cli.utils.path_security import package_source_reached
+
+    real = _alias(tmp_path, "home-link", monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (real / "apm.yml").write_text("name: user\n", encoding="utf-8")
+    package = tmp_path / "home" / "pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\n", encoding="utf-8")
+
+    assert package_source_reached(str(tmp_path / "home" / ".apm")) is None
+    assert package_source_reached(str(package / "sub")) == (package / "apm.yml").resolve()

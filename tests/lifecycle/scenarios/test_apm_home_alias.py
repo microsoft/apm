@@ -210,3 +210,36 @@ def test_a_link_below_a_linked_apm_home_folder_is_still_refused(
         assert refusal in text, text
         assert _tree(world.project, world.home, real) == before
         assert (real / below).is_symlink()
+
+
+def test_a_receipts_link_below_a_dotfiles_apm_home_names_that_link(lifecycle_world: World) -> None:
+    """Cloud B's world: ``~/.apm -> dotfiles/apm`` under HOME, its ``deployment-receipts``
+    a link to ``~/elsewhere``. The refusal names that link and the regular-directory fix,
+    never the supported home alias or the user manifest as "an APM package" (#7284)."""
+    world = lifecycle_world
+    policy = world.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    real = world.home / "dotfiles" / "apm"
+    real.parent.mkdir(parents=True)
+    shutil.move(world.apm_home, real)
+    os.symlink(os.path.join("dotfiles", "apm"), world.apm_home)
+    world.env.pop("APM_HOME", None)
+    elsewhere = world.home / "elsewhere"
+    elsewhere.mkdir()
+    receipts = real / "deployment-receipts"
+    if receipts.is_dir() and not receipts.is_symlink():
+        shutil.rmtree(receipts)
+    receipts.symlink_to(elsewhere)
+    package = _package(world)
+
+    result = driver.run(world, ["install", str(package)], scope="user")
+
+    text = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, text
+    assert (
+        f"deployment-receipts -> {elsewhere} is a link. "
+        "Replace it with a regular directory, then retry."
+    ) in text, text
+    assert "APM package" not in text and ".apm -> dotfiles/apm" not in text, text
+    assert list(elsewhere.iterdir()) == []

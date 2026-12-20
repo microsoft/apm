@@ -603,17 +603,19 @@ def _apm_or_package_source(link: str, key: tuple | None = None) -> bool:
 def package_source_reached(link: str) -> Path | None:
     """The ``apm.yml`` (or ``apm_modules`` tree) *link* resolves into, below HOME (#5648).
 
-    HOME itself is excluded: a project may be rooted there.
+    HOME itself is excluded: a project may be rooted there. So is APM home: its
+    ``apm.yml`` is the user manifest, not a package (#7284).
     """
-    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.scope import get_apm_home, manifest_file
 
     real = os.path.realpath(link)
     home = os.path.realpath(os.path.expanduser("~"))
+    apm_home = os.path.realpath(get_apm_home())  # its apm.yml is the user manifest (#7284)
     current = real if os.path.isdir(real) else os.path.dirname(real)
     while current and current != home:
         if os.path.basename(current) == "apm_modules":
             return Path(current)
-        if manifest_file(Path(current)).is_file():
+        if current != apm_home and manifest_file(Path(current)).is_file():
             return manifest_file(Path(current))
         parent = os.path.dirname(current)
         if parent == current:

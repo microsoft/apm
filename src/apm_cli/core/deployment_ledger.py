@@ -209,6 +209,25 @@ def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> Depl
     return replace(record, owners=owners, active_owner=active)
 
 
+def _linked_evidence(base: Path, path: Path) -> str | None:
+    """The refusal naming the link below *base* on evidence *path*, or ``None`` (#7284)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.path_security import first_symlink_component
+
+    try:
+        link = first_symlink_component(base, path)
+        shown = f"{link.relative_to(base).as_posix()} -> {os.readlink(link)}" if link else None
+    except (OSError, ValueError):
+        return None  # containment and the link check below refuse it
+    if shown is None:
+        return None
+    kind = "file" if link == path else "directory"
+    return (
+        f"Refusing symlinked materialization evidence at {path}: {printable_ascii_text(shown)} "
+        f"is a link. Replace it with a regular {kind}, then retry."
+    )
+
+
 class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
@@ -273,6 +292,8 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
+            if (named := _linked_evidence(base, path)) is not None:
+                raise PathTraversalError(named)  # before containment: name the link (#7284)
             ensure_path_within(path, base)
             if has_symlink_component(base, path, raise_on_error=True):
                 raise PathTraversalError(

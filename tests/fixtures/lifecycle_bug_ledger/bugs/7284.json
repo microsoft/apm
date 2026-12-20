@@ -16,6 +16,7 @@
     "tests/lifecycle/scenarios/test_apm_home_alias.py::test_install_writes_through_a_linked_apm_home_folder[apm-home-link]",
     "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_link_below_a_linked_apm_home_folder_is_still_refused[deployment-receipts]",
     "tests/unit/install/test_lifecycle_lock_home_alias.py::test_a_linked_apm_home_folder_takes_the_lock_through_the_alias",
-    "tests/unit/test_deployment_materialization_receipts.py::test_a_linked_apm_home_folder_keeps_evidence_through_the_alias"
+    "tests/unit/test_deployment_materialization_receipts.py::test_a_linked_apm_home_folder_keeps_evidence_through_the_alias",
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_receipts_link_below_a_dotfiles_apm_home_names_that_link"
   ]
 }
