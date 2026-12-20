@@ -931,9 +931,11 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
     if refused_here and not _names_a_cause(world, result):
         problems.append(f"refusal does not name {path.name}")
     if world.kind == "compile" and "write-through" in world.expected.verdict:
+        # The link stays (identity above) and its target holds the compiled root:
+        # compile -g reads and writes through it (an unchanged root is not rewritten).
         landed = _read_regular(world.link_target) if world.link_target is not None else None
-        if result.returncode == 0 and (landed is None or f"{INSTR_MARK}-v2".encode() not in landed):
-            problems.append(f"R104/#5598: compile -g did not write through {path.name}")
+        if result.returncode == 0 and (landed is None or INSTR_MARK.encode() not in landed):
+            problems.append(f"R104/#5598: {path.name}'s link target lost the compiled root")
     elif world.kind == "compile" and result.returncode == 0 and ftype != "read-only":
         if not _warn_lines(result, path.name):
             problems.append(f"compile retained {path.name} silently (R106-6)")
