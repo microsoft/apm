@@ -1,5 +1,6 @@
 {
   "issue": 7284,
+  "pr": 7296,
   "fixed_in": "Unreleased",
   "summary": "With APM's home folder reached through a link (a dotfiles ~/.apm, or APM_HOME naming a link), every apm install, project scope and -g, exited 1 with 'Refusing symlinked lifecycle lock path' and wrote nothing, although install.md promises that APM_HOME directory symlink aliases work. The lifecycle lock and deployment receipt link checks now judge components below the home folder; a link below it is still refused.",
   "failure_modes": [
