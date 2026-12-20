@@ -7,6 +7,9 @@
   single reviewed command, never with inline redirect or cleanup fragments. Every removal goes
   through the gated verrm/dropbuild only (owner marker checked). Cause: a stray root `rm`
   deleted /dev/null on Cloud D.
+- S140 (Regent, 2026-12-20): a finding is "verified in vX" (v1.0.0, main, a head) ONLY with a
+  black-box repro on that version's binary, carrying the exact command and its output. A finding
+  from reading code or tests is labelled "suspected".
 - r0.3.6 deletes: never rm -rf on an env var, glob, $HOME or /home/*; mktemp + owner marker.
 - Disk: >= 6 GB free before a build, hard stop 4 GB, at most 3 builds.
 - Hints: printed argv byte-identical (shlex only); B5 if it cannot reach the outcome.
