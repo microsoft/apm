@@ -220,14 +220,22 @@ def service_config_files(
     project target root; *wires_mcp* is whether the install runs its MCP stage.
     A dry run lists these, as the install writes them.
     """
+    from ..core.target_detection import EffectiveTargetDecision
     from ..deps.lockfile import LockFile
+    from .config_writes import _materialized_roots
     from .local_bundle_handler import _bundle_lock_root
     from .local_bundle_hooks import created_roots
 
-    roots = () if user_scope else created_roots(list(files))
+    # The MCP stage materializes each selected target's root, as the pipeline plans it.
+    decision = EffectiveTargetDecision(list(service_writes[2]), "bundle deployment targets")
+    roots = (
+        ()
+        if user_scope
+        else (*created_roots(list(files)), *_materialized_roots(decision, user_scope))
+    )
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
     return _server_config_files(
-        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp
+        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp, listing=True
     )
 
 
@@ -239,6 +247,7 @@ def _server_config_files(
     lockfile: Any,
     *,
     wires_mcp: bool = True,
+    listing: bool = False,
 ) -> list[str]:
     from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
 
@@ -250,6 +259,7 @@ def _server_config_files(
             project_root=root,
             user_scope=user_scope,
             materialized_roots=roots,
+            outside_project=listing,  # a dry run names every file it would write
         ),
         *lsp_config_files(runtimes, list(lsp_deps), project_root=root, user_scope=user_scope),
     ]

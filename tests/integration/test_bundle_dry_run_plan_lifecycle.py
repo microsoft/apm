@@ -167,8 +167,12 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path, *, scope: tuple =
     )
     root = world.isolated.root
     base = home if scope else world.isolated.work_root
+    # A file outside the scope root (a user-home config a project install edits) is
+    # listed by its absolute path.
     written = {
         (root / c).relative_to(base).as_posix()
+        if (root / c).is_relative_to(base)
+        else (root / c).as_posix()
         for c in _changed(before, _state(world))
         if not _under(c, keep) and (root / c).is_file()
     }
@@ -272,10 +276,8 @@ def test_a_project_bundle_dry_run_lists_what_the_install_writes(
 ) -> None:
     """At project scope too, the dry run lists the install's write set and changes nothing."""
     world, bundle = _world(tmp_path, apm_binary_path, target)
-    from apm_cli.integration.targets import KNOWN_TARGETS
 
     project = world.isolated.work_root
-    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
     user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
     dump_yaml(
         {

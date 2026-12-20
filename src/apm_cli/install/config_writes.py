@@ -44,12 +44,15 @@ def mcp_config_files(
     project_root: Path,
     user_scope: bool,
     materialized_roots: Iterable[str] = (),
+    outside_project: bool = False,
 ) -> tuple[str, ...]:
     """Project-relative MCP config files the install would create or edit for *runtimes*.
 
     A project-scope config in a directory that does not exist yet is skipped
     unless the install materializes that root (*materialized_roots*): those
-    runtimes are opt-in and the install writes nothing there otherwise.
+    runtimes are opt-in and the install writes nothing there otherwise. With
+    *outside_project*, a config the client keeps outside the project (a
+    user-home file a project install also edits) is named by its absolute path.
     """
     from apm_cli.factory import ClientFactory
 
@@ -68,6 +71,8 @@ def mcp_config_files(
             # A client root outside the scope root (CODEX_HOME): named by absolute path,
             # as unmanaged_files judges it (#6734, amendment 0.1.98).
             rel = _client_root_label(config_path)
+        if rel is None and outside_project:
+            rel = config_path.as_posix()
         if rel is None:
             continue
         if rel.startswith("/"):
