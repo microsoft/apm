@@ -402,8 +402,11 @@ class BaseIntegrator:
         """
         verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
         if verdict == "refuse":
+            # Name the link itself, absolute, and where it points: the user replaces the link.
+            link = os.path.abspath(target_path)
+            pointed = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
             raise PathTraversalError(
-                f"Refusing deployment through a symlinked destination: {rel_path}. "
+                f"Refusing deployment through a symlinked destination: {link} -> {pointed}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
         from apm_cli.core.deployment_personal import (
