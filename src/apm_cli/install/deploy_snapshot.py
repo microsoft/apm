@@ -305,6 +305,7 @@ class DeployJournal:
     def restore(self, *, keep: bool = False) -> list[tuple[Path, str]]:
         """Put every recorded path back (*keep*: and keep the store); return those not restored."""
         issues: list[tuple[Path, str]] = []
+        failed: list[tuple[int, _Unit]] = []
         with self._lock:
             units = list(reversed(self._units))
         for unit in units:
@@ -315,11 +316,17 @@ class DeployJournal:
             try:
                 self._restore_unit(unit)
             except OSError as exc:
+                failed.append((len(issues), unit))
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         _links.run_undo(self.token)  # after the paths they cover (S-H2-3, Law C)
         if issues and self.store is not None:
-            issues.append((self._retain(), RETAINED_COPIES_REASON))
+            store, retained = self.store, self._retain()
+            for at, unit in failed:  # where to copy each one back from (#7250)
+                if unit.copy is not None and unit.copy.is_relative_to(store):
+                    copy = retained / unit.copy.relative_to(store)
+                    issues[at] = (unit.path, f"{issues[at][1]}; its copy is {copy}")
+            issues.append((retained, RETAINED_COPIES_REASON))
         elif not keep:
             self.discard()
         return issues

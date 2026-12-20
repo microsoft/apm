@@ -29,10 +29,12 @@ from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
 from ..deps.lockfile_regular import read_lockfile_bytes
 from ..deps.lockfile_write_authority import (
     LockfileWriter,
+    discard_staged_lockfile_writes,
     flush_lockfile_writes,
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.deploy_replay_state import report_deploy_restore
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
@@ -43,6 +45,7 @@ from ..install.orphans import (
 )
 from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
+from ..install.transaction import ApplyRestoreIncomplete, journaled_apply
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from ..models.apm_package import APMPackage, package_target_selection
@@ -567,7 +570,9 @@ def prune(ctx, dry_run):
         except Exception as e:
             logger.error(f"Failed to parse {APM_YML_FILENAME}: {e}")
             sys.exit(1)
-        orphaned_packages = list(decision.removed_paths)
+        orphaned_packages = _without_settled_copies(
+            list(decision.removed_paths), lockfile, decision, declared_deps, project_root
+        )
         for package in decision.retained_paths:
             logger.progress(f"Retained {package}: required package content.")
         _warn_retained_rows(decision, lockfile, logger)
@@ -757,91 +762,94 @@ def prune(ctx, dry_run):
         BaseIntegrator.cleanup_empty_parents(deleted_pkg_paths, stop_at=apm_modules_dir)
         pruned_keys = _keep_failed_chains(decision, lockfile, pruned_keys, failed_keys)
 
-        if lockfile is not None:
-            cleanup_claims = {
-                dep_key: (
-                    tuple(lockfile.dependencies[dep_key].deployed_files),
-                    dict(lockfile.dependencies[dep_key].deployed_file_hashes),
-                )
-                for dep_key in pruned_keys
-                if dep_key in lockfile.dependencies
-            }
-            reconciled = DeploymentLedgerCodec.reconcile_owner_references(
-                lockfile,
-                excluded_dependency_keys=pruned_keys,
-                ledger=deployment_ledger,
-                project_root=project_root,
-                diagnostics=logger.diagnostics,
-            )
-            retained_paths = {
-                DeploymentLedgerCodec.legacy_value(record.locator)
-                for record in reconciled.ledger.records.values()
-            }
-            deleted_targets: list[Path] = []
-            trusted_cleanup_paths: set[str] = set()
-            for dep_key, (paths, hashes) in cleanup_claims.items():
-                trusted_paths = set(paths)
-                trusted_cleanup_paths.update(trusted_paths)
-                owned = sorted(trusted_paths - retained_paths)
-                kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
-                cleanup = remove_stale_deployed_files(
-                    {path for path in owned if path not in kept},
-                    project_root,
-                    dep_key=dep_key,
-                    targets=None,
-                    diagnostics=logger.diagnostics,
-                    evidence=deletion_evidence,
-                    recorded_hashes=hashes,
-                    failed_path_retained=False,
-                )
-                logger.stale_cleanup(dep_key, cleanup)
-                deleted_targets.extend(cleanup.deleted_targets)
-
-            BaseIntegrator.cleanup_empty_parents(
-                deleted_targets,
-                stop_at=project_root,
-            )
-
-            for violation in owner_violations:
-                locator = violation.locator
-                if (
-                    locator.kind == LocatorKind.PROJECT_RELATIVE
-                    and locator.value not in trusted_cleanup_paths
-                    and (project_root / locator.value).exists()
-                ):
-                    logger.diagnostics.warn(
-                        f"Preserved {locator.value}: its deployment owner is "
-                        "invalid, so the lockfile record was repaired without "
-                        "deleting untrusted bytes. Inspect and remove the path "
-                        "manually if it is no longer needed."
+        # Deployed deletes are journaled until the lockfile commits: a failed commit
+        # (an immutable apm.lock.yaml, a full disk) puts every deleted file back (#7250).
+        with journaled_apply(project_root, until_lockfile_commits=True):
+            if lockfile is not None:
+                cleanup_claims = {
+                    dep_key: (
+                        tuple(lockfile.dependencies[dep_key].deployed_files),
+                        dict(lockfile.dependencies[dep_key].deployed_file_hashes),
                     )
+                    for dep_key in pruned_keys
+                    if dep_key in lockfile.dependencies
+                }
+                reconciled = DeploymentLedgerCodec.reconcile_owner_references(
+                    lockfile,
+                    excluded_dependency_keys=pruned_keys,
+                    ledger=deployment_ledger,
+                    project_root=project_root,
+                    diagnostics=logger.diagnostics,
+                )
+                retained_paths = {
+                    DeploymentLedgerCodec.legacy_value(record.locator)
+                    for record in reconciled.ledger.records.values()
+                }
+                deleted_targets: list[Path] = []
+                trusted_cleanup_paths: set[str] = set()
+                for dep_key, (paths, hashes) in cleanup_claims.items():
+                    trusted_paths = set(paths)
+                    trusted_cleanup_paths.update(trusted_paths)
+                    owned = sorted(trusted_paths - retained_paths)
+                    kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
+                    cleanup = remove_stale_deployed_files(
+                        {path for path in owned if path not in kept},
+                        project_root,
+                        dep_key=dep_key,
+                        targets=None,
+                        diagnostics=logger.diagnostics,
+                        evidence=deletion_evidence,
+                        recorded_hashes=hashes,
+                        failed_path_retained=False,
+                    )
+                    logger.stale_cleanup(dep_key, cleanup)
+                    deleted_targets.extend(cleanup.deleted_targets)
 
-            _drop_pruned_rows(lockfile, pruned_keys, project_root)
-            _reparent_survivors(lockfile, decision)
-            lockfile.retire_local_staging([*removed_packages, *absent_staging])
-            rekey = _apply_ledger_and_rekey(
-                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
-            )
-            _repoint_stale_declaring_parents(lockfile, project_root)
-            _depths_from_recorded_parents(lockfile)
-            lsp_cleanup_error = _cleanup_stale_server_configs(
-                apm_package,
-                lockfile,
-                lockfile_path,
-                apm_modules_dir,
-                project_root,
-                logger,
-                pruned_keys,
-            )
-            try:
-                if lockfile_kept(lockfile):
-                    lockfile.write(lockfile_path)
-                    flush_lockfile_writes()
-                else:
-                    remove_lockfile(lockfile_path)
-            except Exception as e:
-                _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
-                _exit_partial(logger, f"Failed to update apm.lock.yaml: {e}", removed_packages)
+                BaseIntegrator.cleanup_empty_parents(
+                    deleted_targets,
+                    stop_at=project_root,
+                )
+
+                for violation in owner_violations:
+                    locator = violation.locator
+                    if (
+                        locator.kind == LocatorKind.PROJECT_RELATIVE
+                        and locator.value not in trusted_cleanup_paths
+                        and (project_root / locator.value).exists()
+                    ):
+                        logger.diagnostics.warn(
+                            f"Preserved {locator.value}: its deployment owner is "
+                            "invalid, so the lockfile record was repaired without "
+                            "deleting untrusted bytes. Inspect and remove the path "
+                            "manually if it is no longer needed."
+                        )
+
+                _drop_pruned_rows(lockfile, pruned_keys, project_root)
+                _reparent_survivors(lockfile, decision)
+                lockfile.retire_local_staging([*removed_packages, *absent_staging])
+                rekey = _apply_ledger_and_rekey(
+                    reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
+                )
+                _repoint_stale_declaring_parents(lockfile, project_root)
+                _depths_from_recorded_parents(lockfile)
+                lsp_cleanup_error = _cleanup_stale_server_configs(
+                    apm_package,
+                    lockfile,
+                    lockfile_path,
+                    apm_modules_dir,
+                    project_root,
+                    logger,
+                    pruned_keys,
+                )
+                try:
+                    if lockfile_kept(lockfile):
+                        lockfile.write(lockfile_path)
+                        flush_lockfile_writes()
+                    else:
+                        remove_lockfile(lockfile_path)
+                except Exception as e:
+                    _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
+                    _exit_partial(logger, f"Failed to update apm.lock.yaml: {e}", removed_packages)
 
         receipt_cleaned = (
             0
@@ -919,11 +927,39 @@ def prune(ctx, dry_run):
             logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
         )
 
+    except ApplyRestoreIncomplete as e:
+        # A failed prune could not put every deployed file back: name each one and
+        # where its pre-command copy is kept, never only the summary (#7250).
+        report_deploy_restore(logger, e.issues)
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Error pruning packages: {e}")
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _without_settled_copies(orphaned: list[str], lockfile, decision, declared_deps, project_root):
+    """*orphaned* without the copies an interrupted re-anchor already moved into place
+    (#7250). The re-key plan decides, by each survivor's planned destination; a plan
+    that refuses changes nothing here, the planning before the first removal reports it."""
+    if lockfile is None or not orphaned or not getattr(decision, "rekeyed_keys", None):
+        return orphaned
+    from .uninstall.local_reanchor import LocalReanchorRefused, plan_prune_rekey
+
+    try:
+        plan, _promoted = plan_prune_rekey(
+            lockfile, decision, project_root, declared_deps, label=lambda key: key
+        )
+    except (LocalReanchorRefused, AttributeError):
+        return orphaned
+    settled = {os.path.normcase(os.path.abspath(path)) for path in plan.settled}
+    modules = Path(project_root) / APM_MODULES_DIR
+    return [
+        path
+        for path in orphaned
+        if os.path.normcase(os.path.abspath(modules.joinpath(*path.split("/")))) not in settled
+    ]
 
 
 def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
@@ -983,7 +1019,11 @@ def _exit_partial(logger, failure: str, removed_packages: list[str], remedy=PRUN
 
 
 def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
-    """The lock did not commit: move re-keyed copies back, then render the summary."""
+    """The lock did not commit: move re-keyed copies back, then render the summary.
+
+    The staged lock is discarded first, so the writer scope never retries it after
+    the deployed files were restored (#7250)."""
+    discard_staged_lockfile_writes()
     if rekey is not None and len(rekey) == 3:
         from .uninstall.local_reanchor import _report_unrestored, _restore_reanchored_dirs
 
