@@ -257,7 +257,7 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/install/validation.py",
         "_validate_ado_git_package",
-        "is_ado and _scheme_of(probe_url) == 'https' and attempt.anonymous is not True",
+        "is_ado and _scheme_of(probe_url) == 'https' and (attempt.anonymous is not True)",
         None,
     ),
 )
