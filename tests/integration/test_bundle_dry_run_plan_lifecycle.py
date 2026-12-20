@@ -270,6 +270,63 @@ def _project_mcp_targets() -> list[str]:
     return sorted(names)
 
 
+def _project_world(tmp_path: Path, apm_binary_path: Path, target: str):
+    """A project (the work root) selecting *target*, with the bundle's executables approved."""
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "0.1.0",
+            "targets": [target],
+            "executables": user["executables"],
+        },
+        world.isolated.work_root / "apm.yml",
+    )
+    return world, bundle
+
+
+def _project_config_folder(target: str, project: Path) -> tuple[Path, bool] | None:
+    """(the project MCP config's folder, whether its client declares it creates it)."""
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(target, project_root=project, user_scope=False)
+    folder = Path(client.peek_config_path()).parent
+    if folder == project or not folder.is_relative_to(project):
+        return None  # a file at the project root, or a user-home config
+    return folder, bool(getattr(client, "creates_config_dir", False))
+
+
+@pytest.mark.parametrize("target", _project_mcp_targets())
+def test_only_a_writer_that_declares_it_creates_its_missing_project_config_folder(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Pins creates_config_dir (read by the dry-run planner) to the writer's behaviour."""
+    world, bundle = _project_world(tmp_path, apm_binary_path, target)
+    found = _project_config_folder(target, world.isolated.work_root)
+    if found is None:
+        pytest.skip(f"{target} keeps no project MCP config in a project folder")
+    folder, declared = found
+    assert not folder.exists()
+    planned = _apm(world, "install", str(bundle), "--dry-run", expect=0)
+    group = planned.stdout.split("Would deploy", 1)[1].splitlines()[1:]
+    deployed = [
+        line.strip()
+        for line in group[
+            : next((i for i, line in enumerate(group) if line.lstrip().startswith("[")), len(group))
+        ]
+    ]
+    rel = folder.relative_to(world.isolated.work_root).as_posix()
+    if any(path == rel or path.startswith(f"{rel}/") for path in deployed):
+        pytest.skip(f"the bundle's own files create {rel}/ for {target}")
+
+    installed = _apm(world, "install", str(bundle), expect=None)
+
+    assert folder.is_dir() is declared, evidence(installed)
+    if declared:
+        assert installed.returncode == 0, evidence(installed)
+
+
 @pytest.mark.parametrize(
     "target",
     # OpenCode's project writer refuses without .opencode/; predicting that refusal
@@ -280,19 +337,7 @@ def test_a_project_bundle_dry_run_lists_what_the_install_writes(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """At project scope too, the dry run lists the install's write set and changes nothing."""
-    world, bundle = _world(tmp_path, apm_binary_path, target)
-
-    project = world.isolated.work_root
-    user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
-    dump_yaml(
-        {
-            "name": "proj",
-            "version": "0.1.0",
-            "targets": [target],
-            "executables": user["executables"],
-        },
-        project / "apm.yml",
-    )
+    world, bundle = _project_world(tmp_path, apm_binary_path, target)
 
     planned, count, listed, written, installed = _plan_and_write(world, bundle, scope=())
 
