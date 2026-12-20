@@ -377,12 +377,18 @@ def test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install(
     world, package = _user_world(tmp_path / "interrupted", apm_engine_command)
     write(world.project / "apm.yml", manifest)
     spec = _DROPPED_AT[point]
+    base = tmp_path / "interrupted"
+    before = _project_state(world.project, base)
     log = _interrupting(world, tmp_path, spec)
 
     interrupted = world.apm("install", package, expect=None)
 
     _assert_aborted(interrupted, log, spec)
     assert "Exception ignored" not in interrupted.stderr, interrupted.stderr
+    # The state the exit reports: rolled back before the commit; after it, the
+    # completed install a Ctrl+C after the commit leaves (as on main).
+    expected = before if point == "before-safe-points" else converged
+    assert _project_state(world.project, base) == expected
     _disarm(world)
     world.apm("install", package)
     assert _project_state(world.project, tmp_path / "interrupted") == converged
