@@ -986,6 +986,20 @@ def representable_hooks(
     return result, dropped
 
 
+def copilot_hook_text(payload: dict, event_map: dict[str, str]) -> str:
+    """The text a Copilot hook file holds for *payload*, rendered without diagnostics.
+
+    The same steps ``HookIntegrator.integrate_package_hooks`` applies before it
+    writes the file, on a copy of *payload* (#7229).
+    """
+    document = copy.deepcopy(payload)
+    hooks, _ = representable_hooks(document, "copilot", event_map)
+    if isinstance(hooks, dict):
+        document["hooks"] = copilot_events(hooks, event_map, [])
+    document.setdefault("version", 1)
+    return json.dumps(document, indent=2) + "\n"
+
+
 def copilot_events(
     hooks: dict, event_map: dict[str, str], skipped: list[tuple[str, str, int]]
 ) -> dict:

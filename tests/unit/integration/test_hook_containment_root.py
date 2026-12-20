@@ -111,3 +111,42 @@ def test_retiring_hooks_under_an_outside_home_claude_root_deletes_an_emptied_fil
         assert json.loads((tmp_path / "elsewhere" / "settings.json").read_text("utf-8")) == {}
     else:
         assert not settings.exists(), settings.read_text(encoding="utf-8")
+
+
+def _alias(real: Path, tmp_path: Path) -> Path | None:
+    """Another spelling of *real*: its 8.3 short name on Windows, a linked parent elsewhere."""
+    import os
+
+    if os.name == "nt":
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(real), buffer, 1024)
+        short = Path(buffer.value) if length else None
+        return short if short is not None and str(short) != str(real) else None
+    link = tmp_path / "alias"
+    link.symlink_to(real.parent, target_is_directory=True)
+    return link / real.name
+
+
+def test_a_relocated_root_contains_its_files_however_the_root_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sides are resolved before they are compared (#7229)."""
+    from apm_cli.utils.path_security import ensure_path_within
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    real = tmp_path / "copilot-profile-long-name"
+    (real / "hooks" / "scripts").mkdir(parents=True)
+    alias = _alias(real, tmp_path)
+    if alias is None:
+        pytest.skip("this volume keeps no short names")
+    for root, spelled in ((real, alias), (alias, real)):
+        target = SimpleNamespace(name="copilot", managed_deploy_root=root)
+        containment = hook_containment_root(target, home)
+        assert containment == root
+        script = spelled / "hooks" / "scripts" / "x.sh"
+        assert ensure_path_within(script, containment) == script.resolve()

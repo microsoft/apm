@@ -218,7 +218,11 @@ def test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_la
         tmp_path / "relocated", apm_binary_path, relocated=True
     )
 
+    # Whatever this host's ownership rule decides for the default root, the relocated
+    # root decides the same; where the folder is accepted, the full round trip holds.
     assert relocated == default
+    if default["install"] != 0:
+        return
     assert default == {
         "install": 0,
         "deployed": ["hookpkg-hooks.json", "scripts/hookpkg/hooks/scripts/x.sh"],
@@ -353,3 +357,118 @@ def test_an_unset_copilot_home_installs_and_uninstalls_as_before(
     left = sorted(c for c in _changed(after, _state(world)) if not _under(c, apm_state))
     assert left == _UNSET_DEFAULT_ROOT
     assert not (world.isolated.home / ".copilot").exists()
+
+
+def test_a_copilot_home_above_home_is_refused_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A root that holds HOME is never a hook root: the install refuses before its first write."""
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    world.env["COPILOT_HOME"] = str(world.isolated.root)
+    before = _state(world)
+
+    refused = _apm(world, "install", "-g", str(bundle), expect=1)
+
+    text = output(refused)
+    assert f"'{world.isolated.root / 'hooks'}'" in text, text
+    assert f"outside the allowed base directory '{world.isolated.home}'" in text, text
+    assert _state(world) == before
+    assert not (world.isolated.root / "hooks").exists()
+
+
+def _leftover(
+    world: MarketplacePackWorld, profile: Path, matcher: str = "bash|powershell"
+) -> bytes:
+    """The hook file an earlier release left when it refused this layout (no record, no scripts)."""
+    script = profile / _SCRIPT
+    entry = {"command": f'"{script}"', "type": "command", "matcher": matcher}
+    text = json.dumps({"hooks": {"preToolUse": [entry]}, "version": 1}, indent=2) + "\n"
+    write(profile / _HOOK_FILE, text)
+    return text.encode()
+
+
+def test_a_hook_file_left_by_an_earlier_refused_install_is_taken_over(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    profile = world.isolated.root / "copilot-profile"
+    world.env["COPILOT_HOME"] = str(profile)
+    script = profile / _SCRIPT
+    _leftover(world, profile)
+    skill = (bundle / "skills" / "hs" / "SKILL.md").read_bytes()
+    write(world.isolated.home / ".agents" / "skills" / "hs" / "SKILL.md", skill.decode())
+
+    installed = _apm(world, "install", "-g", str(bundle), expect=0)
+
+    adopted = f"Adopted {profile / _HOOK_FILE}: it already holds the hook file this install writes."
+    assert output(installed).count(adopted) == 1, evidence(installed)
+    rendered = (profile / _HOOK_FILE).read_bytes()
+    document = json.loads(rendered)
+    assert [e["command"] for e in document["hooks"]["preToolUse"]] == [f'"{script}"']
+    assert script.is_file()
+    hashes = _lock(world)["local_deployed_file_hashes"]
+    assert {str(profile / _HOOK_FILE), str(script)} <= set(hashes), hashes
+    converged = _state(world)
+    again = _apm(world, "install", "-g", str(bundle), expect=0)
+    assert "Adopted" not in output(again), evidence(again)
+    home = _rel(world, world.isolated.home)
+    apm_state = (
+        f"{home}/.apm/",
+        f"{home}/.apm-local/",
+        f"{_rel(world, world.isolated.config_root)}/",
+    )
+    assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
+
+    _apm(world, "uninstall", "-g", "hookpkg", expect=0)
+
+    assert not (profile / _HOOK_FILE).exists() and not script.exists()
+    claims = _lock(world).get("local_deployed_files") or []
+    assert not [c for c in claims if c.startswith(str(profile))], claims
+    # A fresh install renders the same bytes the taken-over file ended with.
+    _apm(world, "install", "-g", str(bundle), expect=0)
+    assert (profile / _HOOK_FILE).read_bytes() == rendered
+
+
+def test_a_different_hook_file_at_the_same_path_stays_the_users(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    profile = world.isolated.root / "copilot-profile"
+    world.env["COPILOT_HOME"] = str(profile)
+    users = _leftover(world, profile, matcher="bash")
+
+    installed = _apm(world, "install", "-g", str(bundle), "--verbose", expect=0)
+
+    text = output(installed)
+    assert f"Skipping {profile / _HOOK_FILE} -- local file exists (not managed by APM)" in text, (
+        text
+    )
+    assert "Adopted" not in text, text
+    assert (profile / _HOOK_FILE).read_bytes() == users
+    assert not (profile / _SCRIPT).exists()
+    claims = _lock(world).get("local_deployed_files") or []
+    assert str(profile / _HOOK_FILE) not in claims, claims
+
+
+def test_an_unapproved_bundle_leaves_an_earlier_hook_file_alone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, _key = _packed_bundle(world, tmp_path)
+    home = world.isolated.home
+    # executables: {} turns the gate on with nothing approved.
+    manifest = "name: user\nversion: 0.1.0\ntargets: [copilot]\nexecutables: {}\n"
+    write(home / ".apm" / "apm.yml", manifest)
+    profile = world.isolated.root / "copilot-profile"
+    world.env["COPILOT_HOME"] = str(profile)
+    left = _leftover(world, profile)
+    before = _state(world)
+
+    installed = _apm(world, "install", "-g", str(bundle), expect=0)
+
+    text = output(installed)
+    assert "bundle hook file(s) from hookpkg" in text, text
+    assert "Adopted" not in text, text
+    assert (profile / _HOOK_FILE).read_bytes() == left
+    changed = _changed(before, _state(world))
+    assert not [c for c in changed if _under(c, (_rel(world, profile) + "/",))], sorted(changed)

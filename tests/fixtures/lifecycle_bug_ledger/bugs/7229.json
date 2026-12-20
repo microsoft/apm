@@ -15,9 +15,13 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_copilot_home_above_home_is_refused_before_anything_is_written",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_copilot_home_write_outside_its_root_is_refused",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_different_hook_file_at_the_same_path_stays_the_users",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_hook_file_left_by_an_earlier_refused_install_is_taken_over",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relative_copilot_home_refuses_and_changes_nothing",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_layout",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_an_unapproved_bundle_leaves_an_earlier_hook_file_alone",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_an_unset_copilot_home_installs_and_uninstalls_as_before",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_home",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies",
@@ -25,6 +29,7 @@
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files",
     "tests/unit/install/test_deploy_snapshot.py::test_a_rollback_restores_only_inside_the_resolved_root",
+    "tests/unit/integration/test_hook_containment_root.py::test_a_relocated_root_contains_its_files_however_the_root_is_spelled",
     "tests/unit/integration/test_hook_containment_root.py::test_containment_root_is_an_absolute_claude_root_outside_home_only"
   ],
   "why_missed": "The relocated-root cells (#4772) covered CLAUDE_CONFIG_DIR only: no cell ran a Copilot user-scope bundle install with COPILOT_HOME outside HOME, and no refused bundle install compared every root, folders and links included, before and after (law: a failed command preserves state). The Copilot hook copy never passed its target to the containment owner, so the owner's Claude-only answer went unnoticed.",

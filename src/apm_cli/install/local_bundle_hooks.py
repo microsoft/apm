@@ -247,6 +247,23 @@ def integrate_local_bundle_hooks(
     return result
 
 
+def decide_hook_folders(
+    pack_files: Any, targets: Any, project_root: Path, slug: str, approved: bool
+) -> None:
+    """Decide where approved bundle hooks land before the bundle writes anything (#7229).
+
+    A hook root an absolute variable relocated is judged up front
+    (``decide_relocated_hook_folders``), so a refused root leaves every path as it was.
+    """
+    if not approved or not any(is_plugin_hook_path(rel) for rel in pack_files):
+        return
+    from ..integration.hook_bundle import decide_relocated_hook_folders
+
+    for target in targets:
+        if target.supports("hooks"):
+            decide_relocated_hook_folders(target, project_root, slug)
+
+
 def _warn_antigravity_refusals(integrator: Any, package_info: Any, project_root: Path) -> None:
     """Print the per-entry refusals an Antigravity merge would print (R63, #5577)."""
     from ..integration.hook_integrator import _HOOK_EVENT_MAP
