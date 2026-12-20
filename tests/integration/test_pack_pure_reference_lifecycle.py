@@ -148,6 +148,18 @@ def test_installing_a_bundle_that_deploys_the_sentinel_warns_once(
     assert unchanged.returncode == 0, _evidence(unchanged)
     assert _WARNING not in _words(unchanged), _evidence(unchanged)
 
+    # A target with no MCP client: the MCP stage is skipped and writes nothing, so no
+    # sentinel warning either, whatever the install's outcome.
+    skipped_root = world.consumer.parent / "consumer-grok"
+    skipped_root.mkdir()
+    skipped_manifest = {"name": "consumer-grok", "version": "1.0.0", "targets": ["grok-build"]}
+    (skipped_root / "apm.yml").write_text(yaml.safe_dump(skipped_manifest), "utf-8")
+    skipped = world.run(skipped_root, "install", str(bundle), "--policy", str(world.policy))
+    assert _WARNING not in _words(skipped), _evidence(skipped)
+    # No MCP config this install could write holds the sentinel.
+    configs = [p for p in skipped_root.rglob("*.json") if "apm_modules" not in p.parts]
+    assert not any(_SENTINEL in p.read_text("utf-8", errors="replace") for p in configs)
+
     # The remedy: re-pack the reference with this CLI and reinstall.
     repacked, rebuilt = world.pack(["--token", "${MY_TOKEN}"], "dist-repacked")
     assert "Secrets withheld" not in _words(repacked), _evidence(repacked)

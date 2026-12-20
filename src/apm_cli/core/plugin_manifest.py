@@ -153,28 +153,34 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
-# A value runs to the next space. A ``${{ ... }}`` expression may hold spaces, so its
-# value runs to the end of the string: kept only when it is exactly one pure reference.
-_VALUE = r"(\$\{\{[^}]*\}\}.*|\S+)"
-_INLINE_SECRET_ARG_RE = re.compile(
-    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)" + _VALUE,
-    re.IGNORECASE,
-)
+# A value runs to the next space; a ``${{ ... }}`` expression may hold spaces. In an
+# ``args`` item (one argument, one value) the expression's value runs to the end of
+# the item and is kept only when it is exactly one pure reference. In any other
+# string (a ``command`` line) it ends at the first space after ``}}``, so the
+# launcher words after ``TOKEN=${{ ... }}`` survive.
+_WORD_VALUE = r"(\$\{\{[^}]*\}\}\S*|\S+)"
+_ITEM_VALUE = r"(\$\{\{[^}]*\}\}.*|\S+)"
+_INLINE_FLAG_PATTERN = r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)"
+_INLINE_SECRET_ARG_RE = re.compile(_INLINE_FLAG_PATTERN + _WORD_VALUE, re.IGNORECASE)
 # Space-separated ``--token VALUE`` carried inside ONE string, e.g. a whole
 # command line ``npx server --token sk-abc`` or a single args element
 # ``"--token sk-abc"``. The list-context lookahead only fires when the flag and
 # value are SEPARATE array elements; this catches the single-string shape.
-_SPACE_SECRET_ARG_RE = re.compile(
-    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|api-key|key)[\w.-]*\s+)" + _VALUE,
-    re.IGNORECASE,
+_SPACE_FLAG_PATTERN = (
+    r"(--?[\w.-]*(?:token|secret|password|credential|apikey|api-key|key)[\w.-]*\s+)"
 )
+_SPACE_SECRET_ARG_RE = re.compile(_SPACE_FLAG_PATTERN + _WORD_VALUE, re.IGNORECASE)
 # Shell env-assignment of a credential-named variable (no leading dashes), e.g.
 # ``API_KEY=sk-abc npx server`` -- keep the variable name, scrub the value. Case
 # -insensitive so lowercase ``api_key=...`` assignments are caught too.
-_ENV_ASSIGN_SECRET_RE = re.compile(
+_ENV_ASSIGN_PATTERN = (
     r"\b([A-Za-z0-9_]*(?:token|secret|password|credential|apikey|api_key|key)[A-Za-z0-9_]*=)"
-    + _VALUE,
-    re.IGNORECASE,
+)
+_ENV_ASSIGN_SECRET_RE = re.compile(_ENV_ASSIGN_PATTERN + _WORD_VALUE, re.IGNORECASE)
+# The same three shapes for one ``args`` item, whose value runs to its end.
+_ITEM_SECRET_RES = tuple(
+    re.compile(flag + _ITEM_VALUE, re.IGNORECASE)
+    for flag in (_INLINE_FLAG_PATTERN, _SPACE_FLAG_PATTERN, _ENV_ASSIGN_PATTERN)
 )
 # ``Authorization: Bearer <token>`` / ``Basic <token>`` schemes in any string.
 _AUTH_SCHEME_RE = re.compile(r"\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
@@ -227,18 +233,25 @@ def _redact_unless_reference(match: re.Match[str]) -> str:
     return f"{match.group(1)}{_REDACTED}"
 
 
-def _redact_secret_values(text: str) -> tuple[str, bool]:
-    """Return (*scrubbed text*, *changed?*) with embedded secrets redacted."""
+def _redact_secret_values(text: str, *, in_args: bool = False) -> tuple[str, bool]:
+    """Return (*scrubbed text*, *changed?*) with embedded secrets redacted.
+
+    *in_args* marks one ``args`` element, where a ``${{ ... }}`` value runs to its end.
+    """
     scrubbed = mask_text_userinfo(text, _REDACTED)
-    scrubbed = _INLINE_SECRET_ARG_RE.sub(_redact_unless_reference, scrubbed)
-    scrubbed = _SPACE_SECRET_ARG_RE.sub(_redact_unless_reference, scrubbed)
-    scrubbed = _ENV_ASSIGN_SECRET_RE.sub(_redact_unless_reference, scrubbed)
+    patterns = (
+        _ITEM_SECRET_RES
+        if in_args
+        else (_INLINE_SECRET_ARG_RE, _SPACE_SECRET_ARG_RE, _ENV_ASSIGN_SECRET_RE)
+    )
+    for pattern in patterns:
+        scrubbed = pattern.sub(_redact_unless_reference, scrubbed)
     scrubbed = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} {_REDACTED}", scrubbed)
     scrubbed = _KNOWN_SECRET_TOKEN_RE.sub(_REDACTED, scrubbed)
     return scrubbed, scrubbed != text
 
 
-def _sanitize_value(value: Any, path: str, dropped: list[str]) -> Any:
+def _sanitize_value(value: Any, path: str, dropped: list[str], *, in_args: bool = False) -> Any:
     """Recursively strip credential keys and redact secret values under *value*.
 
     Mutating-credential surfaces hide at any depth -- ``headers.Authorization``,
@@ -282,11 +295,11 @@ def _sanitize_value(value: Any, path: str, dropped: list[str]) -> Any:
                 dropped.append(child)
                 redact_next = False
                 continue
-            cleaned_list.append(_sanitize_value(item, child, dropped))
+            cleaned_list.append(_sanitize_value(item, child, dropped, in_args=True))
             redact_next = is_flag
         return cleaned_list
     if isinstance(value, str):
-        scrubbed, changed = _redact_secret_values(value)
+        scrubbed, changed = _redact_secret_values(value, in_args=in_args)
         if changed:
             dropped.append(path)
         return scrubbed

@@ -610,6 +610,18 @@ class TestPureReferencesSurvivePack:
                 id="expression-in-flag-and-assignment-values",
             ),
             pytest.param(
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv"},
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv"},
+                [],
+                id="command-expression-prefix-keeps-launcher",
+            ),
+            pytest.param(
+                {"command": "MY_TOKEN=${{ secrets.MY_TOKEN }}abc npx srv"},
+                {"command": f"MY_TOKEN={_SENTINEL} npx srv"},
+                ["srv.command"],
+                id="command-expression-joined-to-literal",
+            ),
+            pytest.param(
                 {"command": "node", "args": ["--token=${{ secrets.X }} plainsecret"]},
                 {"command": "node", "args": [f"--token={_SENTINEL}"]},
                 ["srv.args[0]"],
