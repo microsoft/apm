@@ -10,12 +10,17 @@
     "ownership.preserve_unowned"
   ],
   "why_missed": "the unreadable-record cells ran a package install, whose route passes a diagnostics collector, and asserted the entries were kept, never that a reinstall left one live copy; no cell drove a local bundle's next version over an unreadable record",
-  "negative_control": "Mutation: hook_merge_keeps.withhold_beside_unproven_copy returns False before naming the config -> test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges fails at len(named) == 1 (no [!] line) and at one live copy (v1 and v2 both live), as on main da8fda53",
+  "negative_control": "Mutation: hook_merge_keeps.withhold_beside_unproven_copy returns None before naming the config -> test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges fails at len(named) == 1 (no [!] line) and at one live copy (v1 and v2 both live), as on main da8fda53; Mutation: _name_withheld keeps only the latest package name (names = [name]) -> test_two_packages_kept_in_one_config_share_one_line fails at 'the new hooks of p, q' (q withheld silently)",
   "regression_tests": [
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges",
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_readable_record_upgrades_to_one_copy",
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_first_install_without_a_record_installs_normally",
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_mixed_upgrade_beside_an_unproven_record_loses_no_entry",
-    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_withheld_upgrade_writes_no_owner_marker_into_the_native_config"
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_withheld_upgrade_writes_no_owner_marker_into_the_native_config",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_kept_entry_without_proof_is_named_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_one_byte_off_twin_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_update_to_a_new_commit_names_the_kept_entry_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_two_packages_kept_in_one_config_share_one_line",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_same_version_reinstall_adopts_its_exact_twin"
   ]
 }
