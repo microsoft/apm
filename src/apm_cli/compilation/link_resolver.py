@@ -75,6 +75,16 @@ class LinkResolutionContext:
     skill_mirror_source: Callable[[Path], Path | None] | None = None
 
 
+def _resolved_or_none(path: Path) -> Path | None:
+    """*path* resolved, or None when the filesystem cannot answer for it: a symlink
+    loop (RuntimeError before Python 3.13, OSError after), a name too long, a NUL.
+    Install's lookups then leave the link as written, as compile does (#7228, #7249)."""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def is_external_url(path: str) -> bool:
     """Whether a link target is an external URL the resolver never rewrites.
 
@@ -640,15 +650,10 @@ class UnifiedLinkResolver:
         else:
             source_dir = source_file
 
-        potential_path = (source_dir / link_path).resolve()
-        if potential_path.exists():
-            return potential_path
-
-        # Try resolving relative to base_dir
-        potential_path = (self.base_dir / link_path).resolve()
-        if potential_path.exists():
-            return potential_path
-
+        for root in (source_dir, self.base_dir):  # the linking file's folder, then the project
+            potential_path = _resolved_or_none(root / link_path)
+            if potential_path is not None and potential_path.exists():
+                return potential_path
         return None
 
     def _is_external_url(self, path: str) -> bool:
@@ -798,9 +803,8 @@ class UnifiedLinkResolver:
         except OSError:
             return None
 
-        try:
-            candidate = (source_dir / path_part).resolve()
-        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop (< 3.13)
+        candidate = _resolved_or_none(source_dir / path_part)
+        if candidate is None:
             return None
 
         if not candidate.exists() or not candidate.is_file():

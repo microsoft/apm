@@ -1123,3 +1123,69 @@ def test_install_leaves_a_suffixed_link_through_a_symlink_loop_as_written(
     assert "enforcement=block" in said, said
     deployed = project.root / ".github" / "instructions" / "loop-rules.instructions.md"
     assert line in deployed.read_text(encoding="utf-8"), deployed.read_text("utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+@pytest.mark.parametrize("suffix", ["", "#frag"], ids=["plain", "fragment"])
+def test_a_context_link_into_a_symlink_loop_stays_as_written_everywhere(
+    tmp_path: Path, apm_binary_path: Path, suffix: str
+) -> None:
+    """#7249 review (QL 09:56): ``loopc1.context.md`` and ``loopc2.context.md`` link to
+    each other. A link to ``../context/loopc1.context.md``, with or without a fragment,
+    stays as written: install, compile and ``compile --single-agents`` all exit 0 (main:
+    install exits 1 on 'Symlink loop')."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    _context(project, "arch", "# Arch\n")
+    context = project.root / ".apm" / "context"
+    (context / "loopc1.context.md").symlink_to("loopc2.context.md")
+    (context / "loopc2.context.md").symlink_to("loopc1.context.md")
+    line = f"- [lp](../context/loopc1.context.md{suffix})\n"
+    packages.add_instruction(
+        project, "loop-rules", "---\ndescription: rules\napplyTo: '**'\n---\n" + line
+    )
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    deployed = project.root / ".github" / "instructions" / "loop-rules.instructions.md"
+    assert line in deployed.read_text(encoding="utf-8"), deployed.read_text("utf-8")
+    for flags in ((), ("--single-agents",)):
+        compiled = runner.run(("compile", *flags), cwd=project.root, env=env)
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        agents = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+        assert "[lp](" in agents and f"loopc1.context.md{suffix})" in agents, (flags, agents)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+def test_a_dependency_shipping_a_context_symlink_loop_is_still_refused_at_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the loop-safe link lookup (QL 09:56): a dependency that ships the
+    loopc1/loopc2 loop is still refused by the local copy guard before any link work,
+    exactly as on main: exit 1, the refusal names the link, nothing is deployed."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    shared = packages.create("shared")
+    _context(shared, "arch", "# Arch\n")
+    context = shared.root / ".apm" / "context"
+    (context / "loopc1.context.md").symlink_to("loopc2.context.md")
+    (context / "loopc2.context.md").symlink_to("loopc1.context.md")
+    packages.add_instruction(
+        shared,
+        "loop-rules",
+        "---\ndescription: rules\napplyTo: '**'\n---\n- [lp](../context/loopc1.context.md)\n",
+    )
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_relative_dependency(project, shared)
+
+    installed = _install(runner, project, env)
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 1, said
+    assert "Failed to download dependency _local/shared: Symlink" in said, said
+    assert "has a broken or unresolvable" in said, said
+    assert not (project.root / ".github" / "instructions").exists(), said
