@@ -2329,6 +2329,26 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {path}",
+      "command": "apm uninstall {path}",
+      "placeholders": [
+        "{path}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-replacing"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_unproven_bundle_hooks | apm uninstall {packages}",
       "command": "apm uninstall {packages}",
       "placeholders": [

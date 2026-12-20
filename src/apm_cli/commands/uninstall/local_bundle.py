@@ -213,7 +213,8 @@ def _refuse_replaced_slot(
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):
     """*entry* bound to *values*, in the ``-g`` form at user scope."""
     if user_scope:
-        entry = entry.with_command(entry.command.replace("apm uninstall", "apm uninstall -g", 1))
+        words = entry.command.split()
+        entry = entry.with_command(" ".join([*words[:2], "-g", *words[2:]]))
     return entry.bind(**values)
 
 
