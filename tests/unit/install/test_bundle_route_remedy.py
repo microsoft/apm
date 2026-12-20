@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from apm_cli.install.bundle_route import folder_route_fix
+from apm_cli.core.scope import InstallScope
+from apm_cli.install.bundle_route import folder_route_fix, refuse_declared_bundle_servers
+from apm_cli.models.apm_package import APMPackage
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-outcome.status_matches_state")]
 
@@ -32,3 +35,33 @@ def test_the_project_remedy_names_apm_yml_and_apm_install(tmp_path: Path) -> Non
 
     assert "in apm.yml" in fix and "'apm install'" in fix, fix
     assert "-g" not in fix, fix
+
+
+@pytest.mark.parametrize(("dependency", "reads"), [("acme/kit", False), ("./vendor/kit", True)])
+def test_the_bundle_server_preflight_reads_apm_yml_only_for_a_local_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dependency: str, reads: bool
+) -> None:
+    """The declared-bundle server preflight (#7232) resolves targets, re-reading apm.yml,
+    only when apm.yml declares a local dependency: a project without one pays no stat or
+    lstat on every install (cold install was +6 stat, +3 lstat). With one, it still runs."""
+    (tmp_path / "vendor" / "kit").mkdir(parents=True)
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(
+        f"name: c\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - {dependency}\n",
+        encoding="ascii",
+    )
+    monkeypatch.chdir(tmp_path)
+    package = APMPackage.from_apm_yml(manifest)
+    seen: list[str] = []
+    for name in ("stat", "lstat"):
+        real = getattr(os, name)
+
+        def counted(path, *args, _real=real, **kwargs):
+            seen.append(os.fspath(path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, counted)
+
+    refuse_declared_bundle_servers(InstallScope.PROJECT, package, None)
+
+    assert any(path.endswith("apm.yml") for path in seen) is reads, seen
