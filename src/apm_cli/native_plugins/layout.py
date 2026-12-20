@@ -49,6 +49,13 @@ def _checked(root: Path, path: Path) -> Path:
     return path
 
 
+def refuse_linked_plugins_root(deploy_root: Path) -> None:
+    """Refuse, before any write, the plugins folder a native install would change
+    when it is reached through a link: the check :func:`_checked` runs at the write."""
+    root = plugins_root(deploy_root)
+    _checked(root, root / CATALOG_RELATIVE)
+
+
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
     """Return plugin names APM's own generated catalog declares.
 

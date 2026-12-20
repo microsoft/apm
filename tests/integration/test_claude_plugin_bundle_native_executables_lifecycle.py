@@ -270,3 +270,31 @@ def test_native_registration_touches_nothing_outside_its_plugin_copy_and_setting
     ]
     assert outside == [], (outside, _evidence(result))
     assert all(stat.S_ISFIFO(sentinel.lstat().st_mode) for sentinel in sentinels)
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_linked_native_plugins_folder_is_refused_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """I7 (#7186): the folder a native install would change, .agents/plugins, reached
+    through a link is refused before any write. No lock, .gitignore, skill or
+    settings file appears, and the link and its target stay as they were."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = scope.world.pack()[0]
+    # Claude and Copilot: a run that reaches the native declaration has written skills.
+    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
+    target = (scope.world.home / ".apm" / "linked") if scope.user else (tmp_path / "elsewhere")
+    target.mkdir(parents=True)
+    link = scope.root / ".agents" / "plugins"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    before = _regular_files(scope.root, scope.world.home, target)
+
+    refused = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, _evidence(refused)
+    assert said.count("Refusing to change native plugin state through a symlink") == 1, said
+    assert _regular_files(scope.root, scope.world.home, target) == before, _evidence(refused)
+    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert list(target.iterdir()) == [], _evidence(refused)
