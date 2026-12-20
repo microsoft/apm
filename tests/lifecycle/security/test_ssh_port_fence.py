@@ -96,6 +96,19 @@ def _arm_sources(world: World, family: str) -> dict[str, str]:
     return configured
 
 
+def _challenge_ssh_port(world: World, host: str) -> None:
+    """HTTPS on HOST:2222 answers 401 with a Basic challenge, so any helper, netrc
+    entry or sign-in that is not fenced would answer it (W2)."""
+    world.services.script(
+        host,
+        "/",
+        401,
+        {"Content-Type": "text/plain", "WWW-Authenticate": 'Basic realm="lifecycle"'},
+        b"",
+        when=lambda request: request.port == _SSH_PORT,
+    )
+
+
 def _declare(world: World, entries: list[object]) -> None:
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -168,6 +181,7 @@ def test_a_fallback_retry_on_an_ssh_port_is_anonymous(
     host, _ = _FAMILIES[family]
     ssh_log = _ado_ssh_world(world, _remote(family))
     configured = _arm_sources(world, family)
+    _challenge_ssh_port(world, host)
     refused_log = _refuse_ssh(world)
     argv = _verb_argv(world, family, verb)
     before = _state(world)
@@ -178,6 +192,7 @@ def test_a_fallback_retry_on_an_ssh_port_is_anonymous(
     evidence = (_at_ssh_port(world, host), output)
     assert _reached(world, host, configured) == set(), evidence
     assert all(value not in output for value in configured.values()), output
+    assert output.count("Protocol fallback:") <= 1, output
     refused = refused_log.read_text(encoding="ascii")
     assert f" -p {_SSH_PORT} " in f" {refused} ", (refused, output)
     assert not ssh_log.read_text(encoding="ascii").strip(), output
