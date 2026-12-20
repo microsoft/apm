@@ -380,8 +380,55 @@ def test_a_user_file_behind_a_linked_hooks_folder_is_planned_as_the_install_keep
     assert _state(world) == before, evidence(planned)
     installed = _apm(world, "install", "-g", str(bundle), expect=None)
 
-    assert planned.returncode == installed.returncode, evidence(installed)
+    assert (planned.returncode, installed.returncode) == (0, 0), evidence(installed)
     assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
-    if installed.returncode == 0:
-        script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
-        assert script not in _listed(planned.stdout), evidence(planned)
+    script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    assert script not in _listed(planned.stdout), evidence(planned)
+
+
+def _reads_can_be_denied() -> bool:
+    """Whether a mode-000 file is unreadable here (not as root, not on Windows)."""
+    return hasattr(os, "geteuid") and os.geteuid() != 0
+
+
+@pytest.mark.skipif(not _reads_can_be_denied(), reason="needs a non-root POSIX user")
+@pytest.mark.parametrize("root", ["relocated", "home"])
+def test_an_unreadable_user_file_at_a_hook_script_path_is_planned_as_the_install_keeps_it(
+    tmp_path: Path, apm_binary_path: Path, root: str
+) -> None:
+    """A user file APM cannot read where a hook script goes: the install keeps it, and
+    the dry run plans the same outcome (rc 0, the file not listed, nothing written)."""
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    if root == "relocated":
+        profile = world.isolated.root / "codex-profile"
+        world.env["CODEX_HOME"] = str(profile)
+    else:
+        profile = world.isolated.home / ".codex"
+        world.env.pop("CODEX_HOME", None)
+    profile.mkdir(exist_ok=True)
+    mine = write(
+        profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho mine\n"
+    )
+    before = _state(world)  # read while readable: the snapshot hashes every file
+
+    mine.chmod(0o000)
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
+    mine.chmod(0o644)
+    assert _state(world) == before, evidence(planned)
+    mine.chmod(0o000)
+    installed = _apm(world, "install", "-g", str(bundle), expect=None)
+    mine.chmod(0o644)
+
+    assert (planned.returncode, installed.returncode) == (0, 0), (
+        f"{evidence(planned)}\n{evidence(installed)}"
+    )
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    home, apm_state = world.isolated.home, _apm_state(world)
+    written = {
+        world.isolated.root / c
+        for c in _changed(before, _state(world))
+        if not _under(c, apm_state) and (world.isolated.root / c).is_file()
+    }
+    listed = {p if p.is_absolute() else home / p for p in _listed(planned.stdout)}
+    assert mine not in listed, evidence(planned)
+    assert listed == written, f"{evidence(planned)}\n{evidence(installed)}"
