@@ -36,9 +36,12 @@ def _local_bundle_keys(package_info: Any, project_root: Path | None) -> tuple[st
     reference = getattr(package_info, "dependency_ref", None)
     if reference is None or not is_local_source(package_info):
         return ()
-    if project_root is None:  # an audit replay: the manifest root the lock was read from
+    if project_root is None:  # a replay: the manifest root the lock was read from
         project_root = getattr(package_info, "replay_manifest_root", None)
-    return declared_bundle_content_keys(reference.local_path, project_root)
+    local = reference.local_path
+    if project_root is None and local and Path(local).is_absolute():
+        project_root = Path(local).anchor  # an absolute declared path needs no root
+    return declared_bundle_content_keys(local, project_root)
 
 
 def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> tuple[str, ...]:
