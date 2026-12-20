@@ -12,6 +12,8 @@ is not installed, and changes nothing (source: QL ruling on #7279, U-GONE).
 
 CELL: OP=uninstall SRC=local-bundle PRIM=hook SCOPE=user TGT=copilot
 LINK=loop|dangling|none
+CELL: OP=uninstall SRC=local-bundle PRIM=hook SCOPE=user TGT={copilot, claude}
+ROOT=relocated outside HOME (COPILOT_HOME, CLAUDE_CONFIG_DIR) LINK=loop|dangling
 """
 
 from __future__ import annotations
@@ -37,8 +39,10 @@ pytestmark = [
 _REMOVED = "Removed hooks from local bundle 'nb-hooked'"
 
 
-def _world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path]:
-    """A user scope targeting copilot, and a packed hooks-only bundle nb-hooked."""
+def _world(
+    tmp_path: Path, apm_binary_path: Path, target: str = "copilot"
+) -> tuple[ReplayWorld, Path]:
+    """A user scope targeting *target*, and a packed hooks-only bundle nb-hooked."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     source = world.isolated.package_root / "nb-hooked"
     write(
@@ -54,20 +58,20 @@ def _world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path]:
     world.apm("install", "--no-policy", "--target", "copilot", cwd=source)
     world.apm("pack", "-o", "dist", cwd=source)
     dump_yaml(
-        {"name": "me", "version": "1.0.0", "targets": ["copilot"]},
+        {"name": "me", "version": "1.0.0", "targets": [target]},
         world.isolated.config_root / "apm.yml",
     )
     return world, source / "dist" / "nb-hooked-1.0.0"
 
 
-def _state(home: Path) -> dict[str, bytes | str]:
-    """Every file under HOME (links by their pointer), the transient caches aside."""
+def _state(home: Path, *extra: Path) -> dict[str, bytes | str]:
+    """Every file under HOME and *extra* (links by their pointer), the transient caches aside."""
     transient = (home / ".apm" / "apm_modules", home / ".cache")
     found: dict[str, bytes | str] = {}
-    for path in sorted(home.rglob("*")):
+    for path in sorted(p for root in (home, *extra) for p in root.rglob("*")):
         if any(path.is_relative_to(root) for root in transient):
             continue
-        rel = path.relative_to(home).as_posix()
+        rel = path.relative_to(home).as_posix() if path.is_relative_to(home) else str(path)
         if path.is_symlink():
             found[rel] = "-> " + os.readlink(path)
         elif path.is_file():
@@ -161,3 +165,48 @@ def test_uninstalling_a_name_no_longer_installed_says_so(
     ), said
     assert "Invalid package format" not in said, said
     assert _state(home) == before
+
+
+@pytest.mark.parametrize("kind", ["loop", "dangling"])
+@pytest.mark.parametrize(
+    ("target", "variable"), [("copilot", "COPILOT_HOME"), ("claude", "CLAUDE_CONFIG_DIR")]
+)
+def test_uninstall_g_refuses_an_unresolved_hooks_link_under_a_relocated_root(
+    tmp_path: Path, apm_binary_path: Path, target: str, variable: str, kind: str
+) -> None:
+    """The harness root is relocated to an absolute folder outside HOME: its hooks link,
+    looping or dangling, is judged like one under HOME, before any change."""
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    root = tmp_path / "relocated" / target
+    folder = tmp_path / "relocated" / "dotfiles-hooks"
+    folder.mkdir(parents=True)
+    root.mkdir(parents=True)
+    world.env[variable] = str(root)
+    link = root / "hooks"
+    os.symlink(folder, link, target_is_directory=True)
+    world.apm("install", "-g", str(bundle), cwd=home)
+    assert [p for p in folder.rglob("*") if p.is_file()], "install -g wrote nothing through it"
+    link.unlink()
+    os.symlink("hooks" if kind == "loop" else str(tmp_path / "relocated" / "gone"), link)
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    before = _state(home, root.parent)
+
+    refused = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    why = "it is a symlink loop" if kind == "loop" else "its target does not exist"
+    assert refused.returncode == 1, said
+    assert f"Refusing to remove through the link {link} -> {os.readlink(link)}" in said, said
+    assert f"it resolves nowhere ({why})" in said and "No APM writes were made." in said, said
+    assert _REMOVED not in said, said
+    assert _state(home, root.parent) == before
+    assert "nb-hooked" in lock.read_text(encoding="utf-8")
+
+    link.unlink()
+    os.symlink(folder, link, target_is_directory=True)
+    removed = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+    removed_said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert [p for p in folder.rglob("*") if p.is_file()] == [], removed_said
+    assert "nb-hooked" not in lock.read_text(encoding="utf-8"), removed_said

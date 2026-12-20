@@ -8,6 +8,7 @@ stays refused.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sys
@@ -986,3 +987,60 @@ def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
     assert before == stale == (False, False)
     assert fresh == (True, True)
     assert config.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("code", "said"),
+    [
+        (errno.ELOOP, "it resolves nowhere (it is a symlink loop)"),
+        (errno.ENOENT, "it resolves nowhere (its target does not exist)"),
+        (errno.ENOTDIR, "it resolves nowhere (its target does not exist)"),
+        (errno.EACCES, "it cannot be followed (EACCES: Permission denied)"),
+        (errno.EIO, "it cannot be followed (EIO: Input/output error)"),
+    ],
+    ids=["ELOOP", "ENOENT", "ENOTDIR", "EACCES", "EIO"],
+)
+def test_a_link_that_cannot_be_followed_is_refused_with_its_own_cause(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, said: str
+) -> None:
+    """#7279: only a loop or a missing target 'resolves nowhere'; any other stat error is
+    named as itself, never as a missing target, and still refuses."""
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
+
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    link = home / ".copilot" / "hooks"
+    link.parent.mkdir(parents=True)
+    os.symlink(target, link)
+    real_stat = os.stat
+
+    def failing_stat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(link):
+            raise OSError(code, os.strerror(code), os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+
+    refusal = unresolved_link_refusal(link)
+
+    assert refusal is not None
+    assert refusal.startswith(f"Refusing to remove through the link .copilot/hooks -> {target}")
+    assert said in refusal
+    if code in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+        assert "Point it at the directory it named" in refusal
+    else:
+        assert "resolves nowhere" not in refusal and "does not exist" not in refusal
+        assert refusal.endswith("Make its target reachable, then retry.")
+
+
+def test_a_link_that_resolves_is_not_refused(home: Path, tmp_path: Path) -> None:
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
+
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    link = home / ".copilot" / "hooks"
+    link.parent.mkdir(parents=True)
+    os.symlink(target, link)
+
+    assert unresolved_link_refusal(link) is None

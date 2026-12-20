@@ -2,7 +2,7 @@
   "issue": 7279,
   "pr": 7285,
   "fixed_in": "Unreleased",
-  "summary": "After apm install -g wrote a bundle's hooks through a user-owned dotfiles link (~/.copilot/hooks -> ~/dotfiles/hooks), a link that later looped or lost its target made apm uninstall -g print 'Removed hooks', exit 0 and drop the bundle from the user lock while the files stayed in the dotfiles folder, unreachable (1.0.0 and main). The local-bundle uninstall route now runs the -g link preflight package uninstalls run (path_security.pin_user_links_before_changes) on the selected bundles' hook paths before any change, and that preflight names a link that resolves nowhere with the fix. Also: uninstalling a bare name no longer installed says it is not installed instead of 'Invalid package format'.",
+  "summary": "After apm install -g wrote a bundle's hooks through a user-owned dotfiles link (~/.copilot/hooks -> ~/dotfiles/hooks), a link that later looped or lost its target made apm uninstall -g print 'Removed hooks', exit 0 and drop the bundle from the user lock while the files stayed in the dotfiles folder, unreachable (1.0.0 and main). The local-bundle uninstall route now runs the -g link preflight package uninstalls run (path_security.pin_user_links_before_changes) on the selected bundles' hook paths before any change, and that preflight names a link that resolves nowhere with the fix. Also: uninstalling a bare name no longer installed says it is not installed instead of 'Invalid package format'. The preflight also judges links under a configured user root outside HOME (a relocated COPILOT_HOME or CLAUDE_CONFIG_DIR), and names any other stat error as itself.",
   "failure_modes": [
     "outcome",
     "transaction"
@@ -13,8 +13,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_refuses_a_hooks_link_that_resolves_nowhere",
+    "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_refuses_an_unresolved_hooks_link_under_a_relocated_root",
     "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_through_an_ordinary_hooks_folder_is_unchanged",
-    "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstalling_a_name_no_longer_installed_says_so"
+    "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstalling_a_name_no_longer_installed_says_so",
+    "tests/unit/utils/test_user_link_policy.py::test_a_link_that_cannot_be_followed_is_refused_with_its_own_cause"
   ],
   "why_missed": "The -g link cells changed links before install or refused at install; none re-pointed a link APM had written through and then uninstalled, and the local-bundle uninstall route never ran the link preflight package uninstalls run, so an unreachable recorded file read as already removed.",
   "negative_control": "On main bb21d378 the loop and dangling legs fail (rc 0, 'Removed hooks from local bundle', lock row dropped, files left) and the not-installed cell fails ('Invalid package format'); v1.0.0 behaves the same. The ordinary-folder control passes on main and here."

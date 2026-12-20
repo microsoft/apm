@@ -48,15 +48,31 @@ def strict_user_links(func: Callable[_P, _R]) -> Callable[_P, _R]:
     return strict
 
 
+def preflight_region(
+    absolute: str, home: str, roots: tuple[str, ...]
+) -> Callable[[str], bool] | None:
+    """Which components of *absolute* the preflight judges: those below HOME, or, for a
+    path under a configured root outside HOME (a relocated ``COPILOT_HOME``), that root
+    and everything below it. ``None`` when no user root holds the path."""
+    if absolute.startswith(home):
+        return lambda text: text.startswith(home)
+    for root in roots:
+        stem = root.rstrip(os.sep)
+        if absolute.startswith(stem + os.sep):
+            return lambda text, stem=stem: text == stem or text.startswith(stem + os.sep)
+    return None
+
+
 def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
-    """The refusal for a -g link that resolves nowhere (a loop, or a missing target), or
-    ``None`` when it resolves (#7279): the files APM placed through it cannot be reached,
-    so a removal through it would only drop their record."""
+    """The refusal for a -g link that cannot be followed, or ``None`` when it resolves
+    (#7279): the files APM placed through it cannot be reached, so a removal through it
+    would only drop their record. A loop and a missing target resolve nowhere; any other
+    error (a target folder without search permission) is named as itself."""
     try:
         os.stat(link)
         return None
     except OSError as exc:
-        why = "it is a symlink loop" if exc.errno == errno.ELOOP else "its target does not exist"
+        code = exc.errno
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     text, home = os.path.abspath(link), os.path.abspath(os.path.expanduser("~"))
@@ -65,6 +81,17 @@ def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
         shown = printable_ascii_text(f"{name} -> {os.readlink(link)}")
     except OSError:
         shown = printable_ascii_text(name)
+    if code == errno.ELOOP:
+        why = "it is a symlink loop"
+    elif code in (errno.ENOENT, errno.ENOTDIR):
+        why = "its target does not exist"
+    else:
+        reason = printable_ascii_text(os.strerror(code) if code else "unknown error")
+        return (
+            f"Refusing to remove through the link {shown}: it cannot be followed "
+            f"({errno.errorcode.get(code, 'errno ' + str(code))}: {reason}). Make its "
+            "target reachable, then retry."
+        )
     return (
         f"Refusing to remove through the link {shown}: it resolves nowhere ({why}). Point it "
         "at the directory it named when APM installed through it, then retry."

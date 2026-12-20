@@ -38,7 +38,12 @@ from typing import BinaryIO
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
-from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS, unresolved_link_refusal
+from .user_link_policy import (
+    APM_OWN_STATE_NAMES,
+    USER_LINK_ROOTS,
+    preflight_region,
+    unresolved_link_refusal,
+)
 
 
 class PathTraversalError(ValueError):
@@ -979,7 +984,8 @@ def refuse_foreign_user_link(path: Path) -> None:
 
 
 def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
-    """Judge every link between HOME and each of *paths* before a command changes anything.
+    """Judge every link between HOME (or the configured user root outside HOME that holds
+    it) and each of *paths* before a command changes anything (#7279).
 
     R-5720-preflight: uninstall -g removes through the user-owned links install -g
     writes through. Each link is judged once (:func:`_judged_link`); a foreign one, or
@@ -1000,11 +1006,12 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
     listings: dict[str, tuple[frozenset[str], frozenset[str]] | None] = {}
     for path in paths:
         absolute = os.path.abspath(path)
-        if not absolute.startswith(home):
+        region = preflight_region(absolute, home, roots)
+        if region is None:
             continue
         for candidate in reversed(Path(absolute).parents):
             text = str(candidate)
-            if text in seen or not text.startswith(home):
+            if text in seen or not region(text):
                 continue
             seen.add(text)
             if _within_a_root(str(candidate.parent)):
