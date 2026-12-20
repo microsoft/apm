@@ -18,6 +18,8 @@
     "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_targets_that_need_no_existing_root_behave_as_before",
     "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_auto_detected_target_plans_what_it_installs",
     "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_target_the_user_did_not_select_gets_no_root",
-    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_existing_root_is_kept"
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_existing_root_is_kept",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_user_file_behind_a_linked_hooks_folder_is_planned_as_the_install_keeps_it",
+    "tests/unit/install/phases/test_targets_phase.py::test_a_root_created_before_a_later_root_fails_is_removed"
   ]
 }
