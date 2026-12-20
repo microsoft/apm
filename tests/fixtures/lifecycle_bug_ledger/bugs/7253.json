@@ -1,0 +1,17 @@
+{
+  "issue": 7253,
+  "pr": 7269,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency declared over SSH with an explicit port (ssh://host:2222/owner/repo plus path:) used port 2222 for HTTPS too: the canonical repository URL (to_github_url), the validation ls-remote HTTPS attempts, and the Contents API and directory probe of its virtual path all went to https://host:2222, an SSH port. An https:// URL now never carries an SSH dependency's port (DependencyReference.https_port, host_backends.https_api_reference): these HTTPS requests use the default HTTPS port, while the SSH clone keeps port 2222. The documented --allow-protocol-fallback HTTPS clone (#786) still keeps the declared port.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ssh_port_is_never_used_as_an_https_port"
+  ],
+  "why_missed": "No cell declared an ssh:// dependency with a port: the lifecycle world had no SSH server and only allowed file and https transports, and no proxy recorded which port each HTTPS connection used.",
+  "negative_control": "On main ab1a3638 the virtual-subdirectory case fails (an HTTPS CONNECT to ghes.lifecycle.test:2222 is recorded) and the virtual-file case passes. With the port-aware Contents API read but without the SSH rule (b42aeedd), both cases fail. Both pass on the fix, and every ssh call the shim records carries -p 2222."
+}
