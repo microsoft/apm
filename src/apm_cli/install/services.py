@@ -1067,18 +1067,13 @@ def integrate_local_bundle(
             except ValueError:
                 record = dest.as_posix()
 
-            _codex = _bundle_render_format(  # rendered (Codex TOML), never copied (#3714)
+            _judge = _hooks_approved_bundle and _rel_norm.endswith(".md")  # FU-6826a
+            if _bundle_render_format(  # rendered (Codex TOML), never copied (#3714)
                 _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
-            )
-            _text = None if _codex else _normalized_bundle_text(src)
-            if (
-                _hooks_approved_bundle
-                and _rel_norm.endswith(".md")
-                and (_root_skip := _md_root.skip(_rel_norm, src, _text))
             ):
-                _skips.append((_rel_norm, _root_skip))  # FU-6826a: never written broken
-                continue
-            if _codex:
+                if _judge and (_root_skip := _md_root.skip(_rel_norm, src, None)):
+                    _skips.append((_rel_norm, _root_skip))  # never written broken
+                    continue
                 skipped += _deploy_bundle_codex_agent(
                     src,
                     dest,
@@ -1098,6 +1093,10 @@ def integrate_local_bundle(
                 )
                 continue
 
+            _text = _normalized_bundle_text(src)
+            if _judge and (_root_skip := _md_root.skip(_rel_norm, src, _text)):
+                _skips.append((_rel_norm, _root_skip))  # never written broken
+                continue
             normalized_text, _unrenderable = _render_bundle_rule(
                 _text,
                 _bundle_rule_format(
