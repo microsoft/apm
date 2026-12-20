@@ -168,7 +168,7 @@ and exits 1. `--user` never turns the gate on.
 Naming a package lifts its deny in the store you write (`apm.yml`, or
 `$APM_HOME/config.json` with `--user`), the mirror of `apm deny` dropping the
 matching allow: approve prints `Cleared deny for <pkg>`. A local bundle's
-path and its exact content key name the same bytes: a deny on either wins,
+path and its exact [content key](#local-bundles) name the same bytes: a deny on either wins,
 `apm deny <path>` also denies the key, and approving the key lifts a deny on
 the path in the same store. `--all` and
 `--recommended` skip a package that any layer denies (project, `--user` or org

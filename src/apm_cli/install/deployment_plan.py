@@ -663,33 +663,18 @@ def prepare_package_deployment(  # noqa: PLR0913
     packed = bool(personal) and _is_packed_bundle(package_info)
     team = {"personal_harnesses": personal, "packed_bundle": packed}
     if claude is not None and not getattr(claude, "held", False):
-        team["carries_instructions"] = _carries_instructions(package_info, selection.targets, ctx)
+        team["carries_instructions"] = _carries_instructions(package_info)
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck, **team
     )
 
 
-def _carries_instructions(package_info: Any, targets: Any, ctx: Any) -> bool:
+def _carries_instructions(package_info: Any) -> bool:
     """Whether the instruction pass has work beside a native plugin: instructions to land
-    now (the integrator reads only ``.apm/instructions/``, where normalization maps a
-    packed bundle's), or instruction files the package's lock row still records, which
-    that pass retires when the package no longer ships them."""
+    (the integrator reads only ``.apm/instructions/``, where normalization maps a packed
+    bundle's). Files a rebuilt bundle no longer ships retire through stale cleanup."""
     path = getattr(package_info, "install_path", None)
-    if not path or (Path(path) / ".apm" / "instructions").is_dir():
-        return True
-    lock = getattr(ctx, "existing_lockfile", None)
-    reference = getattr(package_info, "dependency_ref", None)
-    if lock is None or reference is None:
-        return False
-    locked = lock.dependencies.get(reference.get_unique_key())
-    if locked is None:
-        return False
-    prefixes = tuple(
-        f"{mapping.deploy_root or target.root_dir}/{mapping.subdir}/"
-        for target in targets or ()
-        if (mapping := target.primitives.get("instructions")) is not None
-    )
-    return bool(prefixes) and any(claim.startswith(prefixes) for claim in locked.deployed_files)
+    return not path or (Path(path) / ".apm" / "instructions").is_dir()
 
 
 def _is_packed_bundle(package_info: Any) -> bool:
