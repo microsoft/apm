@@ -48,7 +48,7 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
-from ..utils.http_credentials import unfollowed_redirect_request
+from ..utils.http_credentials import _anonymous_for_ssh_origin, unfollowed_redirect_request
 from .artifactory_entry import _NoNetrcSession
 from .git_file_transport import (
     GitFileFetchResult,
@@ -194,6 +194,10 @@ class DownloadDelegate:
         last_exc = None
         last_response = None
         for attempt in range(max_retries):
+            # An origin an ssh:// source declared is read anonymously, asked per send (#7269).
+            anonymous = _anonymous_for_ssh_origin(url, headers or {})
+            if anonymous is not None:
+                headers, allow_netrc = anonymous, False
             try:
                 if redirect_base is not None:
                     response = unfollowed_redirect_request(

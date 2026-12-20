@@ -84,6 +84,32 @@ def is_ssh_host_port(host: str | None, port: int | None) -> bool:
         return key in _ORIGINS
 
 
+# Git config keys whose values are paths a child resolves against HOME.
+_PATH_CONFIG_SUFFIXES = (".sslcainfo", ".sslcapath", ".sslcert", ".sslkey")
+
+
+def _expand_inherited_paths(env: dict[str, str], home: str | None) -> None:
+    """Resolve ``~`` in inherited path-type Git config values against the real *home*.
+
+    The values were read from the user's own config; the isolated child would
+    otherwise resolve ``~/certs/corp.pem`` inside the empty home and lose TLS trust.
+    """
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0") or "0"))
+    except ValueError:
+        return
+    for index in range(count):
+        key = env.get(f"GIT_CONFIG_KEY_{index}", "").lower()
+        value = env.get(f"GIT_CONFIG_VALUE_{index}", "")
+        if not key.endswith(_PATH_CONFIG_SUFFIXES) or not value.startswith("~"):
+            continue
+        head, separator, rest = value[1:].partition("/")
+        if head == "" and home:
+            env[f"GIT_CONFIG_VALUE_{index}"] = os.path.join(home, rest) if separator else home
+        else:
+            env[f"GIT_CONFIG_VALUE_{index}"] = os.path.expanduser(value)
+
+
 def isolate_home(env: dict[str, str]) -> None:
     """Point every home a Git-over-HTTPS child reads at one empty directory.
 
@@ -98,6 +124,7 @@ def isolate_home(env: dict[str, str]) -> None:
             atexit.register(shutil.rmtree, path, True)
             _EMPTY_HOME.append(path)
         home = _EMPTY_HOME[0]
+    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))
     drive, rest = os.path.splitdrive(home)
     env["HOME"] = home
     env["USERPROFILE"] = home

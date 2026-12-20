@@ -178,6 +178,11 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "origin_bounded_request",
         "_anonymous_for_ssh_origin",
     ),
+    (
+        "src/apm_cli/deps/download_strategies.py",
+        "DownloadDelegate.resilient_get",
+        "_anonymous_for_ssh_origin",
+    ),
 )
 # (replay_transport) apply fails closed when no manifest declares a ported row.
 _REPLAY_APPLY = (
@@ -264,6 +269,12 @@ def _guarded(function: ast.AST, test: str, needle: str | None) -> bool:
 # The anonymous attempt and environment themselves (F2: shape, not mentions).
 _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     _REPLAY_APPLY,
+    # The isolated home keeps the user's own TLS paths resolvable (#7269 H2).
+    (
+        "src/apm_cli/core/ssh_origins.py",
+        "isolate_home",
+        ("_expand_inherited_paths(env, env.get('HOME') or os.path.expanduser('~'))",),
+    ),
     (
         "src/apm_cli/deps/transport_selection.py",
         "_fence_ssh_port",

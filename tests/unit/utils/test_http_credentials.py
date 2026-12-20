@@ -470,3 +470,25 @@ def test_an_isolated_child_reads_no_home_file(_fresh_ssh_origins) -> None:
     assert env["USERPROFILE"] == env["XDG_CONFIG_HOME"] == home
     assert env["HOMEDRIVE"] + env["HOMEPATH"] == home
     assert "NETRC" not in env and "CURL_HOME" not in env
+
+
+def test_an_isolated_child_keeps_the_users_tls_paths(_fresh_ssh_origins, tmp_path) -> None:
+    """Inherited ~/ TLS paths resolve against the real home, not the empty one (H2)."""
+    real = str(tmp_path / "real-home")
+    env = {
+        "HOME": real,
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "http.sslCAInfo",
+        "GIT_CONFIG_VALUE_0": "~/certs/corp.pem",
+        "GIT_CONFIG_KEY_1": "http.https://corp.example.sslcapath",
+        "GIT_CONFIG_VALUE_1": "~",
+        "GIT_CONFIG_KEY_2": "http.proxy",
+        "GIT_CONFIG_VALUE_2": "~/not-a-path-key",
+    }
+
+    _fresh_ssh_origins.isolate_home(env)
+
+    assert env["HOME"] != real
+    assert env["GIT_CONFIG_VALUE_0"] == os.path.join(real, "certs/corp.pem")
+    assert env["GIT_CONFIG_VALUE_1"] == real
+    assert env["GIT_CONFIG_VALUE_2"] == "~/not-a-path-key"

@@ -7455,6 +7455,30 @@ SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         new="            host, port=dep_ref.port, host_type=dep_ref.host_type\n",
         intent="The GitLab REST read of an ssh:// dependency goes to its SSH port.",
     ),
+    MutationCase(
+        guard_id="transport-platform-git-cache-identity",
+        rule_id="transport-platform-git-cache-identity",
+        path="src/apm_cli/deps/tiered_ref_resolver.py",
+        old="        recorded, sha = self._git_cache.read_resolved_ref(remote, ref)\n",
+        new="        recorded, sha = self._git_cache.read_resolved_ref(dep_ref.to_github_url(), ref)\n",
+        intent="Tiered ref lookups read a cache key the cache writer never fills.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            anonymous = _anonymous_for_ssh_origin(url, headers or {})\n",
+        new="            anonymous = None\n",
+        intent="The shared download retry sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/ssh_origins.py",
+        old='    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))\n',
+        new="",
+        intent="An isolated child resolves the user's ~/ TLS paths inside the empty home.",
+    ),
 )
 
 _EDGE_MUTATIONS = (
