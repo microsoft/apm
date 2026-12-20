@@ -204,3 +204,87 @@ def test_reload_hint_matches_native_declarations(
     assert ("Start a new session in GitHub Copilot" in summary) == copilot, _evidence(result)
     if claude and not copilot:
         assert "Start a new session, or run /reload-plugins in Claude, to load them." in summary
+    if claude and copilot:
+        assert summary.count("Start a new session") == 1, _evidence(result)
+        assert "Claude Code" in summary and "GitHub Copilot" in summary, _evidence(result)
+
+
+# A block-mode policy, so every install below runs with policy enforcement on.
+_POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
+_COPILOT_HINT = " Start a new session in GitHub Copilot."
+_CLAUDE_HINT = " Start a new session, or run /reload-plugins in Claude, to load them."
+# Captured from main edcf0b0b: the summary each single-harness project prints.
+_SINGLE_HARNESS_ON_MAIN = {
+    "claude": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
+    ".claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+    + _CLAUDE_HINT,
+    "copilot": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
+    ".github/copilot/settings.json (GitHub Copilot)." + _COPILOT_HINT,
+}
+# Main prints both hints back to back here, so "Start a new session" twice.
+_DUAL_HARNESS_SUMMARY = (
+    "1 native plugin(s) deployed to .agents/plugins/ and declared in "
+    ".claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+    " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+)
+
+
+def _kit_project(isolated: IsolatedApmEnvironment, targets: list[str], dependency: object) -> Path:
+    project = isolated.work_root / "consumer"
+    manifest = project / "vendor" / "kit" / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"name": "kit", "version": "1.0.0"}), encoding="ascii")
+    skill = project / "vendor" / "kit" / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha\n", encoding="ascii")
+    data = {"name": "consumer", "version": "1.0.0", "targets": targets}
+    data["dependencies"] = {"apm": [dependency]}
+    (project / "apm.yml").write_text(json.dumps(data), encoding="ascii")
+    return project
+
+
+@pytest.mark.promise("P-LAW-outcome.status_matches_state")
+@pytest.mark.parametrize("targets", [["claude", "copilot"], ["claude"], ["copilot"]])
+def test_reload_hint_says_start_a_new_session_once(
+    tmp_path: Path, apm_binary_path: Path, targets: list[str]
+) -> None:
+    """#7224: with Claude Code and GitHub Copilot both loading ``kit``, the summary gives
+    one reload step per harness and says "Start a new session" once (main: twice). A
+    single-harness project prints main's summary byte for byte. The notice's printed
+    remedy (skills: ["*"]) is run and deploys the plugin's skills loose."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    project = _kit_project(isolated, targets, "./vendor/kit")
+    # Claude trusts the project, so no trust remedy is printed (#6443).
+    trusted = {"projects": {str(project.resolve()): {"hasTrustDialogAccepted": True}}}
+    (isolated.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    env = isolated.subprocess_env(overrides={"COLUMNS": "400"})
+
+    result = runner.run(("install", "--policy", str(policy)), cwd=project, env=env)
+
+    assert result.returncode == 0, _evidence(result)
+    assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+    summaries = [
+        ln.strip() for ln in result.stdout.splitlines() if "native plugin(s) deployed" in ln
+    ]
+    assert len(summaries) == 1, _evidence(result)
+    summary = summaries[0]
+    if len(targets) == 1:
+        assert summary == _SINGLE_HARNESS_ON_MAIN[targets[0]], _evidence(result)
+        assert (result.stdout + result.stderr).isascii(), _evidence(result)
+        return
+    assert summary == _DUAL_HARNESS_SUMMARY, _evidence(result)
+    assert summary.count("Start a new session") == 1, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _LOOSE_HINT.strip() in output, _evidence(result)
+
+    _kit_project(isolated, targets, {"path": "./vendor/kit", "skills": ["*"]})
+    loose = runner.run(("install", "--policy", str(policy)), cwd=project, env=env)
+
+    assert loose.returncode == 0, _evidence(loose)
+    assert "native plugin(s) deployed" not in loose.stdout, _evidence(loose)
+    assert not (project / ".agents" / "plugins" / "kit").exists(), _evidence(loose)
+    assert (project / ".claude" / "skills" / "alpha" / "SKILL.md").is_file(), _evidence(loose)

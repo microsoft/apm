@@ -1,0 +1,20 @@
+{
+  "issue": 7288,
+  "pr": 7302,
+  "fixed_in": "Unreleased",
+  "summary": "An Azure DevOps Server dependency declared over SSH (ssh://git@server[:port]/Collection/Project/repo, ADO_HOST naming the server) was cloned from git@ssh.dev.azure.com with no port: the clone URL builder mapped every ADO host to the Services SSH endpoint. build_ado_ssh_url now maps only Services hosts there and keeps a server's host and port; host_backends, ref_reuse and both marketplace resolvers pass them.",
+  "failure_modes": [
+    "routing",
+    "reference"
+  ],
+  "properties": [
+    "config.host_env_normalised_once"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_ado_ssh_hosts.py::test_an_ado_server_ssh_dependency_clones_from_its_server",
+    "tests/lifecycle/security/test_ado_ssh_hosts.py::test_an_ado_services_ssh_dependency_still_clones_from_ssh_dev_azure_com",
+    "tests/unit/test_github_host.py::test_build_ado_ssh_url_keeps_a_server_host_and_port"
+  ],
+  "why_missed": "The ADO SSH cells used Azure DevOps Services only; no cell declared an Azure DevOps Server over SSH and recorded which host and port git asked ssh for.",
+  "negative_control": "On main 9168c1d9 the server cells fail: the ssh shim records git@ssh.dev.azure.com and no -p 2222 for the declared server. The Services control passes on main and here."
+}
