@@ -1802,6 +1802,25 @@ class DependencyReference(ProviderCoordinateMixin):
                     explicit_scheme = "http"
 
         host = dependency_host(host)
+        # Azure DevOps SSH remotes copied from the web UI carry a v3/ path
+        # prefix APM does not accept; name the working form instead of
+        # echoing a mangled path (#7291). Refusal only -- no behaviour change.
+        if host == "ssh.dev.azure.com":
+            _parts = repo_url.split("/")
+            if len(_parts) >= 4 and _parts[0] == "v3":
+                # Rebuild the echo from validated parts: generic redaction
+                # drops the git@ user from ssh:// forms (#7291).
+                _echo = (
+                    f"ssh://{ssh_user}@{host}/{repo_url}"
+                    if dependency_str.strip().lower().startswith("ssh://")
+                    else f"{ssh_user}@{host}:{repo_url}"
+                )
+                raise ValueError(
+                    f"Invalid Azure DevOps repository format: "
+                    f"{_echo}. "
+                    f"Use 'dev.azure.com/{_parts[1]}/{_parts[2]}/_git/{_parts[3]}' "
+                    f"with --ssh instead"
+                )
         # Phase 3: full validation (all hosts) + ADO field extraction.
         # canonical_ado_coordinates is for consumers with validated input only.
         ado_organization, ado_project, ado_repo = cls._validate_final_repo_fields(
