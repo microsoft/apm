@@ -220,8 +220,6 @@ type"), the definition section is cross-linked.
 |---|---|
 | **Manifest** | The `apm.yml` file for one package or installation scope. Defined in [Section 4](#4-manifest-format-apmyml). |
 | **Lockfile** | The `apm.lock.yaml` file recording one installation scope's resolved state. Defined in [Section 5](#5-lockfile-format-apmlockyaml). |
-
-The `.yml` and `.yaml` suffixes are both valid YAML file extensions; they do not indicate different YAML formats. The full filenames defined by OpenAPM are distinct: `apm.yml` for manifests, `apm.lock.yaml` for lockfiles, and `apm-policy.yml` for policies. The selected suffix is part of each specified filename, so the names are not interchangeable.
 | **Installation scope** | The isolated manifest, lockfile, and target-configuration boundary for an install. A project scope is rooted at the consumer project. A user scope is independent of any project root and uses an implementation-defined user location disclosed by the consumer's conformance statement. |
 | **Policy** | An `apm-policy.yml` file evaluated by a Governance implementation. Defined in [Section 6](#6-policy-format-apm-policyyml). |
 | **Package** | A unit identified by a manifest (`apm.yml`) or by a recognised package layout (see [Section 8.1](#81-primitive-types)). |
