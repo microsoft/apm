@@ -19,20 +19,33 @@ if TYPE_CHECKING:
     from ..models.dependency.reference import DependencyReference
 
 
-def cache_remote(dep_ref: DependencyReference, auth_resolver: Any = None) -> str:
-    """The URL the persistent Git cache keys and contacts for *dep_ref*."""
+def cache_remote(
+    dep_ref: DependencyReference, auth_resolver: Any = None, cli_pref: Any = None
+) -> str:
+    """The URL the persistent Git cache keys and contacts for *dep_ref*.
+
+    Under an SSH preference (``--ssh``) the cache contacts the SSH URL on every host,
+    on the port :func:`host_backends.ssh_port_reference` picks (#7304).
+    """
     from ..utils.github_host import default_host
-    from .host_backends import backend_for, ssh_derived_https_port
-    from .transport_selection import initial_transport_scheme
+    from .host_backends import backend_for, ssh_derived_https_port, ssh_port_reference
+    from .transport_selection import ProtocolPreference, initial_transport_scheme
 
     canonical = dep_ref.to_github_url()
-    if dep_ref.artifactory_prefix or initial_transport_scheme(dep_ref) != "ssh":
+    prefer_ssh = cli_pref == ProtocolPreference.SSH and not dep_ref.explicit_scheme
+    if dep_ref.artifactory_prefix or (
+        initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh
+    ):
         return canonical
     if auth_resolver is None:
         from ..core.auth import AuthResolver
 
         auth_resolver = AuthResolver()
     backend = backend_for(dep_ref, auth_resolver, fallback_host=dep_ref.host or default_host())
-    if (backend.is_github_family or backend.kind == "ado") and not ssh_derived_https_port(dep_ref):
+    if (
+        (backend.is_github_family or backend.kind == "ado")
+        and not ssh_derived_https_port(dep_ref)
+        and not prefer_ssh
+    ):
         return canonical
-    return backend.build_clone_ssh_url(dep_ref)
+    return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))

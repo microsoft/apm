@@ -410,7 +410,11 @@ def _origin(downloader, dep_ref) -> tuple[Path, str]:
     root = Path(root if isinstance(root, (str, Path)) else get_cache_root(ensure=False))
     from ..deps.cache_remote import cache_remote
 
-    return root, cache_remote(dep_ref, getattr(downloader, "auth_resolver", None))
+    return root, cache_remote(
+        dep_ref,
+        getattr(downloader, "auth_resolver", None),
+        getattr(downloader, "_protocol_pref", None),
+    )
 
 
 def _at_origin(downloader, dep_ref, fn) -> None:

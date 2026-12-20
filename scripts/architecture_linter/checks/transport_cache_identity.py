@@ -144,7 +144,7 @@ def _check_git_cache_identity(provider: FactsProvider) -> tuple[Violation, ...]:
         (
             _GH_DOWNLOADER,
             (
-                "remote = cache_remote(dep_ref, self.auth_resolver)",
+                "remote = cache_remote(dep_ref, self.auth_resolver, ",
                 "cache.remember_resolved_ref(cache_remote, dep_ref.reference, locked_sha)",
             ),
         ),

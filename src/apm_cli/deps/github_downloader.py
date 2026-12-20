@@ -306,7 +306,7 @@ class GitHubPackageDownloader:
         """
         from .cache_remote import cache_remote
 
-        remote = cache_remote(dep_ref, self.auth_resolver)
+        remote = cache_remote(dep_ref, self.auth_resolver, getattr(self, "_protocol_pref", None))
         return repository_url if remote == dep_ref.to_github_url() else remote
 
     def _cache_git_env(
