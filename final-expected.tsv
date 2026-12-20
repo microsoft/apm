@@ -1,10 +1,4 @@
 # pattern (python regex on a FAIL VERDICT row)	label	basis (ruling / open item). Rows are LABELLED, never silenced.
-^N14-VERDICT plain/	EXPECTED-STALE	oracle compares an UNGATED plain bundle to main; ruled contract: ungated plain bundle goes native (proposal to QL, pending written sign-off)
-^N14-VERDICT (hooked|mcp|fm|hookinst)/explicit	EXPECTED-STALE	(b) explicit route: nothing is listed for `approve --all` (proposal to QL, pending written sign-off)
-^N13-VERDICT .* (fm|inst):	EXPECTED-STALE	comparer does not apply sanctioned delta #2 (declared-route instruction files) (proposal to QL, pending)
-^N11nn-VERDICT declared-bundle	EXPECTED-STALE	comparer does not apply sanctioned delta #2 (proposal to QL, pending)
 ^D9-7243-VERDICT RC	EXPECTED-RED	open item #7243, fixed by #7277 (flips when #7277 is in the train)
-^D9-7261-VERDICT RC	EXPECTED-RED	open item #7261, fixed by #7277
 ^OVL-VERDICT RC targets=\[claude, copilot\]	EXPECTED-RED	open item #7273 (user-scope two-run converge + false 'Kept' line)
 ^UPG RC .* user -g	EXPECTED-RED	open item #7273 (QL 14:18: user -g rerun not byte-identical)
-^N3G-VERDICT fm/	EXPECTED-RED	open IN find (B2 14:2x): fm bundle native converge leaves audit drift; printed hint does not fix

@@ -82,7 +82,7 @@ def n2():
                 arg = typed if form == "path" else name
                 pre = manifest(p); rc2, o2 = run(RC, p, E, "uninstall", arg); f2 = native_facts(p, name); post = manifest(p)
                 if form == "name":
-                    ok = rc2 == 1 and pre == post and "Invalid package format" in o2
+                    ok = rc2 == 1 and pre == post and ("Invalid package format" in o2 or "is not installed:" in o2)  # ruled: rc 1, no changes; wording now "<name> is not installed: ..."
                     say(f"N2-ruled name/{shape}/{kind}: {'PASS' if ok else 'FAIL'} (QL 03:06: path is the key, no alias -> rc 1, no changes) rc={rc2} unchanged={pre == post}")
                 r = {k.replace(name, "nb-X"): (v.replace(name, "nb-X") if isinstance(v, str) else v) for k, v in residue(p).items()}
                 lock = (p / "apm.lock.yaml").read_text() if (p / "apm.lock.yaml").exists() else ""
@@ -364,7 +364,7 @@ def xstate(p: Path, name: str, slot: str) -> dict:
             "d1": d1(p), "lock": lock_row(p, name)}
 
 def xmsgs(o: str) -> list:
-    return [re.sub(r"\d+\.\d+s", "Ns", l.strip()) for l in o.splitlines() if l.strip().startswith(("[x]", "[!]", "|")) and ("[x]" in l or "[!]" in l)]
+    return [re.sub(r"apm_drift_\w+", "apm_drift_X", re.sub(r"\d+\.\d+s", "Ns", l.strip())) for l in o.splitlines() if l.strip().startswith(("[x]", "[!]", "|")) and ("[x]" in l or "[!]" in l)]
 
 def n11():
     """QL 07:00 ruling (A): an unrelated uninstall leaves a CHANGED native survivor alone; the next plain
@@ -465,8 +465,11 @@ def n11nn():
         step("plain install", "install"); step("frozen2", "install", "--frozen"); step("audit2", "audit", "--ci")
         oks = []
         for (lab, rc_r, o_r, m_r), (_, rc_m, o_m, m_m) in zip(steps["RC"], steps["main"]):
-            same = m_r == m_m; oks.append(same and rc_r == rc_m)
-            say(f"N11nn {leg} {lab}: rc RC={rc_r} main={rc_m} | tree byte-equal={same} | out RC={o_r[-1:]} main={o_m[-1:]}" + ("" if same else f" | delta main->RC {delta(m_m, m_r)}"))
+            dd = delta(m_m, m_r)
+            ok2 = lambda k: leg.startswith("declared") and (k == ".gitattributes" or k.startswith(".github/instructions") or k.startswith(".claude/rules") or re.match(r"apm_modules/_local/[^/]+/\.apm/instructions", k))
+            other = {k: [x for x in v if not ok2(x)] for k, v in dd.items()}
+            same = not any(other.values()); oks.append(same and rc_r == rc_m)
+            say(f"N11nn {leg} {lab}: rc RC={rc_r} main={rc_m} | tree == main (sanctioned #2 on the declared route)={same} | out RC={o_r[-1:]} main={o_m[-1:]}" + ("" if same else f" | other delta main->RC {other}"))
         if rc_native:
             say(f"N11nn-VERDICT {leg}: N/A (RC registers X natively at install under D6=B; not a non-native survivor) all_steps_equal={all(oks)}")
         else:
@@ -513,6 +516,7 @@ def cmp_main(pr: Path, pm: Path, route: str, team: set) -> tuple:
     d3 = [x for x in os.environ.get("NB_DELTA3", "apm_modules/.local-bundle-pending.json").split(",") if x]  # QL 08:32 delta #3 (f0c6: local_bundle_pending.py:20)
     for k in dl["added"] + dl["changed"]:
         if any(k == x or k.startswith(x.rstrip("/") + "/") for x in d3): allowed.add(k)
+    if any(not k.startswith("apm_modules") for k in allowed) and ".gitattributes" in dl["added"] + dl["changed"]: allowed.add(".gitattributes")  # marks the sanctioned files as generated
     other = {"added": [k for k in dl["added"] if k not in allowed], "removed": dl["removed"], "changed": [k for k in dl["changed"] if k not in allowed]}
     lock_ok = lock_norm(pr, allowed) == lock_norm(pm, set())
     ok = not other["added"] and not other["removed"] and not other["changed"] and lock_ok
@@ -531,7 +535,7 @@ def tree_norm(p: Path) -> dict:
         if f.is_symlink(): out[r] = "L:" + os.readlink(f); continue
         if f.is_dir(): out[r] = "D"; continue
         b = f.read_bytes()
-        if r.startswith("apm_modules/") and f.name == "apm.lock.yaml": b = re.sub(rb"(?m)^\s*packed_at:.*\n", b"", b)  # f0c6: per-run noise
+        if f.name == "apm.lock.yaml" and r != "apm.lock.yaml": b = re.sub(rb"(?m)^\s*packed_at:.*\n", b"", b)  # f0c6: per-run noise
         try: b = re.sub(r"apm-[pu]-[0-9a-f]+", "apm-X", b.decode()).encode()
         except UnicodeDecodeError: pass
         out[r] = hashlib.sha256(b).hexdigest()[:16]
@@ -605,8 +609,9 @@ def n13():
                     + ("" if okc else f" | other delta main->RC {other2}"))
                 if not same:
                     dl = delta(m["tree"], r["tree"]); paths = set(dl["added"]) | set(dl["removed"]) | set(dl["changed"])
-                    skip6823 = (route == "explicit" and r["rc"] == m["rc"] and r["yml"] == m["yml"] and any("${CLAUDE_PLUGIN_ROOT}" in l for l in r["lines"])
-                                and not dl["added"] and paths <= ({".mcp.json", "apm.lock.yaml", ".gitattributes"} | {x for x in dl["removed"] if x.endswith("SKILL.md")}))
+                    skipped_skill = {x for x in dl["removed"] if x.endswith("SKILL.md") or re.match(r"\.(agents|claude)/skills/s(/|$)", x)}
+                    skip6823 = (r["rc"] == m["rc"] and r["yml"] == m["yml"] and any("${CLAUDE_PLUGIN_ROOT}" in l for l in r["lines"])
+                                and not dl["added"] and paths <= ({".mcp.json", "apm.lock.yaml", ".gitattributes"} | skipped_skill))
                     if skip6823 and ALLOW_6823: say(f"    {tag} [copilot] {route}: RC != main only by the #6823 ${{CLAUDE_PLUGIN_ROOT}} skip delta {sorted(paths)}: ALLOWED (QL ruling)")
                     elif skip6823: fails.append(f"{route}: #6823 skip delta (pending ruling) {sorted(paths)}")
                     else: fails.append(f"{route}: RC != main")
@@ -614,7 +619,7 @@ def n13():
                 for l in r["lines"]:
                     if l in m["lines"]: kind = "also on main: OBSERVED"
                     elif allowed_claude_line(l, r["native"], personal): kind = "RC-only: ALLOWED (QL 07:17)"
-                    elif ALLOW_6823 and not r["native"] and "${CLAUDE_PLUGIN_ROOT}" in l and ("Skipped MCP server" in l or "Skipped packed bundle file" in l): kind = "RC-only: ALLOWED (#6823 skip warning, QL ruling)"
+                    elif ALLOW_6823 and not r["native"] and "${CLAUDE_PLUGIN_ROOT}" in l and ("Skipped MCP server" in l or "Skipped packed bundle file" in l or "Skipped skill" in l): kind = "RC-only: ALLOWED (#6823 skip warning, QL ruling)"
                     else: kind = "RC-only: FAIL"; fails.append(f"{route}: claude line")
                     say(f"    {tag} [copilot] RC {route} names claude [{kind}]: {l}")
                 for l in m["lines"]:
@@ -666,6 +671,12 @@ def n14():
             r, m = out["RC"], out["main"]
             okc, allowed2, other2, lock_ok2 = cmp_main(r["p"], m["p"], route, {"claude", "copilot"}); i0 = instr_bytes(r["p"])
             same = r["rc"] == m["rc"] and okc and r["yml"] == m["yml"]
+            if shape == "plain":  # QL 18:29 sanctioned: nothing to park, so the plain bundle goes native at install (not == main's loose)
+                same = r["rc"] == 0 and bool(r["f"]["claude_enabled"]) and bool(r["f"]["copilot_enabled"]) and not r["f"]["loose"] and not r["f"]["loose_mcp"] and typed in r["yml"]
+                say(f"    {tag} (a) sanctioned: plain bundle native at install under the gate (claude={bool(r['f']['claude_enabled'])} copilot={bool(r['f']['copilot_enabled'])} loose={len(r['f']['loose'])} declared in apm.yml={typed in r['yml']}) -> {same}")
+            if shape == "hookinst" and route == "declared":  # QL 18:40: held WHOLE before approval
+                held_whole = not r["f"]["loose"] and not r["f"]["claude_enabled"] and not r["f"]["copilot_enabled"] and not r["f"]["loose_mcp"] and not i0
+                say(f"    {tag} (a) sanctioned: gated bundle held whole before approval (nothing deployed)={held_whole}"); same = same and held_whole
             if allowed2: say(f"    {tag} (a) sanctioned delta #2 (QL 07:57) RC-only {allowed2}")
             say(f"{tag} (a) held install rc RC={r['rc']} main={m['rc']} | RC==main tree+lock (sanctioned #2 applied)={okc} lock={lock_ok2} apm.yml={r['yml'] == m['yml']} | RC native={bool(r['f']['claude_enabled'])} loose={len(r['f']['loose'])} loose_mcp={r['f']['loose_mcp']} | main native={bool(m['f']['claude_enabled'])} loose={len(m['f']['loose'])} loose_mcp={m['f']['loose_mcp']}"
                 + ("" if okc else f" | other delta main->RC {other2}"))
@@ -678,7 +689,8 @@ def n14():
                 cs = json.loads((p / ".claude/settings.json").read_text()) if (p / ".claude/settings.json").is_file() else {}
                 hooks = [h.get("command", "") for es in (cs.get("hooks") or {}).values() for e in es for h in e.get("hooks", [])]
                 skills = [x for x in f["loose"] if x.endswith("SKILL.md")]
-                ok = ri == 0 and bool(f["claude_enabled"]) and bool(f["copilot_enabled"]) and not f["loose"] and not f["loose_mcp"] and len(hooks) == len(set(hooks)) and rau == 0 and m1 == m2
+                loose_x = [x for x in f["loose"] if not (shape == "hookinst" and x.startswith((".claude/rules", ".github/instructions")))]  # QL 18:40: instructions land loose (no native rule slot)
+                ok = ri == 0 and bool(f["claude_enabled"]) and bool(f["copilot_enabled"]) and not loose_x and not f["loose_mcp"] and len(hooks) == len(set(hooks)) and rau == 0 and m1 == m2
                 say(f"{tag} (b) RC `apm {label}` rc={ri} last={last(oi)} | native claude={f['claude_enabled']} copilot={f['copilot_enabled']} | loose_left={f['loose']} loose_mcp_left={f['loose_mcp']} | hooks={hooks} dup={len(hooks) != len(set(hooks))} | apm.yml dep={name in (p / 'apm.yml').read_text()} | audit rc={rau} {last(oau)} | rerun rc={rr} byte_noop={m1 == m2} -> {ok}")
                 for l in grepl(oi + oau + orr, *BAD): say("    BAD (RC):", l[:200])
                 return ok
@@ -696,11 +708,19 @@ def n14():
                 ra1, oa1 = run(RC, pr, E, "audit", "--ci")
                 plain_ok = r1 == m1_ == 0 and okp and yr == ym and ra1 == 0
                 say(f"{tag} (b) plain `apm install` after approve: rc RC={r1} main={m1_} | RC==main tree+lock={okp} lock={lockp} apm.yml={yr == ym} | RC audit rc={ra1} {last(oa1)} -> {plain_ok}" + ("" if okp else f" | other delta main->RC {otherp}"))
-                ok_b = conv(pr, RC, ["install", rel(pr, b)], "install <bundle> (re-run)") and plain_ok
+                if shape == "plain": ok_b = conv(pr, RC, ["install", rel(pr, b)], "install <bundle> (re-run)") and plain_ok
+                else:  # QL 18:29 sanctioned: explicit route lists nothing for approve --all; re-run stays loose, nothing executable live
+                    ri2, oi2 = run(RC, pr, E, "install", rel(pr, b)); f2 = native_facts(pr, name); ra2, oa2 = run(RC, pr, E, "audit", "--ci")
+                    mm1 = manifest(pr); rr2, _ = run(RC, pr, E, "install", rel(pr, b)); mm2 = manifest(pr); hk2 = hook_cmds(pr / ".claude/settings.json")
+                    stays = ri2 == 0 and not f2["claude_enabled"] and not f2["copilot_enabled"] and not hk2 and not f2["loose_mcp"] and ra2 == 0 and mm1 == mm2
+                    say(f"{tag} (b) sanctioned explicit: re-run `apm install <bundle>` rc={ri2} stays loose (native={bool(f2['claude_enabled'] or f2['copilot_enabled'])}) hooks live={hk2} loose_mcp={f2['loose_mcp']} audit rc={ra2} rerun byte_noop={mm1 == mm2} -> {stays}")
+                    ok_b = stays and plain_ok
             i1 = instr_bytes(r["p"]); instr_ok = i1 == i0
+            if shape == "hookinst" and route == "declared":  # QL 18:40: instructions appear after approval, not before
+                instr_ok = not i0 and set(i1) == {".claude/rules/py.md", ".github/instructions/py.instructions.md"}
             say(f"{tag} (b) instruction bytes unchanged by approve + install (QL 07:57)={instr_ok} ({sorted(i0)})" + ("" if instr_ok else f" | {delta(i0, i1)}"))
             ok = same and ok_b and r["rc"] == 0 and instr_ok and held_audit
-            say(f"N14-VERDICT {shape}/{route}: {'PASS' if ok else 'FAIL'} (QL 07:34/07:57: (a) held == main per route incl apm.yml, sanctioned #2={same}; (b) converge={ok_b}; instruction bytes unchanged={instr_ok}; held audit rc 0={held_audit})")
+            say(f"N14-VERDICT {shape}/{route}: {'PASS' if ok else 'FAIL'} (QL 07:34/07:57 + 18:29/18:40 sanctioned: (a) held state={same}; (b) converge={ok_b}; instructions={instr_ok}; held audit rc 0={held_audit})")
     bad = [h for h in HELD if h[1] != 0]
     say(f"N14-HELD-AUDIT (BINDING, QL 08:17 / PGM: v0705 'audit --ci keeps passing'): {'PASS' if not bad else 'FAIL'} rc0={[h[0] for h in HELD if h[1] == 0]} rc!=0={[(h[0], h[1], h[2]) for h in bad]}")
 
@@ -1401,7 +1421,7 @@ def reloc():
 def ismoke():
     """VER 12:57 (transaction.py moved): project-scope local bundle REINSTALL (v1 -> v2 contents), SIGINT at 3 points,
     then a plain rerun `apm install <bundle>` converges to the bytes of an uninterrupted reinstall; frozen == audit rc 0."""
-    pts = [float(x) for x in os.environ.get("ISMOKE_DS", "0.4,0.8,1.3").split(",")]
+    pts = [float(x) for x in os.environ.get("ISMOKE_DS", "0.1,0.2,0.3,0.4,0.8,1.3").split(",")]
     for bl, binary in [x for x in _bins() if x[0] != "v1.0.0"]:
         tag = f"ism-{bl}"
         def mk():
@@ -1412,22 +1432,23 @@ def ismoke():
             b2 = pack(binary, src, ww.env, False); p = ww.project("proj")
             bb = ww.root / "bundle"; shutil.copytree(b1c, bb); r1, o1 = run(binary, p, ww.env, "install", rel(p, bb)); assert r1 == 0, o1
             clear(bb); shutil.copytree(b2, bb); return ww, p, bb
-        def state(ww, p): return {k: v for k, v in manifest(p).items() if not k.startswith(".apm-local")}, None
+        def state(ww, p): return {k: v for k, v in tree_norm(p).items() if not k.startswith(".apm-local")}, None  # packed_at normalised
         ww, p, bb = mk(); rr, orr = run(binary, p, ww.env, "install", rel(p, bb)); ref = state(ww, p)
-        changed = rr == 0; res = []
+        changed = rr == 0; res = []; landed = 0
         for d in pts:
             ww, p, bb = mk()
             pr = subprocess.Popen([str(binary), "install", rel(p, bb)], cwd=p, env=ww.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             time.sleep(d); pr.send_signal(signal.SIGINT)
             try: oi, _ = pr.communicate(timeout=60)
             except subprocess.TimeoutExpired: pr.kill(); oi, _ = pr.communicate()
+            landed += pr.returncode != 0
             r2, o2 = run(binary, p, ww.env, "install", rel(p, bb)); now = state(ww, p)
             rf, of = run(binary, p, ww.env, "install", "--frozen"); ra, oa = run(binary, p, ww.env, "audit", "--ci")
             good = r2 == 0 and now[0] == ref[0] and rf == ra == 0
             res.append(good)
             say(f"    ISMOKE {bl} SIGINT d={d}: interrupted rc={pr.returncode} | rerun rc={r2} {[l.strip()[:160] for l in grepl(o2, '[x]')][:1]} | project bytes == clean reinstall={now[0] == ref[0]}{'' if now[0] == ref[0] else ' ' + str(delta(ref[0], now[0]))} | frozen rc={rf} audit rc={ra} -> {good}")
         clear(W / tag)
-        say(f"ISMOKE-VERDICT {bl}: {'PASS' if changed and all(res) else 'FAIL'} (clean reinstall rc={rr}; {sum(res)}/{len(res)} converge){'' if bl == 'RC' else ' [control]'}")
+        say(f"ISMOKE-VERDICT {bl}: {'PASS' if changed and all(res) and landed else 'FAIL'} (clean reinstall rc={rr}; {sum(res)}/{len(res)} converge; SIGINT landed at {landed} point(s), need >= 1){'' if bl == 'RC' else ' [control]'}")
 
 def ovl():
     """VER 13:23 (#7186 613dcc8b, finalize overlap line): user-scope Claude bundle converge. v1.0.0 `install -g <bundle>`
