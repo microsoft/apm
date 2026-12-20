@@ -33,9 +33,9 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
+from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
-from .transaction_journal import deploy_put_back_on_failure
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -298,8 +298,8 @@ def install_local_bundle(  # noqa: PLR0913
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
-        result = deploy_put_back_on_failure()(deploy)(
-            dry_run=dry_run, logger=logger, create_config=create_config
+        result = deploy_with_selected_roots(
+            deploy, targets, project_root, explicit, dry_run, logger, create_config
         )
 
         deployed, deployed_hashes = (
