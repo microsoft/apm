@@ -425,24 +425,86 @@ def without_personal(project_root: Path, files: dict) -> dict:
     return {rel: path for rel, path in files.items() if rel not in personal} if personal else files
 
 
-def recorded_bin_posture(lock_dep, install_path: Path) -> bool | None:
-    """The bin/ posture the lock records for *lock_dep*: ``True`` when it records them.
+def _bin_rows(lock_dep) -> dict[str, set[str]]:
+    """``{skill folder: its recorded bin/ rows}`` at the layout ``--trust-bin`` writes.
 
-    An install deploys a package's ``bin/`` files only when its run trusts
-    them (``--trust-bin``), and the lock then records them as deployed. The
-    replay takes that posture from the lock row, so those files are replayed
-    from the package source and compared, rather than reported as orphaned
-    (#7286). ``None`` leaves the run's default posture, as before.
-
-    Cost: one pass over the row's recorded paths, no filesystem access. A row
-    naming a ``bin`` folder the install did not get from ``bin/`` only makes
-    the replay deploy more, which the diff reports, so it can never hide drift.
+    A row ``<folder>/bin/<path>`` counts only beside that folder's own
+    ``SKILL.md`` row (or the folder's row): a skill folder named ``bin`` or a
+    ``bin`` folder nested deeper is no deployed top-level ``bin/``.
     """
-    del install_path  # the replay deploys from the locked source; the row decides
-    if getattr(lock_dep, "local_path", None) == ".":
-        return None  # the project's own content is always trusted
-    recorded = (*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {}))
+    recorded = {
+        str(path).replace("\\", "/").rstrip("/")
+        for path in (*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {}))
+    }
+    rows: dict[str, set[str]] = {}
     for path in recorded:
-        if "bin" in str(path).replace("\\", "/").split("/")[:-1]:
-            return True
-    return None
+        folder, marker, rest = path.partition("/bin/")
+        if marker and rest and (folder in recorded or f"{folder}/SKILL.md" in recorded):
+            rows.setdefault(folder, set()).add(path)
+    return rows
+
+
+class ReplayBinPosture:
+    """The audit replay's per-file ``bin/`` posture, read from each lock row (#7286).
+
+    An install deploys a package's top-level ``bin/`` into its skill folder
+    only when its run trusts it (``--trust-bin``), and the lock records each
+    file. The replay renders exactly the recorded files the locked package
+    source ships at that path, so they are compared with the source rather
+    than reported as orphaned; nothing else under that ``bin/`` is rendered,
+    and a live file there that no row records is drift
+    (:func:`unrecorded_bin_findings`). Cost: one pass over each row's
+    recorded paths; only for a row recording ``bin/`` files, one listing of
+    the package's top-level ``bin/`` and of each scratch ``bin/`` it renders.
+    """
+
+    def __init__(self, scratch_root: Path) -> None:
+        self._scratch = scratch_root
+        self._rows: dict[str, set[str]] = {}
+
+    def trust(self, lock_dep, install_path: Path) -> bool | None:
+        """``True`` when the row records a file the package's top-level bin/ ships."""
+        self._rows = {}
+        if getattr(lock_dep, "local_path", None) == ".":
+            return None  # the project's own content is always trusted
+        source = Path(install_path) / "bin"
+        rows = _bin_rows(lock_dep)
+        if not rows or source.is_symlink() or not source.is_dir():
+            return None
+        shipped = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}
+        self._rows = {
+            folder: kept
+            for folder, paths in rows.items()
+            if (kept := {p for p in paths if p.partition("/bin/")[2] in shipped})
+        }
+        return True if self._rows else None
+
+    def prune(self) -> None:
+        """Remove from the scratch tree each rendered bin/ file no row records."""
+        for folder, paths in self._rows.items():
+            rendered = self._scratch / folder / "bin"
+            for path in sorted(rendered.rglob("*")) if rendered.is_dir() else ():
+                rel = f"{folder}/bin/{path.relative_to(rendered).as_posix()}"
+                if path.is_file() and rel not in paths:
+                    path.unlink()
+        self._rows = {}
+
+
+def unrecorded_bin_findings(project_root: Path, lockfile, findings) -> list:
+    """Drift for each live file under a recorded skill ``bin/`` that no row records."""
+    from apm_cli.install.drift import DriftFinding
+
+    seen = {finding.path for finding in findings}
+    found = []
+    for key, dependency in (getattr(lockfile, "dependencies", None) or {}).items():
+        if key == ".":
+            continue
+        for folder, paths in _bin_rows(dependency).items():
+            live = Path(project_root) / folder / "bin"
+            if live.is_symlink() or not live.is_dir():
+                continue
+            for path in sorted(live.rglob("*")):
+                rel = f"{folder}/bin/{path.relative_to(live).as_posix()}"
+                if (path.is_file() or path.is_symlink()) and rel not in paths | seen:
+                    found.append(DriftFinding(path=rel, kind="unrecorded", package=key))
+    return found

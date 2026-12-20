@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -50,9 +51,18 @@ _PACKAGE = "pkg-tool"
 _POLICY = {"name": "contoso-policy", "version": "1.0.0", "enforcement": "block"}
 
 
-def _publish_tool_skill(world: PolicyScopeWorld) -> PublishedPackage:
-    """A Claude skill that ships a CLI under bin/, as the reported package does."""
+def _publish_tool_skill(world: PolicyScopeWorld, *, bin_skill: bool) -> PublishedPackage:
+    """A Claude skill that ships a CLI under bin/, as the reported package does.
+
+    *bin_skill* adds an apm.yml and a second skill whose folder is named bin.
+    """
     source = world.isolated.package_root / _PACKAGE
+    if bin_skill:
+        write(source / "apm.yml", f"name: {_PACKAGE}\nversion: 1.0.0\n")
+        write(
+            source / ".apm" / "skills" / "bin" / "SKILL.md",
+            "---\nname: bin\ndescription: A skill folder named bin\n---\n# bin\n",
+        )
     write(
         source / "SKILL.md",
         f"---\nname: {_PACKAGE}\ndescription: A skill with a CLI\n---\n# {_PACKAGE}\n"
@@ -70,11 +80,11 @@ def _publish_tool_skill(world: PolicyScopeWorld) -> PublishedPackage:
 
 @contextlib.contextmanager
 def _project(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, *, bin_skill: bool = False
 ) -> Iterator[tuple[PolicyScopeWorld, Path, Callable[..., CommandResult]]]:
     world = PolicyScopeWorld(tmp_path, dict(os.environ))
     world.publish_policy(_POLICY)
-    package = _publish_tool_skill(world)
+    package = _publish_tool_skill(world, bin_skill=bin_skill)
     runner = ApmLifecycleRunner((str(apm_binary_path),), scenario_timeout_seconds=900)
     with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fx:
         env = fx.child_environment(world.git_env())
@@ -82,8 +92,9 @@ def _project(
             dependencies=(f"{package.slug}#v1.0.0",), targets=("claude", "codex")
         )
 
-        def apm(*args: str, expected: int = 0, step: str) -> CommandResult:
-            result = run_step(runner, args, cwd=project, env=env, step=step, expected=expected)
+        def apm(*args: str, expected: int = 0, step: str, cwd: Path | None = None) -> CommandResult:
+            where = project if cwd is None else cwd
+            result = run_step(runner, args, cwd=where, env=env, step=step, expected=expected)
             for stream in (result.stdout, result.stderr):
                 assert stream.isascii(), output(result)
             return result
@@ -103,8 +114,12 @@ def _bin_files(project: Path) -> list[str]:
     return found
 
 
+_ORPHANED = re.compile(r"\borphaned(?: \(\d+\)|:)")
+
+
 def _orphaned(result: CommandResult) -> list[str]:
-    return [line for line in output(result).splitlines() if "orphaned" in line]
+    """Orphaned-file drift lines only, never the passing no-orphaned-packages check row."""
+    return [line for line in output(result).splitlines() if _ORPHANED.search(line)]
 
 
 def test_audit_ci_passes_after_an_install_that_deployed_the_bin_files(
@@ -207,3 +222,64 @@ def test_an_org_policy_that_denies_the_bin_files_still_fails_the_audit(
 
         assert audited.returncode == 1
         assert any(path in output(audited) for path in deployed), output(audited)
+
+
+def test_a_skill_folder_named_bin_keeps_the_default_posture(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only the package's own top-level bin/ counts, at the layout the install writes it."""
+    with _project(tmp_path, apm_binary_path, bin_skill=True) as (_world, project, apm):
+        apm("install", step="install")
+        assert (project / ".claude" / "skills" / "bin" / "SKILL.md").is_file()
+        assert not [p for p in _bin_files(project) if p.endswith("tool.sh")]
+        before = tree_snapshot(project)
+
+        audited = apm("audit", "--ci", step="audit")
+
+        assert audited.returncode == 0
+        assert "tool.sh" not in output(audited), output(audited)
+        assert tree_snapshot(project) == before
+
+
+def test_a_lockfile_copied_from_a_bin_install_does_not_accept_other_bytes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A lockfile edit alone cannot make the audit accept bin/ bytes the package lacks."""
+    with _project(tmp_path, apm_binary_path) as (world, project, apm):
+        apm("install", "--trust-bin", step="install")
+        other = world.consumer(
+            "other", dependencies=(f"contoso/{_PACKAGE}#v1.0.0",), targets=("claude", "codex")
+        )
+        apm("install", step="other-install", cwd=other)
+        assert _bin_files(other) == []
+        (other / "apm.lock.yaml").write_bytes((project / "apm.lock.yaml").read_bytes())
+        for rel in _bin_files(project):
+            body = (project / rel).read_bytes()
+            write(other / rel, "#!/bin/sh\necho other\n" if rel.endswith("tool.sh") else "")
+            if not rel.endswith("tool.sh"):
+                (other / rel).write_bytes(body)
+
+        audited = apm("audit", "--ci", expected=1, step="audit", cwd=other)
+
+        assert audited.returncode == 1
+        assert ".claude/skills/" in output(audited) and "tool.sh" in output(audited), output(
+            audited
+        )
+
+
+def test_a_lock_row_for_a_bin_file_the_package_does_not_ship_is_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    with _project(tmp_path, apm_binary_path) as (_world, project, apm):
+        apm("install", "--trust-bin", step="install")
+        lock_path = project / "apm.lock.yaml"
+        text = lock_path.read_text(encoding="utf-8")
+        assert "bin/lib/helper.mjs" in text
+        lock_path.write_text(text.replace("bin/lib/helper.mjs", "bin/lib/ghost.mjs"), "utf-8")
+        for rel in [p for p in _bin_files(project) if p.endswith("helper.mjs")]:
+            (project / rel).rename(project / rel.replace("helper.mjs", "ghost.mjs"))
+
+        audited = apm("audit", "--ci", expected=1, step="audit")
+
+        assert audited.returncode == 1
+        assert "bin/lib/ghost.mjs" in output(audited), output(audited)

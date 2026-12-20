@@ -2,7 +2,7 @@
   "issue": 7286,
   "pr": 7298,
   "fixed_in": "Unreleased",
-  "summary": "After apm install --trust-bin deployed a package's bin/ files and recorded them in apm.lock.yaml, apm audit --ci reported each of them as orphaned: the drift replay ran with the default non-interactive bin/ posture, which skips bin/. The replay now takes that posture from the lockfile row (install/drift_replay_support.recorded_bin_posture), so recorded bin/ files are replayed from the package source and compared, with no new flag or lockfile field.",
+  "summary": "After apm install --trust-bin deployed a package's bin/ files and recorded them in apm.lock.yaml, apm audit --ci reported each of them as orphaned: the drift replay ran with the default non-interactive bin/ posture, which skips bin/. The replay now takes a per-file posture from the lock row (install/drift_replay_support.ReplayBinPosture): it renders only the recorded files the package's top-level bin/ ships, at the skill-folder layout the install writes, and reports any other live file under that bin/ as unrecorded drift (unrecorded_bin_findings). No new flag or lockfile field.",
   "failure_modes": [
     "outcome"
   ],
@@ -14,8 +14,11 @@
     "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_an_install_without_the_flag_deploys_no_bin_files_and_audits_clean",
     "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_changed_bin_file_still_fails_the_audit_and_is_named",
     "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_bin_file_the_lockfile_does_not_record_is_still_reported",
-    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_an_org_policy_that_denies_the_bin_files_still_fails_the_audit"
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_an_org_policy_that_denies_the_bin_files_still_fails_the_audit",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_skill_folder_named_bin_keeps_the_default_posture",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_lockfile_copied_from_a_bin_install_does_not_accept_other_bytes",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_lock_row_for_a_bin_file_the_package_does_not_ship_is_reported"
   ],
   "why_missed": "The audit drift cells installed packages without bin/ or without --trust-bin, so the replay's default bin/ posture always matched the install's; no cell installed with --trust-bin and then ran audit --ci on the same tree (law: a replay equals the full run it stands for).",
-  "negative_control": "With main bb21d378's CLI the --trust-bin cell fails: audit --ci exits 1 with one orphaned line per deployed bin/ file. Dropping the trust_bin argument from the run_replay call turns it red again. The no-flag control passes on main and on the fix, and the changed-file, unrecorded-file and org-deny cells fail the audit on both."
+  "negative_control": "On main 9168c1d9 (H1c, Linux) the --trust-bin cell fails: audit --ci exits 1 with drift on every deployed bin/ file. A whole-package posture (any recorded bin row flips the package) makes the unrecorded-file cell pass audit with rc 0 and the skill-folder-named-bin cell flip the posture; the per-file posture keeps both red-to-green. The changed-file and org-deny cells fail the audit on main and on the fix."
 }
