@@ -1673,7 +1673,7 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _copilot_consumer(world, "kiro-no-record-consumer", key)
     (consumer / ".kiro").mkdir()
-    world.apm(consumer, "install", str(bundle), "--target", "claude,kiro")
+    world.apm(consumer, "install", str(bundle), "--target", "copilot,kiro")
     kiro_scripts = [c for c in _claims(world, consumer) if c.startswith(".kiro/hooks/hookpkg/")]
     assert kiro_scripts, _claims(world, consumer)
     hooks_dir = consumer / ".kiro" / "hooks"
@@ -1706,7 +1706,7 @@ def test_uninstall_bundle_keeps_kiro_scripts_beside_an_unreadable_hook_file(
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _copilot_consumer(world, "kiro-unreadable-consumer", key)
     (consumer / ".kiro").mkdir()
-    world.apm(consumer, "install", str(bundle), "--target", "claude,kiro")
+    world.apm(consumer, "install", str(bundle), "--target", "copilot,kiro")
     kiro_scripts = [c for c in _claims(world, consumer) if c.startswith(".kiro/hooks/hookpkg/")]
     assert kiro_scripts, _claims(world, consumer)
     write(consumer / ".kiro" / "hooks" / "stray.json", "{not json\n")
@@ -1848,7 +1848,7 @@ def test_uninstall_bundle_path_refuses_a_keyed_and_a_keyless_copy(
     manifest.pop("executables")
     dump_yaml(manifest, consumer / "apm.yml")
     world.apm(consumer, "install", str(bundle))
-    assert _copilot_entries(consumer) == {"PreToolUse": ["Bash", "Bash"]}
+    assert _copilot_entries(consumer) == {_EVENT: [_BASH, _BASH]}
     before = tree_bytes(consumer)
 
     refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
@@ -1857,38 +1857,30 @@ def test_uninstall_bundle_path_refuses_a_keyed_and_a_keyless_copy(
     assert tree_bytes(consumer) == before
 
 
-_BUNDLE_SCRIPT = ".claude/hooks/hookpkg/hooks/scripts/x.sh"
+_BUNDLE_SCRIPT = _COPILOT_SCRIPT
 
 
 def _user_hook(consumer: Path, where: str, command: str) -> str:
     """Register a user hook that runs *command*; return the config it lives in."""
-    if where == "copilot":
-        write(
-            consumer / ".github" / "hooks" / "mine.json",
-            json.dumps(
-                {"version": 1, "hooks": {"preToolUse": [{"type": "command", "bash": command}]}}
-            ),
-        )
-        return ".github/hooks/mine.json"
-    settings = consumer / ".claude" / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    entry = {"matcher": "Mine", "hooks": [{"type": "command", "command": command}]}
-    data["hooks"]["PreToolUse"].append(entry)
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return ".claude/settings.json"
+    assert where == "copilot", where
+    write(
+        consumer / ".github" / "hooks" / "mine.json",
+        json.dumps({"version": 1, "hooks": {"preToolUse": [{"type": "command", "bash": command}]}}),
+    )
+    return ".github/hooks/mine.json"
 
 
 @pytest.mark.parametrize(
     ("where", "command"),
     [
         ("copilot", f"bash {_BUNDLE_SCRIPT}"),
-        ("claude", "./x.sh"),
-        ("claude", "cd .claude/hooks/hookpkg/hooks/scripts && ./x.sh"),
-        ("claude", "sh .claude/hooks/hookpkg/hooks/scripts/./x.sh"),
-        ("claude", "sh hooks/hookpkg/hooks/scripts/./x.sh"),
-        ("claude", "sh -c 'sh .claude/hooks/hookpkg/hooks/scripts/./x.sh'"),
-        ("claude", "S=x; sh .claude/hooks/hookpkg/hooks/scripts/$S.sh"),
-        ("copilot", "sh .claude/hooks/hookpkg/hooks/scripts/x.\\\nsh"),
+        ("copilot", "./x.sh"),
+        ("copilot", "cd .github/hooks/scripts/hookpkg/hooks/scripts && ./x.sh"),
+        ("copilot", "sh .github/hooks/scripts/hookpkg/hooks/scripts/./x.sh"),
+        ("copilot", "sh hooks/scripts/hookpkg/hooks/scripts/./x.sh"),
+        ("copilot", "sh -c 'sh .github/hooks/scripts/hookpkg/hooks/scripts/./x.sh'"),
+        ("copilot", "S=x; sh .github/hooks/scripts/hookpkg/hooks/scripts/$S.sh"),
+        ("copilot", "sh .github/hooks/scripts/hookpkg/hooks/scripts/x.\\\nsh"),
     ],
     ids=[
         "other-target",
@@ -1929,14 +1921,14 @@ def test_uninstall_bundle_ignores_a_user_hook_running_another_script(
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _copilot_consumer(world, "unrelated-hook-consumer", key)
     world.apm(consumer, "install", str(bundle))
-    _user_hook(consumer, "claude", "./tools/lint.sh")
+    _user_hook(consumer, "copilot", "./tools/lint.sh")
 
     text = output(world.apm(consumer, "uninstall", str(bundle)))
 
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert not (consumer / _COPILOT_SCRIPT).exists()
     assert _COPILOT_SCRIPT not in _claims(world, consumer)
-    assert _copilot_entries(consumer) == {"PreToolUse": ["Mine"]}
+    assert _copilot_hook_files(consumer) == ["mine.json"]
 
 
 def _user_hook_naming_the_script(consumer: Path, document_for) -> str:
@@ -2197,19 +2189,18 @@ def test_audit_names_a_bundle_record_whose_hook_files_is_not_a_list(
 
 
 def _edit_bundle_script(project: Path) -> tuple[Path, str]:
-    script = project / ".claude" / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    script = project / _COPILOT_SCRIPT
     script.write_bytes(script.read_bytes() + b"# edited\n")
-    return script, "Cannot remove hook file .claude/hooks/hookpkg/hooks/scripts/x.sh"
+    return script, f"Cannot remove hook file {_COPILOT_SCRIPT}"
 
 
 def _edit_bundle_entry(project: Path) -> tuple[Path, str]:
-    settings = project / ".claude" / "settings.json"
+    settings = project / ".github" / "hooks" / "hookpkg-hooks.json"
     data = json.loads(settings.read_text())
-    for entry in data["hooks"]["PreToolUse"]:
-        for hook in entry.get("hooks", []):
-            hook["command"] = f"{hook['command']} --edited"
+    for entry in data["hooks"][_EVENT]:
+        entry["command"] = f"{entry['command']} --edited"
     settings.write_text(json.dumps(data, indent=2))
-    return settings, "Cannot remove a hook entry in .claude/settings.json that "
+    return settings, "Cannot remove hook file .github/hooks/hookpkg-hooks.json"
 
 
 @pytest.mark.parametrize("edit", [_edit_bundle_script, _edit_bundle_entry], ids=["script", "entry"])
@@ -2268,13 +2259,13 @@ def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
     updated, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
     _allow(consumer, key, new_key)
     world.apm(consumer, "install", str(updated))
-    sidecar = (consumer / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    sidecar = (consumer / ".github" / "apm-hooks.json").read_text(encoding="utf-8")
     assert key not in sidecar and new_key in sidecar, sidecar
     assert _copilot_entries(consumer) == {_EVENT: [_BASH]}
     assert _run_copilot_hook(world, consumer) == "v2\n"
 
 
-_SKILL = ".claude/skills/hs/SKILL.md"
+_SKILL = _COPILOT_SKILL
 
 
 _NULL_HASH = "<present null>"
