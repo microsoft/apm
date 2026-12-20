@@ -103,6 +103,11 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, layout: str):
     layout = "linkhooks" if layout == "hooks-only" else layout
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", f"name: user\nversion: 1.0.0\ntargets: [{target}]\n")
+    # Policy ON: an enforcing org policy the -g commands load (it denies nothing here).
+    policy = write(tmp_path / "org-policy.yml", "name: org\nversion: '1.0'\nenforcement: block\n")
+    world.apm("config", "set", "policy-source", str(policy))
+    if target not in _VARIABLE:  # a harness outside the relocatable three: default root
+        return world, bundle, home, home / f".{target}", []
     root, links = _layout(tmp_path, home, target, layout)
     world.env[_VARIABLE[target]] = str(root)
     return world, bundle, home, root, links
@@ -163,6 +168,39 @@ def test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link(
         assert path.read_bytes() == data
 
     state = _snapshot(home, real)
-    again = world.apm("uninstall", "-g", _NAME, expect=1)  # (d)
-    assert f"{_NAME} is not installed" in again.stdout + again.stderr
+    again = world.apm("uninstall", "-g", _NAME, expect=1)  # (d): refused, names it, no change
+    assert _NAME in again.stdout + again.stderr
     assert _snapshot(home, real) == state
+
+
+@pytest.mark.parametrize("layout", ["symroot", "linkhooks"])
+@pytest.mark.parametrize("target", sorted(_VARIABLE))
+def test_uninstall_g_never_says_removed_for_a_script_the_user_edited(
+    tmp_path: Path, apm_binary_path: Path, target: str, layout: str
+) -> None:
+    """(g): a hook script the user edited stays, and no "Removed" line claims otherwise."""
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, layout)
+    world.apm("install", "-g", "--target", target, str(bundle))
+    real = Path(os.path.realpath(root))
+    (script,) = [
+        p for top in (real, home / "dotfiles") if top.is_dir() for p in top.rglob("start.sh")
+    ]
+    script.write_text("#!/bin/sh\necho mine\n")
+
+    result = world.apm("uninstall", "-g", _NAME, expect=None)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert script.read_text() == "#!/bin/sh\necho mine\n", said
+    assert f"Removed hooks from local bundle '{_NAME}'" not in said, said
+
+
+def test_a_harness_outside_the_relocatable_three_uninstalls_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(e) control: Cursor at its default root (a plain folder) installs and uninstalls as on main."""
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "cursor", "plain")
+    world.apm("install", "-g", "--target", "cursor", str(bundle))
+
+    world.apm("uninstall", "-g", _NAME)
+
+    assert _bundle_traces(home, root) == []

@@ -710,7 +710,8 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
             return None
         path = contained_bundle_path(root, value, (_hooks_dir_prefix("."),))
         return (path, root) if path is not None else None
-    path = contained_bundle_path(project_root, value, _hooks_prefixes(targets))
+    prefixes = _hooks_prefixes(targets)
+    path = contained_bundle_path(project_root, value, prefixes)
     if path is not None:
         return path, project_root
     from apm_cli.install.local_bundle_hook_configs import row_through_user_link
