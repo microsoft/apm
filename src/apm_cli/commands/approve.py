@@ -412,6 +412,10 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
         deny[decl.package_key] = {t: True for t in decl.exec_types}
         allow.pop(_find_matching_key(allow, decl.package_key) or decl.package_key, None)
         allow.pop(_identity(decl), None)
+        for content_key in _bundle_content_keys(manifest, decl.package_key):
+            # A local bundle's exact-content approval admits the same bytes: deny it too.
+            allow.pop(content_key, None)
+            deny[content_key] = {t: True for t in decl.exec_types}
         _rich_info(f"Denied {decl.package_key}: {decl.summary_line()}", symbol="info")
         if decl.original_identity:
             # Deny is safety-positive: the upstream the user named stays denied
@@ -890,7 +894,8 @@ def _approve_bundles(
     if not bundles:
         return
     keys = [bundle.approval_key for bundle in bundles]
-    cleared = [key for key in dict.fromkeys(keys) if key in deny]
+    # A same-store deny by key or by bundle path names these bytes; approving lifts it.
+    cleared = [k for k in deny if k in keys or set(keys) & set(_bundle_content_keys(manifest, k))]
     remaining = {key: value for key, value in deny.items() if key not in cleared}
     # Decide another layer's deny against the store as it would be saved, and
     # refuse before any write: a failed approve changes nothing (#4933).
@@ -999,6 +1004,13 @@ def _reject_quoted_specs(
         )
     if quoted:
         sys.exit(1)
+
+
+def _bundle_content_keys(manifest: Path, package_key: str) -> tuple[str, ...]:
+    """The exact-content keys of the local packed bundle *package_key* names, else ``()``."""
+    from ..install.bundle_trust_keys import declared_bundle_content_keys
+
+    return declared_bundle_content_keys(package_key.split("#", 1)[0], manifest.parent)
 
 
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
@@ -1301,7 +1313,7 @@ def _record_and_save(
     )
     abbreviated: list[str] = []
     for decl in declarations:
-        denied = _same_store_denies(deny, decl)
+        denied = _same_store_denies(manifest, deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
             layer = layer_denied[id(decl)]
             _rich_info(
@@ -1359,11 +1371,12 @@ def _user_flag(user_scope: bool) -> str:
     return "--user " if user_scope else ""
 
 
-def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
-    """Deny keys in the store being written that name *decl*'s package."""
+def _same_store_denies(manifest: Path, deny: dict, decl: ExecutableDeclaration) -> list[str]:
+    """Deny keys in the store being written that name *decl*'s package (for a local
+    bundle also its exact-content key, which ``apm deny`` writes beside the path)."""
     from ..security.executables import _is_content_bound_key, canonical_exec_identity
 
-    keys = {decl.package_key, _identity(decl)}
+    keys = {decl.package_key, _identity(decl), *_bundle_content_keys(manifest, decl.package_key)}
     # Same spellings the deny ladder matches (URL, host, case, version), so a
     # deny that blocks the package is the deny approve clears.
     identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
@@ -1389,7 +1402,7 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
+    lifted = {key for decl in declarations for key in _same_store_denies(manifest, deny, decl)}
     remaining = {key: value for key, value in deny.items() if key not in lifted}
     blocked = _still_denied(
         manifest, declarations, logger=logger, user_scope=user_scope, deny=remaining
@@ -1667,9 +1680,12 @@ def _is_native_plugin(package_type: str | None, package_dir: Path) -> bool:
         return True
     if (package_dir / ".codex-plugin" / "plugin.json").is_file():
         return True
+    from ..claude_plugins.admission import claude_manifest_path
+
+    # The manifest the install's admission parked by, packed root plugin.json included.
     return (
         package_type in (None, "marketplace_plugin")
-        and (package_dir / ".claude-plugin" / "plugin.json").is_file()
+        and claude_manifest_path(package_dir) is not None
     )
 
 

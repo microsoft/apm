@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     BIN_EXECUTABLES_NOT_RETRUSTED,
     BIN_EXECUTABLES_UNTRUSTED,
 )
+from apm_cli.install.bundle_trust_keys import package_trust_keys
 from apm_cli.install.exec_skip_reasons import executable_skip_reason
 from apm_cli.install.plan_admission import (  # noqa: F401 -- re-exported for callers
     _declared_exec_types,
@@ -69,12 +70,12 @@ def check_executable_approval(
     # Executable authorization is bound to the resolver-owned dependency
     # identity. Package manifest metadata is display-only and must not become
     # an alternate security principal.
-    pkg_key = resolve_package_key(package_info, package_name)
-    candidate_keys = [pkg_key]
+    from apm_cli.install.bundle_trust_keys import package_trust_keys
 
-    name_blind = pkg_key.split("#", 1)[0]
-    if name_blind not in candidate_keys:
-        candidate_keys.append(name_blind)
+    pkg_key = resolve_package_key(package_info, package_name)
+    candidate_keys = list(
+        package_trust_keys(package_info, package_name, getattr(ctx, "project_root", None))
+    )
 
     from apm_cli.security.trust import hooks_package_admissible
 
@@ -217,12 +218,6 @@ def native_install(package_info: Any) -> bool:
     return admits_native_plugin(package_info)
 
 
-def _candidate_keys(pkg_key: str) -> list[str]:
-    """Return the approval key and its version-blind form."""
-    name_blind = pkg_key.split("#", 1)[0]
-    return [pkg_key] if name_blind == pkg_key else [pkg_key, name_blind]
-
-
 class ExecPolicyUnavailable(Exception):
     """Org policy could not be read, so the current trust decision is unknown."""
 
@@ -250,12 +245,13 @@ def current_exec_decision(
     """
     from apm_cli.security.trust import package_exec_decision
 
-    key, install, native, types = _declared_exec_types(
+    _key, install, native, types = _declared_exec_types(
         package_info, package_name, whole=whole, skill_hooks=trust_ctx_provider, lock=lock
     )
     if not types:
         return None, ()
-    trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
+    # The keys install judges by (a bundle's exact-content key included): I3.
+    trust, keys = trust_ctx_provider(), package_trust_keys(package_info, package_name, None)
     return package_exec_decision(
         trust, keys, install, types, native=native, withheld=withheld, transitive=transitive
     )
@@ -324,13 +320,12 @@ def withheld_executables(
             if not install_path.is_dir():
                 continue
             try:
-                package_key, install, native, declared = _declared_exec_types(
-                    _build_package_info(dep, install_path), key
-                )
+                info = _build_package_info(dep, install_path)
+                _key, install, native, declared = _declared_exec_types(info, key)
                 exec_types = _recorded_deployed_types(dep, declared)
                 verdicts = package_withheld_verdicts(
                     _trust_ctx() if exec_types else None,
-                    tuple(_candidate_keys(package_key)),
+                    package_trust_keys(info, key, None),
                     install,
                     exec_types,
                     native=native,
@@ -989,7 +984,7 @@ def locked_hook_pin_mismatches(
         found.extend(
             recorded_hook_pin_mismatches(
                 _ctx,
-                tuple(_candidate_keys(pkg_key)),
+                package_trust_keys(package_info, dep.get_unique_key(), None),
                 install_path,
                 package=_strip_version(pkg_key),
                 recorded_status=dep.exec_status,

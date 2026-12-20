@@ -35,6 +35,7 @@ from apm_cli.native_plugins.settings import (
     NativeSettingsError,
     SettingsDeclaration,
     apply_declaration,
+    snapshot_settings,
     write_declaration,
     write_settings_document,
 )
@@ -49,6 +50,20 @@ def test_unparseable_settings_fail_closed_without_a_write(tmp_path: Path) -> Non
     with pytest.raises(NativeSettingsError):
         write_declaration(settings, declaration)
     assert settings.read_text(encoding="utf-8") == "{broken"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_settings_linked_to_a_fifo_are_refused_by_name_without_blocking(tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    settings = tmp_path / "settings.json"
+    settings.symlink_to(pipe)
+    declaration = SettingsDeclaration(_NAME, str(tmp_path), frozenset({"a"}), frozenset())
+
+    for read in (snapshot_settings, lambda path: write_declaration(path, declaration)):
+        with pytest.raises(NativeSettingsError, match=r"that is not a regular file: .*settings"):
+            read(settings)
+    assert settings.is_symlink() and os.readlink(settings) == str(pipe)
 
 
 def test_symlinked_settings_are_written_through_to_their_target(tmp_path: Path) -> None:

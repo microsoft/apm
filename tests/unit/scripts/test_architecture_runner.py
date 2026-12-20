@@ -716,6 +716,7 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-native-bundle-admission
 install-deployment-same-name-claim-seed
 install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
