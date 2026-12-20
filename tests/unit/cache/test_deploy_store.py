@@ -14,6 +14,7 @@ from apm_cli.cache.deploy_store import (
     DEPLOY_BUCKET,
     MAX_DEPLOY_ENTRY_BYTES,
     DeployStore,
+    posix_file_modes,
 )
 from apm_cli.utils.content_hash import canonical_digest, compute_file_hash
 
@@ -113,10 +114,20 @@ def test_a_record_holds_only_under_the_mode_policy_it_was_written_with() -> None
         process_umask.cache_clear()
 
 
+_POSIX_ONLY = pytest.mark.skipif(
+    not posix_file_modes(),
+    reason="POSIX umask legs; Windows covered by the [no-posix-modes] leg",
+)
+
+
 @pytest.mark.parametrize(
     ("umask", "posix", "restores"),
-    [(0o022, True, True), (0o002, True, False), (0o002, False, True), (0o022, False, True)],
-    ids=["posix-0022", "posix-0002", "no-posix-modes-0002", "no-posix-modes-0022"],
+    [
+        pytest.param(0o022, True, True, id="posix-0022", marks=_POSIX_ONLY),
+        pytest.param(0o002, True, False, id="posix-0002", marks=_POSIX_ONLY),
+        pytest.param(0o002, False, True, id="no-posix-modes-0002"),
+        pytest.param(0o022, False, True, id="no-posix-modes-0022"),
+    ],
 )
 def test_a_replay_restores_a_file_only_where_it_reproduces_the_full_runs_mode(
     umask: int, posix: bool, restores: bool
