@@ -122,7 +122,8 @@ class World:
             if hints:
                 with open(log, "a") as fh:
                     fh.write(json.dumps({"cell": os.environ.get("VER_CELL", "?"), "argv": [os.path.basename(str(binary)), *map(str, args)],
-                                         "rc": r.rc, "signalled": r.signalled, "hints": hints}) + "\n")
+                                         "rc": r.rc, "signalled": r.signalled, "hints": hints,
+                                         "lines": [ln.strip() for ln in r.out.splitlines() if any(h in ln for h in hints)]}) + "\n")
         return r
 
     def _run(self, binary, *args, cwd=None, timeout=180, sigint_at=None, env=None):

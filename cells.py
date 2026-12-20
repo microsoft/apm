@@ -14,6 +14,22 @@ from lib import *  # noqa: F403
 CONF_DIR = "/opt/ver/conf"
 
 
+def follow(w, b, text, cwd=None, skip=("apm compile",)):
+    """S-rule (#7324): run every command *text* prints, in printed order, byte-identical (shell quoting
+    removed, nothing added); consecutive duplicates run once. -> [(printed, Result)]."""
+    done, last = [], None
+    for c in printed_commands(text):
+        if c in skip or c == last:
+            continue
+        last = c
+        done.append((c, w.run(b, *hint_argv(c), cwd=cwd)))
+    return done
+
+
+def hints_ok(hs):
+    return bool(hs) and all(r.rc == 0 for _, r in hs)
+
+
 def _conf(name):
     """Exec a CONF fragment (local only, never pushed; see conf/README) into this module, if present."""
     import os as _os
@@ -392,12 +408,12 @@ def a2(b):
         complete = "complete" in u.out.lower() and "incomplete" not in u.out.lower()
         lock_kept = (w.proj / "apm.lock.yaml").exists() and b"pkgmcp" in (w.proj / "apm.lock.yaml").read_bytes()
         d = diff(s0, snapshot(w.proj))
-        r = w.run(b, "uninstall", "./pkgmcp") if "pkgmcp" in (w.proj / "apm.yml").read_text() else w.run(b, "install")
-        conv = not _mcp_has_server(w) and r.rc == 0
+        hs = follow(w, b, x[0] if x else "")  # "Fix the reported target configs, then run 'apm install' ..."
+        conv = hints_ok(hs) and not _mcp_has_server(w)
         ok = u.rc == 1 and len(x) == 1 and not complete and lock_kept and conv
         return ok, u.rc, (
             f"[x]={len(x)} complete-line={complete} lock-kept={lock_kept} lock-bytes-same={lk0 == (w.proj / 'apm.lock.yaml').read_bytes() if (w.proj / 'apm.lock.yaml').exists() else 'n/a'} "
-            f"tree-diff={len(d)} retry-converges={conv} x='{short(x[0], 90) if x else ''}'"
+            f"tree-diff={len(d)} printed={[h for h, _ in hs]} followed-verbatim-reconciles={conv} x='{short(x[0], 90) if x else ''}'"
         )
 
 
@@ -465,12 +481,12 @@ def a5(b):
         d = diff(s0, snapshot(w.proj))
         msg = "Uninstall refused: cleanup cannot prove these tracked files lie outside a local source. Nothing was removed" in u.out
         names = ".claude/rules/doc.md" in u.out
-        remedy = "apm install" in u.out
-        i = w.run(b, "install")
-        r = w.run(b, "uninstall", "./vendor/doc")
+        hs = follow(w, b, u.out)  # "Run 'apm install' to re-resolve the lockfile's local dependencies."
+        remedy = hints_ok(hs)
+        r = w.run(b, "uninstall", "./vendor/doc")  # the user's own command again, not a hint
         done = r.rc == 0 and "Uninstall complete" in r.out and not (w.proj / ".claude/rules/doc.md").exists()
-        ok = u.rc == 1 and not d and msg and names and remedy and i.rc == 0 and done
-        return ok, u.rc, f"tree-diff={d[:2] or 'none'} refusal-msg={msg} names-doc.md={names} remedy={remedy} retry-completes={done}"
+        ok = u.rc == 1 and not d and msg and names and remedy and done
+        return ok, u.rc, f"tree-diff={d[:2] or 'none'} refusal-msg={msg} names-doc.md={names} printed={[h for h, _ in hs]} followed-verbatim-rc0={remedy} retry-completes={done}"
 
 
 # ----------------------------------------------------------------- LINKS
@@ -532,14 +548,26 @@ def _f1_one(b, link):
             fpath = side
         a = w.run(b, "audit", "--ci", timeout=60)
         kept = stat.S_ISFIFO(os.lstat(fpath).st_mode) and (not link or os.path.islink(side))
+        hs = follow(w, b, a.out)  # "Run 'apm install' to re-sync deployed files with the lockfile."
+        a2 = w.run(b, "audit", "--ci", timeout=60) if hs else None
+        synced = hints_ok(hs) and a2 is not None and a2.rc == 0
         ok = a.rc == 1 and a.secs < 10 and "unreadable" in a.out and "unintegrated" in a.out and kept
-        return ok, a.rc, f"secs={a.secs:.1f} timeout={a.timed_out} unreadable={'unreadable' in a.out} unintegrated={'unintegrated' in a.out} fifo-kept={kept}"
+        return ok, a.rc, (f"secs={a.secs:.1f} timeout={a.timed_out} unreadable={'unreadable' in a.out} unintegrated={'unintegrated' in a.out} fifo-kept={kept} "
+                          f"printed={[h for h, _ in hs]} rcs={[r.rc for _, r in hs]} then audit --ci rc={a2.rc if a2 else '-'} re-synced={synced}"
+                          + ("" if synced or a2 is None else f" audit2='{short(' '.join(xlines(a2.out)) or a2.out[-160:], 160)}'")), synced
 
 
 def f1(b):
     r1 = _f1_one(b, False)
     r2 = _f1_one(b, True)
     return r1[0] and r2[0], f"{r1[1]}/{r2[1]}", f"fifo: {r1[2]} | symlink->fifo: {r2[2]}"
+
+
+def f1_hint(b):
+    """S-rule (#7324): audit's printed "Run 'apm install' to re-sync deployed files" followed verbatim must re-sync."""
+    r1 = _f1_one(b, False)
+    r2 = _f1_one(b, True)
+    return r1[3] and r2[3], f"{r1[1]}/{r2[1]}", f"fifo: {r1[2]} | symlink->fifo: {r2[2]}"
 
 
 def _norm(out, w):
@@ -570,6 +598,7 @@ CELLS = {
     "A5": a5,
     "L1": l1,
     "F1": f1,
+    "F1-hint": f1_hint,
 }
 
 
@@ -741,8 +770,10 @@ def a2c(b):
         x = xlines(u.out)
         complete = "complete" in u.out.lower() and "incomplete" not in u.out.lower()
         lock_kept = b"pkgmcp" in (w.proj / "apm.lock.yaml").read_bytes()
-        ok = u.rc == 1 and len(x) == 1 and not complete and lock_kept
-        return ok, u.rc, f"(targets [claude]) [x]={len(x)} complete-line={complete} lock-kept={lock_kept} x='{short(x[0], 90) if x else short(u.out[-120:], 120)}'"
+        hs = follow(w, b, x[0] if x else "")
+        conv = hints_ok(hs) and not _mcp_has_server(w)
+        ok = u.rc == 1 and len(x) == 1 and not complete and lock_kept and conv
+        return ok, u.rc, f"(targets [claude]) [x]={len(x)} complete-line={complete} lock-kept={lock_kept} printed={[h for h, _ in hs]} followed-verbatim-reconciles={conv} x='{short(x[0], 90) if x else short(u.out[-120:], 120)}'"
 
 
 CELLS.update({"A2c": a2c, "D9-7223": d9_7223, "D9-7223w": d9_7223w, "D9-7235": d9_7235})
@@ -938,7 +969,9 @@ def c7230_dist(b):
         a = w.run(b, "audit", "--ci")
         offered = SETTING in a.out or "single-file" in " ".join(_amd(a.out))
         m = re.search(r"Run '(apm compile[^']*)'", a.out)
-        cmd = m.group(1).split()[1:] if m else ["compile"]
+        if not m:
+            return a.rc, offered, "NO-PRINTED-COMMAND", None, _amd(a.out)
+        cmd = hint_argv(m.group(1))
         w.run(b, *cmd)
         a2 = w.run(b, "audit", "--ci")
         return a.rc, offered, " ".join(cmd), a2.rc, _amd(a.out)
@@ -949,7 +982,9 @@ def c7230_check(b):
         w.run(b, "install")
         w.run(b, "compile", "--single-agents")
         r = w.run(b, "compile", "--check")
-        return r.rc, _norm(r.out, w)
+        hs = follow(w, b, r.out, skip=())
+        after = w.run(b, "compile", "--check")
+        return r.rc, _norm(r.out, w), ([h for h, _ in hs], hints_ok(hs) and after.rc == 0)
 
 
 def cross_7230(cand):
@@ -966,12 +1001,12 @@ def cross_7230(cand):
     res["7230-nopolicy"] = (rc == 1 and off and rc2 == 0, f"no APM_POLICY_SOURCE: audit rc={rc} offers-setting={off} after-setting rc={rc2}")
     rc, off, cmd, rc2, row = c7230_dist(C)
     mrc, moff, mcmd, mrc2, _ = c7230_dist(M)
-    ok = rc == 1 and not off and rc2 == 0 and (rc, cmd, rc2) == (mrc, mcmd, mrc2)
+    ok = rc == 1 and not off and rc2 == 0 and cmd != "NO-PRINTED-COMMAND" and (rc, cmd, rc2) == (mrc, mcmd, mrc2)
     res["7230-distributed"] = (ok, f"rc={rc} single-file-suggested={off} printed='apm {cmd}' then audit rc={rc2} | main: rc={mrc} 'apm {mcmd}' then rc={mrc2}")
-    crc, cout = c7230_check(C)
-    mrc, mout = c7230_check(M)
+    crc, cout, (chs, cfix) = c7230_check(C)
+    mrc, mout, _ = c7230_check(M)
     eq = crc == mrc and cout == mout
-    res["7230-check"] = (eq, f"compile --check rc={crc} main rc={mrc} output-equal={eq}" + ("" if eq else f" cand='{short(cout[-150:], 150)}' main='{short(mout[-150:], 150)}'"))
+    res["7230-check"] = (eq and (crc == 0 or cfix), f"compile --check rc={crc} main rc={mrc} output-equal={eq} printed={chs} followed-verbatim-then-check-rc0={cfix}" + ("" if eq else f" cand='{short(cout[-150:], 150)}' main='{short(mout[-150:], 150)}'"))
     return res
 
 
@@ -994,7 +1029,9 @@ def c7234_nonhome(b):
         w.write(".apm/instructions/x.instructions.md", "---\napplyTo: '**'\n---\nx\n")
         a = w.run(b, "audit", "--ci")
         a2 = w.run(b, "audit")
-        return a.rc, _norm(a.out, w), a2.rc, _norm(a2.out, w)
+        hs = follow(w, b, a.out)  # "Run 'apm init --yes' to create apm.yml."
+        made = hints_ok(hs) and (w.proj / "apm.yml").is_file()
+        return a.rc, _norm(a.out, w), a2.rc, _norm(a2.out, w), ([h for h, _ in hs], made)
 
 
 def cross_7234(cand):
@@ -1005,10 +1042,10 @@ def cross_7234(cand):
     hint = "apm init" in cout or "apm init" in cout2
     mhint = "apm init" in mout or "apm init" in mout2
     res["7234-home"] = (ci == 0 and not hint and crc == mrc and crc2 == mrc2, f"install -g rc={ci}; audit --ci rc={crc} (main {mrc}), audit rc={crc2} (main {mrc2}); 'apm init' hint cand={hint} main={mhint}; cand msg='{short(' '.join(xlines(cout)) or cout[-160:], 160)}'")
-    a, ao, b2, bo = c7234_nonhome(C)
-    ma, mao, mb, mbo = c7234_nonhome(M)
+    a, ao, b2, bo, (nhs, made) = c7234_nonhome(C)
+    ma, mao, mb, mbo, _ = c7234_nonhome(M)
     eq = (a, ao, b2, bo) == (ma, mao, mb, mbo)
-    res["7234-nonhome"] = (eq, f"audit --ci rc={a} (main {ma}), audit rc={b2} (main {mb}), outputs byte-equal to main={eq}; 'apm init' in cand={'apm init' in ao + bo}")
+    res["7234-nonhome"] = (eq and made, f"audit --ci rc={a} (main {ma}), audit rc={b2} (main {mb}), outputs byte-equal to main={eq}; printed={nhs} followed-verbatim-creates-apm.yml={made}; 'apm init' in cand={'apm init' in ao + bo}")
     return res
 
 
@@ -1143,15 +1180,17 @@ def p_lockfail(b):
         dep1 = snapshot(w.proj, SKIP + ("apm_modules", "apm.lock.yaml", "apm.yml"))
         lost = diff(dep0, dep1)
         lock_same = lk.read_bytes() == lk0
-        r2 = w.run(b, "prune")
+        hs = follow(w, b, r.out)  # "Run 'apm prune' to finish the filesystem cleanup, then run 'apm audit'."
+        printed = [h for h, _ in hs]
+        r2 = next((res for h, res in hs if h == "apm prune"), None)
         ref_rc, ref = _p50_ref(b)
-        conv = r2.rc == 0 and not diff(ref, snapshot(w.proj, SKIP))
+        conv = r2 is not None and hints_ok(hs) and not diff(ref, snapshot(w.proj, SKIP))
         p = invariants(w, b, None)
         x = xlines(r.out)
         ok = r.rc == 1 and not lost and lock_same and conv and not p and not has_tb(r.out)
-        return ok, f"{r.rc}/{r2.rc}", (
+        return ok, f"{r.rc}/{r2.rc if r2 else '-'}", (
             f"immutable lock: prune rc={r.rc} lock-identical={lock_same} deployed-file diff={lost[:3]} x='{short(x[0] if x else r.out[-120:], 110)}'; "
-            f"after chattr -i rerun rc={r2.rc} == uninterrupted prune={conv}; frozen/audit={p or 'ok'}"
+            f"after chattr -i printed={printed} rcs={[res.rc for _, res in hs]} followed-verbatim == uninterrupted prune={conv}; frozen/audit={p or 'ok'}"
         )
 
 
