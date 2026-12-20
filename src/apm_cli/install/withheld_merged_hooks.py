@@ -140,7 +140,6 @@ def _rendered_keys(
     plain = {
         "claude": formats._to_claude_hook_entries,
         "codex": formats._to_codex_hook_entries,
-        "gemini": formats._to_gemini_hook_entries,
     }
     from apm_cli.install.withheld_hooks import _require_readable_hook_dirs
 
@@ -171,6 +170,8 @@ def _rendered_keys(
                 )
             elif key == "antigravity":
                 native = formats._to_antigravity_hook_entries(entries, event)
+            elif key == "gemini":
+                native = formats._to_gemini_hook_entries(entries, event)
             else:
                 native = plain.get(key, list)(entries)
             for entry in (*native, *formats._legacy_hook_entries(entries, key, event)):
