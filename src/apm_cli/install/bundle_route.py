@@ -226,7 +226,8 @@ def folder_route_fix(*, archive: bool, user_scope: bool = False) -> str:
 
 
 FRONTMATTER_ROOT_FIX = (
-    "Re-run the install at user scope (add -g), where Claude loads the bundle whole as a plugin."
+    "Install it for a Claude target (add claude to targets, with no skills: selection), "
+    "where Claude loads the bundle whole as a native plugin."
 )
 
 
@@ -235,16 +236,18 @@ def withheld_plugin_root_skills(
 ) -> frozenset[str]:
     """Skills of a packed bundle a project install deploys loose that it must withhold.
 
-    A project install loads an ``apm pack`` bundle with a root plugin.json loose,
-    where nothing sets ``${CLAUDE_PLUGIN_ROOT}`` and no route rewrites Markdown: a
-    skill whose frontmatter hook runs from it would be written with the literal
-    variable. Each such skill is withheld and named once with the user-scope route.
+    A Claude target loads an ``apm pack`` bundle with a root plugin.json as a native
+    plugin (D6 = B); a skills: selection or a target without a native harness loads
+    it loose, where nothing sets
+    ``${CLAUDE_PLUGIN_ROOT}`` and no route rewrites Markdown: a skill whose
+    frontmatter hook runs from it would be written with the literal variable. Each
+    such skill is withheld and named once with the Claude route.
     """
-    from ..claude_plugins.admission import claude_manifest_path, loads_whole_at_project
+    from ..claude_plugins.admission import claude_manifest_path
     from .local_bundle_hook_roots import _frontmatter_plugin_root_command
 
     root = Path(package_info.install_path)
-    if user_scope or claude_manifest_path(root) is None or loads_whole_at_project(root):
+    if user_scope or claude_manifest_path(root) is None:
         return frozenset()
     skills = root / "skills"
     withheld = set()

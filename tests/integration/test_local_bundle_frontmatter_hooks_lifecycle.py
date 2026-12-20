@@ -131,8 +131,8 @@ def _bundle(
     return bundle, key
 
 
-def _consumer(world: MarketplacePackWorld, name: str) -> Path:
-    consumer = world.consumer(name, targets=(_TARGET,))
+def _consumer(world: MarketplacePackWorld, name: str, target: str = _TARGET) -> Path:
+    consumer = world.consumer(name, targets=(target,))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, consumer / "apm.yml")
@@ -265,7 +265,8 @@ def test_converted_instruction_with_unreadable_frontmatter_deploys_nothing(
     lock = load_yaml(bundle / "apm.lock.yaml")
     lock["pack"]["bundle_files"][packed] = hashlib.sha256(_BAD_RULES[bad]).hexdigest()
     dump_yaml(lock, bundle / "apm.lock.yaml")
-    consumer = _consumer(world, "rule-consumer")
+    # Copilot deploys instructions verbatim; Cursor converts them (frontmatter read).
+    consumer = _consumer(world, "rule-consumer", target="cursor")
     if approved:
         info = detect_local_bundle(bundle)
         key = local_bundle_approval_key(
@@ -281,7 +282,7 @@ def test_converted_instruction_with_unreadable_frontmatter_deploys_nothing(
     text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
 
     assert "Skipped" in text and "style" in text, text
-    assert [path for root in _ROOTS for path in (consumer / root).rglob("style*")] == []
+    assert list((consumer / ".cursor").rglob("style*")) == []
     lock_path = consumer / "apm.lock.yaml"
     rows = (
         (load_yaml(lock_path) or {}).get("local_deployed_files") or [] if lock_path.exists() else []
@@ -818,17 +819,21 @@ def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_writte
     assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
     named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
     assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
-    assert "Re-run the install at user scope (add -g)" in named[0], text
+    assert (
+        "Install it for a Claude target (add claude to targets, with no skills: selection)"
+        in named[0]
+    ), text
     assert (consumer / _DEPLOYED[other]).is_file(), text
 
 
 def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at_project(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """QL (A) for #7186: a project install loads a packed bundle with a root
-    plugin.json loose, where nothing sets ${CLAUDE_PLUGIN_ROOT}; a skill whose
-    frontmatter hook runs from it is withheld and named once with the -g route,
-    so no deployed file carries the literal variable. The rest still installs."""
+    """QL (A) for #7186: a project install with a skills: selection loads a packed
+    bundle with a root plugin.json loose (D6 = B: otherwise it is a native plugin),
+    where nothing sets ${CLAUDE_PLUGIN_ROOT}; a skill whose frontmatter hook runs
+    from it is withheld and named once with the Claude route, so no deployed file
+    carries the literal variable. The rest still installs."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, _ = _bundle(world, tmp_path, "skill")
     packed = bundle / _PACKED["skill"]
@@ -836,9 +841,9 @@ def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at
     lock = load_yaml(bundle / "apm.lock.yaml")
     lock["pack"]["bundle_files"][_PACKED["skill"]] = hashlib.sha256(packed.read_bytes()).hexdigest()
     dump_yaml(lock, bundle / "apm.lock.yaml")
-    consumer = world.consumer("declared-root-skill", targets=("claude",))
+    consumer = world.consumer("declared-root-skill", targets=(_TARGET,))
     manifest = load_yaml(consumer / "apm.yml")
-    manifest["dependencies"] = {"apm": [{"path": str(bundle)}]}
+    manifest["dependencies"] = {"apm": [{"path": str(bundle), "skills": ["*"]}]}
     dump_yaml(manifest, consumer / "apm.yml")
 
     result = world.apm(consumer, "install")
@@ -847,7 +852,10 @@ def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at
     warned = [line for line in text.splitlines() if line.lstrip().startswith("[!]")]
     assert len(warned) == 1, text
     assert "Skipped skill 'hs'" in warned[0] and "${CLAUDE_PLUGIN_ROOT}" in warned[0], text
-    assert "Re-run the install at user scope (add -g)" in warned[0], text
+    assert (
+        "Install it for a Claude target (add claude to targets, with no skills: selection)"
+        in warned[0]
+    ), text
     assert not (consumer / _DEPLOYED["skill"]).exists(), text
     assert (consumer / _DEPLOYED["command"]).is_file(), text
     literal = [
