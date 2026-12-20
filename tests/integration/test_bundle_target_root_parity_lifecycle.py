@@ -19,6 +19,8 @@ OWNER: install/phases/targets.py ``target_roots_to_create``.
 
 from __future__ import annotations
 
+import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -62,9 +64,10 @@ _NO_USER_HOOKS = sorted(
 
 def _producer(world: MarketplacePackWorld, target: str, *, hooks: bool = True) -> Path:
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
-    targets = sorted({"claude", "copilot", "codex", target})
+    # Packed for the one target under test: Cursor refuses hooks it would also import
+    # from Claude, so a package declaring both is refused (hook_cursor_preflight.py).
     manifest = (producer / "apm.yml").read_text(encoding="utf-8")
-    write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{', '.join(targets)}]"))
+    write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
     if not hooks:
         shutil.rmtree(producer / ".apm" / "hooks")
     return producer
@@ -157,7 +160,10 @@ def test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks(
     assert root.is_dir() and hooks, evidence(installed)
     # The dry run lists exactly the install's write set, the hook writes included.
     assert _plan(world, planned) == _written(world, before), evidence(planned)
-    assert "not a primitive file APM deploys" not in installed.stdout, evidence(installed)
+    # A packed path named as skipped is never one the install deploys (#7308).
+    written = {w.as_posix() for w in _written(world, before)}
+    for skipped in re.findall(r"Skipped packed bundle path '([^']+)'", installed.stdout):
+        assert not [w for w in written if w.endswith(f"/{skipped}")], evidence(installed)
     again = _state(world)
     _install(world, bundle, flag)
     assert not {
@@ -197,6 +203,10 @@ def test_the_registry_route_creates_the_same_root(
     """
     world, _bundle = _world(tmp_path / "registry", apm_binary_path, target)
     producer = world.isolated.work_root / "hookpkg"
+    parked = _apm(world, "install", "-g", str(producer), expect=0)
+    # The executables gate parks the package's hooks; run the approval it prints.
+    (hint,) = re.findall(r"Run '(apm approve -g [^']+)'", parked.stdout + parked.stderr)
+    _apm(world, *shlex.split(hint)[1:], expect=0)
     installed = _apm(world, "install", "-g", str(producer), expect=0)
     bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
     bundled = _install(bundled_world, bundle, [])
