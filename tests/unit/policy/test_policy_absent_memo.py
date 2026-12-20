@@ -102,7 +102,8 @@ def test_a_policy_published_between_runs_is_found_by_the_next_run(server, tmp_pa
 
 
 def test_errors_are_never_reused(server, tmp_path):
-    server.exc = requests.exceptions.Timeout("slow")
+    # A refused connection: a timed-out host is remembered per command instead (#7222).
+    server.exc = requests.exceptions.ConnectionError("refused")
     with invocation_scope():
         first = _discover(tmp_path)
         fetched = len(server.urls)
