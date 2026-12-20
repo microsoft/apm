@@ -567,7 +567,7 @@ def test_retirement_stays_within_its_scope(tmp_path: Path, apm_binary_path: Path
     [
         pytest.param(["codex"], ["codex"], "skill", ".agents/skills/hs/SKILL.md", id="codex-skill"),
         pytest.param(
-            ["claude"], ["copilot"], "command", ".claude/commands/run.md", id="retargeted"
+            ["copilot"], ["codex"], "command", ".github/prompts/run.prompt.md", id="retargeted"
         ),
     ],
 )
@@ -631,13 +631,13 @@ def test_an_unresolvable_user_root_is_named_and_leaves_other_bundles_alone(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
     home = world.isolated.home
-    (home / ".claude").mkdir(exist_ok=True)
-    write(home / ".apm" / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [claude]\n")
+    (home / ".copilot").mkdir(exist_ok=True)
+    write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\ntargets: [{_TARGET}]\n")
     manifest = load_yaml(home / ".apm" / "apm.yml")
     manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(manifest, home / ".apm" / "apm.yml")
     world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy")
-    user_file = home / ".claude" / "commands" / "run.md"
+    user_file = home / ".copilot" / "prompts" / "run.prompt.md"
     assert user_file.is_file()
     for mount in ("OneDrive-Org", "OneDrive-SharedLibraries-Team"):
         (home / "Library" / "CloudStorage" / mount).mkdir(parents=True)
@@ -676,25 +676,25 @@ def test_a_fifo_in_the_pack_list_is_refused_by_name_without_blocking(
     assert stat.S_ISFIFO(packed.lstat().st_mode)
 
 
-def test_withdrawal_retires_hooked_markdown_under_a_relocated_claude_root(
+def test_withdrawal_retires_hooked_markdown_under_a_relocated_copilot_root(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5289: user scope with CLAUDE_CONFIG_DIR outside HOME records absolute rows;
+    """#5289: user scope with COPILOT_HOME outside HOME records absolute rows;
     the re-check keeps a granted file and retires a revoked one, dropping its row."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, "command")
-    claude_root = tmp_path / "relocated-claude"
-    claude_root.mkdir()
-    world.env["CLAUDE_CONFIG_DIR"] = str(claude_root)
+    copilot_root = tmp_path / "relocated-copilot"
+    copilot_root.mkdir()
+    world.env["COPILOT_HOME"] = str(copilot_root)
     home = world.isolated.home
     user_manifest_path = home / ".apm" / "apm.yml"
-    write(user_manifest_path, "name: user\nversion: 0.1.0\ntargets: [claude]\n")
+    write(user_manifest_path, f"name: user\nversion: 0.1.0\ntargets: [{_TARGET}]\n")
     user_manifest = load_yaml(user_manifest_path)
     user_manifest["executables"] = {"allow": {key: {"hooks": True}}}
     dump_yaml(user_manifest, user_manifest_path)
     world.apm(world.isolated.work_root, "install", "-g", str(bundle), "--no-policy")
-    hooked = claude_root / "commands" / "run.md"
-    plain = claude_root / "skills" / "hs" / "SKILL.md"
+    hooked = copilot_root / "prompts" / "run.prompt.md"
+    plain = copilot_root / "agents" / "helper.agent.md"
     assert hooked.is_file() and plain.is_file()
     lock_path = home / ".apm" / "apm.lock.yaml"
     assert hooked.as_posix() in (load_yaml(lock_path).get("local_deployed_files") or [])

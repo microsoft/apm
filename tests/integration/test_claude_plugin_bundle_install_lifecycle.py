@@ -163,8 +163,11 @@ def _scope_root(world: _World, project: Path | None) -> Path:
     return world.home if project is None else project
 
 
-def _install(world: _World, project: Path | None, bundle: Path, *, declared: bool):
-    """Install *bundle* imperatively, or declare it and install (project or user scope)."""
+def _install(
+    world: _World, project: Path | None, bundle: Path, *, declared: bool, loose: bool = False
+):
+    """Install *bundle* imperatively, or declare it and install (project or user scope);
+    *loose* declares it with ``skills: ["*"]``, the declared route's loose opt-out."""
     scope: list[str] = []
     if project is None:
         scope = ["-g"]
@@ -177,11 +180,16 @@ def _install(world: _World, project: Path | None, bundle: Path, *, declared: boo
     if declared:
         manifest.write_text(
             "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
-            f"dependencies:\n  apm:\n    - {_spec(bundle, project)}\n",
+            f"dependencies:\n  apm:\n    - {_declared(bundle, project, loose)}\n",
             encoding="utf-8",
         )
         return world.apm(cwd, "install", *scope, "--no-policy")
     return world.apm(cwd, "install", *scope, "--no-policy", "--target", "claude", str(bundle))
+
+
+def _declared(bundle: Path, project: Path | None, loose: bool) -> str:
+    spec = _spec(bundle, project)
+    return json.dumps({"path": spec, "skills": ["*"]}) if loose else spec
 
 
 def _spec(bundle: Path, project: Path | None) -> str:
@@ -258,12 +266,15 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
     bundle = world.pack(hooked=hooked, root_mcp=True)
     project = None if scope == "user" else world.project("consumer")
     root = _scope_root(world, project)
+    # D6 = B: a project bundle with a root plugin.json loads natively on the declared
+    # route; its loose leg is the same bundle declared with skills: ["*"].
+    loose = not (hooked or project is None)
 
-    result = _install(world, project, bundle, declared=True)
+    result = _install(world, project, bundle, declared=True, loose=loose)
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    if hooked or project is None:  # native: Claude reads the server from the plugin root
+    if not loose:  # native: Claude reads the server from the plugin root
         # #7152: at user scope the hook-less bundle's sealed root plugin.json admits it.
         plugin_mcp = root / ".agents" / "plugins" / _PLUGIN / ".mcp.json"
         assert "pack-mcp" in json.loads(plugin_mcp.read_text(encoding="utf-8"))["mcpServers"]

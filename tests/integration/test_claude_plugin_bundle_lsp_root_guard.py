@@ -6,6 +6,9 @@ writes an unresolved ``${CLAUDE_PLUGIN_ROOT}``. The MCP twin lives in
 approved bundle LSP server run from the plugin root is skipped and named, never
 written with the variable unresolved. A bundle MCP server the route cannot read
 (a url without a type) is likewise named, never dropped silently (#6826 FZzyI).
+
+D6 = B: Claude targets take the native route; the loose route's contract is proven on
+Copilot, so these cells install with ``--target copilot``.
 """
 
 from __future__ import annotations
@@ -76,7 +79,7 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     # server parks for a real approval instead of deploying with the gate off.
     manifest = project / "apm.yml"
     manifest.write_text(manifest.read_text(encoding="utf-8") + "executables: {}\n", "utf-8")
-    argv = ("install", "--no-policy", "--target", "claude", str(bundle))
+    argv = ("install", "--no-policy", "--target", "copilot", str(bundle))
 
     first = world.apm(project, *argv)
     assert first.returncode == 0, _evidence(first)
@@ -91,19 +94,19 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     said = result.stdout + result.stderr  # the approved install alone
     assert "Skipped LSP server 'pack-lsp'" in said, _evidence(result)
     assert f"it runs from {_VARIABLE}, which only a registered Claude plugin sets" in said
-    written = project / ".claude" / "skills" / "apm-lsp" / ".claude-plugin" / "plugin.json"
+    written = project / ".github" / "lsp.json"
     config = written.read_text(encoding="utf-8")
     assert "ok-lsp" in config, (config, _evidence(result))
     assert "pack-lsp" not in config, config
     assert _unresolved(project) == [], (_unresolved(project), _evidence(result))
-    assert (project / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+    assert (project / ".agents" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
 
 
 def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A bundle server with a command and no type is stdio, as the declared plugin
-    parser reads it, and the Claude config records it with ``"type": "stdio"``; a url
+    parser reads it, and the Copilot config records it with ``"type": "stdio"``; a url
     without a type is not inferred (#6826)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "url-source"
@@ -126,7 +129,7 @@ def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
     (bundle,) = sorted((source / "dist").glob("rh-url-*"))
     project = world.project("consumer")
 
-    result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+    result = world.apm(project, "install", "--no-policy", "--target", "copilot", str(bundle))
 
     assert result.returncode == 0, _evidence(result)
     written = project / ".mcp.json"
