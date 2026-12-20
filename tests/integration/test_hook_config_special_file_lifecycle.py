@@ -355,6 +355,13 @@ def test_bundle_install_refuses_a_hook_config_linked_to_a_fifo(
 
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
-    assert "Refusing to merge hooks" in text and "settings.json" in text, text
+    # One owner speaks (I9): a project's linked native settings is refused before anything
+    # reads it (#7186); a user's settings link stays the hook merge's to refuse.
+    linked = f"Refusing to change native plugin state through a symlink: {config}"
+    merged = "Refusing to merge hooks"
+    if scope == "user":
+        assert merged in text and "settings.json" in text and linked not in text, text
+    else:
+        assert text.count(linked) == 1 and merged not in text, text
     assert _full_state(base) == before
     assert stat.S_ISFIFO((tmp_path / "pipe").lstat().st_mode)

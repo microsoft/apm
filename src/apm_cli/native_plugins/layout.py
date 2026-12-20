@@ -44,7 +44,8 @@ def plugins_root(deploy_root: Path) -> Path:
 
 def _checked(root: Path, path: Path) -> Path:
     ensure_path_within(path, root)
-    if root.exists() and has_symlink_component(root.parent, path):
+    # A dangling link is no folder either: refused by name, never an errno (#7186).
+    if (root.exists() or root.is_symlink()) and has_symlink_component(root.parent, path):
         raise NativeLayoutError(f"Refusing to change native plugin state through a symlink: {path}")
     return path
 

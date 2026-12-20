@@ -17,6 +17,7 @@ OWNER: integration/hook_bundle.py ``hook_containment_root``.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -545,26 +546,68 @@ def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
     assert _native_state(world) == settled
 
 
-def test_an_outside_home_codex_home_is_treated_alike_by_both_routes(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("case", ["plain-outside-home", "holds-home", "relative"])
+def test_a_codex_home_is_decided_alike_by_the_loose_and_the_native_route(
+    tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
-    """-g --target codex with CODEX_HOME outside HOME: the native route and the loose
-    (local-bundle) route decide that home alike, dry run and install agreeing, and write
-    the same files into it (#7186; the admitted relocated root of #7229)."""
-    outcomes = []
-    for route in ("native", "loose"):
-        world, bundle, _root, cwd, flags = _native_world(tmp_path / route, apm_binary_path, "user")
-        profile = world.home.parent / "codex-profile"
-        profile.mkdir()
-        world.env["CODEX_HOME"] = str(profile)
-        alias = ("--as", "rh-pack") if route == "loose" else ()
-        args = ("install", *flags, "--target", "codex", *alias)
+    """-g with CODEX_HOME relocated: the loose route (--target codex) and the native route
+    (--target claude,codex) decide that home alike, as main does, and each one's dry run
+    agrees with its install: a plain folder outside HOME is accepted; a folder holding HOME
+    or a relative path is refused before anything is written (#7186)."""
+    outcomes = {}
+    for route, targets in (("loose", "codex"), ("native", "claude,codex"), ("declared", "")):
+        world, bundle, root, cwd, flags = _native_world(tmp_path / route, apm_binary_path, "user")
+        if route == "declared":  # the bundle in ~/.apm/apm.yml, installed by a bare -g
+            write(
+                world.home / ".apm" / "apm.yml",
+                "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n"
+                f"dependencies:\n  apm:\n    - {bundle}\n",
+            )
+        if case == "plain-outside-home":
+            profile = world.home.parent / "codex-profile"
+            profile.mkdir()
+            world.env["CODEX_HOME"] = str(profile)
+        elif case == "holds-home":
+            world.env["CODEX_HOME"] = str(world.home.parent)
+        else:
+            world.env["CODEX_HOME"] = "codex-profile"
+        args = ("install", *flags, *(("--target", targets, str(bundle)) if targets else ()))
         before = _native_state(world)
-        planned = world.apm(cwd, *args, "--dry-run", str(bundle))
+
+        planned = world.apm(cwd, *args, "--dry-run")
         assert _native_state(world) == before, _said(planned)
-        installed = world.apm(cwd, *args, str(bundle))
-        assert planned.returncode == installed.returncode, _said(planned) + _said(installed)
-        assert _failures(planned)[:1] == _failures(installed)[:1], _said(installed)
-        written = sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*"))
-        outcomes.append((installed.returncode, written))
-    assert outcomes[0] == outcomes[1], outcomes
+        installed = world.apm(cwd, *args)
+
+        if route == "declared" and installed.returncode:
+            # #7294's preview contract: the dry run names the install's refusal once.
+            failed = _failures(installed)[0].removeprefix("[x] ")
+            cause = " ".join(failed.removeprefix("Error installing dependencies: ").split())
+            assert planned.returncode == 0, _said(planned)
+            assert _said(planned).count(f"[!] Would fail: {cause}") == 1, (cause, _said(planned))
+        else:
+            assert planned.returncode == installed.returncode, (_said(planned), _said(installed))
+        native = root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json"
+        if case == "plain-outside-home":
+            assert installed.returncode == 0, _said(installed)
+            assert any(p.is_file() for p in profile.rglob("*")), _said(installed)
+            assert not (world.home / ".codex").exists(), _said(installed)
+            assert native.is_file() is (route != "loose"), _said(installed)
+            outcomes[route] = (0, ())
+            continue
+        assert installed.returncode == 1, _said(installed)
+        if route != "declared":
+            assert _failures(planned)[:1] == _failures(installed)[:1] != [], _said(planned)
+        assert _native_state(world) == before, _said(installed)
+        outcomes[route] = (1, tuple(_failures(installed)[:1]))
+    if case != "plain-outside-home":
+        # One owner's cause for every route: the folder it names may differ (the loose route
+        # names the hooks folder, the native route the home), the decision does not.
+        causes = {
+            re.sub(r"Path '[^']*' resolves to '[^']*'", "Path <P>", line).replace(
+                str(tmp_path / route), "<W>"
+            )
+            for route, (_, lines) in outcomes.items()
+            for line in lines
+        }
+        assert len(causes) == 1, outcomes
+    assert len({code for code, _ in outcomes.values()}) == 1, outcomes

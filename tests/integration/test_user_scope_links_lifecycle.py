@@ -1101,12 +1101,16 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
         named = _root(target)
     else:
         named = f"{_root(target)}/{_config(target)}"
-    named_target = os.readlink(home / named)
-    refusal = (
-        f"Refusing deployment through a symlinked path component: {named} -> {named_target}. It is a symlink "
-        "loop: point it at a real directory or file, or remove it, then retry."
-    )
-    assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
+    # A chain may be entered at any member, depending on how the walk resolves it: the
+    # refusal names ONE member of the loop, once (R81a: the link, that it loops, the way out).
+    members = [named, "a", "b"] if cycle.endswith("chain") else [named]
+    refusals = [
+        f"Refusing deployment through a symlinked path component: {member} -> "
+        f"{os.readlink(home / member)}. It is a symlink loop: point it at a real directory "
+        "or file, or remove it, then retry."
+        for member in members
+    ]
+    assert sum(text.count(refusal) for refusal in refusals) == 1, text
 
 
 def _unusable_cursor_config_link(world: ReplayWorld, kind: str) -> tuple[Path, Path]:

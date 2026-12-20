@@ -992,6 +992,9 @@ def refuse_mcp_owner_conflicts(
         if (existing := held.get(name)) is not None and existing != owner_token
     }
     if conflicts:
+        from apm_cli.integration.mcp_config_view import mcp_conflict_details
+
         raise ValueError(
-            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
+            "Bundle MCP server name conflicts with another owner: "
+            + mcp_conflict_details({name: held[name] for name in conflicts}, owner_token)
         )

@@ -36,7 +36,11 @@ def route_bundle(
         return bundle_info, False
     clean_up_on_exit(ctx, bundle_info)
     _refuse_unloadable(bundle_info, path, targets, global_)
-    _refuse_unusable_harness_homes(global_)
+    from ..core.scope import InstallScope
+
+    names = frozenset(getattr(target, "name", None) for target in targets) - {None}
+    _refuse_unusable_harness_homes(names, global_)
+    _refuse_linked_native_state(InstallScope.USER if global_ else InstallScope.PROJECT)
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
@@ -189,14 +193,33 @@ def refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any
     key = (str(scope), str(getattr(apm_package, "package_path", "")), local, repr(cli_target))
     if memo is not None and key in memo:
         return  # this command already checked the same declarations
+    import click
+
     try:
         _refuse_declared_bundle_servers(scope, apm_package, cli_target)
     except ValueError as exc:
-        import click
-
-        raise click.ClickException(str(exc)) from exc
+        raise _preflight_refusal(str(exc)) from exc
+    except click.ClickException as exc:  # the linked native state's refusal
+        raise _preflight_refusal(exc.message) from exc
     if memo is not None:
         memo[key] = True
+
+
+_PREFLIGHT_REFUSAL = "apm_declared_bundle_preflight"
+
+
+def _preflight_refusal(message: str) -> Exception:
+    import click
+
+    refusal = click.ClickException(message)
+    setattr(refusal, _PREFLIGHT_REFUSAL, True)
+    return refusal
+
+
+def declared_preflight_refusal(error: BaseException) -> str | None:
+    """The cause of a declared bundle's preflight refusal, else None: the dry run names it
+    once as "[!] Would fail:", as the install refuses it (#7294's preview contract)."""
+    return getattr(error, "message", None) if getattr(error, _PREFLIGHT_REFUSAL, False) else None
 
 
 def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any) -> None:
@@ -219,12 +242,17 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         if getattr(dependency, "is_local", False) and dependency.local_path
     ]
     # No local dependency, no Claude: nothing to probe, no target resolution either.
-    if not declared or not _reaches_claude(scope, apm_package, cli_target):
+    if not declared:
+        return
+    reached = _reaches_claude(scope, apm_package, cli_target)
+    if not reached:
         return
     bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
-    if bundles:
-        _refuse_linked_native_state(scope)
     global_ = is_user_scope(scope)
+    if bundles:
+        # The named route's preflights, in the preview too: the dry run refuses alike.
+        _refuse_linked_native_state(scope)
+        _refuse_unusable_harness_homes(reached, global_)
     for path in bundles:
         info = _declared_bundle(path)
         if info is None:
@@ -252,16 +280,18 @@ def _refuse_linked_native_state(scope: Any) -> None:
         raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 
 
-def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> bool:
-    """Whether this run deploys to Claude or its MCP services write Claude's servers: the
-    deploy targets, and the MCP write set its one owner resolves (team_service_decision,
-    which may fall back to the team set for a personal --target)."""
+def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> frozenset[str]:
+    """The run's deploy target names (with Claude) when it deploys to Claude or its MCP
+    services write Claude's servers, else empty: the deploy targets, and the MCP write set
+    its one owner resolves (team_service_decision, which may fall back to the team set for a
+    personal --target)."""
     from types import SimpleNamespace
 
     from ..core.scope import get_deploy_root, is_user_scope
     from ..core.target_detection import resolve_package_target_decision
     from ..integration.targets import resolve_targets
     from ..native_plugins.scopes import CLAUDE
+    from ..utils.path_security import PathTraversalError
     from .overlay_services import team_service_decision
 
     root, global_ = get_deploy_root(scope), is_user_scope(scope)
@@ -276,10 +306,14 @@ def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> bool:
         )
         deploys = resolve_targets(root, global_, decision.value, create_config=False)
         writes = team_service_decision(SimpleNamespace(project_root=root), decision, apm_package)
+    except PathTraversalError:
+        raise  # an unusable harness home (a relative CODEX_HOME): the install's own refusal
     except Exception:
-        return False  # the pipeline names an unreadable manifest
+        return frozenset()  # the pipeline names an unreadable manifest
     names = {getattr(target, "name", None) for target in deploys}
-    return CLAUDE in names or CLAUDE in _decision_names(writes)
+    if CLAUDE in names or CLAUDE in _decision_names(writes):
+        return frozenset({*names, CLAUDE} - {None})
+    return frozenset()
 
 
 def _decision_names(decision: Any) -> set[str]:
@@ -375,16 +409,18 @@ def declared_package(packages: tuple[str, ...], declared: bool) -> tuple[str, ..
     return (f"./{argument}",)
 
 
-def _refuse_unusable_harness_homes(global_: bool) -> None:
+def _refuse_unusable_harness_homes(names: frozenset[str], global_: bool) -> None:
     """A relocated harness home the hook containment owner refuses (the filesystem root,
     or a folder holding HOME) fails the native route before any preview or write, as it
-    fails the loose route (#7186). The settings owner asks that owner for each harness."""
+    fails the loose route (#7186): every home a variable may relocate among the targets
+    this run writes (Codex's too), asked through the one owner, harness_user_root."""
     if not global_:
         return
-    from ..native_plugins.scopes import HARNESSES, settings_path
+    from ..integration.user_root_paths import USER_ROOT_VARIABLES
+    from ..native_plugins.scopes import harness_user_root
 
-    for harness in HARNESSES:
-        settings_path(harness, user_scope=True, project_root=Path.home())
+    for harness in sorted(names & set(USER_ROOT_VARIABLES)):
+        harness_user_root(harness)
 
 
 def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_: bool) -> None:

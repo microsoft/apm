@@ -862,6 +862,27 @@ def bundle_mcp_owner_token(owner: str) -> str:
     return f"{BUNDLE_MCP_OWNER_PREFIX}{owner}"
 
 
+def _mcp_owner_label(owner: str) -> str:
+    """The package or bundle an ``mcp_config_provenance`` token names, for the user."""
+    if owner == "parked:":
+        return "a dependency whose server is not yet approved"
+    if owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
+        return f"the bundle {owner[len(BUNDLE_MCP_OWNER_PREFIX) :]}"
+    return owner
+
+
+def mcp_conflict_details(held: dict[str, str], declaring: str) -> str:
+    """What follows the MCP server-name refusal: each name with the package that holds it,
+    the bundle that declares it again, and the way out (#7186)."""
+    details = ", ".join(
+        f"{name} (owned by {_mcp_owner_label(held[name])})" for name in sorted(held)
+    )
+    return (
+        f"{details}, declared again by {_mcp_owner_label(declaring)}. Rename the server in "
+        "the bundle or remove the owning package; --force does not transfer ownership."
+    )
+
+
 def _granted_bundle_servers(
     owned: dict[str, str], admission: McpAdmission, modules_root: Path
 ) -> dict[str, str]:

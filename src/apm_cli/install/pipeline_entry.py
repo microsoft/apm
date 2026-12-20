@@ -104,6 +104,12 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
     ):
         raise
     except Exception as exc:  # unreachable source, network, or resolver failure
+        from apm_cli.install.bundle_route import declared_preflight_refusal
+
+        cause = declared_preflight_refusal(exc)
+        if cause is not None:  # a refusal the install raises, not an incomplete preview
+            logger.warning(f"Would fail: {cause}")
+            return None
         message = str(exc) or type(exc).__name__
         logger.verbose_detail(f"Dry-run resolution stopped: {message}")
         return PipelinePreview(

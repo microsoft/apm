@@ -4,8 +4,9 @@
 user home (``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME``), and contains a relocated one
 through ``integration/hook_bundle.hook_containment_root``, the owner the bundle
 route asks. The settings file, Claude's marketplace registry and the Copilot home
-read it; ``install/bundle_route.py`` asks it for every harness before any preview or
-write, so the dry run and the install refuse an unusable home alike. No other Claude
+read it; ``install/bundle_route.py`` asks it for every relocatable home among the run's
+targets (Codex's too, never a fixed list) before any preview or write, so the dry run and
+the install refuse an unusable home alike. No other Claude
 native module resolves a harness user root itself. ``copilot_plugins`` keeps the
 registry-delegated ``resolve_user_root("copilot")`` (registry_delegation.
 harness_user_root_resolution); its settings path is the owner's.
@@ -32,8 +33,10 @@ _EDGES = {
     ),
     "src/apm_cli/native_plugins/claude_marketplaces.py": ("return harness_user_root(CLAUDE)",),
     "src/apm_cli/install/bundle_route.py": (
-        "    _refuse_unusable_harness_homes(global_)",
-        "settings_path(harness, user_scope=True, project_root=Path.home())",
+        "    _refuse_unusable_harness_homes(names, global_)",
+        "        _refuse_unusable_harness_homes(reached, global_)",
+        "for harness in sorted(names & set(USER_ROOT_VARIABLES)):",
+        "        harness_user_root(harness)",
     ),
 }
 _NATIVE_PACKAGES = (

@@ -310,29 +310,76 @@ def test_a_linked_claude_settings_file_is_refused_in_a_project_and_followed_for_
     assert str(real) in said or "~/dotfiles/settings.json" in said, said
 
 
+@pytest.mark.parametrize("targets", ["claude", "claude, copilot"])
+@pytest.mark.parametrize("kind", ["apm-tree", "dangling"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_linked_native_plugins_folder_is_refused_before_anything_is_written(
-    tmp_path: Path, apm_binary_path: Path, scope_name: str
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, kind: str, targets: str
 ) -> None:
     """I7 (#7186): the folder a native install would change, .agents/plugins, reached
-    through a link is refused before any write. No lock, .gitignore, skill or
-    settings file appears, and the link and its target stay as they were."""
+    through a link (into APM's own tree, or dangling) is refused before any write, by the
+    dry run and the install alike, naming the link once. No lock, .gitignore, skill, hook,
+    MCP or settings file appears, and the link and its target stay as they were."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = scope.world.pack()[0]
-    # Claude and Copilot: a run that reaches the native declaration has written skills.
-    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
+    scope.manifest.write_text(f"name: c\nversion: 1.0.0\ntargets: [{targets}]\n", "utf-8")
     target = (scope.world.home / ".apm" / "linked") if scope.user else (tmp_path / "elsewhere")
-    target.mkdir(parents=True)
+    if kind == "apm-tree":
+        target.mkdir(parents=True)
     link = scope.root / ".agents" / "plugins"
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(target, target_is_directory=True)
-    before = _regular_files(scope.root, scope.world.home, target)
+    roots = (scope.root, scope.world.home, tmp_path / "elsewhere")
+    before = _regular_files(*roots)
+    refusal = "Refusing to change native plugin state through a symlink"
 
-    refused = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    for extra in (("--dry-run",), ()):
+        result = scope.apm("install", *scope.flags, "--no-policy", *extra, str(bundle))
 
-    said = " ".join((refused.stdout + refused.stderr).split())
-    assert refused.returncode == 1, _evidence(refused)
-    assert said.count("Refusing to change native plugin state through a symlink") == 1, said
-    assert _regular_files(scope.root, scope.world.home, target) == before, _evidence(refused)
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 1, _evidence(result)
+        assert said.count(refusal) == 1, said
+        assert "Errno" not in said, said
+        assert _regular_files(*roots) == before, said
+        assert link.is_symlink() and os.readlink(link) == str(target)
+    if kind == "dangling":
+        assert not target.exists()
+    else:
+        assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", ["apm-tree", "dangling"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_declared_bundle_dry_run_names_the_linked_plugins_folder_refusal(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, kind: str
+) -> None:
+    """#7294's preview contract on the declared route (#7186): with the bundle in apm.yml
+    and .agents/plugins reached through a link, the install refuses it before any write
+    and its dry run names the same cause once as "[!] Would fail:", writing nothing."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = scope.world.pack()[0]
+    scope.manifest.write_text(
+        f"name: c\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - {bundle}\n",
+        "utf-8",
+    )
+    target = (scope.world.home / ".apm" / "linked") if scope.user else (tmp_path / "elsewhere")
+    if kind == "apm-tree":
+        target.mkdir(parents=True)
+    link = scope.root / ".agents" / "plugins"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    roots = (scope.root, scope.world.home, tmp_path / "elsewhere")
+    before = _regular_files(*roots)
+    cause = f"Native plugin declaration failed: Refusing to change native plugin state through a symlink: {link}"
+
+    planned = scope.apm("install", *scope.flags, "--no-policy", "--dry-run")
+    installed = scope.apm("install", *scope.flags, "--no-policy")
+
+    dry = " ".join((planned.stdout + planned.stderr).split())
+    real = " ".join((installed.stdout + installed.stderr).split())
+    assert planned.returncode == 0, dry
+    assert dry.count(f"[!] Would fail: {cause}") == 1, dry
+    assert installed.returncode == 1, real
+    assert real.count(cause) == 1 and "Errno" not in real, real
+    assert _regular_files(*roots) == before, real
     assert link.is_symlink() and os.readlink(link) == str(target)
-    assert list(target.iterdir()) == [], _evidence(refused)

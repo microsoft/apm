@@ -200,6 +200,10 @@ def test_a_native_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
 
     assert result.returncode == 1, _evidence(result)
     assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
+    if package == "p-exec":  # the refusal names who holds the name and who declares it again
+        said = " ".join((result.stdout + result.stderr).split())
+        owner = _owners(world)["mcp_config_provenance"][server]
+        assert f"{server} (owned by {owner}), declared again by the bundle " in said, said
     after = _tree(world.project)
     assert after == before, sorted(
         name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
