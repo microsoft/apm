@@ -403,12 +403,19 @@ def _fence_ssh_port(dep_ref, plan: TransportPlan) -> TransportPlan:
 
     if dep_ref is None or not ssh_derived_https_port(dep_ref):
         return plan
-    attempts = [
-        replace(attempt, use_token=False, anonymous=True)
-        if attempt.scheme in ("https", "http")
-        else attempt
-        for attempt in plan.attempts
-    ]
+    attempts: list[TransportAttempt] = []
+    for attempt in plan.attempts:
+        if attempt.scheme in ("https", "http"):
+            label = "plain HTTPS" if attempt.label == _AUTH_HTTPS.label else attempt.label
+            attempt = replace(attempt, use_token=False, anonymous=True, label=label)
+            # Token and plain HTTPS legs collapse into one anonymous request.
+            if any(
+                (seen.scheme, seen.requested_url, seen.anonymous)
+                == (attempt.scheme, attempt.requested_url, True)
+                for seen in attempts
+            ):
+                continue
+        attempts.append(attempt)
     return replace(plan, attempts=attempts)
 
 

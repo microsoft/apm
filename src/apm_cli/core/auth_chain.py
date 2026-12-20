@@ -428,6 +428,7 @@ def anonymous_git_env(resolver: AuthResolver, base_env: dict[str, str] | None) -
     empty HOME so libcurl reads no ``~/.netrc``.
     """
     from apm_cli.core.ssh_origins import isolate_home
+    from apm_cli.utils.git_env import real_git_proxy_config
 
     env = resolver.build_noninteractive_git_env(
         base_env=resolver.hardened_git_base_env() if base_env is None else dict(base_env),
@@ -435,7 +436,14 @@ def anonymous_git_env(resolver: AuthResolver, base_env: dict[str, str] | None) -
         suppress_credential_helpers=True,
     )
     resolver._clear_platform_token_env(env, remove=True)
+    # TLS trust and the proxy that reaches the network survive the isolation;
+    # origin access never does.
+    resolver._inherit_ambient_github_tls(env)
+    for key, value in real_git_proxy_config().items():
+        if not resolver._has_git_config_key(env, key):
+            resolver._append_git_config(env, key, value)
     resolver._append_git_config(env, "http.extraheader", "")
+    env.pop("NETRC", None)
     isolate_home(env)
     return env
 

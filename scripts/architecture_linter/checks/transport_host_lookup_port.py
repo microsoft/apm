@@ -164,35 +164,85 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "parse_marketplace_source",
         "note_ssh_origin",
     ),
-    # The transport plan marks the attempts; every consumer of a marked attempt
-    # builds the one anonymous environment (G2).
     ("src/apm_cli/deps/transport_selection.py", "TransportSelector.select", "_fence_ssh_port"),
-    ("src/apm_cli/core/auth_chain.py", "attempt_git_env", "anonymous_git_env"),
-    ("src/apm_cli/core/auth.py", "AuthResolver.git_env_for_remote", "anonymous_git_env"),
+    ("src/apm_cli/install/validation.py", "_validate_ado_git_package", "attempt_git_env"),
+)
+# Every consumer of a marked attempt (G2) or noted origin: an ``if`` on the exact
+# guard whose body returns or assigns the one anonymous environment (C7), or, with
+# no needle, a guard that keeps a marked attempt off the configured-access path (C1).
+_CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
+    (
+        "src/apm_cli/core/auth_chain.py",
+        "attempt_git_env",
+        "getattr(attempt, 'anonymous', False)",
+        "return anonymous_git_env(",
+    ),
+    (
+        "src/apm_cli/core/auth.py",
+        "AuthResolver.git_env_for_remote",
+        "policy.isolate_home",
+        "return anonymous_git_env(",
+    ),
     (
         "src/apm_cli/core/auth.py",
         "AuthResolver.build_native_git_credential_env",
-        "anonymous_git_env",
+        "policy.isolate_home",
+        "return anonymous_git_env(",
     ),
-    ("src/apm_cli/deps/clone_engine.py", "CloneEngine.execute", "anonymous_git_env"),
+    (
+        "src/apm_cli/deps/clone_engine.py",
+        "CloneEngine.execute",
+        "attempt.anonymous",
+        "return anonymous_git_env(",
+    ),
     (
         "src/apm_cli/deps/git_reference_resolver.py",
         "GitReferenceResolver._listing_git_env",
-        "anonymous_git_env",
+        "transport_attempt.anonymous",
+        "return anonymous_git_env(",
+    ),
+    (
+        "src/apm_cli/install/helpers/ref_reuse.py",
+        "maybe_resolve_git_semver",
+        "selected_attempt.anonymous",
+        "return anonymous_git_env(",
+    ),
+    (
+        "src/apm_cli/marketplace/ref_resolver.py",
+        "RefResolver._git_url_and_env",
+        "not use_ssh and is_ssh_origin(url)",
+        "env = anonymous_git_env(",
     ),
     (
         "src/apm_cli/deps/github_downloader_validation.py",
         "_build_validation_attempts",
-        "anonymous_git_env",
+        "anonymous_https",
+        "plain_env = anonymous_git_env(",
     ),
-    ("src/apm_cli/install/validation.py", "_validate_ado_git_package", "attempt_git_env"),
-    ("src/apm_cli/install/helpers/ref_reuse.py", "maybe_resolve_git_semver", "anonymous_git_env"),
     (
-        "src/apm_cli/marketplace/ref_resolver.py",
-        "RefResolver._git_url_and_env",
-        "anonymous_git_env",
+        "src/apm_cli/deps/github_downloader_validation.py",
+        "_build_validation_attempts",
+        "is_ado and (not anonymous_https)",
+        None,
+    ),
+    (
+        "src/apm_cli/install/validation.py",
+        "_validate_ado_git_package",
+        "is_ado and _scheme_of(probe_url) == 'https' and (not attempt.anonymous)",
+        None,
     ),
 )
+
+
+def _guarded(function: ast.AST, test: str, needle: str | None) -> bool:
+    for node in ast.walk(function):
+        if not isinstance(node, ast.If) or ast.unparse(node.test) != test:
+            continue
+        if needle is None or any(ast.unparse(stmt).startswith(needle) for stmt in node.body):
+            return True
+    return False
+
+
 # The anonymous attempt and environment themselves (F2: shape, not mentions).
 _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
@@ -211,6 +261,8 @@ _OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "suppress_credential_helpers=True",
             "_clear_platform_token_env(env, remove=True)",
+            "_inherit_ambient_github_tls(env)",
+            "env.pop('NETRC', None)",
             "'http.extraheader', ''",
             "isolate_home(env)",
         ),
@@ -255,6 +307,21 @@ def _check_ssh_port_anonymous(provider: FactsProvider) -> tuple[Violation, ...]:
                 path,
                 f"{qualname} must call {name}: an HTTPS request to a port an ssh:// "
                 "source declared goes anonymously, decided by the owner",
+                line=getattr(function, "lineno", 1),
+            )
+        )
+    for path, qualname, test, needle in _CONSUMER_GUARDS:
+        index = provider.tree_index(path)
+        function = None if index is None else index.function(qualname)
+        if function is not None and _guarded(function, test, needle):
+            continue
+        findings.append(
+            violation(
+                _ANONYMOUS_RULE_ID,
+                path,
+                f"{qualname} must keep `if {test}:`"
+                + (f" -> {needle}" if needle else "")
+                + ": a marked attempt goes anonymously",
                 line=getattr(function, "lineno", 1),
             )
         )

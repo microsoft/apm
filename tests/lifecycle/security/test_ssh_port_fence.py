@@ -35,6 +35,7 @@ from tests.lifecycle.security.test_ported_origin_requests import (
     _BUNDLE_SKILL,
     _GHES,
     _KIT,
+    _PROMPT,
     _ado_ssh_world,
     _publish_kit,
     _refuse_ssh,
@@ -321,3 +322,31 @@ def test_an_update_of_an_ado_ssh_dependency_sends_nothing_to_its_ssh_port(
     assert _at_ssh_port(world, ADO_HOST) == [], output
     assert _reached(world, ADO_HOST, configured) == set(), output
     assert f" -p {_SSH_PORT} " in f" {ssh_log.read_text(encoding='ascii')} ", output
+
+
+@pytest.mark.parametrize("verb", ("install", "update"))
+def test_an_ado_ssh_virtual_path_fallback_sends_nothing_configured_to_its_ssh_port(
+    lifecycle_world: World, verb: str
+) -> None:
+    """C1: an Azure DevOps virtual path declared from ``ssh://HOST:2222``, key refused,
+    ``--allow-protocol-fallback`` given, HOST:2222 challenging with 401. Validation's
+    ls-remote fallback takes the SSH route, then anonymous HTTPS: no environment value,
+    helper answer or netrc entry reaches HOST:2222, and the fallback notice prints once."""
+    world = lifecycle_world
+    remote = f"ssh://git@{ADO_HOST}:{_SSH_PORT}/{_ADO_ORG}/lifecycle/adokit"
+    _ado_ssh_world(world, {"git": remote, "path": _PROMPT})
+    configured = _arm_sources(world, "ado-env")
+    _challenge_ssh_port(world, ADO_HOST)
+    refused_log = _refuse_ssh(world)
+    before = _state(world)
+    argv = ["install", "--update"] if verb == "update" else ["install"]
+
+    result, _targets = _run(world, [*argv, "--allow-protocol-fallback"])
+
+    output = _output(result)
+    assert _reached(world, ADO_HOST, configured) == set(), (_at_ssh_port(world, ADO_HOST), output)
+    assert all(value not in output for value in configured.values()), output
+    assert output.count("Protocol fallback:") <= 1, output
+    assert refused_log.read_text(encoding="ascii").strip(), output
+    if result.returncode != 0:
+        assert _state(world) == before, output

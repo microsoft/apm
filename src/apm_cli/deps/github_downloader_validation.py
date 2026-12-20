@@ -450,7 +450,7 @@ def _build_validation_attempts(
         dep_auth_ctx = downloader._resolve_dep_auth_ctx(dep_ref)
         dep_auth_scheme = dep_auth_ctx.auth_scheme if dep_auth_ctx else "basic"
 
-    if is_ado:
+    if is_ado and not anonymous_https:
         ado_url = downloader._build_repo_url(
             dep_ref.repo_url,
             use_ssh=False,
@@ -565,6 +565,9 @@ def _build_validation_attempts(
         except Exception as exc:
             log(f"  [!] SSH URL build skipped: {exc}")
 
+    if anonymous_https:
+        # The SSH route is the declared one; anonymous HTTPS is only its fallback.
+        attempts.sort(key=lambda attempt: attempt.label != "SSH")
     return attempts
 
 
