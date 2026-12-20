@@ -625,9 +625,16 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
 
 
 def _display_user_path(path: Path) -> str:
-    """Render paths under HOME with a stable tilde prefix for CLI output."""
+    """Render paths under HOME with a stable tilde prefix for CLI output.
+
+    A link that resolves nowhere is named as itself: following a loop raises
+    before Python 3.13, and a missing target is not the file kept (#7322).
+    """
+    from apm_cli.utils.user_link_policy import resolves_nowhere
+
+    shown = path.parent.resolve() / path.name if resolves_nowhere(path) else path.resolve()
     try:
-        rel = path.resolve().relative_to(Path.home().resolve())
+        rel = shown.relative_to(Path.home().resolve())
     except ValueError:
         return str(path)
     return f"~/{rel.as_posix()}"
