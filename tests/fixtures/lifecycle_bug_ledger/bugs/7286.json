@@ -1,0 +1,21 @@
+{
+  "issue": 7286,
+  "pr": 7298,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install --trust-bin deployed a package's bin/ files and recorded them in apm.lock.yaml, apm audit --ci reported each of them as orphaned: the drift replay ran with the default non-interactive bin/ posture, which skips bin/. The replay now takes that posture from the lockfile row (install/drift_replay_support.recorded_bin_posture), so recorded bin/ files are replayed from the package source and compared, with no new flag or lockfile field.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_audit_ci_passes_after_an_install_that_deployed_the_bin_files",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_an_install_without_the_flag_deploys_no_bin_files_and_audits_clean",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_changed_bin_file_still_fails_the_audit_and_is_named",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_a_bin_file_the_lockfile_does_not_record_is_still_reported",
+    "tests/integration/test_audit_bin_posture_replay_lifecycle.py::test_an_org_policy_that_denies_the_bin_files_still_fails_the_audit"
+  ],
+  "why_missed": "The audit drift cells installed packages without bin/ or without --trust-bin, so the replay's default bin/ posture always matched the install's; no cell installed with --trust-bin and then ran audit --ci on the same tree (law: a replay equals the full run it stands for).",
+  "negative_control": "With main bb21d378's CLI the --trust-bin cell fails: audit --ci exits 1 with one orphaned line per deployed bin/ file. Dropping the trust_bin argument from the run_replay call turns it red again. The no-flag control passes on main and on the fix, and the changed-file, unrecorded-file and org-deny cells fail the audit on both."
+}
