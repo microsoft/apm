@@ -18,6 +18,7 @@ installed. A plain root (no link) is the control.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,11 @@ pytestmark = [
 
 _VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
 _NAME = "nb-hooked"
+# An enforcing org policy with a real rule (an empty one enforces nothing).
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny: ['acme/never-installed']\n"
+)
 
 
 def _hooked_bundle(world: ReplayWorld, tmp_path: Path, *, script: bool = True) -> Path:
@@ -104,7 +110,7 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, layout: str):
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", f"name: user\nversion: 1.0.0\ntargets: [{target}]\n")
     # Policy ON: an enforcing org policy the -g commands load (it denies nothing here).
-    policy = write(tmp_path / "org-policy.yml", "name: org\nversion: '1.0'\nenforcement: block\n")
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
     world.apm("config", "set", "policy-source", str(policy))
     if target not in _VARIABLE:  # a harness outside the relocatable three: default root
         return world, bundle, home, home / f".{target}", []
@@ -187,24 +193,32 @@ def test_uninstall_g_never_says_removed_for_a_script_the_user_edited(
         p for top in (real, home / "dotfiles") if top.is_dir() for p in top.rglob("start.sh")
     ]
     script.write_text("#!/bin/sh\necho mine\n")
-    before_dry = _snapshot(home, real)
-    dry = world.apm("uninstall", "-g", "--dry-run", _NAME, expect=None)
-    assert _snapshot(home, real) == before_dry  # the dry run writes nothing
+    before = _snapshot(home, real)
 
-    result = world.apm("uninstall", "-g", _NAME, expect=None)
+    dry = world.apm("uninstall", "-g", "--dry-run", _NAME, expect=1)
+    assert _snapshot(home, real) == before  # the dry run writes nothing
+    result = world.apm("uninstall", "-g", _NAME, expect=1)
 
+    # Refused before any change (uninstall.md:263-265), and the dry run says the same.
+    assert _snapshot(home, real) == before
+    assert script.read_text() == "#!/bin/sh\necho mine\n"
     said = " ".join((result.stdout + result.stderr).split())
-    assert script.read_text() == "#!/bin/sh\necho mine\n", said
+    refusal = re.findall(
+        r"\[!\] Cannot remove hook file (\S+): it changed since APM deployed it\.", said
+    )
+    assert refusal and all(path.endswith("start.sh") for path in refusal), said
+    for line in (
+        "[!] Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml "
+        "and deployed files were not changed.",
+        f"Restore or delete each hook entry or file named above, then run "
+        f"'apm uninstall -g {_NAME}' to remove the packages.",
+        "[x] Uninstall refused before any change.",
+    ):
+        assert line in said, said
+    assert " ".join((dry.stdout + dry.stderr).split()) == said
     assert f"Removed hooks from local bundle '{_NAME}'" not in said, said
-    # The dry run says what the real run does (uninstall.md: "--dry-run reports the same
-    # refusal"): no removal claimed, the same kept line and exit code.
-    previewed = " ".join((dry.stdout + dry.stderr).split())
-    assert "Would remove hooks from local bundle" not in previewed, previewed
-    kept = [line for line in said.split("[x] ") if "could not all be removed" in line]
-    assert kept and all(line.strip() in previewed for line in kept), (previewed, said)
-    assert dry.returncode == result.returncode == 1, (previewed, said)
 
-    # The printed remedy: remove the edited file, then retry. It converges.
+    # The printed remedy: delete the edited file, then run the printed command. It converges.
     script.unlink()
     world.apm("uninstall", "-g", _NAME)
     assert _bundle_traces(home, root) == []
@@ -215,6 +229,7 @@ def test_a_harness_outside_the_relocatable_three_uninstalls_as_before(
 ) -> None:
     """(e) control: Cursor at its default root (a plain folder) installs and uninstalls as on main."""
     world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "cursor", "plain")
+    root.mkdir(exist_ok=True)  # the ordinary case: Cursor's folder exists
     world.apm("install", "-g", "--target", "cursor", str(bundle))
 
     removed = world.apm("uninstall", "-g", _NAME)
@@ -252,7 +267,7 @@ def test_a_row_climbing_out_of_the_scripts_folder_never_removes_a_user_file(
     bundle = _hooked_bundle(world, tmp_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [copilot]\n")
-    policy = write(tmp_path / "org-policy.yml", "name: org\nversion: '1.0'\nenforcement: block\n")
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
     world.apm("config", "set", "policy-source", str(policy))
     dotfiles = home / "dotfiles/copilot-hooks"
     mine = write(dotfiles / "user-own-hooks.txt", "mine\n")
@@ -294,7 +309,7 @@ def test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts(
     bundle = _hooked_bundle(world, tmp_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
-    policy = write(tmp_path / "org-policy.yml", "name: org\nversion: '1.0'\nenforcement: block\n")
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
     world.apm("config", "set", "policy-source", str(policy))
     root = tmp_path / "elsewhere/shared-root"
     root.mkdir(parents=True)
