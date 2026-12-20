@@ -1,5 +1,6 @@
 """Helpers for deploying hook script bundles."""
 
+import functools
 import json
 import logging
 import os
@@ -35,9 +36,6 @@ _HOOK_SCRIPT_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts"}
 # Targets whose hook loader scans the deployed bundle for JSON descriptors, so
 # the bundle deploys no JSON assets and no module-type package.json.
 _JSON_EXCLUDING_HOOK_TARGETS = frozenset({"copilot"})
-# Targets whose user root an absolute variable relocates outside HOME
-# (CLAUDE_CONFIG_DIR, COPILOT_HOME); their hooks are contained by that root.
-_RELOCATED_HOOK_ROOTS = frozenset({"claude", "copilot"})
 _log = logging.getLogger(__name__)
 
 
@@ -296,24 +294,42 @@ def _written_path(target_file: Path, checked: Path) -> Path:
     return normalized if normalized.resolve() == checked else checked
 
 
+@functools.cache
+def relocatable_hook_targets() -> frozenset[str]:
+    """Targets that deploy hooks at user scope into a home a variable may relocate.
+
+    Derived from the harness user-root owner (``USER_ROOT_VARIABLES``) and the
+    target registry, never listed by hand.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+
+    return frozenset(
+        name
+        for name in USER_ROOT_VARIABLES
+        if name in KNOWN_TARGETS and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+    )
+
+
 def hook_containment_root(target, project_root: Path) -> Path:
     """Return the root a target's deployed hook bundle must stay within (#4772, #7229).
 
-    A Claude or Copilot target relocated by an absolute ``CLAUDE_CONFIG_DIR``
-    or ``COPILOT_HOME`` outside the deploy root is contained by that directory,
-    so hooks deploy where the harness reads them. Every other target keeps
+    A hook target whose user root an absolute variable relocated outside the
+    deploy root (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``, ``COPILOT_HOME``: see
+    :func:`relocatable_hook_targets`) is contained by that directory, so hooks
+    deploy where the harness reads them. Every other target keeps
     *project_root*; so does a relocated root at the filesystem root or at an
     ancestor of HOME, which therefore stays refused as before.
     """
     root = getattr(target, "managed_deploy_root", None)
-    relocatable = getattr(target, "name", None) in _RELOCATED_HOOK_ROOTS
+    relocatable = getattr(target, "name", None) in relocatable_hook_targets()
     if not relocatable or root is None or not root.is_absolute():
         return project_root
     return root if _admitted_relocated_root(root) else project_root
 
 
 def decide_relocated_hook_folders(target, project_root: Path, package_name: str) -> None:
-    """Decide a relocated Claude or Copilot root's hook folders before any hook write (#7229).
+    """Decide a relocated hook root's folders before any hook write (#7229).
 
     Only a root an absolute variable relocated (an absolute ``root_dir``) of a
     target whose hook files :func:`hook_containment_root` contains is judged
@@ -324,7 +340,7 @@ def decide_relocated_hook_folders(target, project_root: Path, package_name: str)
     its checks where the files are written.
     """
     name = getattr(target, "name", None)
-    if name not in _RELOCATED_HOOK_ROOTS or not Path(target.root_dir).is_absolute():
+    if name not in relocatable_hook_targets() or not Path(target.root_dir).is_absolute():
         return
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 

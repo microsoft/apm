@@ -411,7 +411,6 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...install.local_bundle_hook_trust import bundle_hook_paths
     from ...utils.content_hash import compute_file_hash
-    from ...utils.path_security import package_link_reached
 
     lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
     hashes = (lock.local_deployed_file_hashes if lock else None) or {}
@@ -419,17 +418,19 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     for rel in bundle_hook_paths(
         bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
     ):
-        reached = package_link_reached(bundle_scope.root / rel)
+        reached = _package_link_reached(bundle_scope.root / rel)
         if reached is None:
             continue
         link, package = reached
-        real = Path(os.path.realpath(bundle_scope.root / rel))
-        if real.is_file() and compute_file_hash(real) == hashes.get(rel):
+        spelled = bundle_scope.root / rel
+        # The folder resolved, never the file: a link in its place is not APM's file.
+        real = Path(os.path.realpath(spelled.parent)) / spelled.name
+        if not real.is_symlink() and real.is_file() and compute_file_hash(real) == hashes.get(rel):
             placed.append(str(real))
     if link is None:
         return
     files = f": {', '.join(placed)}. Delete those files" if placed else ""
-    if folders := _left_empty(placed, Path(os.path.realpath(link))):
+    if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
         files += f", then the folders they leave empty: {', '.join(folders)}"
     remedy = _by_name_remedy(scope)
     remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
@@ -441,15 +442,30 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     sys.exit(1)
 
 
-def _left_empty(placed: list[str], top: Path) -> list[str]:
-    """Folders below *top* that hold only *placed* files, deepest first: the ones APM made."""
+def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
+    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+    from ...utils.path_security import foreign_user_link, package_source_reached
+
+    link = foreign_user_link(path)
+    found = package_source_reached(str(link)) if link is not None else None
+    return (link, found) if found is not None and found.name != "apm_modules" else None
+
+
+def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
+    """Folders APM made below *top* for *slug* (at or below its slug segment) that hold
+    only *placed* files and such folders, deepest first; never one the package ships."""
     gone = set(placed)
-    folders = {parent for f in placed for parent in Path(f).parents if top in parent.parents}
-    return [
-        str(d)
-        for d in sorted(folders, key=lambda d: len(d.parts), reverse=True)
-        if all(str(f) in gone for f in d.rglob("*") if not f.is_dir())
-    ]
+    folders = {
+        parent
+        for file in placed
+        for parent in Path(file).parents
+        if top in parent.parents and slug in parent.relative_to(top).parts
+    }
+    emptied: list[Path] = []
+    for folder in sorted(folders, key=lambda d: len(d.parts), reverse=True):
+        if all(str(entry) in gone or entry in emptied for entry in folder.iterdir()):
+            emptied.append(folder)
+    return [str(folder) for folder in emptied]
 
 
 def uninstall_local_bundles(
