@@ -1,0 +1,28 @@
+{
+  "issue": 7259,
+  "pr": 7282,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g with a harness folder such as ~/.copilot/hooks linked into a packed bundle's folder (plugin.json at its root, as apm pack writes it) was accepted and deployed the bundle's hook files into the bundle itself; uninstall -g after such an install refused, naming the bundle's own hooks.json as a file to remove or repair. A plugin.json folder now counts as a package at the user-link owner, so install -g is refused before any write, naming the link, the package and the fix; uninstall -g refuses before removing anything, naming only the files APM placed there (recorded rows with their recorded bytes) and the way out, and no longer reads a file reached through such a link as a hook config.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written[bundle-root-claude]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written[bundle-root-copilot]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written[inside-bundle-claude]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written[inside-bundle-copilot]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_folder_that_is_no_package_is_written_through_as_before[outside-home]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_link_into_a_folder_that_is_no_package_is_written_through_as_before[under-home]",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that_works",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_placed_file_swapped_for_a_link_never_names_the_bundles_own_file",
+    "tests/integration/test_user_scope_link_into_package_lifecycle.py::test_a_folder_holding_anything_else_is_never_offered_for_removal"
+  ],
+  "why_missed": "The link-policy cells (#5578, #5648) covered links into a folder holding apm.yml or apm_modules; no cell linked a harness folder into a packed bundle, whose only marker is a root plugin.json, and no upgrade cell uninstalled files an earlier install had placed through such a link.",
+  "negative_control": "mutation: package_source_reached ignores plugin.json -> test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written[bundle-root] red ('apm install -g ... -> 0 (expected 1)'); mutation: uninstall_local_bundles skips _refuse_files_placed_in_a_package -> test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that_works red (the refusal names .copilot/hooks/hooks.json, not the placed files); mutation: _refuse_files_placed_in_a_package resolves the whole row (os.path.realpath(spelled)) -> test_a_placed_file_swapped_for_a_link_never_names_the_bundles_own_file red (the refusal names the bundle's original script)"
+}
