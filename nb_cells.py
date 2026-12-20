@@ -4,12 +4,21 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nb_lib import *
 W = Path(sys.argv[1]); OLD = Path(sys.argv[2]); RC = Path(sys.argv[3]); CELLS = sys.argv[4].split(",")
+# A launcher started in the background (`cmd &` in a non-interactive shell) leaves SIGINT IGNORED, every child inherits it,
+# and the CLI then never sees Ctrl-C: timed-SIGINT cells would pass vacuously. Restore the default for every child.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 set_grave(W / ".graveyard")
 w = World(W); E = w.env
 def last(o, n=1): return [l.strip() for l in o.splitlines() if l.strip()][-n:]
 def grepl(o, *pats): return [l.strip() for l in o.splitlines() if any(p in l for p in pats)]
 def say(*a): print(*a, flush=True)
 BAD = ("Traceback", "Error:", "[x]")
+LAND = {}
+def landed(key, rc): LAND.setdefault(key, []).append(rc not in (0, None))
+def land_line(cell, key):
+    v = LAND.get(key, []); n = sum(v)
+    say(f"{cell} {key}: timed SIGINT landed at {n}/{len(v)} point(s)" + ("" if n or not v else f"\n{cell}-VERDICT {key}: INVALID (timed SIGINT never landed; QL 18:53)"))
+    return n > 0 or not v
 
 _bundles = {}
 def bundle(producer, shape, archive):
@@ -208,12 +217,14 @@ def sigint_series(tag, p, argv, delays, rerun_argv):
         time.sleep(d); pr.send_signal(signal.SIGINT)
         try: out, _ = pr.communicate(timeout=120)
         except subprocess.TimeoutExpired: pr.kill(); out = "HUNG"
+        landed(f"N4 {tag}", pr.returncode)
         mid = manifest(p); state = "none" if mid == manifest(ps) else ("full" if mid == ref else "PARTIAL " + str(delta(ref, mid))[:300])
         us = user_state(p) == expected_user_state()
         r2, o2 = run(RC, p, E, *rerun_argv); a2 = manifest(p); r3, o3 = run(RC, p, E, *rerun_argv); a3 = manifest(p)
         conv = a2 == ref and home_state() == refh
         say(f"N4 {tag} d={d} sigint_rc={pr.returncode} last={last(out)} state={state} user_ok={us} | rerun rc={r2} converged={conv} idempotent={a2 == a3}" + ("" if conv else f" diff={delta(ref, a2)}"))
         for l in grepl(out + o2, *BAD): say("    BAD:", l[:220])
+    land_line("N4", f"N4 {tag}")
     restore(p, ps); restore(w.home, hs)
 
 def n4():
@@ -242,10 +253,12 @@ def sweep(tag, binary, p, argv, delays, rerun_bin):
         time.sleep(d); pr.send_signal(signal.SIGINT)
         try: out, _ = pr.communicate(timeout=120)
         except subprocess.TimeoutExpired: pr.kill(); out = "HUNG"
+        landed(f"N4X {tag}", pr.returncode)
         mid = manifest(p); s0 = strays(p, w.home)
         cls = "none" if mid == base else ("full" if mid == ref else "PARTIAL")
         r2, o2 = run(rerun_bin, p, E, *argv); a2 = manifest(p); s1 = strays(p, w.home)
         say(f"N4X {tag} d={d:.2f} rc={pr.returncode} last={last(out)} state={cls} strays_after_sigint={s0} | rerun rc={r2} converged={a2 == ref} strays_after_rerun={s1}" + (f" | partial_vs_base={delta(base, mid)}" if cls == "PARTIAL" else ""))
+    land_line("N4X", f"N4X {tag}")
     restore(p, ps); restore(w.home, hs)
 
 def n4x():
@@ -312,6 +325,7 @@ def n4b():
                 time.sleep(d); pr.send_signal(signal.SIGINT)
                 try: out, _ = pr.communicate(timeout=120)
                 except subprocess.TimeoutExpired: pr.kill(); out = "HUNG"
+                landed(f"N4b {scope}/{shape}", pr.returncode)
                 torn = _scope_state(ww, root, scope == "user")
                 cls = "none" if torn == base else ("full" if torn == ref else "PARTIAL")
                 ra, oa = run(RC, acwd, e, "audit", "--ci")
@@ -326,6 +340,7 @@ def n4b():
                     + ("" if conv else f" | rerun_vs_ref={ {k: v[:6] for k, v in delta(ref, after).items() if v} }"))
                 if cls == "PARTIAL": say("    audit:", " / ".join(grepl(oa, "[x]", "drift detected:", "missing", "incomplete"))[:300])
                 for l in grepl(out + o2, "Traceback"): say("    BAD:", l[:200])
+            land_line("N4b", f"N4b {scope}/{shape}")
             reset_all(); clear(seed_root)
             if seed_home: clear(seed_home)
 
@@ -451,7 +466,8 @@ def n11nn():
         def step(label, *args):
             for bl, p in ps.items():
                 rc, o = run(RC if bl == "RC" else Path(main), p, E, *args)
-                steps[bl].append((label, rc, [re.sub(r"\d+\.\d+s", "Ns", l) for l in last(o, 2)], tree(p)))
+                tp = tree(p); sanc = {k for k in tp if leg.startswith("declared") and (k.startswith((".github/instructions", ".claude/rules")) or re.match(r"apm_modules/_local/[^/]+/\.apm/instructions", k))}
+                steps[bl].append((label, rc, [re.sub(r"\d+\.\d+s", "Ns", l) for l in last(o, 2)], tp, lock_norm(p, sanc)))  # sanctioned rows dropped on BOTH sides
         if leg.startswith("declared"):
             for p in ps.values():
                 (p / "apm.yml").write_text((p / "apm.yml").read_text() + f"dependencies:\n  apm:\n    - {rel(p, bx)}\n    - {rel(p, by)}\n"); commit(p, "declare")
@@ -464,8 +480,9 @@ def n11nn():
         step("uninstall Y", "uninstall", rel(ps["RC"], by)); step("frozen", "install", "--frozen"); step("audit", "audit", "--ci")
         step("plain install", "install"); step("frozen2", "install", "--frozen"); step("audit2", "audit", "--ci")
         oks = []
-        for (lab, rc_r, o_r, m_r), (_, rc_m, o_m, m_m) in zip(steps["RC"], steps["main"]):
-            dd = delta(m_m, m_r)
+        for (lab, rc_r, o_r, m_r, l_r), (_, rc_m, o_m, m_m, l_m) in zip(steps["RC"], steps["main"]):
+            dd = delta({k: v for k, v in m_m.items() if k != "apm.lock.yaml"}, {k: v for k, v in m_r.items() if k != "apm.lock.yaml"})
+            if json.dumps(l_r, sort_keys=True, default=str) != json.dumps(l_m, sort_keys=True, default=str): dd["changed"] = dd["changed"] + ["apm.lock.yaml (beyond sanctioned rows)"]
             ok2 = lambda k: leg.startswith("declared") and (k == ".gitattributes" or k.startswith(".github/instructions") or k.startswith(".claude/rules") or re.match(r"apm_modules/_local/[^/]+/\.apm/instructions", k))
             other = {k: [x for x in v if not ok2(x)] for k, v in dd.items()}
             same = not any(other.values()); oks.append(same and rc_r == rc_m)
@@ -535,7 +552,7 @@ def tree_norm(p: Path) -> dict:
         if f.is_symlink(): out[r] = "L:" + os.readlink(f); continue
         if f.is_dir(): out[r] = "D"; continue
         b = f.read_bytes()
-        if f.name == "apm.lock.yaml" and r != "apm.lock.yaml": b = re.sub(rb"(?m)^\s*packed_at:.*\n", b"", b)  # f0c6: per-run noise
+        if f.name == "apm.lock.yaml": b = re.sub(rb"(?m)^\s*packed_at:.*\n", b"", b)  # f0c6: per-run noise
         try: b = re.sub(r"apm-[pu]-[0-9a-f]+", "apm-X", b.decode()).encode()
         except UnicodeDecodeError: pass
         out[r] = hashlib.sha256(b).hexdigest()[:16]
@@ -708,7 +725,7 @@ def n14():
                 ra1, oa1 = run(RC, pr, E, "audit", "--ci")
                 plain_ok = r1 == m1_ == 0 and okp and yr == ym and ra1 == 0
                 say(f"{tag} (b) plain `apm install` after approve: rc RC={r1} main={m1_} | RC==main tree+lock={okp} lock={lockp} apm.yml={yr == ym} | RC audit rc={ra1} {last(oa1)} -> {plain_ok}" + ("" if okp else f" | other delta main->RC {otherp}"))
-                if shape == "plain": ok_b = conv(pr, RC, ["install", rel(pr, b)], "install <bundle> (re-run)") and plain_ok
+                if shape == "plain": ok_b = conv(pr, RC, ["install", rel(pr, b)], "install <bundle> (re-run)") and r1 == 0 and ra1 == 0  # sanctioned native != main's loose
                 else:  # QL 18:29 sanctioned: explicit route lists nothing for approve --all; re-run stays loose, nothing executable live
                     ri2, oi2 = run(RC, pr, E, "install", rel(pr, b)); f2 = native_facts(pr, name); ra2, oa2 = run(RC, pr, E, "audit", "--ci")
                     mm1 = manifest(pr); rr2, _ = run(RC, pr, E, "install", rel(pr, b)); mm2 = manifest(pr); hk2 = hook_cmds(pr / ".claude/settings.json")
@@ -1185,6 +1202,7 @@ def p7151():
             time.sleep(d); pr.send_signal(signal.SIGINT)
             try: pr.communicate(timeout=60)
             except subprocess.TimeoutExpired: pr.kill(); pr.communicate()
+            landed(f"P7151 {bl}", pr.returncode)
             rr, orr = run(binary, q, E, "prune"); lq, mq = st(q)
             rfq, ofq = run(binary, q, E, "install", "--frozen"); raq, oaq = run(binary, q, E, "audit", "--ci")
             same_l = json.dumps(lq, sort_keys=True, default=str) == json.dumps(ref_l, sort_keys=True, default=str); same_m = mq == ref_m
@@ -1279,7 +1297,7 @@ def p7151():
         m1, m2 = (m1, m2) if all(rep) else (m1, None)
         ok = ri == 0 and rp == 0 and a_gone and dp_ok and rf == ra and rp2 == 0 and m1 == m2 and all(conv)
         say(f"P7151 {bl} install rc={ri} c.declaring_parent before={c0[0].get('declaring_parent') if c0 else None} | prune rc={rp} a removed={a_gone} c kept={bool(c1)} c.declaring_parent after={dp} (names a surviving row, b)={dp_ok} | frozen rc={rf} audit rc={ra} equal={rf == ra} | 2nd prune rc={rp2} 0-byte={m1 == m2} {last(op2)} | SIGINT plain-rerun converges (bytes == clean, frozen == audit rc 0) per point={conv}")
-        say(f"P7151-VERDICT {bl}: {'PASS' if ok else 'FAIL'}{'' if bl.startswith('RC') else ' [control]'}")
+        if land_line("P7151", f"P7151 {bl}"): say(f"P7151-VERDICT {bl}: {'PASS' if ok else 'FAIL'}{'' if bl.startswith('RC') else ' [control]'}")
 
 def p7151r():
     """VER 09:24: reproduce the P7151 alias SIGINT shape (rerun prune rc 1 "Cannot prune ... apm_modules copy ... missing"),
@@ -1310,8 +1328,10 @@ def p7151r():
             time.sleep(d); pr.send_signal(signal.SIGINT)
             try: pr.communicate(timeout=60)
             except subprocess.TimeoutExpired: pr.kill(); pr.communicate()
+            landed(f"P7151R {bl}", pr.returncode)
             rr, orr = run(binary, p, E, "prune")
             if rr != 0 and "Cannot prune" in orr: hit = (t, d, rr, orr); break
+        if not land_line("P7151R", f"P7151R {bl}"): continue
         if not hit: say(f"P7151R {bl}: shape NOT reproduced in 20 tries (0.7-0.9s)"); continue
         t, d, rr, orr = hit
         say(f"P7151R {bl}: shape reproduced on try {t + 1} at d={d}s; rerun prune rc={rr}; full output:")
@@ -1367,7 +1387,7 @@ def n4s():
                 time.sleep(x); pr.send_signal(signal.SIGINT)
                 try: out, _ = pr.communicate(timeout=120)
                 except subprocess.TimeoutExpired: pr.kill(); out = "HUNG"
-                ri = pr.returncode
+                ri = pr.returncode; landed(f"N4S {bl}", ri)
             else:
                 ri, out = run(binary, ww.root, dict(e, PYTHONPATH=seam, B2_INTERRUPT=f"{kind}:{x}"), "install", "-g", str(b))
             torn = state(ww); sa = strays(ww.home, ww.root)
@@ -1385,7 +1405,7 @@ def n4s():
                 f" | rerun rc={r1} converged={conv1}{'' if conv1 else ' delta=' + str({kk: vv[:5] for kk, vv in delta(ref, s1).items() if vv})} lock rows differing={rowdiff} fields={fields}"
                 f" | 2nd rerun rc={r2} converged={conv2}")
             clear(ww.root)
-        say(f"N4S-VERDICT {bl}: {'PASS' if all(res) else 'FAIL'} ({sum(res)}/{len(res)} points converge on one plain rerun)")
+        if land_line("N4S", f"N4S {bl}"): say(f"N4S-VERDICT {bl}: {'PASS' if all(res) else 'FAIL'} ({sum(res)}/{len(res)} points converge on one plain rerun)")
 
 def reloc():
     """QL/VER 12:27: every relocatable user root (user_root_paths registry) relocated OUTSIDE HOME; hooked local bundle;
@@ -1424,31 +1444,33 @@ def ismoke():
     pts = [float(x) for x in os.environ.get("ISMOKE_DS", "0.1,0.2,0.3,0.4,0.8,1.3").split(",")]
     for bl, binary in [x for x in _bins() if x[0] != "v1.0.0"]:
         tag = f"ism-{bl}"
+        # pack v1 and v2 ONCE; every world gets byte-identical copies (a re-pack changes packed_at and so the recorded bundle hash)
+        pk = W / f"{tag}-packs"; clear(pk); pw = World(pk); src = source(pw.root, "hooked")
+        b1x = pw.root / "b1"; shutil.copytree(pack(binary, src, pw.env, False), b1x)
+        write(src / ".apm/skills/t/SKILL.md", "---\nname: t\ndescription: hooked second v2\n---\nSecond v2.\n")
+        write(src / "scripts/start.sh", "#!/bin/sh\necho v2\n", 0o755); clear(src / "dist")
+        b2x = pw.root / "b2"; shutil.copytree(pack(binary, src, pw.env, False), b2x)
         def mk():
-            clear(W / tag); ww = World(W / tag); src = source(ww.root, "hooked")
-            b1 = pack(binary, src, ww.env, False); b1c = ww.root / "b1"; shutil.copytree(b1, b1c)
-            write(src / ".apm/skills/t/SKILL.md", "---\nname: t\ndescription: hooked second v2\n---\nSecond v2.\n")
-            write(src / "scripts/start.sh", "#!/bin/sh\necho v2\n", 0o755); clear(src / "dist")
-            b2 = pack(binary, src, ww.env, False); p = ww.project("proj")
-            bb = ww.root / "bundle"; shutil.copytree(b1c, bb); r1, o1 = run(binary, p, ww.env, "install", rel(p, bb)); assert r1 == 0, o1
-            clear(bb); shutil.copytree(b2, bb); return ww, p, bb
+            clear(W / tag); ww = World(W / tag); p = ww.project("proj")
+            bb = ww.root / "bundle"; shutil.copytree(b1x, bb); r1, o1 = run(binary, p, ww.env, "install", rel(p, bb)); assert r1 == 0, o1
+            clear(bb); shutil.copytree(b2x, bb); return ww, p, bb
         def state(ww, p): return {k: v for k, v in tree_norm(p).items() if not k.startswith(".apm-local")}, None  # packed_at normalised
         ww, p, bb = mk(); rr, orr = run(binary, p, ww.env, "install", rel(p, bb)); ref = state(ww, p)
-        changed = rr == 0; res = []; landed = 0
+        changed = rr == 0; res = []; landed_n = 0
         for d in pts:
             ww, p, bb = mk()
             pr = subprocess.Popen([str(binary), "install", rel(p, bb)], cwd=p, env=ww.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             time.sleep(d); pr.send_signal(signal.SIGINT)
             try: oi, _ = pr.communicate(timeout=60)
             except subprocess.TimeoutExpired: pr.kill(); oi, _ = pr.communicate()
-            landed += pr.returncode != 0
+            landed_n += pr.returncode != 0
             r2, o2 = run(binary, p, ww.env, "install", rel(p, bb)); now = state(ww, p)
             rf, of = run(binary, p, ww.env, "install", "--frozen"); ra, oa = run(binary, p, ww.env, "audit", "--ci")
             good = r2 == 0 and now[0] == ref[0] and rf == ra == 0
             res.append(good)
             say(f"    ISMOKE {bl} SIGINT d={d}: interrupted rc={pr.returncode} | rerun rc={r2} {[l.strip()[:160] for l in grepl(o2, '[x]')][:1]} | project bytes == clean reinstall={now[0] == ref[0]}{'' if now[0] == ref[0] else ' ' + str(delta(ref[0], now[0]))} | frozen rc={rf} audit rc={ra} -> {good}")
-        clear(W / tag)
-        say(f"ISMOKE-VERDICT {bl}: {'PASS' if changed and all(res) and landed else 'FAIL'} (clean reinstall rc={rr}; {sum(res)}/{len(res)} converge; SIGINT landed at {landed} point(s), need >= 1){'' if bl == 'RC' else ' [control]'}")
+        clear(W / tag); clear(pk)
+        say(f"ISMOKE-VERDICT {bl}: {('PASS' if changed and all(res) else 'FAIL') if landed_n else 'INVALID'} (clean reinstall rc={rr}; {sum(res)}/{len(res)} converge; timed SIGINT landed at {landed_n} point(s); none landed = INVALID, QL 18:53){'' if bl == 'RC' else ' [control]'}")
 
 def ovl():
     """VER 13:23 (#7186 613dcc8b, finalize overlap line): user-scope Claude bundle converge. v1.0.0 `install -g <bundle>`
