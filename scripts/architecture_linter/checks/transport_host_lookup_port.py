@@ -70,19 +70,31 @@ _HTTPS_API_MODULES = frozenset(
     }
 )
 _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
+    # Exact read count per function qualname: an excess and a shortfall both fail.
     # Rebound to https_api_reference(dep_ref) on entry.
-    ("src/apm_cli/deps/download_strategies.py", "_download_github_file_via_git"): 2,
-    ("src/apm_cli/deps/download_strategies.py", "_git_file_transport_key"): 1,
+    (
+        "src/apm_cli/deps/download_strategies.py",
+        "DownloadDelegate._download_github_file_via_git",
+    ): 2,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._git_file_transport_key"): 1,
     # GitLab: the Git plan's own transport; an SSH-port HTTPS attempt is anonymous.
-    ("src/apm_cli/deps/download_strategies.py", "download_gitlab_file"): 3,
-    ("src/apm_cli/deps/download_strategies.py", "_gitlab_escalate"): 1,
-    ("src/apm_cli/deps/download_strategies.py", "_gitlab_rest_credential"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate.download_gitlab_file"): 3,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._gitlab_escalate"): 1,
+    ("src/apm_cli/deps/download_strategies.py", "DownloadDelegate._gitlab_rest_credential"): 1,
     # Clone URLs keep the declared port on every scheme (the documented
     # --allow-protocol-fallback); ssh_derived_https_port keeps them anonymous.
-    ("src/apm_cli/deps/host_backends.py", "build_clone_https_url"): 4,
-    # An Azure DevOps Server SSH clone keeps its declared SSH port too (#7302).
-    ("src/apm_cli/deps/host_backends.py", "build_clone_ssh_url"): 4,
-    ("src/apm_cli/deps/host_backends.py", "build_clone_http_url"): 3,
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "ADOBackend.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_https_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_https_url"): 1,
+    # SSH clone URLs (ssh:// or SCP form only), the Azure DevOps Server one included (#7302).
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "ADOBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_ssh_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "_GitHubFamilyBase.build_clone_http_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GitLabBackend.build_clone_http_url"): 1,
+    ("src/apm_cli/deps/host_backends.py", "GenericGitBackend.build_clone_http_url"): 1,
     # The origin owners themselves.
     ("src/apm_cli/deps/host_backends.py", "https_api_reference"): 1,
     ("src/apm_cli/deps/host_backends.py", "https_port_of"): 1,
@@ -113,19 +125,19 @@ def _reads_port(node: ast.AST) -> bool:
 
 
 def _declared_port_reads(root: ast.AST) -> list[tuple[str, ast.AST]]:
-    """``(enclosing function, node)`` of each ``<source>.port`` read under *root*."""
+    """``(enclosing qualname, node)`` of each ``<source>.port`` read under *root*."""
     reads: list[tuple[str, ast.AST]] = []
 
-    def _walk(node: ast.AST, function: str) -> None:
+    def _walk(node: ast.AST, stack: tuple[str, ...]) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _walk(child, child.name)
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _walk(child, (*stack, child.name))
                 continue
             if _reads_port(child):
-                reads.append((function, child))
-            _walk(child, function)
+                reads.append((".".join(stack) or "<module>", child))
+            _walk(child, stack)
 
-    _walk(root, "<module>")
+    _walk(root, ())
     return reads
 
 
@@ -149,6 +161,17 @@ def _check_https_api_port(provider: FactsProvider) -> tuple[Violation, ...]:
                     line=node.lineno,
                 )
             )
+        for (allowed_path, function), count in sorted(_DECLARED_PORT_READS.items()):
+            if allowed_path == path and seen.get(function, 0) < count:
+                findings.append(
+                    violation(
+                        _HTTPS_RULE_ID,
+                        path,
+                        f"stale allowance: {function}() reads a declared port "
+                        f"{seen.get(function, 0)} time(s), allowed {count}; lower the count",
+                        line=1,
+                    )
+                )
     return tuple(findings)
 
 

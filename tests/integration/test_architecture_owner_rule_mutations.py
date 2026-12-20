@@ -10166,21 +10166,31 @@ def test_bundle_trust_guard_rejects_scope_blind_grants(path: str, old: str, new:
 
 
 @pytest.mark.parametrize(
-    ("path", "old", "new"),
+    ("needle", "path", "old", "new"),
     [
         pytest.param(
+            "a",
             "src/apm_cli/core/host_providers.py",
             'return f"https://{url_authority(host)}/api/v3"',
             'return f"https://{host}/api/v3"',
             id="a-raw-host-in-authority-position",
         ),
         pytest.param(
+            "b",
+            "src/apm_cli/utils/github_host.py",
+            "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+            '    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+            id="b-a-host-port-f-string",
+        ),
+        pytest.param(
+            "c",
             "src/apm_cli/utils/github_host.py",
             "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
             '    netloc = host + ":" + str(port) if port else host\n    # Keep the .git suffix',
             id="c-a-plus-join-of-host-and-port",
         ),
         pytest.param(
+            "d",
             "src/apm_cli/core/host_providers.py",
             "(parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)",
             "(parsed.scheme, parsed.hostname, parsed.path, parsed.query, parsed.fragment)",
@@ -10188,9 +10198,11 @@ def test_bundle_trust_guard_rejects_scope_blind_grants(path: str, old: str, new:
         ),
     ],
 )
-def test_url_authority_guard_catches_each_needle(path: str, old: str, new: str) -> None:
+def test_url_authority_guard_catches_each_needle(
+    needle: str, path: str, old: str, new: str
+) -> None:
     """#7236: each needle family of the URL authority owner rule fires on its own
-    (the matrix case covers the host:port f-string)."""
+    mutation, named by its letter, so no family hides behind another."""
     rule_id = "transport-platform-url-authority-owner"
     assert not [v for v in run_selected_rules(ROOT, (rule_id,)).violations if v.rule_id == rule_id]
     source = (ROOT / path).read_text(encoding="utf-8")
@@ -10200,8 +10212,11 @@ def test_url_authority_guard_catches_each_needle(path: str, old: str, new: str) 
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
     assert report.failures == ()
     assert any(
-        violation.rule_id == rule_id and violation.path == path for violation in report.violations
-    )
+        violation.rule_id == rule_id
+        and violation.path == path
+        and f"itself ({needle});" in violation.message
+        for violation in report.violations
+    ), [violation.message for violation in report.violations]
 
 
 @pytest.mark.parametrize(
