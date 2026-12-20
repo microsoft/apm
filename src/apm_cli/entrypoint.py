@@ -6,7 +6,17 @@ import sys
 def main() -> None:
     """Run the CLI; an interrupt anywhere ends as click's own does (#7235)."""
     try:
-        _main()
+        # First, before the heavy imports: a Ctrl+C Python drops inside an import-lock
+        # callback is recorded, and raised below if nothing raised it earlier (#7274).
+        from apm_cli.core.termination import raise_deferred_termination, route_interrupt_early
+
+        route_interrupt_early()
+        try:
+            _main()
+        except SystemExit:
+            raise_deferred_termination()  # a clean exit becomes the interrupt
+            raise
+        raise_deferred_termination()
     except KeyboardInterrupt:
         # Before click takes over (imports, the record replay) nothing prints
         # "Aborted!"; end exactly as click does: a newline, "Aborted!", exit 1.

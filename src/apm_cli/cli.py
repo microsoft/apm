@@ -1084,12 +1084,15 @@ def _raise_deferred_termination() -> None:
 def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
 
-    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
-    (a background job) stays ignored.
+    Ctrl+C is routed only while Python's own handler, or the entrypoint's early one
+    (#7274), holds it: an ignored SIGINT (a background job) stays ignored.
     """
+    early = getattr(
+        sys.modules.get("apm_cli.core.termination"), "interrupt_early", signal.default_int_handler
+    )
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        if signal.getsignal(signal.SIGINT) in (signal.default_int_handler, early):
             signal.signal(signal.SIGINT, _interrupt_on_sigint)
             sys.unraisablehook = _quiet_dropped_interrupt
 
