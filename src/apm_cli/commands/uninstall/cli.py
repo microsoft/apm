@@ -1029,7 +1029,40 @@ def _uninstall_evidence_preflight(
         trust_lockfile=trust_lockfile,
         packages=packages,
     )
+    _refuse_unproven_cleanup(
+        lockfile, cleanup_keys, {*preserved_values, *consent_kept}, deploy_root, logger,
+        staged=(staged_refreshes, modules_dir), user_scope=user_scope,
+    )  # fmt: skip
     return evidence, consent_kept
+
+
+def _refuse_unproven_cleanup(
+    lockfile, cleanup_keys, kept, deploy_root, logger: CommandLogger, *, staged, user_scope: bool
+) -> None:
+    """Refuse before any change when cleanup could only keep a file it would retire (I7)."""
+    from ...integration.protected_sources import unproven_paths
+
+    if not lockfile or not cleanup_keys:
+        return
+    rows = lockfile.dependencies
+    claimed = {
+        path for key, row in rows.items() if key not in cleanup_keys for path in row.deployed_files
+    }
+    retiring = {path for key in cleanup_keys if key in rows for path in rows[key].deployed_files}
+    unproven = unproven_paths(
+        deploy_root, sorted(retiring - claimed - set(kept)), user_scope, logger.diagnostics
+    )
+    if not unproven:
+        return
+    _cleanup_staged_local_refreshes(*staged)
+    logger.render_summary()
+    logger.error(
+        "Uninstall refused: cleanup cannot prove these tracked files lie outside a local "
+        "source. Nothing was removed; apm.yml and apm.lock.yaml were not changed."
+    )
+    for path in unproven:
+        logger.error(f"  - {path}")
+    sys.exit(1)
 
 
 def _report_package_removal_failure(
