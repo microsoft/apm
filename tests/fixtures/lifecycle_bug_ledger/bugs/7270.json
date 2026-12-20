@@ -14,7 +14,9 @@
     "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_tool_guard_is_written_with_gemini_tool_names[alternation]",
     "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_translated_guard_converges_and_uninstall_removes_it",
     "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_an_unattributed_translated_entry_of_a_denied_package_is_named",
-    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_tool_matchers_use_gemini_tool_names"
+    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_tool_matchers_use_gemini_tool_names",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_gemini_translates_claude_tool_matchers",
+    "tests/unit/install/test_withheld_merged_hooks.py::test_a_gemini_tool_entry_is_named_as_install_wrote_it"
   ],
   "why_missed": "the Gemini cells checked event names and the nested schema only; no cell read the matcher Gemini received, and the tool-name translation was pinned for Antigravity alone",
   "negative_control": "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_tool_guard_is_written_with_gemini_tool_names[unknown]"

@@ -15,6 +15,8 @@ Every cell runs under an org policy with ``enforcement: block``, and the
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -198,7 +200,17 @@ def test_an_unattributed_translated_entry_of_a_denied_package_is_named(
     assert settings.read_bytes() == put_back
 
     audit = driver.run(world, ["audit", "--ci"])
-    text = " ".join(f"{audit.stdout} {audit.stderr}".split())
-    assert audit.returncode == 1, text
-    assert "hook-approval-pins" in text, text
-    assert ".gemini/settings.json: BeforeTool: hook entry of" in text, text
+    audit_text = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, audit_text
+    assert "hook-approval-pins" in audit_text, audit_text
+    assert ".gemini/settings.json: BeforeTool: hook entry of" in audit_text, audit_text
+
+    # Every command the two outputs tell the user to run runs, and names the deny.
+    hints = sorted(set(re.findall(r"Run '(apm [^']+)'", f"{text} {audit_text}")))
+    assert hints, f"{text} {audit_text}"
+    for hint in hints:
+        ran = driver.run(world, shlex.split(hint)[1:])
+        ran_text = " ".join(f"{ran.stdout} {ran.stderr}".split())
+        assert ran.returncode == 0, f"{hint}: {ran_text}"
+        assert "denied" in ran_text.lower(), f"{hint}: {ran_text}"
+    assert settings.read_bytes() == put_back
