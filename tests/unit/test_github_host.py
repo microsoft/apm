@@ -341,6 +341,16 @@ def test_build_ado_ssh_url_server():
     assert url == "git@ssh.dev.azure.com:v3/myorg/myproject/myrepo"
 
 
+def test_build_ado_ssh_url_keeps_a_server_host_and_port():
+    """#7288: only Azure DevOps Services maps to ssh.dev.azure.com; a server keeps its
+    declared host and port."""
+    url = github_host.build_ado_ssh_url("Coll", "Proj", "repo", host="ado.example", port=2222)
+    assert url == "ssh://git@ado.example:2222/Coll/Proj/_git/repo"
+    for host in ("dev.azure.com", "contoso.visualstudio.com"):
+        url = github_host.build_ado_ssh_url("org", "proj", "repo", host=host, port=None)
+        assert url == "git@ssh.dev.azure.com:v3/org/proj/repo"
+
+
 def test_build_ado_api_url_types_a_full_commit_as_a_commit_version():
     """A full commit is requested as a commit, never as a branch of that name (#5583)."""
     from urllib.parse import parse_qs, urlsplit

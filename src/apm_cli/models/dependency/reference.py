@@ -1735,6 +1735,7 @@ class DependencyReference(ProviderCoordinateMixin):
         if any(ord(c) < 32 for c in dependency_str):
             raise ValueError("Dependency string contains invalid control characters")
         _support.screen_source(dependency_str)
+        _support.reject_ado_ssh_v3_form(dependency_str)
 
         # --- Local path detection (must run before URL/host parsing) ---
         if cls.is_local_path(dependency_str):
