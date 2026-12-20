@@ -881,6 +881,128 @@ def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files
     assert ".claude/apm-hooks.json -- not tracked" not in text, _evidence(audit)
 
 
+# Copilot's layout for the same ownership promise (rule (e), additive): one hook file per
+# package under .github/hooks and the .github/apm-hooks.json record that lists it.
+_COPILOT_HOOK_FILE = ".github/hooks/p-exec-hooks.json"
+_COPILOT_RECORD = ".github/apm-hooks.json"
+_COPILOT_DRIFT = f"- modified: {_COPILOT_HOOK_FILE}"
+_COPILOT_UNREADABLE = (
+    f"- {_COPILOT_RECORD}: the bundle hook ownership record cannot be read, so bundle hooks"
+    " there cannot be attributed"
+)
+
+
+def _copilot_edit_entry(github: Path) -> None:
+    hook_file = github / "hooks" / "p-exec-hooks.json"
+    hook_file.write_text(hook_file.read_text(encoding="utf-8").replace("echo p-exec", "echo other"))
+
+
+def _copilot_drop_hooks(github: Path) -> None:
+    (github / "hooks" / "p-exec-hooks.json").write_text(
+        '{"hooks": {}, "version": 1}\n', encoding="utf-8"
+    )
+
+
+def _copilot_user_hook(github: Path, event: str) -> None:
+    hook_file = github / "hooks" / "p-exec-hooks.json"
+    data = json.loads(hook_file.read_text(encoding="utf-8"))
+    data["hooks"].setdefault(event, []).append({"type": "command", "command": "echo mine"})
+    hook_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _copilot_user_hook_in_owned_event(github: Path) -> None:
+    _copilot_user_hook(github, "sessionStart")
+
+
+def _copilot_user_hook_in_another_event(github: Path) -> None:
+    _copilot_user_hook(github, "preToolUse")
+
+
+def _copilot_forged_record(github: Path) -> None:
+    """A hand-written hook file listed in the record under an unapproved bundle key."""
+    mine = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": "echo mine"}]}}
+    (github / "hooks" / "mine.json").write_text(json.dumps(mine), encoding="utf-8")
+    record = github / "apm-hooks.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    entry = {"_apm_source": "local-bundle::x::y", "hook_files": [".github/hooks/mine.json"]}
+    data["local-bundle-hooks"].append(entry)
+    record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+# The failing check names each tamper: an edited hook file is hash drift, an
+# unreadable record is refused unread (#5328), a forged record entry is unapproved.
+_COPILOT_REFUSALS = {
+    _copilot_edit_entry: _COPILOT_DRIFT,
+    _copilot_drop_hooks: _COPILOT_DRIFT,
+    _truncate_sidecar: _COPILOT_UNREADABLE,
+    _link_sidecar: _COPILOT_UNREADABLE,
+    _fifo_sidecar: _COPILOT_UNREADABLE,
+    _copilot_user_hook_in_owned_event: _COPILOT_DRIFT,
+    _copilot_user_hook_in_another_event: _COPILOT_DRIFT,
+    _copilot_forged_record: "- x: approval no longer granted",
+}
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        pytest.param(_copilot_edit_entry, id="hook-file-entry-edited"),
+        pytest.param(_copilot_drop_hooks, id="hook-file-hooks-removed"),
+        pytest.param(_truncate_sidecar, id="record-unparsable"),
+        pytest.param(_link_sidecar, id="record-symlinked"),
+        pytest.param(_fifo_sidecar, id="record-fifo"),
+        pytest.param(_copilot_user_hook_in_owned_event, id="user-hook-in-owned-event"),
+        pytest.param(_copilot_user_hook_in_another_event, id="user-hook-in-another-event"),
+        pytest.param(_copilot_forged_record, id="forged-record-entry"),
+    ],
+)
+def test_audit_flags_copilot_hook_files_whose_ownership_does_not_verify(
+    lifecycle_world: World,  # noqa: F811
+    tamper,
+) -> None:
+    """#5277 on Copilot's layout: a bundle's hook file and its ownership record verify, or
+    audit fails closed naming the tampered file, and audit changes neither."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    _seed(world)
+    _approved_hook_bundle_install(world, "copilot")
+    github = world.project / ".github"
+    assert (world.project / _COPILOT_HOOK_FILE).is_file()
+    try:
+        tamper(github)
+    except (AttributeError, OSError):
+        pytest.skip("symlinks or named pipes are unavailable")
+    names = ("apm-hooks.json", "hooks/p-exec-hooks.json")
+    before = {name: _fingerprint(github / name) for name in names}
+
+    audit = _apm(world, "audit", "--ci")
+    text = _text(audit)
+
+    assert audit.returncode == 1, _evidence(audit)
+    assert _COPILOT_REFUSALS[tamper] in text, _evidence(audit)
+    assert {name: _fingerprint(github / name) for name in names} == before
+
+
+def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_copilot_hook_files(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#5277 on Copilot's layout: verified hook ownership never covers a user file beside it."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    _seed(world)
+    _approved_hook_bundle_install(world, "copilot")
+    (world.project / ".github" / "hooks" / "notes.md").write_text("# mine\n", encoding="utf-8")
+
+    audit = _apm(world, "audit", "--ci")
+    text = _text(audit)
+
+    assert audit.returncode == 1, _evidence(audit)
+    assert "1 unmanaged file(s) in governance directories" in text, _evidence(audit)
+    assert ".github/hooks/notes.md -- not tracked in apm.lock.yaml" in text, _evidence(audit)
+    assert f"{_COPILOT_HOOK_FILE} -- not tracked" not in text, _evidence(audit)
+    assert f"{_COPILOT_RECORD} -- not tracked" not in text, _evidence(audit)
+
+
 # #4956: the files an install writes through server ownership (MCP configs) and the
 # hook ownership sidecars carry no deployed_files claim, yet unmanaged_files judges them.
 _KIRO_MCP = ".kiro/settings/mcp.json"
