@@ -620,6 +620,35 @@ def a6_mcp_drift(b, wording_only=False):
 INFO_CELLS = {"A6-mcp-drift"}
 
 
+def d9_repack_identical(b):
+    """#7186 regression trap (QL 20:58): the producer re-packs IDENTICAL content (only the wall-clock packed_at
+    changes); the consumer's install --frozen and audit --ci must stay rc 0 and a plain install must change nothing."""
+    import time as _t
+    with World("rpk") as w:
+        prod = w.root / "producer"
+        w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
+        for i in range(3):
+            w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\nrule {i}\n", prod)
+            w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
+        w.run(b, "install", cwd=prod)
+        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+        bundle = w.root / "dist/producer-1.0.0"
+        w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+        r0 = w.run(b, "install", str(bundle))
+        _t.sleep(1.1)
+        w.rm_in(w.root / "dist")
+        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+        rows, ok = [], r0.rc == 0
+        for name, args in (("frozen", ("install", "--frozen")), ("audit", ("audit", "--ci")), ("install", ("install",))):
+            s0 = snapshot(w.proj, SKIP)
+            r = w.run(b, *args)
+            d = diff(s0, snapshot(w.proj, SKIP))
+            ok = ok and r.rc == 0 and not d
+            x = (xlines(r.out) or [""])[0].replace(str(w.root), "<W>")
+            rows.append(f"{name}: rc={r.rc} changed={d[:3]}" + (f" x='{short(x, 110)}'" if r.rc else ""))
+        return ok, "-", "re-pack of identical content: " + " | ".join(rows)
+
+
 def f1_hint(b):
     """S-rule (#7324): audit's printed "Run 'apm install' to re-sync deployed files" followed verbatim must re-sync."""
     r1 = _f1_one(b, False)
@@ -657,6 +686,7 @@ CELLS = {
     "F1": f1,
     "F1-hint": f1_hint,
     "A6-mcp-drift": a6_mcp_drift,
+    "D9-repack-identical": d9_repack_identical,
     "A6-wording": lambda b: a6_mcp_drift(b, wording_only=True),
 }
 
