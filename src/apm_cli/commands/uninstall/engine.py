@@ -1720,6 +1720,7 @@ def _restage_changed_local_survivors(
     hook whose local definition changed since approval is never re-judged.
     Returns the restaged lock keys; their lock rows record the new content hash.
     """
+    from ...bundle.local_bundle import looks_like_local_bundle
     from ...install.local_archive_source import local_source_root
     from ...install.phases.local_content import (
         _copy_local_package,
@@ -1731,14 +1732,16 @@ def _restage_changed_local_survivors(
     for key, dep in sorted(lockfile.dependencies.items()):
         if key == "." or key in skip_keys or dep.source != "local" or dep.depth != 1:
             continue
-        if dep.native_plugin is not None:
-            # A native plugin is never re-copied (#3921): the registered copy is the
-            # deployment, and only an install republishes it with its record (#7186).
-            continue
         try:
             dep_ref = dep.to_dependency_ref()
+            declared = (source_root / dep_ref.local_path).resolve()
+            if dep.native_plugin is not None and looks_like_local_bundle(declared):
+                # A packed bundle's registered plugin is the deployment: only an
+                # install republishes it with its record (#7186). A plugin source
+                # folder is still re-judged here (#4446).
+                continue
             # A declared bundle archive is read at its extracted root, as install reads it.
-            source = local_source_root((source_root / dep_ref.local_path).resolve())
+            source = local_source_root(declared)
             install_path = dep_ref.get_install_path(modules_dir)
             current = compute_local_package_hash(source, framed=dep.content_hash_framed)
         except (OSError, ValueError, TypeError, PathTraversalError):

@@ -657,17 +657,10 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
+    packed = bool(personal) and _is_packed_bundle(package_info)
+    team = {"personal_harnesses": personal, "packed_bundle": packed}
     return PackageDeploymentPlan(
-        selection,
-        approvals,
-        skip_bin,
-        reason,
-        codex_native,
-        source_plan,
-        claude,
-        recheck,
-        personal_harnesses=personal,
-        packed_bundle=bool(personal) and _is_packed_bundle(package_info),
+        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck, **team
     )
 
 

@@ -195,14 +195,20 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     base = getattr(apm_package, "package_path", None)
     if base is None:
         return
-    # Only a local dependency can be a packed bundle: without one, the target
-    # resolution below (an apm.yml re-read) is never needed.
-    local_paths = [
-        dependency.local_path
-        for dependency in apm_package.get_apm_dependencies()
-        if getattr(dependency, "is_local", False) and dependency.local_path
+    # Only a local dependency shaped as a packed bundle needs the target resolution
+    # below (an apm.yml re-read): other projects pay nothing, and see each warning once.
+    from ..bundle.local_bundle import looks_like_local_bundle
+
+    bundles = [
+        path
+        for path in (
+            _declared_path(base, dependency.local_path)
+            for dependency in apm_package.get_apm_dependencies()
+            if getattr(dependency, "is_local", False) and dependency.local_path
+        )
+        if looks_like_local_bundle(path)
     ]
-    if not local_paths:
+    if not bundles:
         return
     global_ = is_user_scope(scope)
     try:
@@ -217,9 +223,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         return  # the pipeline names an unreadable manifest
     if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
         return
-    for local_path in local_paths:
-        path = Path(local_path).expanduser()
-        path = (path if path.is_absolute() else Path(base) / path).resolve()
+    for path in bundles:
         info = _declared_bundle(path)
         if info is None:
             continue
@@ -230,6 +234,12 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         finally:
             if info.temp_dir is not None:
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
+
+
+def _declared_path(base: Any, local_path: str) -> Path:
+    """A declared local dependency's path, resolved against the manifest's folder."""
+    path = Path(local_path).expanduser()
+    return (path if path.is_absolute() else Path(base) / path).resolve()
 
 
 def _declared_bundle(path: Path) -> Any:

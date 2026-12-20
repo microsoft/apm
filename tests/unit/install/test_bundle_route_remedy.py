@@ -37,14 +37,21 @@ def test_the_project_remedy_names_apm_yml_and_apm_install(tmp_path: Path) -> Non
     assert "-g" not in fix, fix
 
 
-@pytest.mark.parametrize(("dependency", "reads"), [("acme/kit", False), ("./vendor/kit", True)])
-def test_the_bundle_server_preflight_reads_apm_yml_only_for_a_local_dependency(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dependency: str, reads: bool
+@pytest.mark.parametrize(
+    ("dependency", "packed", "reads"),
+    [("acme/kit", False, False), ("./vendor/kit", False, False), ("./vendor/kit", True, True)],
+    ids=["remote", "local-folder", "local-bundle"],
+)
+def test_the_bundle_server_preflight_reads_apm_yml_only_for_a_local_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dependency: str, packed: bool, reads: bool
 ) -> None:
     """The declared-bundle server preflight (#7232) resolves targets, re-reading apm.yml,
-    only when apm.yml declares a local dependency: a project without one pays no stat or
-    lstat on every install (cold install was +6 stat, +3 lstat). With one, it still runs."""
+    only when apm.yml declares a local packed bundle: other projects pay no stat or lstat
+    on every install (cold install was +6 stat, +3 lstat) and see each manifest warning
+    once. With a bundle, it still runs."""
     (tmp_path / "vendor" / "kit").mkdir(parents=True)
+    if packed:
+        (tmp_path / "vendor" / "kit" / "plugin.json").write_text('{"name": "kit"}\n')
     manifest = tmp_path / "apm.yml"
     manifest.write_text(
         f"name: c\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - {dependency}\n",
