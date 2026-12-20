@@ -89,15 +89,15 @@ class PackedCell(probe.Cell):
         try:
             selected_artifact(name, self.fixture)
         except ValueError as error:
-            # An artifact without this cell's format (rh-probe-fm has no agent-plugin
-            # form: Agent Plugins v1 carries no hooks) is an ERROR cell, not a crash.
+            # An artifact without this cell's format is an ERROR cell, not a crash.
             self.evidence["apm_error"] = str(error)
             return project
         skill = project / ".apm" / "skills" / probe.SKILL
         if name in _CARRIES_MCP:
             probe._write(skill / "probe.js", probe._PROBE_JS)
         hooks = ""
-        if name == "rh-probe-fm":
+        if name == "rh-probe-fm" and not self.agent_plugin:
+            # Agent Plugins v1 carries no hooks: that form is the skill and MCP server.
             hooks = _FRONTMATTER_HOOK
             probe._write(skill / "hook.sh", f"#!/bin/sh\necho PreToolUse >> '{self.hook_marker}'\n")
             (skill / "hook.sh").chmod(0o755)
@@ -182,7 +182,7 @@ class PackedCell(probe.Cell):
 
     def signals(self) -> dict:
         sig = super().signals()
-        if getattr(self, "artifact", "rh-probe") == "rh-probe-fm":
+        if getattr(self, "artifact", "rh-probe") == "rh-probe-fm" and not self.agent_plugin:
             skill = self.plugin_root() / "skills" / probe.SKILL
             text = probe._read(skill / "SKILL.md")
             sig["frontmatter_hook_in_root"] = (
@@ -199,7 +199,7 @@ class PackedCell(probe.Cell):
         required = {"tui_skill" if self.harness == "claude" else "skill_listed": None}
         if self.artifact in _CARRIES_MCP:
             required.update(mcp_initialized=None, mcp_tools_listed=None)
-        if self.artifact == "rh-probe-fm":
+        if self.artifact == "rh-probe-fm" and not self.agent_plugin:
             required["frontmatter_hook_in_root"] = None
         if self.harness == "claude" and self.scope == "project":
             required["details_listed"] = None

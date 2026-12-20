@@ -9,9 +9,10 @@
       ]
     },
     "rh-probe-fm": {
-      "description": "The probe plugin whose only hook is its skill's frontmatter hook, run from ${CLAUDE_PLUGIN_ROOT} (a root plugin.json bundle, no hook files), with the stdio MCP server (#7186)",
+      "description": "The probe plugin whose only hook is its skill's frontmatter hook, run from ${CLAUDE_PLUGIN_ROOT} (a root plugin.json bundle, no hook files), with the stdio MCP server (#7186); its agent-plugin form carries no hooks (Agent Plugins v1), like rh-probe's",
       "formats": [
-        "claude-plugin"
+        "claude-plugin",
+        "agent-plugin"
       ]
     },
     "rh-probe-skills": {

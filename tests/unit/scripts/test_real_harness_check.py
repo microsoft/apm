@@ -299,12 +299,28 @@ def test_a_packed_artifact_loads_on_the_signals_it_can_produce(
 def test_an_artifact_without_the_cells_format_is_an_error_cell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """rh-probe-fm has no agent-plugin form: that cell errors instead of crashing the run."""
+    """An artifact allowlisted without this cell's format errors instead of crashing."""
     monkeypatch.setenv("RH_PACKED_ARTIFACT", "rh-probe-fm")
+    monkeypatch.setattr(
+        packed_cells,
+        "allowed_artifacts",
+        lambda: {"rh-probe-fm": {"formats": ["claude-plugin"]}},
+    )
     cell = packed_cells.PackedCell(tmp_path, "copilot", "packed", "user")
     cell.write_fixture()
     assert cell.verdict(dict(_PACKED_BASE))[0] == "ERROR"
     assert "agent-plugin" in cell.evidence["apm_error"]
+
+
+def test_the_agent_plugin_form_of_the_frontmatter_artifact_carries_no_hook(
+    tmp_path: Path,
+) -> None:
+    """Agent Plugins v1 carries no hooks: rh-probe-fm's agent-plugin cell is judged on
+    the skill and MCP server, like rh-probe's."""
+    cell = packed_cells.PackedCell(tmp_path, "copilot", "packed", "user")
+    cell.artifact = "rh-probe-fm"
+    sig = {**_PACKED_BASE, "skill_listed": True, **_PACKED_MCP}
+    assert cell.verdict(sig)[0] == "LOADS"
 
 
 def test_strict_copilot_without_a_token_is_blocked_never_does_not_load() -> None:
