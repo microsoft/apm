@@ -799,7 +799,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         initial_manifest_config = _bootstrap(mcp_manifest_path, supported_runtimes, target, runtime)
     else:
         initial_manifest_config = None
-    retry_args = mcp_retry_args(mcp_version, target or runtime, user_scope=is_user_scope(scope))
+    retry_args = mcp_retry_args(mcp_version, target or runtime, scope)
     _run_mcp_install(
         mcp_name=mcp_name,
         transport=transport,

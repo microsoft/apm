@@ -284,15 +284,17 @@ def _refuse_native_mcp_collision(
 
 
 def mcp_retry_args(
-    mcp_version: str | None, target: str | Sequence[str] | None, *, user_scope: bool
+    mcp_version: str | None, target: str | Sequence[str] | None, scope: InstallScope
 ) -> tuple[str, ...]:
     """The flags a printed retry of ``install --mcp`` repeats: version, target, scope."""
+    from apm_cli.core.scope import is_user_scope
+
     args: list[str] = []
     if mcp_version:
         args.extend(("--mcp-version", mcp_version))
     if target is not None:
         args.extend(("--target", target if isinstance(target, str) else ",".join(target)))
-    if user_scope:
+    if is_user_scope(scope):
         args.append("--global")
     return tuple(args)
 
