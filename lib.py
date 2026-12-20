@@ -116,6 +116,10 @@ class World:
 
     def run(self, binary, *args, cwd=None, timeout=180, sigint_at=None, env=None):
         r = self._run(binary, *args, cwd=cwd, timeout=timeout, sigint_at=sigint_at, env=env)
+        if sigint_at is not None and r.signalled:
+            d = SIG_STATS.setdefault(os.environ.get("VER_CELL", "?"), {"sent": 0, "landed": 0})
+            d["sent"] += 1
+            d["landed"] += int(r.rc != 0 or "Aborted!" in r.out)
         log = os.environ.get("VER_HINTLOG")
         if log:
             hints = printed_commands(r.out)
@@ -180,6 +184,31 @@ class World:
             os.killpg(p.pid, signal.SIGKILL)
             out, _ = p.communicate()
             return Result(-9, out.decode("utf-8", "replace"), time.time() - t0, True)
+
+
+# Harness validity (VER, B2 disclosure): a driver launched from a non-interactive shell can inherit SIGINT as
+# IGNORED; every child apm would then ignore Ctrl-C and timed-SIGINT cells pass vacuously. Restore SIG_DFL before
+# any apm is spawned and prove a child sees SIGINT not ignored (SigIgn bit for signal 2 = mask 0x2).
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
+def _sigint_ignored_in_child() -> bool:
+    out = subprocess.run(["grep", "SigIgn", "/proc/self/status"], capture_output=True, text=True).stdout
+    return bool(int(out.split()[1], 16) & (1 << (signal.SIGINT - 1)))
+
+
+if _sigint_ignored_in_child():
+    raise SystemExit("harness invalid: children inherit SIGINT as ignored after SIG_DFL restore")
+SIGINT_CHILD_CHECK = "SigIgn SIGINT bit clear in child"
+
+# Per-cell timed-SIGINT accounting: sent = SIGINT delivered while apm still ran; landed = it took effect
+# (rc != 0 or 'Aborted!'). A cell with sent > 0 and landed == 0 is INVALID, never PASS.
+SIG_STATS: dict = {}
+
+
+def sig_stats(cell: str) -> tuple:
+    d = SIG_STATS.get(cell, {})
+    return d.get("sent", 0), d.get("landed", 0)
 
 
 _PRINTED = re.compile(r"""['`"](apm(?: [^'`"\n]*)?)['`"]""")

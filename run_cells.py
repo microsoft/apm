@@ -2,7 +2,7 @@
 import json, sys, time, traceback
 sys.path.insert(0, "/opt/ver")
 import cells
-from lib import bin_for
+from lib import bin_for, sig_stats, SIG_STATS
 
 cand = sys.argv[1]
 nocontrol = "--no-control" in sys.argv
@@ -26,18 +26,24 @@ with_main = "--main-control" in sys.argv
 def run(cell, lab):
     import os
     os.environ["VER_CELL"] = cell
+    SIG_STATS.pop(cell, None)
     t = time.time()
     try:
         ok, rc, fact = cells.CELLS[cell](bin_for(lab))
     except Exception as e:
         traceback.print_exc()
         ok, rc, fact = None, "-", f"HARNESS-ERROR {e!r}"
+    sent, landed = sig_stats(cell)
+    if sent:
+        fact = f"[SIGINT landed {landed}/{sent}] " + fact
+        if not landed:
+            ok, fact = None, "INVALID (0 SIGINT landed) " + fact
     return {"ok": ok, "rc": str(rc), "fact": fact, "secs": round(time.time() - t)}
 
 
 def tag(r, d9):
     if r["ok"] is None:
-        return "ERR"
+        return "INVALID" if r["fact"].startswith("INVALID") else "ERR"
     return "GREEN" if r["ok"] else "RED"
 
 
@@ -58,6 +64,8 @@ for cell in ORDER:
         mtxt = f" main={tag(m, 0)}(rc {m['rc']})"
     c = run(cell, cand)
     flag = "" if c["ok"] else ("  <<INFO" if cell in getattr(cells, "INFO_CELLS", ()) else "  <<FAIL")
+    if c["ok"] is None and c["fact"].startswith("INVALID"):
+        flag = "  <<FAIL(INVALID)"
     print(f"{cell:8} v1.0.0={tag(v, 0)}(rc {v['rc']}){mtxt} {cand}={tag(c, 0)}(rc {c['rc']}) [{c['secs']}s]{flag} cand: {c['fact']} || v1.0.0: {v['fact'][:200]}", flush=True)
 
 for k, f in cells.CROSS.items():
