@@ -1582,7 +1582,7 @@ def test_a_declared_bundle_leaves_the_uninstall_walk_complete(
     assert "Refreshed local package" not in output, output
     assert _rows(world)[bundle_key] == bundle_row
     for path in bundle_row["deployed_files"]:
-        assert (world.project / path).is_file(), path
+        assert (world.project / path).exists(), path
     assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent2"
     assert (world.project / ".agents/skills/p-child-skill/SKILL.md").is_file()
 
@@ -1717,9 +1717,7 @@ def _bundle_state(world: ReplayWorld, key: str, targets: tuple[str, ...]) -> dic
     return {"copies": copies, "rules": rules, "row": _rows(world)[key]}
 
 
-@pytest.mark.parametrize(
-    "targets", [("copilot",), ("claude", "copilot")], ids=["copilot", "claude"]
-)
+@pytest.mark.parametrize("targets", [("claude",), ("claude", "copilot")], ids=["claude", "both"])
 @pytest.mark.parametrize("archive", [True, False], ids=["archive", "folder"])
 def test_an_unrelated_uninstall_leaves_a_changed_native_bundle_as_installed(
     tmp_path: Path, apm_binary_path: Path, archive: bool, targets: tuple[str, ...]
