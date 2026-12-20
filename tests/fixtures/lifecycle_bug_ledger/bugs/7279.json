@@ -2,7 +2,7 @@
   "issue": 7279,
   "pr": 7285,
   "fixed_in": "Unreleased",
-  "summary": "After apm install -g wrote a bundle's hooks through a user-owned dotfiles link (~/.copilot/hooks -> ~/dotfiles/hooks), a link that later looped or lost its target made apm uninstall -g print 'Removed hooks', exit 0 and drop the bundle from the user lock while the files stayed in the dotfiles folder, unreachable (1.0.0 and main). The local-bundle uninstall route now runs the -g link preflight package uninstalls run (path_security.pin_user_links_before_changes) on the selected bundles' hook paths before any change, and that preflight names a link that resolves nowhere with the fix. Also: uninstalling a bare name no longer installed says it is not installed instead of 'Invalid package format'. The preflight judges every path the lockfile records for a local bundle (hook configs and scripts, under a relocated COPILOT_HOME or CLAUDE_CONFIG_DIR too) before a bundle is selected, names a folder it cannot search as a permission error (never as not installed), and names every link by its absolute path.",
+  "summary": "After apm install -g wrote a bundle's hooks through a user-owned dotfiles link (~/.copilot/hooks -> ~/dotfiles/hooks), a link that later looped or lost its target made apm uninstall -g print 'Removed hooks', exit 0 and drop the bundle from the user lock while the files stayed in the dotfiles folder, unreachable (1.0.0 and main). The local-bundle uninstall route now runs the -g link preflight package uninstalls run (path_security.pin_user_links_before_changes) on the selected bundles' hook paths before any change, and that preflight names a link that resolves nowhere with the fix. Also: uninstalling a bare name no longer installed says it is not installed instead of 'Invalid package format'. The preflight judges the selected bundles' recorded hook files and scripts plus the hooks folder each one's hook entries run through (the lockfile may record the script at the folder's resolved path), at the default root or one relocated by COPILOT_HOME, CLAUDE_CONFIG_DIR or CODEX_HOME; a hooks folder -g cannot search refuses a bundle it cannot find elsewhere instead of reading it as not installed; every link is named by its absolute path; a bundle with nothing behind a broken link uninstalls as before.",
   "failure_modes": [
     "outcome",
     "transaction"
@@ -17,7 +17,9 @@
     "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_through_an_ordinary_hooks_folder_is_unchanged",
     "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstalling_a_name_no_longer_installed_says_so",
     "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_names_an_unsearchable_hooks_root_as_itself",
-    "tests/unit/utils/test_user_link_policy.py::test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed"
+    "tests/unit/utils/test_user_link_policy.py::test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed",
+    "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_uninstall_g_by_name_refuses_an_unfollowable_hooks_link",
+    "tests/integration/test_user_scope_unresolved_link_uninstall_lifecycle.py::test_a_broken_claude_hooks_link_never_blocks_another_bundle"
   ],
   "why_missed": "The -g link cells changed links before install or refused at install; none re-pointed a link APM had written through and then uninstalled, and the local-bundle uninstall route never ran the link preflight package uninstalls run, so an unreachable recorded file read as already removed.",
   "negative_control": "On main bb21d378 the loop and dangling legs fail (rc 0, 'Removed hooks from local bundle', lock row dropped, files left) and the not-installed cell fails ('Invalid package format'); v1.0.0 behaves the same. The ordinary-folder control passes on main and here."

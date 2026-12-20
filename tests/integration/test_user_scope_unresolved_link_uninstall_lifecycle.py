@@ -225,7 +225,7 @@ def test_uninstall_g_names_an_unsearchable_hooks_root_as_itself(
     uninstall refuses before any change, naming the link and the permission error, never
     "not installed" (the lock still names the bundle) nor a raw errno line."""
     if os.geteuid() == 0:
-        pytest.skip("root searches any folder")
+        pytest.skip("chmod 000 is not enforced for root")
     world, bundle = _world(tmp_path, apm_binary_path, target)
     home = world.isolated.home
     if variable is None:
@@ -260,3 +260,138 @@ def test_uninstall_g_names_an_unsearchable_hooks_root_as_itself(
     assert _REMOVED not in said, said
     assert _state(home, root) == before
     assert "nb-hooked" in lock.read_text(encoding="utf-8")
+
+
+def _claude_plugin_bundle(world: ReplayWorld, name: str) -> Path:
+    """A hooks-only claude-plugin bundle *name* (Cloud A's world): two skills and a
+    SessionStart hook running ${CLAUDE_PLUGIN_ROOT}/scripts/start.sh."""
+    source = world.isolated.package_root / name
+    for skill in ("s", "t"):
+        write(
+            source / ".apm" / "skills" / skill / "SKILL.md",
+            f"---\nname: {skill}\ndescription: d\n---\nS.\n",
+        )
+    write(source / "scripts" / "start.sh", "#!/bin/sh\necho hi\n")
+    hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}
+    write(
+        source / ".apm" / "hooks" / "start.json",
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}) + "\n",
+    )
+    write(
+        source / "apm.yml",
+        f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    world.apm("install", "--no-policy", cwd=source)
+    world.apm("pack", "--format", "claude-plugin", "-o", "dist", cwd=source)
+    return source / "dist" / f"{name}-1.0.0"
+
+
+_ROOT_VARS = {"copilot": "COPILOT_HOME", "claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+
+
+def _linked_hooks_world(tmp_path: Path, apm_binary_path: Path, target: str, relocated: bool):
+    """Cloud A's world: the target's user root (relocated outside HOME, or the default),
+    its hooks folder a link to a dotfiles folder under HOME made before install -g of the
+    claude-plugin bundle nb-hooked."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude", "copilot", "codex"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    if relocated:
+        root = tmp_path / "elsewhere" / f"{target}-root"
+        world.env[_ROOT_VARS[target]] = str(root)
+    else:
+        root = home / f".{target}"
+    root.mkdir(parents=True)
+    folder = home / "dotfiles" / f"{target}-hooks"
+    folder.mkdir(parents=True)
+    os.symlink(folder, root / "hooks", target_is_directory=True)
+    bundle = _claude_plugin_bundle(world, "nb-hooked")
+    world.apm("install", "-g", "--target", target, str(bundle), cwd=home)
+    assert any(p.name == "start.sh" for p in folder.rglob("*")), "nothing written through it"
+    return world, home, root, folder
+
+
+def _relocated_claude_world(tmp_path: Path, apm_binary_path: Path):
+    return _linked_hooks_world(tmp_path, apm_binary_path, "claude", True)
+
+
+@pytest.mark.parametrize("kind", ["loop", "dangling", "unsearchable"])
+@pytest.mark.parametrize("relocated", [False, True], ids=["default", "relocated"])
+@pytest.mark.parametrize("target", sorted(_ROOT_VARS))
+def test_uninstall_g_by_name_refuses_an_unfollowable_hooks_link(
+    tmp_path: Path, apm_binary_path: Path, target: str, relocated: bool, kind: str
+) -> None:
+    """Cloud A's matrix: whatever the lockfile records (the script may sit at its resolved
+    dotfiles path), `uninstall -g nb-hooked` judges the hooks link its hook entries run
+    through and refuses before any change with one absolute-path line naming that link."""
+    if kind == "unsearchable" and os.geteuid() == 0:
+        pytest.skip("chmod 000 is not enforced for root")
+    world, home, root, _folder = _linked_hooks_world(tmp_path, apm_binary_path, target, relocated)
+    link = root / "hooks"
+    if kind != "unsearchable":
+        link.unlink()
+        os.symlink("hooks" if kind == "loop" else str(home / "dotfiles" / "gone"), link)
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    before = _state(home, root)
+    if kind == "unsearchable":
+        root.chmod(0)
+    try:
+        refused = world.apm("uninstall", "-g", "nb-hooked", cwd=home, expect=None)
+    finally:
+        root.chmod(0o755)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    if kind == "unsearchable":
+        expected = (
+            f"Refusing to remove through the link {link}: it cannot be followed (EACCES: "
+            "Permission denied). Make its target reachable, then retry."
+        )
+    else:
+        why = "it is a symlink loop" if kind == "loop" else "its target does not exist"
+        expected = (
+            f"Refusing to remove through the link {link} -> {os.readlink(link)}: it "
+            f"resolves nowhere ({why}). Point it at the directory it named when APM "
+            "installed through it, then retry."
+        )
+    assert f"{expected} No APM writes were made." in said, said
+    assert said.count("Refusing to remove through the link") == 1, said
+    assert "is not installed" not in said and "[Errno" not in said, said
+    assert _REMOVED not in said, said
+    assert _state(home, root) == before
+    assert "nb-hooked" in lock.read_text(encoding="utf-8")
+
+
+def test_a_broken_claude_hooks_link_never_blocks_another_bundle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two bundles: A's hooks sit behind the relocated Claude hooks link (now a loop), B
+    is copilot-only. `uninstall -g B` removes B and leaves A byte-identical; `uninstall -g
+    A` still refuses."""
+    world, home, root, _folder = _relocated_claude_world(tmp_path, apm_binary_path)
+    b_world_bundle = _claude_plugin_bundle(world, "nb-other")
+    (home / ".copilot").mkdir(exist_ok=True)
+    world.apm("install", "-g", "--target", "copilot", str(b_world_bundle), cwd=home)
+    link = root / "hooks"
+    link.unlink()
+    os.symlink("hooks", link)
+    a_files = {k: v for k, v in _state(home, root).items() if "nb-hooked" in k or str(root) in k}
+
+    removed = world.apm("uninstall", "-g", "nb-other", cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert "Removed hooks from local bundle 'nb-other'" in said, said
+    after = _state(home, root)
+    assert {k: v for k, v in after.items() if k in a_files} == a_files
+    lock = (world.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "nb-hooked" in lock, lock
+    refused = world.apm("uninstall", "-g", "nb-hooked", cwd=home, expect=None)
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert f"Refusing to remove through the link {link} -> hooks" in " ".join(
+        (refused.stdout + refused.stderr).split()
+    )

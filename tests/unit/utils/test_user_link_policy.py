@@ -1009,7 +1009,7 @@ def test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed(
     )
 
     if kind == "unsearchable" and os.geteuid() == 0:
-        pytest.skip("root searches any folder")
+        pytest.skip("chmod 000 is not enforced for root")
     monkeypatch.setenv("HOME", str(home))
     root = home / ".copilot"
     root.mkdir()
