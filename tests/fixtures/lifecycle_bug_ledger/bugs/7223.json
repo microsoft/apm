@@ -2,7 +2,7 @@
   "issue": 7223,
   "pr": 7248,
   "fixed_in": "Unreleased",
-  "summary": "An interrupt landing right after an atomic write created its apm-atomic-* staging file, before the write's cleanup was armed, left the file at the project root and no later install removed it. replay_abandoned_deploys (install/transaction.py), the recovery owner every install entry runs under the lifecycle lock, now ends with atomic_io.discard_staging_leftovers beside the manifest: regular files whose whole name is a staging name go, links and every other name stay.",
+  "summary": "An interrupt landing right after an atomic write created its apm-atomic-* staging file, before the write's cleanup was armed, left the file at the project root and no later install removed it. replay_abandoned_deploys (install/transaction.py), the recovery owner every install entry runs under the lifecycle lock, now ends with atomic_io.discard_staging_leftovers beside the manifest: regular files whose whole name is a staging name and that nothing changed for STAGING_ABANDONED_AFTER seconds go (a writer without the lock, such as apm compile, may still own a newer one); links, directories and every other name stay.",
   "failure_modes": [
     "cleanup",
     "transaction"
@@ -15,6 +15,6 @@
     "tests/integration/test_install_interrupt_lifecycle.py::test_the_next_install_removes_a_staging_file_an_interrupted_write_left",
     "tests/integration/test_install_interrupt_lifecycle.py::test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_next"
   ],
-  "why_missed": "The kill-point cells SIGKILL at journal phases and deploy-journal replay forgives staging files only beside a pending journaled write, so no cell interrupted between a staging file's creation and its write's cleanup outside a journal, or checked the project root for apm-atomic-* after the next install.",
-  "negative_control": "On main edcf0b0b both cells fail: the seeded apm-atomic-r4prfgdz stays after the next apm install <bundle>, and the interrupt cell leaves apm-atomic-lv_833xo. Removing the discard_staging_leftovers call from replay_abandoned_deploys turns both red again; the lookalike user files (apm-atomic-notes.md, apm-atomic-USERFILE, apm-atomic-r4prfgdz1, my-apm-atomic-r4prfgdz, a link apm-atomic-linkabcd) stay byte-equal before and after."
+  "why_missed": "Long-standing, not introduced by the 1.0.1 candidate (#7186): main edcf0b0b has both the staging window and no cleanup. The kill-point cells SIGKILL at journal phases and deploy-journal replay forgives staging files only beside a pending journaled write, so no cell interrupted between a staging file's creation and its write's cleanup outside a journal, or checked the project root for apm-atomic-* after the next install.",
+  "negative_control": "On main edcf0b0b both cells fail: the seeded apm-atomic-r4prfgdz stays after the next apm install <bundle>, and the interrupt cell leaves apm-atomic-lv_833xo. Removing the discard_staging_leftovers call from replay_abandoned_deploys turns both red again; setting STAGING_ABANDONED_AFTER to 0 removes the in-flight apm-atomic-inflight and turns the first cell red. The lookalikes (apm-atomic-notes.md, apm-atomic-USERFILE, apm-atomic-r4prfgdz1, my-apm-atomic-r4prfgdz, a folder apm-atomic-dirabcde, a link apm-atomic-linkabcd to the user's notes.txt) stay byte-equal before and after."
 }

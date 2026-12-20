@@ -21,6 +21,7 @@ import re
 import secrets
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -564,23 +565,34 @@ def _stage_metadata(fd: int, tmp_name: str, mode: int | None, times: os.stat_res
         os.chmod(tmp_name, mode)
 
 
+# A staging file untouched this long belongs to no write still in flight: an atomic
+# write stages and renames a manifest-sized file in well under a second.
+STAGING_ABANDONED_AFTER = 10.0
+
+
 def discard_staging_leftovers(folder: Path) -> list[str]:
     """Remove the staging files an interrupted atomic write left in *folder* (#7223).
 
     Only regular files whose whole name is a staging name (:data:`STAGING_NAME`)
-    go; links, directories and every other name stay. Callers hold the
-    deployment-root lock, so no APM write is in flight there.
+    go; links, directories and every other name stay. Some writers (``apm
+    compile``) hold no lifecycle lock, so a file changed in the last
+    :data:`STAGING_ABANDONED_AFTER` seconds stays too: its write may still
+    rename it. The age counts the newest of its data and metadata changes, since
+    a staged copy carries its source's older modification time.
     """
     removed: list[str] = []
     try:
         entries = list(os.scandir(folder))
     except OSError:
         return removed
+    now = time.time()
     for entry in entries:
         if not STAGING_NAME.fullmatch(entry.name):
             continue
         with contextlib.suppress(OSError):
-            if entry.is_file(follow_symlinks=False):
+            info = entry.stat(follow_symlinks=False)
+            touched = max(info.st_mtime, info.st_ctime)
+            if stat.S_ISREG(info.st_mode) and now - touched >= STAGING_ABANDONED_AFTER:
                 _discard_staging(entry.path)
                 removed.append(entry.name)
     return removed

@@ -14,10 +14,12 @@ an atomic write creates its staging file at the project root.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER
 from tests.integration._install_audit_replay_kit import ReplayWorld, apm_package, tree_digest, write
 from tests.integration.test_local_bundle_manifest_targets_lifecycle import _packed_bundle
 
@@ -212,33 +214,44 @@ def _staging_files(project: Path) -> list[str]:
     return sorted(p.name for p in project.iterdir() if p.name.startswith("apm-atomic-"))
 
 
+def _outlive_in_flight_writes() -> None:
+    """Wait until a staging file made now no longer counts as a write in flight."""
+    time.sleep(STAGING_ABANDONED_AFTER + 0.5)
+
+
 def test_the_next_install_removes_a_staging_file_an_interrupted_write_left(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world, artifact = _bundle_project(tmp_path, apm_binary_path)
     project = world.project
+    write(project / "notes.txt", "the user's notes\n")
     converged = tree_digest(project)
     # What an atomic write killed between creating and publishing its staging file leaves.
     write(project / "apm-atomic-r4prfgdz", "name: proj\n")
-    # The user's own files with similar names: not staging names, or not regular files.
+    # The user's own entries with similar names: not staging names, or not regular files.
     users = {
         "apm-atomic-notes.md": "notes\n",
         "apm-atomic-USERFILE": "upper case\n",
         "apm-atomic-r4prfgdz1": "nine characters\n",
         "my-apm-atomic-r4prfgdz": "prefixed\n",
+        "apm-atomic-dirabcde/keep.txt": "a folder with a staging name\n",
     }
     for name, text in users.items():
         write(project / name, text)
-    (project / "apm-atomic-linkabcd").symlink_to("apm.yml")
+    (project / "apm-atomic-linkabcd").symlink_to("notes.txt")
+    _outlive_in_flight_writes()
+    # A write still in flight (a concurrent `apm compile` holds no install lock).
+    write(project / "apm-atomic-inflight", "being written\n")
 
     world.apm("install", str(artifact))
 
     assert not (project / "apm-atomic-r4prfgdz").exists()
-    assert (project / "apm-atomic-linkabcd").is_symlink()
+    assert (project / "apm-atomic-inflight").read_text(encoding="utf-8") == "being written\n"
+    assert os.readlink(project / "apm-atomic-linkabcd") == "notes.txt"
     for name, text in users.items():
         assert (project / name).read_text(encoding="utf-8") == text, name
     after = tree_digest(project)
-    for name in (*users, "apm-atomic-linkabcd"):
+    for name in (*users, "apm-atomic-linkabcd", "apm-atomic-inflight"):
         after.pop(name, None)
     assert after == converged
     world.audit_clean()
@@ -258,6 +271,7 @@ def test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_n
 
     _assert_aborted(interrupted, log, spec)
     _disarm(world)
+    _outlive_in_flight_writes()
     world.apm("install", str(artifact))
     assert _staging_files(project) == []
     assert _project_state(project, tmp_path / "interrupted") == converged
