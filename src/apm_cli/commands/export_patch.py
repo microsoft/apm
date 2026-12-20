@@ -27,9 +27,8 @@ source (frontmatter rewrites, aggregated or compiled outputs, resolved
 links) fail the digest match and are reported as skipped instead of
 producing a patch that would not apply.
 
-The command consumes the replay/diff APIs read-only; it never mutates
-the project tree, the cache, or the lockfile. Patch files are the only
-output.
+The command consumes the replay/diff APIs read-only. By default it writes
+only patch files. With --keep it also registers them in the root apm.yml.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ import difflib
 import hashlib
 import re
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -437,7 +437,7 @@ def build_patch_export(
             continue
 
         dep = lockfile.get_dependency(key)
-        if not is_upstream_package(key, lockfile):
+        if dep is None or not is_upstream_package(key, lockfile):
             if key == _SELF_KEY or dep is None:
                 skip_group("project-local content; the source already lives in this project")
             else:
@@ -611,10 +611,11 @@ def _resolve_diff_targets(
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="List what would be exported without writing patch files",
+    help="Preview patch exports and any requested registrations",
 )
+@click.option("--keep", is_flag=True, help="Register exported patches in the root apm.yml")
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed replay progress")
-def export_patch(out_dir, dry_run, verbose):
+def export_patch(out_dir: str, dry_run: bool, keep: bool, verbose: bool) -> None:
     """Export local edits to APM-managed files as upstream patches.
 
     Replays the locked install into a scratch directory (the same
@@ -625,8 +626,9 @@ def export_patch(out_dir, dry_run, verbose):
     with 'git apply' from the package repository root at the base
     recorded in the patch header.
 
-    Read-only: the project tree, the lockfile, and apm.yml are never
-    modified. Patch files are the only output.
+    By default, only patch files are written. Use --keep to also record
+    them in the root apm.yml. With --keep, the output directory must be
+    inside the project.
 
     Only verbatim-deployed files can be exported. Deployments that
     transform their source (frontmatter rewrites, compiled or aggregated
@@ -637,6 +639,7 @@ def export_patch(out_dir, dry_run, verbose):
         apm export-patch                # write patches to ./patches/
         apm export-patch -o /tmp/out    # write patches elsewhere
         apm export-patch --dry-run      # preview without writing
+        apm export-patch --keep         # register exported patches
 
     \b
     Exit codes:
@@ -645,7 +648,10 @@ def export_patch(out_dir, dry_run, verbose):
     """
     logger = CommandLogger("export-patch", verbose=verbose, dry_run=dry_run)
     try:
-        _run_export_patch(logger, out_dir, dry_run, verbose)
+        from ..install.locking import lifecycle_operation
+
+        with lifecycle_operation() if not dry_run else nullcontext():
+            _run_export_patch(logger, out_dir, dry_run, verbose, keep=keep)
     except SystemExit:
         raise
     except Exception as exc:
@@ -653,12 +659,20 @@ def export_patch(out_dir, dry_run, verbose):
         sys.exit(1)
 
 
-def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbose: bool) -> None:
+def _run_export_patch(
+    logger: CommandLogger, out_dir: str, dry_run: bool, verbose: bool, *, keep: bool = False
+) -> None:
     project_root = Path.cwd()
 
     if not manifest_file(project_root).exists():
         logger.error(f"No {APM_YML_FILENAME} found. {PROJECT_MANIFEST_MISSING.sentence()}")
         sys.exit(1)
+
+    publication = None
+    if keep:
+        from ._patch_publication import PatchPublication
+
+        publication = PatchPublication.prepare(project_root, Path(out_dir))
 
     lockfile_path = get_lockfile_path(project_root)
     if not lockfile_path.exists():
@@ -747,6 +761,16 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
     for edit in export.exported:
         logger.progress(f"{edit.deployed_path} -> {edit.package}:{edit.source_path}")
 
+    if publication is not None:
+        publication.publish(
+            export.patches, _export_filenames(export.patches, lockfile), logger, dry_run=dry_run
+        )
+        return
+
+    from ._patch_publication import guard_plain_export
+
+    filenames = _export_filenames(export.patches, lockfile)
+    guard_plain_export(project_root, resolved_out, filenames)
     if dry_run:
         logger.success(
             f"Dry run: would write {len(export.patches)} patch file(s) "
@@ -756,9 +780,6 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
 
     from ..utils.atomic_io import atomic_write_text
 
-    filenames = patch_filenames(
-        {key: patch_ref(lockfile.get_dependency(key)) for key in sorted(export.patches)}
-    )
     try:
         resolved_out.mkdir(parents=True, exist_ok=True)
         for dep_key in sorted(export.patches):
@@ -774,3 +795,13 @@ def _run_export_patch(logger: CommandLogger, out_dir: str, dry_run: bool, verbos
         f"patch file(s) under {resolved_out}. Apply each with 'git apply' from "
         "the package repository root at the base noted in the patch header."
     )
+
+
+def _export_filenames(patches: dict[str, str], lockfile: LockFile) -> dict[str, str]:
+    refs = {}
+    for key in sorted(patches):
+        dependency = lockfile.get_dependency(key)
+        if dependency is None:
+            raise ValueError(f"Cannot name a patch without a locked dependency for {key}")
+        refs[key] = patch_ref(dependency)
+    return patch_filenames(refs)

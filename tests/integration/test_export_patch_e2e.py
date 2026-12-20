@@ -242,3 +242,149 @@ def test_install_points_local_edits_at_export_patch(
     assert local_edit_hint(1, overwritten=0) in output, result.output
     assert "overwrites" not in output, result.output
     assert (proj / _DEPLOYED).read_bytes() == _EDITED
+
+
+@pytest.fixture
+def keep_project(project: tuple[Path, Path]) -> Path:
+    root, _ = project
+    with (root / "apm.yml").open("ab") as manifest:
+        manifest.write(
+            b"# keep this comment\nx-custom: 'keep this quote'\n"
+            b"dependencies:\n  apm:\n    - testorg/testpkg#main\n"
+        )
+    (root / _DEPLOYED).write_bytes(_EDITED)
+    return root
+
+
+def test_keep_registers_once_and_refuses_changed_reexport(keep_project: Path) -> None:
+    root = keep_project
+    manifest = root / "apm.yml"
+    lock = get_lockfile_path(root)
+    original_lock = lock.read_bytes()
+    args = ["export-patch", "--keep"]
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    retained = manifest.read_bytes()
+    patch = root / "patches/testorg__testpkg@main.patch"
+    original_patch = patch.read_bytes()
+    assert b"# keep this comment" in retained
+    assert b"x-custom: 'keep this quote'" in retained
+    assert yaml.safe_load(retained)["patches"] == [
+        {"package": "testorg/testpkg", "path": "patches/testorg__testpkg@main.patch"}
+    ]
+    assert "Already retained" in _run(args).output
+
+    (root / _DEPLOYED).write_bytes(_ORIGINAL)
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    assert "nothing to export" in result.output.lower()
+
+    (root / _DEPLOYED).write_bytes(_EDITED + b"another edit\n")
+    result = _run(args)
+    assert result.exit_code == 1, result.output
+    assert "already has a different retained patch" in result.output
+    plain = _run(["export-patch"])
+    assert plain.exit_code == 1, plain.output
+    assert "registered in apm.yml" in plain.output
+    separate = _run(["export-patch", "--out", "other"])
+    assert separate.exit_code == 0, separate.output
+    assert (root / "other" / patch.name).read_bytes() != original_patch
+    assert manifest.read_bytes() == retained
+    assert patch.read_bytes() == original_patch
+    assert lock.read_bytes() == original_lock
+
+
+def test_keep_preview_and_custom_output(keep_project: Path) -> None:
+    manifest = keep_project / "apm.yml"
+    original = manifest.read_bytes()
+    args = ["export-patch", "--keep", "--out", "custom/patches"]
+    result = _run([*args, "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "custom/patches/testorg__testpkg@main.patch" in result.output
+    assert not (keep_project / "custom").exists()
+    assert manifest.read_bytes() == original
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    assert (keep_project / "custom/patches/testorg__testpkg@main.patch").is_file()
+
+
+@pytest.mark.parametrize("destination", ["../outside", "apm_modules/patches", ".git/patches"])
+def test_keep_rejects_unsafe_output(keep_project: Path, destination: str) -> None:
+    manifest = keep_project / "apm.yml"
+    original = manifest.read_bytes()
+    result = _run(["export-patch", "--keep", "--dry-run", "--out", destination])
+    assert result.exit_code == 1, result.output
+    assert manifest.read_bytes() == original
+
+
+@pytest.mark.parametrize("contents", [None, b"patches: [", b"patches: []\npatches: []\n"])
+def test_keep_refuses_missing_or_invalid_manifest(
+    keep_project: Path, contents: bytes | None
+) -> None:
+    manifest = keep_project / "apm.yml"
+    if contents is None:
+        manifest.unlink()
+    else:
+        manifest.write_bytes(contents)
+    result = _run(["export-patch", "--keep"])
+    assert result.exit_code == 1, result.output
+    assert not (keep_project / "patches").exists()
+
+
+def test_keep_recovers_after_interrupted_manifest_publication(
+    keep_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.commands import _patch_publication
+
+    manifest = keep_project / "apm.yml"
+    original = manifest.read_bytes()
+    collision = keep_project / "patches/testorg__testpkg@main.patch"
+    _write(collision, b"existing patch")
+    args = ["export-patch", "--keep"]
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted manifest publication")
+
+    with monkeypatch.context() as context:
+        context.setattr(_patch_publication.PatchPublication, "_commit_manifest", fail_write)
+        result = _run(args)
+    assert result.exit_code == 1, result.output
+    assert "interrupted manifest publication" in result.output
+    assert manifest.read_bytes() == original
+    assert collision.read_bytes() == b"existing patch"
+    artifacts = set(collision.parent.glob("*.patch"))
+    assert len(artifacts) == 2
+
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    entry = yaml.safe_load(manifest.read_bytes())["patches"][0]
+    assert keep_project / entry["path"] in artifacts - {collision}
+    assert set(collision.parent.glob("*.patch")) == artifacts
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_keep_preserves_concurrent_save(keep_project, monkeypatch, side):
+    from apm_cli.commands._patch_publication import PatchPublication
+    from tests.lifecycle.crash.edit_points import PATCH_WRITE
+
+    manifest = keep_project / "apm.yml"
+    original = manifest.read_bytes()
+    commit = PatchPublication._commit_manifest
+    marker = b"# concurrent save\n"
+
+    def interleave(self, rendered, proposed):
+        if side == "before":
+            manifest.write_bytes(original + marker)
+        commit(self, rendered, proposed)
+        if side == "after":
+            manifest.write_bytes(manifest.read_bytes() + marker)
+
+    monkeypatch.setattr(PATCH_WRITE.replace(":", "."), interleave)
+    result = _run(["export-patch", "--keep"])
+    assert result.exit_code == (1 if side == "before" else 0), result.output
+    assert manifest.read_bytes().endswith(marker)
+    if side == "before":
+        assert manifest.read_bytes() == original + marker
+        assert "changed during export" in result.output
+    else:
+        assert yaml.safe_load(manifest.read_bytes())["patches"][0]["package"] == "testorg/testpkg"
