@@ -36,13 +36,12 @@ from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
 from .file_ops import robust_rmtree
-from .link_preflight import close_preflight_link_pins as close_preflight_link_pins
-from .link_preflight import pin_user_links_before_changes as pin_user_links_before_changes
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
 from .user_link_policy import (
     APM_OWN_STATE_NAMES,
     USER_LINK_ROOTS,
+    package_source_reached,
 )
 
 
@@ -605,30 +604,6 @@ def _apm_or_package_source(link: str, key: tuple | None = None) -> bool:
     return package_source_reached(real) is not None
 
 
-def package_source_reached(link: str) -> Path | None:
-    """The ``apm.yml`` (or ``apm_modules`` tree) *link* resolves into, below HOME (#5648).
-
-    HOME itself is excluded: a project may be rooted there. So is APM home: its
-    ``apm.yml`` is the user manifest, not a package (#7284).
-    """
-    from apm_cli.core.scope import get_apm_home, manifest_file
-
-    real = os.path.realpath(link)
-    home = os.path.realpath(os.path.expanduser("~"))
-    apm_home = os.path.realpath(get_apm_home())  # its apm.yml is the user manifest (#7284)
-    current = real if os.path.isdir(real) else os.path.dirname(real)
-    while current and current != home:
-        if os.path.basename(current) == "apm_modules":
-            return Path(current)
-        if current != apm_home and manifest_file(Path(current)).is_file():
-            return manifest_file(Path(current))
-        parent = os.path.dirname(current)
-        if parent == current:
-            break
-        current = parent
-    return None
-
-
 def foreign_user_link(path: Path) -> Path | None:
     """The first link on *path* that a ``-g`` write must not follow, or ``None``.
 
@@ -809,14 +784,14 @@ class PinnedDirs:
         allowed, key = _judged_link(candidate, roots)
         if not allowed or (key is None and _judged_region(candidate, roots)):
             # A judged link whose identity cannot be read is never followed (fail closed).
-            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
+            raise LinkedDestinationError(_foreign_link_refusal(Path(candidate)))
         try:
             fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
         if key is not None and not _opened_is(fd, key):
             os.close(fd)
-            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
+            raise LinkedDestinationError(_foreign_link_refusal(Path(candidate)))
         return fd
 
     def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
@@ -902,7 +877,7 @@ def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
 def _refuse_unjudged_link(text: str, roots: tuple[str, ...]) -> None:
     """The walk's verdict on the link at *text*: raise unless followed or user owned."""
     if not _judged_link(text, roots)[0]:
-        raise PathTraversalError(_foreign_link_refusal(Path(text)))
+        raise LinkedDestinationError(_foreign_link_refusal(Path(text)))
 
 
 def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]:
@@ -982,7 +957,7 @@ def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)
     if link is not None:
-        raise PathTraversalError(_foreign_link_refusal(link))
+        raise LinkedDestinationError(_foreign_link_refusal(link))
 
 
 def _child_links(directory: str, listings: dict) -> tuple[frozenset[str], frozenset[str]] | None:
@@ -1055,6 +1030,9 @@ def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
 def _foreign_link_refusal(link: Path) -> str:
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    found = package_source_reached(str(link))
+    if found is not None and found.name != "apm_modules":
+        return _package_link_refusal(link, found)
     try:
         shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
@@ -1285,12 +1263,26 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         remedy = (
             "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
         )
-    elif found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
-        remedy = (
-            f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
-            f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
-        )
+    elif found is not None and found.name != "apm_modules":  # R153: a package manifest
+        return _package_link_refusal(Path(root) / link, found)
     return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
+
+
+def _package_link_refusal(link: Path, found: Path) -> str:
+    """The one refusal for a ``-g`` link into a package, whichever guard meets it first
+    (#5648, R153, #7259): the link and its target in full, the package, the way out."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
+    except OSError:
+        shown = printable_ascii_text(str(link))
+    article = "an" if found.name[:1] in "aeiou" else "a"
+    return (
+        f"Refusing to write through the link {shown}. It resolves into the APM package at "
+        f"{printable_ascii_text(str(found))}: point {printable_ascii_text(str(link))} at a "
+        f"directory without {article} {found.name}, or install at project scope (without -g)."
+    )
 
 
 class SymlinkedDeployError(PathTraversalError):
@@ -1299,6 +1291,10 @@ class SymlinkedDeployError(PathTraversalError):
     def __init__(self, link: str, root: Path | None = None) -> None:
         super().__init__(symlinked_deploy_refusal(link, root))
         self.link = link
+
+
+class LinkedDestinationError(PathTraversalError):
+    """A deploy destination is itself a link; the message names it and its target."""
 
 
 def decode_url_path_segments(
@@ -2017,3 +2013,22 @@ def safe_rmtree(path: Path, base_dir: Path) -> None:
     """
     ensure_path_within(path, base_dir)
     robust_rmtree(path)
+
+
+def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
+    """The -g link preflight (:mod:`.link_preflight`), loaded only by a -g command that
+    pins links: a project install never imports it (import budget, #7285)."""
+    if not _USER_LINK_ROOTS.get():
+        return None
+    from .link_preflight import pin_user_links_before_changes as pin
+
+    return pin(paths)
+
+
+def close_preflight_link_pins() -> None:
+    """Close the preflight's held descriptors; nothing to close when it never loaded."""
+    import sys
+
+    preflight = sys.modules.get(f"{__package__}.link_preflight")
+    if preflight is not None:
+        preflight.close_preflight_link_pins()

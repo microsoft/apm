@@ -111,14 +111,13 @@ def close_preflight_link_pins() -> None:
 def _unprobed_refusal(text: str) -> str | None:
     """The refusal for a path component the walk could not probe, or ``None`` when it is
     missing: a folder without search permission must not read as an absent one."""
-    import errno
-
+    from .realpath import _MISSING
     from .user_link_policy import unresolved_link_refusal
 
     try:
         os.lstat(text)
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+        if exc.errno in _MISSING:
             return None
         return unresolved_link_refusal(text)
     return None

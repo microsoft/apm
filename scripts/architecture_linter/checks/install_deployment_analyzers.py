@@ -333,7 +333,9 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     check_skills_root_derivation,
 )
 from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_LOCAL_FS,
     GUARD_RACY_STAMP,
+    check_filesystem_locality,
     check_stat_token_racy,
 )
 from scripts.architecture_linter.checks.install_team_inference import (
@@ -531,6 +533,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_RACY_STAMP,
         "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
         check_stat_token_racy,
+    ),
+    _rule(
+        GUARD_LOCAL_FS,
+        "Filesystem locality has one owner, utils/stat_token.py (#7223).",
+        check_filesystem_locality,
     ),
     _rule(
         GUARD_PERSONAL_INSTRUCTIONS,

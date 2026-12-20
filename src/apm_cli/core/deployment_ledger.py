@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_legacy, _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries, receipt_root
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -209,25 +209,6 @@ def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> Depl
     return replace(record, owners=owners, active_owner=active)
 
 
-def _linked_evidence(base: Path, path: Path) -> str | None:
-    """The refusal naming the link below *base* on evidence *path*, or ``None`` (#7284)."""
-    from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.path_security import first_symlink_component
-
-    try:
-        link = first_symlink_component(base, path)
-        shown = f"{link.relative_to(base).as_posix()} -> {os.readlink(link)}" if link else None
-    except (OSError, ValueError):
-        return None  # containment and the link check below refuse it
-    if shown is None:
-        return None
-    kind = "file" if link == path else "directory"
-    return (
-        f"Refusing symlinked materialization evidence at {path}: {printable_ascii_text(shown)} "
-        f"is a link. Replace it with a regular {kind}, then retry."
-    )
-
-
 class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
@@ -292,14 +273,16 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
-            if (named := _linked_evidence(base, path)) is not None:
-                raise PathTraversalError(named)  # before containment: name the link (#7284)
-            ensure_path_within(path, base)
-            if has_symlink_component(base, path, raise_on_error=True):
-                raise PathTraversalError(
-                    f"Refusing symlinked materialization evidence at {path}. "
-                    "Restore a regular local state path before installing."
-                )
+            try:
+                ensure_path_within(path, base)
+                linked = has_symlink_component(base, path, raise_on_error=True)
+            except PathTraversalError:
+                # Only a refusal walks the components, to name the link (#7284).
+                if (named := receipt_root.linked_evidence_refusal(base, path)) is not None:
+                    raise PathTraversalError(named) from None
+                raise
+            if linked:
+                raise PathTraversalError(receipt_root.evidence_link_refusal(base, path))
             if path.exists() and not path.is_file():
                 raise ValueError(
                     f"Refusing non-regular materialization evidence at {path}. "

@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -97,6 +97,32 @@ def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> 
     journal.store = None
 
 
+def bind_bundle_journal(
+    journal: DeployJournal, settle: Callable[[], None], *, abandoned: bool = False
+) -> None:
+    """Settle a local-bundle install's deploy journal with its lockfile (#5046, #7262).
+
+    An *abandoned* install (an interrupt or a check refusal, which commit nothing)
+    puts every journaled write back now, as the install transaction's rollback
+    does, so one rerun is a clean install. A staged lockfile that never reaches
+    disk puts them back too; one that commits settles the journal.
+    """
+    from apm_cli.deps import lockfile_write_authority as authority
+
+    def put_back_once() -> None:
+        # A journal put back or settled already (#7229's restore of a raising deploy
+        # discards its store) has nothing left to restore: never restore it twice.
+        if journal.store is not None:
+            _put_back(journal)
+
+    if abandoned:
+        put_back_once()
+        return
+    authority.unless_lockfile_commits(put_back_once)
+    authority.before_lockfile_write(journal._note_intent)
+    authority.after_lockfile_commit(settle, first=True)
+
+
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
     """The deploy root of the workspace whose ``apm_modules`` is *apm_modules_dir*."""
     from apm_cli.core.scope import get_workspace_deploy_root
@@ -125,3 +151,63 @@ def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
         f"Review the listed paths against their pre-install copies in {store}, then run "
         f'"{remove}" and run the command again.'
     )
+
+
+class ApplyRestoreIncomplete(Exception):
+    """A failed fast apply could not put every path back; the full run must not start."""
+
+    def __init__(self, issues: list[tuple[Path, str]]) -> None:
+        self.issues = issues
+        super().__init__(
+            "Some deployed files could not be restored. Close programs using them, "
+            "then copy them back from the retained pre-install copies before retrying."
+        )
+
+
+@contextlib.contextmanager
+def journaled_apply(
+    contain: Path, *, until_lockfile_commits: bool = False
+) -> Iterator[DeployJournal]:
+    """Journal one verified fast apply (install/diff_apply.py) like an install's deploys.
+
+    The caller records each path it creates; every path written at the
+    integrator write seam inside the block is recorded, with its expected
+    bytes and its post-write seal, too. If the block raises, every recorded
+    path is restored before the exception propagates; a restore that leaves
+    any path behind raises :class:`ApplyRestoreIncomplete`. Call it under the
+    lifecycle lock, after the install entry replayed any journal a killed
+    install left (#4863).
+
+    *until_lockfile_commits* keeps the journal past a successful block while
+    the command's writer scope holds a staged lockfile: a commit that fails, or
+    a command abandoned before it, restores every recorded path too, and the
+    commit discards the journal.
+    """
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.integration import write_seam
+
+    store_parent = get_apm_home() / "install-snapshots"
+    journal = DeployJournal(store_parent)
+    # *contain* (the project) bounds the rollback only; nothing is persisted for replay.
+    journal.contain = Path(os.path.abspath(contain))
+
+    def seam(
+        path: Path, contents: bool, expected: str | None = None, size: int | None = None
+    ) -> None:
+        journal.record(path, contents=contents, expected=expected, size=size)
+
+    write_seam.listen(seam, journal.after_write, journal=journal.token)
+    try:
+        yield journal
+    except BaseException as exc:
+        write_seam.stop_listening(seam)
+        if issues := journal.restore():
+            raise ApplyRestoreIncomplete(issues) from exc
+        raise
+    write_seam.stop_listening(seam)
+    from apm_cli.install.transaction_journal import _defer_to_lockfile_commit
+
+    if until_lockfile_commits and _defer_to_lockfile_commit(journal):
+        return
+    journal.discard()

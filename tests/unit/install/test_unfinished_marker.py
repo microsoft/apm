@@ -1507,3 +1507,23 @@ def test_an_oversized_marker_is_refusal_evidence_never_read_whole(workspace: Pat
 
     assert [path for path, _ in found] == [_marker(workspace)], found
     assert isinstance(found[0][1], OSError), found
+
+
+def test_a_second_mark_in_one_run_keeps_an_apm_modules_the_user_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7283 review: both journals of one install mark the workspace (#6383). The
+    second mark reads the first one's marker; it is this run's own, never a stopped
+    run's, so an empty ``apm_modules`` the user made before the install survives."""
+    from apm_cli.install import unfinished_marker
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    (workspace / "apm_modules").mkdir(parents=True)
+
+    unfinished_marker.mark(workspace)
+    unfinished_marker.mark(workspace)
+    unfinished_marker.clear(workspace, lambda: False)
+
+    assert (workspace / "apm_modules").is_dir()
+    assert not (workspace / "apm_modules" / MARKER).exists()

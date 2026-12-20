@@ -376,3 +376,41 @@ def test_integration_dir_lists_its_exports_without_loading_them():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["MISSING []", "LOADED False"], result.stdout
+
+
+def test_a_project_install_and_uninstall_never_load_the_user_link_preflight(
+    tmp_path: Path,
+) -> None:
+    """#7285: the -g link preflight (apm_cli.utils.link_preflight) loads only for a -g
+    command that pins links; a project install and uninstall never import it, closing
+    included (path_security closes only a preflight that loaded)."""
+    project = tmp_path / "project"
+    (project / "hk" / ".apm" / "skills" / "s").mkdir(parents=True)
+    (project / "hk" / "apm.yml").write_text("name: hk\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "hk" / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+        "---\nname: s\ndescription: d\n---\nS\n", encoding="utf-8"
+    )
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - ./hk\n",
+        encoding="utf-8",
+    )
+    (project / ".claude").mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    probe = _PROBE.format(prefixes=("apm_cli.utils.link_preflight",))
+    for step, argv in enumerate((["install"], ["uninstall", "./hk"])):
+        report = tmp_path / f"loaded-{step}.txt"
+        receipt = tmp_path / f"entry-{step}.jsonl"
+        base = {**os.environ, "HOME": str(home), "APM_HOME": str(home / ".apm-home")}
+        env = guarded_env({**base, "APM_TEST_LOADED": str(report)}, entry_log=receipt)
+        result = subprocess.run(
+            [*apm_command(instrumented=True), *argv],
+            cwd=project,
+            env=startup_env(env, probe, tmp_path / f"probe-{step}"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert assert_entered(receipt) == 1
+        assert json.loads(report.read_text(encoding="utf-8")) == [], argv
