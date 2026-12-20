@@ -891,8 +891,12 @@ class TestIsAzureDevOpsHostnameEnvVars:
             ),
             "https://[::1]:8443/org/proj/_apis/git/repositories/repo/items",
         ),
+        (
+            lambda: github_host.build_ado_ssh_url("org", "proj", "repo", "::1", 2222),
+            "ssh://git@[::1]:2222/org/proj/_git/repo",
+        ),
     ],
-    ids=["https-clone", "ssh-clone", "ado-clone", "ado-api"],
+    ids=["https-clone", "ssh-clone", "ado-clone", "ado-api", "ado-ssh-clone"],
 )
 def test_an_ipv6_host_with_a_port_builds_a_bracketed_url(built, expected: str) -> None:
     """Every outbound URL builder keeps an IPv6 host's brackets and its port (#7236)."""
