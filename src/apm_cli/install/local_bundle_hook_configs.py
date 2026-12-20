@@ -209,6 +209,21 @@ def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> 
     return tuple(slug for slug in found if slug)
 
 
+def script_row_owner(
+    project_root: Path, value: str, bases: Collection[str], known: Collection[str] = ()
+) -> str | None:
+    """The one bundle a hook script row belongs to (#7334).
+
+    Where Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` share a root, a row
+    reads as a slug under each base. The most specific base names its owner, unless
+    only a less specific reading names a bundle in *known*: a Claude bundle named
+    ``scripts`` never claims another bundle's Copilot script, whatever it is named.
+    """
+    slugs = script_row_slugs(project_root, value, bases)
+    folded = {os.path.normcase(slug) for slug in known}
+    return next((s for s in slugs if os.path.normcase(s) in folded), slugs[0] if slugs else None)
+
+
 def _slug_after(text: str, base: str, sep: str) -> str | None:
     slug, found, _rest = text[len(base) :].partition(sep)
     return slug if slug and found else None
