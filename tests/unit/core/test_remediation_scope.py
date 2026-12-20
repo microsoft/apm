@@ -7,9 +7,12 @@ import pytest
 from click.testing import CliRunner
 
 from apm_cli.core.remediation import (
+    COPILOT_APP_WORKFLOW_UNBOUND,
     DRY_RUN_INCOMPLETE,
     FROZEN_LOCKFILE_WITHHELD,
     LOCKFILE_MISSING,
+    LOCKFILE_MISSING_LOCK,
+    MCP_ADMITTED_UNAPPROVED,
     bind_remedy_scope,
     either,
     scoped_command,
@@ -35,6 +38,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-remediation-advice")]
         ("apm cache clean", "apm cache clean"),
         ("apm deps why <package>", "apm deps why <package>"),
         ("apm export-patch", "apm export-patch"),
+        ("apm lock export --format spdx", "apm lock export -g --format spdx"),
+        (
+            "apm install --skill 'skills/two  spaces' owner/repo",
+            "apm install -g --skill 'skills/two  spaces' owner/repo",
+        ),
+        ("apm installer", "apm installer"),
     ],
 )
 def test_the_user_scope_form_adds_g_only_where_the_command_takes_it(
@@ -110,3 +119,51 @@ def test_a_command_named_in_prose_takes_the_same_scope() -> None:
     assert seen == {"bound": "apm approve -g --pending", "explicit": "apm install"}
     assert scoped_command("apm update") == "apm update"
     assert scoped_command("apm update", user_scope=True) == "apm update -g"
+
+
+def _rendered_at_user_scope(render) -> str:
+    seen: dict[str, str] = {}
+
+    @click.command()
+    def run() -> None:
+        bind_remedy_scope(user_scope=True)
+        seen["text"] = render()
+
+    assert CliRunner().invoke(run, []).exit_code == 0
+    return seen["text"]
+
+
+def test_a_follow_up_step_takes_the_scope_too() -> None:
+    """``then`` commands render in the same scope as the main command (T-b)."""
+    remedy = MCP_ADMITTED_UNAPPROVED.bind(target="owner/pkg")
+    text = _rendered_at_user_scope(remedy.sentence)
+    assert text == (
+        "Run 'apm approve -g owner/pkg' to approve its MCP servers, then run 'apm install -g'."
+    )
+    assert _rendered_at_user_scope(lambda: remedy.to_json()["then"]) == "run 'apm install -g'"
+    assert remedy.sentence().endswith("then run 'apm install'.")
+
+
+def test_a_project_only_remedy_keeps_its_project_form_at_user_scope() -> None:
+    """A -g install that advises a project install prints the project command (T-d)."""
+    clause = _rendered_at_user_scope(COPILOT_APP_WORKFLOW_UNBOUND.clause)
+    assert "run 'apm install' to bind the workflows to that project" in clause
+    assert _rendered_at_user_scope(lambda: " ".join(COPILOT_APP_WORKFLOW_UNBOUND.argv())) == (
+        "apm install"
+    )
+    assert COPILOT_APP_WORKFLOW_UNBOUND.for_scope(user_scope=True).command == "apm install"
+
+
+def test_the_frozen_repair_tip_is_rendered_in_the_refusals_scope() -> None:
+    """The withheld-lockfile tip is built when the refusal happens, not at import (T-a)."""
+    from apm_cli.install.service import _frozen_repair_tip
+
+    assert "'apm install -g --no-frozen'" in _rendered_at_user_scope(_frozen_repair_tip)
+    assert "'apm install --no-frozen'" in _frozen_repair_tip()
+
+
+def test_the_deps_update_deprecation_and_lock_export_name_their_scope() -> None:
+    from apm_cli.core.deprecations import deprecation_message
+
+    assert "'apm update -g'" in _rendered_at_user_scope(lambda: deprecation_message("deps-update"))
+    assert _rendered_at_user_scope(LOCKFILE_MISSING_LOCK.sentence).startswith("Run 'apm lock -g'")

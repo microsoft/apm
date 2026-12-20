@@ -1289,11 +1289,11 @@ def update(packages, verbose, force, target, parallel_downloads, global_, legacy
     # Soft-deprecation (issue #1525): `apm update` is now a strict superset
     # of this command. Kept working for one release; removed in the next
     # breaking release.
-    _rich_warning(deprecation_message("deps-update"), symbol="warning")
-
     from ...core.remediation import bind_remedy_scope
 
     bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
+    _rich_warning(deprecation_message("deps-update"), symbol="warning")
+
     logger = InstallLogger(verbose=verbose, partial=bool(packages))
 
     if not APM_DEPS_AVAILABLE:

@@ -137,3 +137,38 @@ def test_a_frozen_mismatch_names_the_install_of_its_scope(
         assert ran.returncode == 0, (line, _output(ran))
     again = driver.run(world, ["install", "--frozen"], scope=scope)
     assert again.returncode == 0, _output(again)
+
+
+def test_deps_update_at_user_scope_points_at_the_user_scope_update(lifecycle_world: World) -> None:
+    """The deprecation line of 'apm deps update -g' names 'apm update -g', which, run as
+    printed from outside a project, updates the user installation. Red on 5eacc14a:
+    the line was rendered before the scope was bound."""
+    world = lifecycle_world
+    _declare(world, "user")
+    result = driver.run(world, ["deps", "update"], scope="user")
+    output = _output(result)
+    advised = re.findall(r"'(apm update[^']*)'", output)
+    assert advised[:1] == ["apm update -g"], output
+
+    ran = _run_verbatim(world, advised[0], "user")
+    assert ran.returncode == 0, _output(ran)
+
+
+def test_lock_export_at_user_scope_names_the_user_scope_lock(lifecycle_world: World) -> None:
+    """'apm lock export -g' with no user lockfile advises 'apm lock -g'; run as printed,
+    it writes the lockfile and the export then succeeds. Red on 5eacc14a: export
+    printed 'apm lock', which fails outside a project."""
+    world = lifecycle_world
+    _declare(world, "user")
+    export = ["lock", "export", "--format", "cyclonedx"]
+    refused = driver.run(world, export, scope="user")
+    output = _output(refused)
+    assert refused.returncode != 0, output
+    advised = re.findall(r"'(apm lock[^']*)'", output)
+    assert advised == ["apm lock -g"], output
+
+    ran = _run_verbatim(world, advised[0], "user")
+    assert ran.returncode == 0, _output(ran)
+    assert (world.apm_home / "apm.lock.yaml").is_file(), _output(ran)
+    again = driver.run(world, export, scope="user")
+    assert again.returncode == 0, _output(again)

@@ -18,6 +18,7 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import contextvars
+import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -29,9 +30,14 @@ from types import MappingProxyType
 _RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "apm_remedy_user_scope", default=False
 )
-# Verbs whose -g flag selects the user installation, and the deps subcommands that take it.
-_SCOPED_VERBS = frozenset({"install", "uninstall", "update", "lock", "approve"})
-_SCOPED_DEPS_COMMANDS = frozenset({"list", "tree", "update"})
+# The command prefix that takes -g: the verbs whose -g selects the user installation, and
+# the subcommands that own their -g (``apm lock export``, ``apm deps list|tree|update``).
+_SCOPED_PREFIX = re.compile(
+    r"apm[ \t]+(?:lock[ \t]+export|deps[ \t]+(?:list|tree|update)"
+    r"|install|uninstall|update|lock|approve)(?=[ \t]|$)"
+)
+# A quoted apm command inside before/then prose.
+_QUOTED_COMMAND = re.compile(r"'(apm [^']*)'")
 
 
 def bind_remedy_scope(*, user_scope: bool) -> None:
@@ -46,6 +52,31 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
     ctx = click.get_current_context(silent=True)
     if ctx is not None:
         ctx.call_on_close(lambda: _RENDER_USER_SCOPE.reset(token))
+
+
+def _user_scope_command(command: str) -> str:
+    """*command* with ``-g`` inserted after its scoped prefix, every other byte kept.
+
+    Unchanged when the command takes no ``-g``, already names ``-g``/``--global``, or
+    names ``--root`` (a project deploy root). Quoted arguments are never re-split.
+    """
+    match = _SCOPED_PREFIX.match(command)
+    if match is None:
+        return command
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    if {"-g", "--global", "--root"} & set(words):
+        return command
+    return f"{command[: match.end()]} -g{command[match.end() :]}"
+
+
+def _scope_quoted(text: str | None) -> str | None:
+    """Every quoted ``'apm ...'`` command in *text* in its user-scope form."""
+    if not text:
+        return text
+    return _QUOTED_COMMAND.sub(lambda m: f"'{_user_scope_command(m.group(1))}'", text)
 
 
 def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
@@ -93,6 +124,9 @@ class Remediation:
     # Set by bind(): every placeholder was filled, so a "{" left in the text is a
     # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
     _bound: bool = field(default=False, compare=False, repr=False)
+    # A remedy that deliberately names the project command (for example, change into a
+    # repository and install there): no scope ever rewrites it (#7365).
+    project_only: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
         """Return this remediation run through *command* (e.g. its ``-g`` scope form)."""
@@ -104,20 +138,21 @@ class Remediation:
         with ``-g``, so a user-scope
         command never prints a project command. ``-g`` is never doubled, and a command
         naming ``--root`` (a project deploy root) is left as written."""
-        words = self.command.split()
-        if not user_scope or words[:1] != ["apm"] or {"-g", "--global", "--root"} & set(words):
+        if not user_scope or self.project_only:
             return self
-        if words[1:2] == ["deps"] and words[2:3] and words[2] in _SCOPED_DEPS_COMMANDS:
-            at = 3
-        elif words[1:2] and words[1] in _SCOPED_VERBS:
-            at = 2
-        else:
-            return self
-        return self.with_command(" ".join([*words[:at], "-g", *words[at:]]))
+        command = _user_scope_command(self.command)
+        return self if command == self.command else self.with_command(command)
 
     def _scoped(self) -> Remediation:
-        """This remediation as the running command's scope prints it (#7365)."""
-        return self.for_scope(user_scope=_RENDER_USER_SCOPE.get())
+        """This remediation as the running command's scope prints it, its ``before``
+        and ``then`` steps included (#7365)."""
+        if not _RENDER_USER_SCOPE.get() or self.project_only:
+            return self
+        return replace(
+            self.for_scope(user_scope=True),
+            before=_scope_quoted(self.before),
+            then=_scope_quoted(self.then),
+        )
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -151,11 +186,12 @@ class Remediation:
     def clause(self) -> str:
         """Render the lowercase clause, e.g. ``run 'apm install' to ...`` (the command in
         :func:`delimiter`'s quotes, through :meth:`option`)."""
+        scoped = self._scoped()
         text = f"run {self.option()}"
-        if self.before:
-            text = f"{self.before}, then {text}"
-        if self.then:
-            text = f"{text}, then {self.then}"
+        if scoped.before:
+            text = f"{scoped.before}, then {text}"
+        if scoped.then:
+            text = f"{text}, then {scoped.then}"
         return text
 
     def sentence(self) -> str:
@@ -171,10 +207,11 @@ class Remediation:
         """Serialize for machine-readable reports (``apm audit --format json``)."""
         self._require_bound()
         payload = {"id": self.id, "command": self._scoped().command, "fixes": self.fixes_promise}
-        if self.before:
-            payload["before"] = self.before
-        if self.then:
-            payload["then"] = self.then
+        scoped = self._scoped()
+        if scoped.before:
+            payload["before"] = scoped.before
+        if scoped.then:
+            payload["then"] = scoped.then
         return payload
 
 
@@ -282,12 +319,15 @@ def _entry(
     *,
     before: str | None = None,
     then: str | None = None,
+    project_only: bool = False,
 ) -> Remediation:
     if remediation_id in _CATALOG:
         raise ValueError(f"duplicate remediation id {remediation_id!r}")
     if not command.startswith("apm "):
         raise ValueError(f"remediation {remediation_id!r} must run an apm command")
-    remediation = Remediation(remediation_id, command, fixes_promise, before, then)
+    remediation = Remediation(
+        remediation_id, command, fixes_promise, before, then, project_only=project_only
+    )
     _CATALOG[remediation_id] = remediation
     return remediation
 
@@ -316,6 +356,7 @@ TEAM_HARNESS_SHARE = _entry(
     "apm targets add {harnesses}",
     "record the team's harnesses in apm.yml",
     then="run 'apm install' and commit apm.yml and apm.lock.yaml",
+    project_only=True,  # sharing with a team is a project step
 )
 # User scope has no team to declare: the run's own selection must hold the enforced one.
 USER_TARGETS_SELECT = _entry(
@@ -564,6 +605,7 @@ COPILOT_APP_WORKFLOW_UNBOUND = _entry(
     "apm install",
     "bind the workflows to that project",
     before="change into the project's git repository",
+    project_only=True,  # printed by `apm install -g`: the fix is a project install
 )
 MCP_ADMITTED_DENIED = _entry(
     "mcp-admitted-denied",
