@@ -49,6 +49,27 @@ def mcp_writes_admitted(deps: list[Any], policy: Any) -> bool:
     return all(check.passed for check in mcp_policy_checks(list(deps), policy))
 
 
+def bundle_mcp_runtimes(targets: Any, project_root: Path, *, user_scope: bool) -> list[str]:
+    """The MCP runtimes a bundle install's MCP stage resolves from its *targets*, read-only.
+
+    The same resolution the real run's wiring does, so a target without an MCP
+    adapter (Grok Build) is left out of the dry run as it is of the write (#7353).
+    """
+    from .config_writes import resolved_mcp_runtimes
+
+    names = [getattr(target, "name", target) for target in targets]
+    return resolved_mcp_runtimes(
+        project_root=project_root,
+        user_scope=user_scope,
+        runtime=None,
+        exclude=None,
+        apm_config={"targets": names, "scripts": {}},
+        explicit_target=names,
+        target_decision=None,
+        scope=None,
+    )
+
+
 def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
     """Name each bundle MCP server a dry run would configure and its targets, as the
     real run narrows them (#7332)."""
@@ -711,8 +732,9 @@ def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=(
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
     # One gate for every MCP write the dry run names: a refused install writes none.
-    if not mcp_writes_admitted(deps, policy):
+    if not deps or not mcp_writes_admitted(deps, policy):
         return
+    runtimes = bundle_mcp_runtimes(targets, home, user_scope=user_scope)
     if not user_scope:
-        preview_user_wide_mcp(logger, deps, targets, home)
-    preview_bundle_mcp(deps, [getattr(t, "name", t) for t in targets], logger)
+        preview_user_wide_mcp(logger, deps, runtimes, home)
+    preview_bundle_mcp(deps, runtimes, logger)

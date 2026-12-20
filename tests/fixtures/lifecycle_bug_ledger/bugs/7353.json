@@ -2,7 +2,7 @@
   "issue": 7353,
   "pr": 7354,
   "fixed_in": "Unreleased",
-  "summary": "Under a block-mode org policy that refuses a bundle's MCP server, apm install <bundle> is refused and writes nothing, yet its --dry-run listed the user-wide Windsurf or Hermes MCP config as a file it would write: install/local_bundle_paths.list_dry_run called preview_user_wide_mcp without the admitted-policy decision #7340 gave the per-server plan line. One gate, mcp_writes_admitted, now decides both previews.",
+  "summary": "Under a block-mode org policy that refuses an MCP server, apm install is refused and writes nothing, yet its --dry-run listed the user-wide Windsurf or Hermes MCP config as a file it would write: on the bundle route (install/local_bundle_paths.list_dry_run) and on the apm.yml route (install/presentation/dry_run._render_mcp_dependencies), both added by #7328 without the admitted-policy decision. The bundle route also planned an MCP config for a selected target with no MCP adapter (Grok Build) that the real run never writes. One gate, local_bundle_paths.mcp_writes_admitted, now decides every MCP preview on both routes, and the bundle preview resolves runtimes as the real run does (resolve_mcp_targets, materialize=False).",
   "failure_modes": [
     "observation"
   ],
@@ -11,8 +11,9 @@
   ],
   "regression_tests": [
     "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_dry_run_names_no_mcp_write_a_block_policy_refuses",
-    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes"
+    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes",
+    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_dry_run_plans_no_mcp_config_for_a_target_without_mcp"
   ],
-  "why_missed": "The #7323 dry-run cell ran under a policy that admits the server, and #7340's block-deny cell asserted only its own plan line; no cell ran a dry run that a block policy refuses and checked every MCP write it names (law: a dry run names only what the real run writes).",
-  "negative_control": "On the T3 top 96d5240d src with these tests, block[project] fails: the dry run lists '<HOME>/.codeium/windsurf/mcp_config.json (user-wide MCP config: every workspace reads it)' while the real run exits 1. Mutation: move preview_user_wide_mcp above the gate in list_dry_run -> the same cell red; the warn controls and block[user] stay green on both."
+  "why_missed": "The #7323 dry-run cell ran under a policy that admits the server and only on the bundle route, and #7340's plan-line cells used targets that all have an MCP adapter; no cell ran a dry run a block policy refuses on either route, or one selecting a target without MCP, and compared every MCP write it names with the real run (law: a dry run names only what the real run writes).",
+  "negative_control": "On the T3 top 96d5240d src with these tests, three cells fail: block[bundle-project] and block[apm.yml-project] (the user-wide line is listed while the real run exits 1) and the Grok Build cell (the dry run names 'Would configure MCP server srv for: grok-build'). Mutations: the apm.yml-route preview un-gated -> block[apm.yml-project] red only; the bundle preview fed the raw target names (no MCP capability filter) -> the Grok Build cell red only. The warn controls stay green throughout."
 }

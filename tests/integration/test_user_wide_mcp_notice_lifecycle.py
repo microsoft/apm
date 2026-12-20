@@ -252,19 +252,40 @@ def _deny_srv(world: _World, enforcement: str, scope: str) -> tuple[str, ...]:
     return ()
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
+def _windsurf_install(world: _World, route: str, scope: str) -> tuple[str, ...]:
+    """The install argv for *route* x *scope*, every run targeting Windsurf (no policy yet:
+    the bundle is packed first, under a policy that admits its server)."""
+    server = [{**_SERVER, "args": ["--stdio"]}]
+    if route == "bundle":
+        world.manifest(world.consumer, "consumer", ["windsurf"], [])
+        source: tuple[str, ...] = (str(world.bundle()),)
+    else:
+        source = ()
+        if scope == "user":
+            apm_home = Path(world.env.get("APM_HOME") or world.home / ".apm")
+            apm_home.mkdir(parents=True, exist_ok=True)
+            world.manifest(apm_home, "user", ["windsurf"], server)
+        else:
+            world.manifest(world.consumer, "consumer", ["windsurf"], server)
+    scope_flag = ("-g",) if scope == "user" else ()
+    return ("install", *scope_flag, *source, "--target", "windsurf")
+
+
+# A -g dry run of the apm.yml route prints each policy line twice (I9, already on main
+# c398a101, reported separately), so that leg is left out; it names no user-wide
+# config anyway (the line is project-scope only).
+_ROUTES = [("bundle", "project"), ("bundle", "user"), ("apm.yml", "project")]
+
+
+@pytest.mark.parametrize(("route", "scope"), _ROUTES)
 def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, route: str, scope: str
 ) -> None:
     """#7353: under a block-mode ``mcp.deny`` the real install writes nothing, so its
     dry run lists neither the user-wide config nor a server to configure."""
     world = _World(tmp_path, apm_binary_path)
-    bundle = world.bundle()
     self_config, original = world.seed_user_config("windsurf")
-    world.manifest(world.consumer, "consumer", ["windsurf"], [])
-    policy_args = _deny_srv(world, "block", scope)
-    install = ("install", *(("-g",) if scope == "user" else ()), str(bundle))
-    args = (*install, "--target", "windsurf", *policy_args)
+    args = (*_windsurf_install(world, route, scope), *_deny_srv(world, "block", scope))
     before = _tree(world.consumer)
 
     dry = world.run(world.consumer, *args, "--dry-run")
@@ -285,33 +306,54 @@ def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
     assert _tree(world.consumer) == before
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize(("route", "scope"), _ROUTES)
 def test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, route: str, scope: str
 ) -> None:
     """Control: a warn-mode ``mcp.deny`` lets the install write ``srv``, so the dry
     run names that write and the real run makes it."""
     world = _World(tmp_path, apm_binary_path)
-    bundle = world.bundle()
     self_config, original = world.seed_user_config("windsurf")
-    world.manifest(world.consumer, "consumer", ["windsurf"], [])
-    policy_args = _deny_srv(world, "warn", scope)
-    install = ("install", *(("-g",) if scope == "user" else ()), str(bundle))
-    args = (*install, "--target", "windsurf", *policy_args)
+    args = (*_windsurf_install(world, route, scope), *_deny_srv(world, "warn", scope))
 
     dry = world.run(world.consumer, *args, "--dry-run")
 
     assert dry.returncode == 0, _evidence(dry)
     output = _words(dry)
-    assert "Would configure MCP server srv for: windsurf" in output, _evidence(dry)
-    if scope == "project":
-        listed = (
-            f"{self_config.absolute().as_posix()} (user-wide MCP config: every workspace reads it)"
-        )
-        assert listed in output, _evidence(dry)
+    if route == "bundle":
+        assert "Would configure MCP server srv for: windsurf" in output, _evidence(dry)
+    else:
+        assert "MCP dependencies (1): [i] - srv (stdio)" in output, _evidence(dry)
+    listed = f"{self_config.absolute().as_posix()} (user-wide MCP config: every workspace reads it)"
+    assert (listed in output) == (scope == "project"), _evidence(dry)
     assert self_config.read_bytes() == original
 
     real = world.run(world.consumer, *args)
 
     assert real.returncode == 0, _evidence(real)
     assert "srv" in _load("windsurf", self_config.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_a_dry_run_plans_no_mcp_config_for_a_target_without_mcp(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7353: Grok Build has no MCP adapter, so the real run writes no MCP config for
+    it; the dry run names none either."""
+    world = _World(tmp_path, apm_binary_path)
+    bundle = world.bundle()
+    world.manifest(world.consumer, "consumer", ["grok-build"], [])
+    args = ("install", str(bundle), "--target", "grok-build", "--policy", str(world.policy))
+
+    dry = world.run(world.consumer, *args, "--dry-run")
+
+    assert dry.returncode == 0, _evidence(dry)
+    assert "Would configure MCP server" not in _words(dry), _evidence(dry)
+
+    real = world.run(world.consumer, *args)
+
+    written = [
+        p
+        for p in (*world.consumer.rglob("*.json"), *world.home.rglob("*.json"))
+        if "mcp" in p.name.lower() and "srv" in p.read_text("utf-8", errors="replace")
+    ]
+    assert written == [], (_evidence(real), written)
