@@ -1,0 +1,17 @@
+{
+  "issue": 7351,
+  "pr": 7363,
+  "fixed_in": "Unreleased",
+  "summary": "Under umask 0002 an unchanged install repeated the full run because copied files retained mode 0644 instead of the expected 0664.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_umask_replay.py::test_second_install_replays_copied_files"
+  ],
+  "why_missed": "CI runs with umask 0022, where a new plain file and a copied checkout file both have mode 0644. Checking the output alone also misses a full run.",
+  "negative_control": "Restoring the exact plain mode check makes the 0002 case report full run (no matching package record) on c398a10. The 0022 control still replays."
+}
