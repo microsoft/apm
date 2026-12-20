@@ -1,0 +1,313 @@
+"""APMLifecycle: a local bundle creates a selected target's missing user root, as the registry route does (#7295).
+
+PROMISE: P-OWN-harness-user-root-resolution -- ``apm install -g <local bundle>``
+creates the missing user-scope root of an explicitly selected target (``targets:``
+in ``~/.apm/apm.yml`` or ``--target``; the default folder or a missing
+``CODEX_HOME``) through the same owner as the registry route
+(``install/phases/targets.target_roots_to_create``), and writes the bundle's
+hooks there; ``--dry-run`` lists those writes and writes nothing; a rerun changes
+no bytes (source: record
+https://github.com/microsoft/apm/issues/7295#issuecomment-7888274764).
+CELL: OP=install SRC=local-bundle PRIM=hooks SCOPE=user TGT=each user-scope hook
+target whose writer needs an existing root (codex, cursor, gemini, kiro, derived
+from KNOWN_TARGETS) x SELECT={apm.yml targets, --target}; codex x CODEX_HOME missing.
+Controls: the registry route, an existing root, the targets whose writer creates
+its root (claude, copilot), Antigravity (no user-scope hooks) and a target the
+user did not select (its root is not created).
+OWNER: install/phases/targets.py ``target_roots_to_create``.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import shutil
+from pathlib import Path
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.integration.hook_root_rule import hook_writer_reaches
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+from apm_cli.security.executables import local_bundle_approval_key
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
+from tests.integration.test_copilot_home_bundle_hooks_lifecycle import _apm, _changed, _state
+from tests.integration.test_local_bundle_hooks_lifecycle import _allow, _hooked_package
+from tests.integration.test_relocated_hook_roots_lifecycle import _listed
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-harness-user-root-resolution", "P-INV-I2", "P-INV-I7"),
+]
+
+
+def _user_profiles() -> dict[str, object]:
+    profiles = {name: profile.for_scope(user_scope=True) for name, profile in KNOWN_TARGETS.items()}
+    return {name: profile for name, profile in profiles.items() if profile is not None}
+
+
+def _needs_existing_root(name: str, profile: object) -> bool:
+    missing = Path("/nonexistent-apm-hook-root") / name
+    return not hook_writer_reaches(name, missing, auto_create=bool(profile.auto_create))
+
+
+_HOOKED = {n: p for n, p in _user_profiles().items() if p.supports("hooks")}
+_ROOT_NEEDED = sorted(n for n, p in _HOOKED.items() if _needs_existing_root(n, p))
+_ROOT_CREATING = sorted(n for n, p in _HOOKED.items() if not _needs_existing_root(n, p))
+_NO_USER_HOOKS = sorted(
+    n for n, p in KNOWN_TARGETS.items() if "hooks" in p.primitives and n not in _HOOKED
+)
+
+
+def _producer(world: MarketplacePackWorld, target: str, *, hooks: bool = True) -> Path:
+    producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
+    # Packed for the one target under test: Cursor refuses hooks it would also import
+    # from Claude, so a package declaring both is refused (hook_cursor_preflight.py).
+    manifest = (producer / "apm.yml").read_text(encoding="utf-8")
+    write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
+    if not hooks:
+        shutil.rmtree(producer / ".apm" / "hooks")
+    return producer
+
+
+def _world(
+    tmp_path: Path, apm_binary_path: Path, target: str, *, manifest_targets: bool = True
+) -> tuple[MarketplacePackWorld, Path]:
+    """A user scope selecting *target* (in ~/.apm/apm.yml, or later by --target)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world, target)
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / "hookpkg-1.0.0"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    home = world.isolated.home
+    selected = f"targets: [{target}]\n" if manifest_targets else ""
+    write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\n{selected}")
+    _allow(home / ".apm", key)
+    policy = write(
+        world.isolated.root / "org-policy.yml",
+        'name: org\nversion: "1.0"\nenforcement: block\ncompilation:\n  target:\n'
+        f"    allow: [{target}]\n",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    return world, bundle
+
+
+def _root(world: MarketplacePackWorld, target: str) -> Path:
+    return world.isolated.home / _user_profiles()[target].root_dir
+
+
+def _hook_files(root: Path) -> set[Path]:
+    if not root.is_dir():
+        return set()
+    return {p for p in root.rglob("*") if p.is_file() and "hook" in p.as_posix()}
+
+
+def _install(world: MarketplacePackWorld, bundle: Path, select: list[str], *extra: str):
+    return _apm(world, "install", "-g", str(bundle), *select, *extra, expect=0)
+
+
+def _apm_state(world: MarketplacePackWorld) -> tuple[str, ...]:
+    """APM's own bookkeeping, which no dry-run list names."""
+    home = world.isolated.home.relative_to(world.isolated.root).as_posix()
+    return (f"{home}/.apm/", f"{home}/.apm-local/", f"{home}/.cache/")
+
+
+def _written(world: MarketplacePackWorld, before: dict[str, str]) -> set[Path]:
+    """Every file the command changed, outside APM's own bookkeeping."""
+    root, keep = world.isolated.root, _apm_state(world)
+    return {
+        root / c
+        for c in _changed(before, _state(world))
+        if not f"{c}/".startswith(keep) and (root / c).is_file()
+    }
+
+
+def _plan(world: MarketplacePackWorld, planned) -> set[Path]:
+    home = world.isolated.home
+    return {p if p.is_absolute() else home / p for p in _listed(planned.stdout)}
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    if not root.is_dir():
+        return {}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("select", ["manifest", "flag"])
+@pytest.mark.parametrize("target", _ROOT_NEEDED)
+def test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks(
+    tmp_path: Path, apm_binary_path: Path, target: str, select: str
+) -> None:
+    world, bundle = _world(tmp_path, apm_binary_path, target, manifest_targets=select == "manifest")
+    flag = ["--target", target] if select == "flag" else []
+    root = _root(world, target)
+    assert not root.exists()
+    before = _state(world)
+
+    planned = _install(world, bundle, flag, "--dry-run")
+
+    assert _state(world) == before, evidence(planned)
+    installed = _install(world, bundle, flag)
+
+    hooks = _hook_files(root)
+    assert root.is_dir() and hooks, evidence(installed)
+    # The dry run lists exactly the install's write set, the hook writes included.
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
+    # A packed path named as skipped is never one the install deploys (#7308).
+    written = {w.as_posix() for w in _written(world, before)}
+    for skipped in re.findall(r"Skipped packed bundle path '([^']+)'", installed.stdout):
+        assert not [w for w in written if w.endswith(f"/{skipped}")], evidence(installed)
+    again = _state(world)
+    _install(world, bundle, flag)
+    assert not {
+        c for c in _changed(again, _state(world)) if not f"{c}/".startswith(_apm_state(world))
+    }
+
+
+def test_a_bundle_creates_a_missing_codex_home(tmp_path: Path, apm_binary_path: Path) -> None:
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "elsewhere" / "codex-home"  # parent absent too
+    world.env[USER_ROOT_VARIABLES["codex"].env_var] = str(profile)
+    before = _state(world)
+
+    planned = _install(world, bundle, [], "--dry-run")
+
+    assert _state(world) == before, evidence(planned)
+    installed = _install(world, bundle, [])
+
+    assert (profile / "hooks.json").is_file(), evidence(installed)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
+    assert not (world.isolated.home / ".codex").exists()
+    again = _state(world)
+    _install(world, bundle, [])
+    assert not {
+        c for c in _changed(again, _state(world)) if not f"{c}/".startswith(_apm_state(world))
+    }
+
+
+@pytest.mark.parametrize("target", _ROOT_NEEDED)
+def test_the_registry_route_creates_the_same_root(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Parity: a local package (the registry route) and its bundle fill the same root.
+
+    Both write the root's hook configs (compared by name: each names its owner,
+    the package or the bundle) and byte-equal hook scripts. The script's folder
+    under hooks/ differs by route (the bundle keeps its packed hooks/ folder),
+    which is the routes' existing layout (#7316), not the root this cell is about.
+    """
+    world, _bundle = _world(tmp_path / "registry", apm_binary_path, target)
+    producer = world.isolated.work_root / "hookpkg"
+    parked = _apm(world, "install", "-g", str(producer), expect=0)
+    # The executables gate parks the package's hooks; run the approval it prints.
+    (hint,) = re.findall(r"Run '(apm approve -g [^']+)'", parked.stdout + parked.stderr)
+    _apm(world, *shlex.split(hint)[1:], expect=0)
+    installed = _apm(world, "install", "-g", str(producer), expect=0)
+    bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
+    bundled = _install(bundled_world, bundle, [])
+
+    assert installed.returncode == bundled.returncode == 0
+    assert _root(world, target).is_dir() and _root(bundled_world, target).is_dir()
+    registry, local = _tree(_root(world, target)), _tree(_root(bundled_world, target))
+    assert registry and local, f"{evidence(installed)}\n{evidence(bundled)}"
+
+    def configs(tree: dict[str, bytes]) -> set[str]:
+        """Hook config names, wherever the target keeps them; not APM's own index."""
+        return {
+            Path(rel).name
+            for rel in tree
+            if rel.endswith(".json") and Path(rel).name != "apm-hooks.json"
+        }
+
+    def scripts(tree: dict[str, bytes]) -> dict[str, bytes]:
+        return {Path(rel).name: body for rel, body in tree.items() if not rel.endswith(".json")}
+
+    def resolved(tree: dict[str, bytes]) -> list[str]:
+        """Each script a hook config's command names, matched to a file this route wrote."""
+        named = {
+            ref
+            for rel, body in tree.items()
+            if rel.endswith(".json")
+            for ref in re.findall(r"[^\s\"']*x\.sh", body.decode("utf-8"))
+        }
+        assert named, sorted(tree)
+        tails = [ref[ref.index("hooks/") :] if "hooks/" in ref else ref for ref in named]
+        return [tail for tail in tails if not any(rel.endswith(tail) for rel in tree)]
+
+    # Each route's hook command runs a script that same route deployed.
+    assert resolved(registry) == [] and resolved(local) == [], (sorted(registry), sorted(local))
+    assert configs(registry) == configs(local), f"{sorted(registry)}\n{sorted(local)}"
+    assert scripts(registry) and scripts(registry) == scripts(local), (
+        sorted(registry),
+        sorted(local),
+    )
+
+
+@pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
+def test_an_existing_root_is_kept(tmp_path: Path, apm_binary_path: Path, target: str) -> None:
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    root = _root(world, target)
+    root.mkdir(parents=True)
+    (root / "mine.txt").write_text("mine\n", encoding="utf-8")
+
+    installed = _install(world, bundle, [])
+
+    assert (root / "mine.txt").read_text(encoding="utf-8") == "mine\n"
+    assert _hook_files(root), evidence(installed)
+
+
+@pytest.mark.parametrize("target", [*_ROOT_CREATING, *_NO_USER_HOOKS])
+def test_targets_that_need_no_existing_root_behave_as_before(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Controls, as on main: a root-creating writer deploys its hooks, others write none."""
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    before = _state(world)
+
+    planned = _install(world, bundle, [], "--dry-run")
+    assert _state(world) == before, evidence(planned)
+    installed = _install(world, bundle, [])
+
+    assert planned.returncode == installed.returncode == 0, evidence(installed)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
+    hooks = _hook_files(_root(world, target)) if target in _user_profiles() else set()
+    assert bool(hooks) is (target in _ROOT_CREATING), evidence(installed)
+
+
+@pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
+def test_an_auto_detected_target_plans_what_it_installs(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """No targets: and no --target: an existing root is detected, and the plan (which
+    treats a selected target as explicit) lists exactly what the install writes."""
+    world, bundle = _world(tmp_path, apm_binary_path, target, manifest_targets=False)
+    root = _root(world, target)
+    root.mkdir(parents=True)
+    before = _state(world)
+
+    planned = _install(world, bundle, [], "--dry-run")
+    assert _state(world) == before, evidence(planned)
+    installed = _install(world, bundle, [])
+
+    assert installed.returncode == planned.returncode == 0
+    assert root.is_dir() and _hook_files(root), evidence(installed)
+    assert _plan(world, planned) == _written(world, before), evidence(planned)
+
+
+@pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
+def test_a_target_the_user_did_not_select_gets_no_root(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    other = next(n for n in _ROOT_NEEDED if n != target)
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+
+    _install(world, bundle, [])
+
+    assert not _root(world, other).exists()
