@@ -316,7 +316,24 @@ def run_service_integrations(  # noqa: PLR0913
         # MCP writes are recorded only by this command's lockfile (#4697).
         refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
+    from apm_cli.install.overlay_services import name_personal_service_targets
+
+    recorded = bool(mcp_deps or lsp_deps or old_mcp_servers or old_lsp_servers)
+    name_personal_service_targets(
+        requested, target_decision, ctx.logger, writes=recorded or _stages_services(lock_path)
+    )
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
+
+
+def _stages_services(lock_path: Path) -> bool:
+    """Whether the lockfile this command staged records an MCP or LSP server (in memory)."""
+    from apm_cli.deps.lockfile_write_authority import staged_lockfile_document
+
+    staged = staged_lockfile_document(lock_path)
+    document = staged.document if staged is not None else None
+    return isinstance(document, dict) and bool(
+        document.get("mcp_servers") or document.get("lsp_servers")
+    )
 
 
 def named_install(ctx: Any) -> bool:

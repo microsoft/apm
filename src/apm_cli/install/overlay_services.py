@@ -68,7 +68,9 @@ def team_service_decision(ctx, decision, package):
         # target is this run's personal harness: those fall back to the team (QL 07:20).
         return decision
     kept = [name for name in names if name not in personal]
-    if kept:
+    if kept or decision.from_flag:
+        # An explicit list is exact (#7278): its team harnesses get the services, and a
+        # list of personal harnesses alone gets none, never the team's set instead.
         return EffectiveTargetDecision(kept, decision.source)
     if split.mode == "inferred":
         # The team's whole set (--target narrowed only the run), possibly empty, never
@@ -198,6 +200,30 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
                 f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
             )
     return kept
+
+
+def name_personal_service_targets(before, after, logger, *, writes: bool) -> None:
+    """Name once the harnesses an explicit list loses to the team projection (#7278).
+
+    Their MCP and LSP servers are written nowhere; ``apm targets add`` makes them
+    team harnesses, which the next install configures.
+    """
+    if not writes or logger is None or before is None or after is None or after is before:
+        return
+    if not before.from_flag:
+        return
+    removed = [
+        n for n in before.canonical_targets or () if n not in (after.canonical_targets or ())
+    ]
+    if not removed:
+        return
+    names = ", ".join(removed)
+    one = len(removed) == 1
+    logger.progress(
+        f"MCP and LSP servers go only to the project's targets; {names} "
+        f"{'is not one of them' if one else 'are not among them'}. To include "
+        f"{'it' if one else 'them'}, run 'apm targets add {' '.join(removed)}'."
+    )
 
 
 def team_service_runtime(runtime: str | None, before, after, logger=None) -> str | None:
