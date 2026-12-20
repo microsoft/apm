@@ -579,14 +579,14 @@ def _bundle_script_rows(
     lock_paths: Collection[str], targets: Any, slug: str, project_root: Path
 ) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
-    from apm_cli.install.local_bundle_hook_configs import script_row_slug
+    from apm_cli.install.local_bundle_hook_configs import script_row_slugs
 
     bases = _script_bases(targets)
     key = os.path.normcase(slug)
     return {
         value
         for value in lock_paths
-        if os.path.normcase(script_row_slug(project_root, value, bases) or "") == key
+        if key in map(os.path.normcase, script_row_slugs(project_root, value, bases))
     }
 
 
@@ -617,12 +617,12 @@ def bundle_hook_leftovers(
     found: dict[str, set[str]] = {}
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
-    from apm_cli.install.local_bundle_hook_configs import script_row_slug
+    from apm_cli.install.local_bundle_hook_configs import script_row_slugs
 
     bases = _script_bases(targets)
     for value in lock_paths:
-        if slug := script_row_slug(Path(project_root), value, bases):
-            found.setdefault(slug, set()).add(value)
+        if slugs := script_row_slugs(Path(project_root), value, bases):
+            found.setdefault(slugs[0], set()).add(value)
     return found
 
 
