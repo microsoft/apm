@@ -21,10 +21,6 @@ from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical impor
 )
 from apm_cli.install.manifest_journal import rollback_manifest as _maybe_rollback_manifest
 from apm_cli.install.resolution_staging import ResolutionStagingSession
-from apm_cli.install.transaction_journal import (  # noqa: F401 -- historical import path
-    ApplyRestoreIncomplete,
-    journaled_apply,
-)
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.path_security import entries_named, present, read_regular_or_none, rename_in
@@ -940,3 +936,14 @@ def stage_existing_copy(ctx: Any, path: Path, locked: Any, *, skip: bool = False
         return
     if present(path):
         resolution_for_context(ctx).prepare_path(path)
+
+
+def __getattr__(name: str) -> Any:
+    """``journaled_apply`` and ``ApplyRestoreIncomplete`` live in install/transaction_journal.py
+    (light, so ``apm prune`` never loads this module, #7250); this historical import path
+    resolves them lazily, so importing the install transaction loads no extra module."""
+    if name in ("journaled_apply", "ApplyRestoreIncomplete"):
+        from apm_cli.install import transaction_journal
+
+        return getattr(transaction_journal, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
