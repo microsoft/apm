@@ -313,19 +313,24 @@ def hook_containment_root(target, project_root: Path) -> Path:
 
 
 def decide_relocated_hook_folders(target, project_root: Path, package_name: str) -> None:
-    """Decide a relocated root's hook folders before the first hook write (#7229).
+    """Decide a relocated Claude or Copilot root's hook folders before any hook write (#7229).
 
-    Only a root an absolute variable relocated (an absolute ``root_dir``) is
-    judged here: its hook file folder and the package's script folder must stay
-    within :func:`hook_containment_root`, so a root that is refused (the
-    filesystem root, an ancestor of HOME) is refused before anything is written.
-    Every other root keeps its checks where the files are written.
+    Only a root an absolute variable relocated (an absolute ``root_dir``) of a
+    target whose hook files :func:`hook_containment_root` contains is judged
+    here, against that same containment root the copy step uses: the hook file
+    folder and the package's script folder. A relocated root that is refused
+    (the filesystem root, an ancestor of HOME) is contained by HOME instead, so
+    it is refused before anything is written. Every other target and root keeps
+    its checks where the files are written.
     """
-    if target is None or not Path(target.root_dir).is_absolute():
+    name = getattr(target, "name", None)
+    if name not in _RELOCATED_HOOK_ROOTS or not Path(target.root_dir).is_absolute():
         return
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
     root = hook_containment_root(target, project_root)
-    hooks_dir = project_root / target.root_dir / "hooks"
-    for folder in (hooks_dir, hooks_dir / "scripts" / package_name):
+    scripts = project_root / hook_scripts_parent(name, target.root_dir) / package_name
+    for folder in (project_root / target.root_dir / "hooks", scripts):
         refuse_foreign_user_link(folder)  # a link the user policy refuses is named first
         ensure_path_within(folder, root)
 
