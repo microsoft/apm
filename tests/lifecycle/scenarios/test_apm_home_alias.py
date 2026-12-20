@@ -139,6 +139,7 @@ def _tree(*roots: Path) -> dict[str, bytes]:
     return files
 
 
+@pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7284)
 @pytest.mark.parametrize("layout", _LAYOUTS)
 def test_install_writes_through_a_linked_apm_home_folder(
     lifecycle_world: World, layout: str
@@ -176,6 +177,7 @@ def test_install_writes_through_a_linked_apm_home_folder(
     assert _tree(world.project, real, world.home) == before  # I2 at user scope
 
 
+@pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7284)
 @pytest.mark.parametrize(
     ("below", "refusal"),
     [
