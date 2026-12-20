@@ -389,5 +389,10 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
         assert reported, evidence(first)
         assert [p for p in reported if not (project / Path(p).expanduser()).is_file()] == []
         assert _SERVER["name"] in config.read_text(encoding="utf-8"), evidence(first)
+        # Rerunning the same install, as the failure's printed remedy says, converges.
+        written = config.read_bytes()
+        again = world.apm(project, "install", source, "--target", target, expect=None)
+        assert again.returncode == 0, evidence(again)
+        assert config.read_bytes() == written
         configs[route] = config.relative_to(project).as_posix()
     assert configs["bundle"] == configs["registry"]
