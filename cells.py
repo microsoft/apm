@@ -653,9 +653,9 @@ def _repack_world(w, b, change=False):
 
 
 def _refusals(w, b, bundle):
-    """#7375 bar: frozen rc 1 before any write, [x] naming the bundle + apm.lock.yaml, exactly ONE remedy
-    ('apm install'), ASCII, no duplicate lines; audit --ci non-zero, ONE finding naming the bundle, remedy text
-    byte-equal to frozen's (I3)."""
+    """#7375 bar: frozen rc 1 before any write, [x] naming the bundle + apm.lock.yaml, exactly ONE remedy (any scoped
+    'apm install ...' form that converges verbatim, QL 22:26), ASCII, no duplicate lines; audit --ci non-zero, ONE
+    finding naming the bundle, remedy text identical to frozen's (I3)."""
     names = (str(bundle), "producer-1.0.0")
     s0 = snapshot(w.proj, SKIP)
     fr = w.run(b, "install", "--frozen")
@@ -671,12 +671,12 @@ def _refusals(w, b, bundle):
         "frozen-rc1": fr.rc == 1,
         "frozen-before-any-write": not fr_wrote,
         "frozen-names-bundle+lock": bool(fr_x) and "apm.lock.yaml" in fr.out,
-        "frozen-one-remedy-apm-install": fr_cmds == ["apm install"] and len(fr_rem) == 1,
+        "frozen-one-remedy": len(fr_cmds) == 1 and fr_cmds[0].startswith("apm install") and len(set(fr_rem)) == 1,  # any scoped form (QL 22:26)
         "frozen-ascii": all(ord(ch) < 128 for ch in fr.out),
         "frozen-no-dup-lines": len(fr_lines) == len(set(fr_lines)),
         "audit-nonzero": au.rc != 0,
         "audit-one-finding": len(au_rows) == 1,
-        "audit-remedy-equal(I3)": len(au_rem) >= 1 and len(set(au_rem)) == 1 and fr_rem[:1] == au_rem[:1],
+        "audit-remedy-equal(I3)": len(set(au_rem)) == 1 and set(au_rem) == set(fr_rem),  # identical text across both commands
     }
     return checks, {"frozen_cmds": fr_cmds, "frozen_remedy": fr_rem, "audit_remedy": au_rem, "audit_rows": len(au_rows),
                     "frozen_wrote": fr_wrote[:2]}, (fr_cmds or [""])[0]
