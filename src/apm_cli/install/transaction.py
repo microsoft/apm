@@ -36,8 +36,9 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
     The journal follows the bundle's lockfile: it names the lockfile once it
-    is on disk and settles; an abandoned command (an interrupt, a refusal, an
-    uncommitted lockfile) puts every journaled path back in process (#7262). Only a
+    is on disk and settles; an abandoned command (an interrupt, a refusal, a
+    failure before its lockfile is staged, an uncommitted lockfile) puts every
+    journaled path back in process (#7262, #7290). Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
     under the lifecycle lock; a dry run writes nothing and is not journaled.
@@ -86,8 +87,12 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
             yield
     except BaseException as error:
         write_seam.stop_listening(seam)
-        abandoned = not authority.commits_on_failure(error)
-        journals.bind_bundle_journal(journal, settle, abandoned=abandoned)
+        # A failure before the lockfile is staged records nothing: put it back (#7290).
+        unrecorded = not journals.deploy_recorded(workspace)
+        commits = authority.commits_on_failure(error)
+        journals.bind_bundle_journal(
+            journal, settle, abandoned=unrecorded or not commits, announce=unrecorded and commits
+        )
         raise
     write_seam.stop_listening(seam)
     journals.bind_bundle_journal(journal, settle)

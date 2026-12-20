@@ -30,7 +30,7 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
     return True
 
 
-def _put_back(journal: DeployJournal) -> None:
+def _put_back(journal: DeployJournal) -> list:
     """Restore every path *journal* recorded, naming each one that could not be."""
     # restore() discards the journal once every path is back, and otherwise keeps
     # the pre-command copies in a recovery folder: never delete that folder here.
@@ -44,6 +44,7 @@ def _put_back(journal: DeployJournal) -> None:
                 _rich_warning(f"The pre-command copies are kept in {path}.")
             else:
                 _rich_error(f"Could not put {path} back after the failed command: {why}")
+    return issues
 
 
 # The journal of the local-bundle install running now, with its workspace and seam.
@@ -67,8 +68,9 @@ def deploy_put_back_on_failure() -> Iterator[None]:
     """Put back the local-bundle deploy this block wrote when it raises (#7229).
 
     Wraps only the deploy itself: a refused deploy leaves every path as it
-    found it. A failure after the deploy (MCP wiring, a kept LSP entry, an
-    unproven legacy skill) keeps what it wrote, as before.
+    found it. A later failure before the lockfile is staged (MCP wiring) is put
+    back by :func:`bind_bundle_journal` (#7290); one after it (a kept LSP entry,
+    an unproven legacy skill) keeps what the lockfile records.
     """
     active = _BUNDLE_JOURNAL.get()
     try:
@@ -85,38 +87,57 @@ def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> 
     A staged lockfile write or removal means the command recorded its deploy:
     nothing is put back then.
     """
-    from apm_cli.deps.lockfile import get_lockfile_path
-    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
     from apm_cli.integration import write_seam
 
     write_seam.stop_listening(seam)
-    if has_staged_lockfile(get_lockfile_path(workspace)) is not None:
-        return  # a staged write or removal: the command recorded its deploy
+    if deploy_recorded(workspace):
+        return
     _put_back(journal)
     # Copies kept after a partial restore stay for the user: settling never removes them.
     journal.store = None
 
 
+def deploy_recorded(workspace: Path) -> bool:
+    """Whether this command staged a write or removal of *workspace*'s lockfile.
+
+    Only a staged lockfile records a local-bundle deploy; without one, a
+    failing install has nothing that names what it wrote (#7229, #7290).
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
+
+    return has_staged_lockfile(get_lockfile_path(workspace)) is not None
+
+
 def bind_bundle_journal(
-    journal: DeployJournal, settle: Callable[[], None], *, abandoned: bool = False
+    journal: DeployJournal,
+    settle: Callable[[], None],
+    *,
+    abandoned: bool = False,
+    announce: bool = False,
 ) -> None:
     """Settle a local-bundle install's deploy journal with its lockfile (#5046, #7262).
 
-    An *abandoned* install (an interrupt or a check refusal, which commit nothing)
-    puts every journaled write back now, as the install transaction's rollback
-    does, so one rerun is a clean install. A staged lockfile that never reaches
-    disk puts them back too; one that commits settles the journal.
+    An *abandoned* install (an interrupt, a check refusal, or a failure before
+    its lockfile was staged, which commit nothing) puts every journaled write
+    back now, as the install transaction's rollback does, so one rerun is a
+    clean install (#7290); *announce* says so, as the install transaction does.
+    A staged lockfile that never reaches disk puts them back too; one that
+    commits settles the journal.
     """
     from apm_cli.deps import lockfile_write_authority as authority
 
-    def put_back_once() -> None:
+    def put_back_once() -> list:
         # A journal put back or settled already (#7229's restore of a raising deploy
         # discards its store) has nothing left to restore: never restore it twice.
-        if journal.store is not None:
-            _put_back(journal)
+        return _put_back(journal) if journal.store is not None else []
 
     if abandoned:
-        put_back_once()
+        wrote = journal.store is not None and bool(journal.units)
+        if not put_back_once() and wrote and announce:
+            from apm_cli.utils.console import _rich_info
+
+            _rich_info("Deployed files restored to their previous state.", symbol="info")
         return
     authority.unless_lockfile_commits(put_back_once)
     authority.before_lockfile_write(journal._note_intent)
