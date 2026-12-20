@@ -1,6 +1,6 @@
 {
   "issue": 7278,
-  "pr": 0,
+  "pr": 7301,
   "fixed_in": "Unreleased",
   "summary": "With an explicit target list naming only harnesses outside the project's targets (for example `apm install --target codex` in a project declaring claude and copilot), the MCP and LSP services fell back to the team's whole set (install/overlay_services.py team_service_decision, #6608), so a declared local bundle's or a regular dependency's MCP server was written into the team targets' configuration (.mcp.json for Claude Code and Copilot CLI) although they were not listed. The services now get exactly the stated targets that are the team's: an all-personal list writes no MCP or LSP configuration anywhere, a mixed list writes its team harnesses only, and one [i] line names each listed harness left out with `apm targets add <name>` (install/service_integration.py via overlay_services.name_personal_service_targets).",
   "failure_modes": [
