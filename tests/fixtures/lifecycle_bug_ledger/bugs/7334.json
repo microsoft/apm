@@ -1,0 +1,24 @@
+{
+  "issue": 7334,
+  "pr": 7303,
+  "fixed_in": "Unreleased",
+  "summary": "With Claude Code and GitHub Copilot sharing one user root (CLAUDE_CONFIG_DIR and COPILOT_HOME on one folder), a Copilot script at hooks/scripts/<slug>/... also read as the Claude bundle 'scripts', so apm uninstall -g scripts claimed another bundle's Copilot script and refused (exit 1) because that bundle's hook still ran it. One owner (script_row_owner) now attributes each script row to one bundle: the most specific base names it, unless only a less specific reading names an installed bundle.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[claude-scripts-removed]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[copilot-other-removed]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[copilot-scripts-removed]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[claude-other-removed]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[separate-roots]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script[one-target]"
+  ],
+  "why_missed": "The shared-root cell (#7289) installed one bundle on both targets, so both readings of a script row named the same slug; no cell installed two differently named bundles, one per target, on one root.",
+  "negative_control": "mutation: script_row_owner prefers the least specific reading -> [claude-scripts-removed] red (uninstall exits 1, 'could not all be removed'); controls [separate-roots] and [one-target] are green on the candidate and here"
+}

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 
 pytestmark = [
@@ -41,10 +42,13 @@ _POLICY = (
 )
 
 
-def _hooked_bundle(world: ReplayWorld, tmp_path: Path, *, script: bool = True) -> Path:
+def _hooked_bundle(
+    world: ReplayWorld, tmp_path: Path, *, script: bool = True, name: str = _NAME
+) -> Path:
     """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
     (or, hooks-only, an inline command)."""
-    source = world.sources / _NAME
+    source = world.sources / name
+    dist = tmp_path / "dist" / name
     write(source / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: marker\n---\nHi.\n")
     if not script:
         write(
@@ -55,12 +59,12 @@ def _hooked_bundle(world: ReplayWorld, tmp_path: Path, *, script: bool = True) -
         )
         write(
             source / "apm.yml",
-            f"name: {_NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+            f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
             "targets: [claude]\ndependencies:\n  apm: []\n",
         )
         world.apm("install", "--no-policy", cwd=source)
-        world.apm("pack", "--format", "claude-plugin", "-o", str(tmp_path / "dist"), cwd=source)
-        (bundle,) = sorted((tmp_path / "dist").iterdir())
+        world.apm("pack", "--format", "claude-plugin", "-o", str(dist), cwd=source)
+        (bundle,) = sorted(dist.iterdir())
         return bundle
     write(
         source / ".apm/hooks/start.json",
@@ -72,12 +76,12 @@ def _hooked_bundle(world: ReplayWorld, tmp_path: Path, *, script: bool = True) -
     write(source / "scripts/start.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
     write(
         source / "apm.yml",
-        f"name: {_NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
         "dependencies:\n  apm: []\n",
     )
     world.apm("install", "--no-policy", cwd=source)
-    world.apm("pack", "--format", "claude-plugin", "-o", str(tmp_path / "dist"), cwd=source)
-    (bundle,) = sorted((tmp_path / "dist").iterdir())
+    world.apm("pack", "--format", "claude-plugin", "-o", str(dist), cwd=source)
+    (bundle,) = sorted(dist.iterdir())
     return bundle
 
 
@@ -345,3 +349,83 @@ def test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts(
 
     assert removed.returncode == 0
     assert not list(root.rglob("start.sh")), sorted(p.as_posix() for p in root.rglob("*"))
+
+
+def _recorded(home: Path) -> dict[Path, str | None]:
+    """The user lockfile's local-bundle rows: each recorded file with its recorded hash."""
+    data = load_yaml(home / ".apm/apm.lock.yaml")
+    hashes = data.get("local_deployed_file_hashes") or {}
+    return {
+        Path(value) if Path(value).is_absolute() else home / value: hashes.get(value)
+        for value in data.get("local_deployed_files") or ()
+    }
+
+
+def _script_of(root: Path, target: str, slug: str) -> Path:
+    """Where the hook integrator copies a bundle's scripts/start.sh for *target*."""
+    base = root / "hooks/scripts" if target == "copilot" else root / "hooks"
+    return base / slug / "scripts/start.sh"
+
+
+@pytest.mark.parametrize(
+    ("bundles", "removed", "shared"),
+    [
+        ((("claude", "scripts"), ("copilot", "other")), 0, True),
+        ((("claude", "scripts"), ("copilot", "other")), 1, True),
+        ((("copilot", "scripts"), ("claude", "other")), 0, True),
+        ((("copilot", "scripts"), ("claude", "other")), 1, True),
+        ((("claude", "scripts"), ("copilot", "other")), 0, False),
+        ((("claude", "scripts"), ("claude", "other")), 0, True),
+    ],
+    ids=[
+        "claude-scripts-removed",
+        "copilot-other-removed",
+        "copilot-scripts-removed",
+        "claude-other-removed",
+        "separate-roots",
+        "one-target",
+    ],
+)
+def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script(
+    tmp_path: Path, apm_binary_path: Path, bundles, removed: int, shared: bool
+) -> None:
+    """#7334: with Claude and Copilot on one root, each script belongs to the bundle and
+    target that wrote it, whatever the bundles are named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy))
+    roots = {"claude": tmp_path / "elsewhere/claude", "copilot": tmp_path / "elsewhere/copilot"}
+    if shared:
+        roots = dict.fromkeys(roots, tmp_path / "elsewhere/shared-root")
+    for root in roots.values():
+        root.mkdir(parents=True, exist_ok=True)
+    world.env["CLAUDE_CONFIG_DIR"] = str(roots["claude"])
+    world.env["COPILOT_HOME"] = str(roots["copilot"])
+    for target, name in bundles:
+        packed = _hooked_bundle(world, tmp_path, name=name)
+        installed = world.apm("install", "-g", "--target", target, str(packed))
+        assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON
+    (gone_target, gone), (kept_target, kept) = bundles[removed], bundles[1 - removed]
+    gone_script = _script_of(roots[gone_target], gone_target, gone)
+    kept_script = _script_of(roots[kept_target], kept_target, kept)
+    assert gone_script.is_file() and kept_script.is_file()
+    kept_files = {
+        p: p.read_bytes()
+        for p in roots[kept_target].rglob("*")
+        if p.is_file() and (p == kept_script or p.name == f"{kept}-hooks.json")
+    }
+    kept_rows = {p: h for p, h in _recorded(home).items() if p in kept_files}
+    assert set(kept_rows) == set(kept_files), _recorded(home)
+
+    result = world.apm("uninstall", "-g", gone, expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not gone_script.exists(), "the removed bundle's script stayed"
+    assert {p: p.read_bytes() for p in kept_files} == kept_files
+    assert {p: h for p, h in _recorded(home).items() if p in kept_files} == kept_rows
+    assert gone_script not in _recorded(home)
+    if kept_target == "claude":
+        assert kept_script.as_posix() in (roots["claude"] / "settings.json").read_text()
+    assert (result.stdout + result.stderr).isascii()
