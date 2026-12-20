@@ -130,6 +130,17 @@ to 0.41.x fail instead until a local `apm install` result is committed. After
 that, teammates on 0.39.x fail `apm install --frozen` with a hash mismatch: they
 need APM 0.40.3 or later.
 
+APM 1.0.1 and later install a bundle made by `apm pack --format claude-plugin`
+as a [native plugin](../../consumer/install-plugins/#native-plugins) for a Claude
+target, at project and user scope. Where 1.0.0 installed it loose, a bundle
+declared in `apm.yml` switches on the next `apm install`: the plugin registers and APM
+retires the loose files it recorded (an edited file is kept and named). Until
+then, while `apm.yml` and `apm.lock.yaml` are unchanged, `apm audit --ci` checks
+the loose install the lockfile records, passes, and prints
+`[i] Run 'apm install' to switch <bundle> to a native plugin.` A bundle
+installed with `apm install <bundle>` switches when you run that command again;
+a plain `apm install` reports no changes.
+
 A bot running an older APM records its own version in `apm_version`; that line
 moving down in a bot PR is expected.
 

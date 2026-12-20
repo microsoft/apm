@@ -77,6 +77,7 @@ from .admission import (
     ClaudeNativePlugin,
     ClaudeNativePluginError,
     fingerprint_native_claude_source,
+    materializes_manifest,
     pin_native_claude_source,
 )
 
@@ -430,6 +431,7 @@ def reconcile_native_plugins(
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
                 keep_only=None if plan is None else plan.keep_only,
+                materialize_manifest=materializes_manifest(source),
             )
             if deployment.changed:
                 changed += 1
