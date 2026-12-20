@@ -25,3 +25,5 @@ e10cb52f1a1198ff058bef830e96608168e8bd2fe6ffc55c8edbe309000f7d46  part08
 
 UPDATE (B2 oracle commits c02aa556 + 745cba1b from ver/harness-b2, applied as a 3-hunk patch to the canonical file, AST-identical to the public functions):
 7ac113ca3befd6e7fa6c64d85619e943f6631e78671482b0ff6b88260c97d519  b2h/nb_cells.py (installed; CONF cells unchanged)
+UPDATE (B2 hint-rule commit 401d16ce, 745cba1b..401d16ce nb_cells.py diff applied; AST-identical to public except the trust_dialog rename):
+53cecc80f3f36a06a56312f8981f754ca4f8933877e64976879e4bf6935f109d  b2h/nb_cells.py (installed; CONF cells unchanged)
