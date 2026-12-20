@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Callable
@@ -187,6 +188,7 @@ def _plan_files(
     vouches for its locked digest; a raw receipt of the same bytes under
     another owner or claim (after a branch switch) does not.
     """
+    from apm_cli.cache.deploy_store import replay_mode_matches, replay_writes
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import canonical_digest
 
@@ -197,6 +199,7 @@ def _plan_files(
             path = _within(project_root, rel, prefixes)
             if path.is_symlink():
                 raise Decline("symlinked deployed file")
+            record = records.get(owner) or {}
             if path.exists():
                 data = path.read_bytes() if path.is_file() else b""
                 if not path.is_file() or f"sha256:{canonical_digest(data)}" != digest:
@@ -205,8 +208,12 @@ def _plan_files(
                     raise Decline("edited deployed file")
                 if receipted(path) != digest:
                     raise Decline("deployed file without a receipt")
+                if not replay_mode_matches(record, rel, stat.S_IMODE(path.stat().st_mode)):
+                    raise Decline("deployed file mode")  # a mode the user changed (#7352)
             else:
-                hexd, raw = records[owner]["files"][rel]
+                if not replay_writes(record, rel):
+                    raise Decline("missing executable file")  # never grant an exec bit
+                hexd, raw = record["files"][rel]
                 data = deploy.get(hexd, raw_sha256=raw)
                 if data is None:
                     raise Decline("store miss")

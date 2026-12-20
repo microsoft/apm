@@ -54,17 +54,13 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     """
     from apm_cli.cache.deploy_store import (
         package_record_key,
-        plain_file_mode,
+        recordable_file_mode,
         stage_record,
         staged_file,
     )
     from apm_cli.policy.outcome_routing import effective_policy_fingerprint
     from apm_cli.version import get_version
 
-    plain_mode = plain_file_mode()
-    # Under umask 0002, copy2 preserves the checkout's 0644 while newly
-    # created files get 0664. Neither requires an executable replay.
-    replay_modes = (plain_mode, 0o644) if plain_mode == 0o664 else (plain_mode,)
     fetch = getattr(ctx, "policy_fetch", None)
     policy = effective_policy_fingerprint(
         fetch, disabled=fetch is None and bool(getattr(ctx, "no_policy", False))
@@ -80,13 +76,19 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
         if not verified or dep.content_hash != verified or not lock_hashes:
             continue
         files: dict[str, list[str]] = {}
+        modes: dict[str, int] = {}
         ascii_only = True
         for rel, value in lock_hashes.items():
             staged = staged_file(root / rel) if rel in produced else None
             if staged is None or f"sha256:{staged[0]}" != value or staged[1] is None:
                 break
-            if _file_mode(root / rel) not in replay_modes:
+            mode = _file_mode(root / rel)
+            kind = recordable_file_mode(mode)
+            if kind is None:
+                # A mode a replay cannot reproduce: the package takes the full run.
                 break
+            if kind == "exec":
+                modes[rel] = mode
             files[rel] = [staged[0], staged[1]]
             ascii_only = ascii_only and staged[2]
         else:
@@ -105,7 +107,10 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 # A converged re-run prints no render body; keep the one the
                 # first render of these exact files recorded under this key.
                 body = _recorded_body(dep, ctx, version, files)
-            record = {"v": 1, "files": files, "ascii_only": ascii_only, "body": body}
+            record = {"v": 2 if modes else 1, "files": files, "ascii_only": ascii_only}
+            record["body"] = body
+            if modes:  # only a package with an executable file needs the v2 record (#7352)
+                record["modes"] = modes
             if policy is not None:
                 # The effective policy this install gated with (#4940 drift replay binding).
                 record["policy"] = policy
