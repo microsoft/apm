@@ -27,6 +27,7 @@ from tests.integration._claude_plugin_bundle_kit import (
     _SERVER,
     _VARIABLE,
     _evidence,
+    _plugin_servers,
     _registered,
     _rehash,
     _Scope,
@@ -216,25 +217,24 @@ def test_a_hookless_packed_plugin_starts_its_server_from_the_printed_install(
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_bundle_that_needs_no_plugin_root_keeps_the_undeclared_route(
+def test_a_bundle_that_needs_no_plugin_root_also_installs_natively(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
-    """The routing decision's other side: a server run from a plain path loads loose, so
-    the bundle installs as on 1.0.0, undeclared (apm.yml unchanged) and registered nowhere."""
+    """D6 = B (W): one bundle, one installed shape. A Claude plugin bundle whose server
+    runs from a plain path needs no plugin root, yet installs exactly as declaring its
+    path does: declared in apm.yml and registered whole, with no loose server entry."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _plain_path(scope.world)
-    manifest = scope.manifest.read_bytes() if scope.manifest.is_file() else None
 
     result = scope.install(bundle)
 
     assert result.returncode == 0, _evidence(result)
-    assert "Installing local bundle" in result.stdout, _evidence(result)
-    after = scope.manifest.read_bytes() if scope.manifest.is_file() else None
-    assert manifest is None or after == manifest, _evidence(result)
-    assert str(bundle) not in (after or b"").decode("utf-8"), _evidence(result)
-    assert _loose_servers(scope)[_SERVER]["args"] == ["--stdio"], _evidence(result)
-    assert _registered(scope.settings) is None, _evidence(result)
-    assert not (scope.root / ".agents" / "plugins" / _PLUGIN).exists(), _evidence(result)
+    assert "Installing local bundle" not in result.stdout, _evidence(result)
+    assert str(bundle) in scope.manifest.read_text(encoding="utf-8"), _evidence(result)
+    assert _SERVER not in _loose_servers(scope), _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(result)
+    assert _plugin_servers(plugin)[_SERVER]["args"] == ["--stdio"], _evidence(result)
 
 
 @_CELLS
