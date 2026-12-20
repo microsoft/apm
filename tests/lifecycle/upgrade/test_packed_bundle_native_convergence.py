@@ -153,16 +153,20 @@ def _loose_rows(scope: _Scope) -> list[str]:
     return list(load_yaml(lock_dir / "apm.lock.yaml").get("local_deployed_files") or [])
 
 
+@pytest.mark.parametrize("policy", [False, True], ids=["open", "executables-policy"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_another_bundle_naming_a_loose_install_s_server_changes_nothing(
-    tmp_path: Path, scope_name: str
+    tmp_path: Path, scope_name: str, policy: bool
 ) -> None:
     """Over a 1.0.0 loose install, a different bundle whose MCP server has the same name
-    is refused with main's message before anything is written, at both scopes."""
+    is refused with main's message before anything is written, at both scopes, also
+    when an executables policy would withdraw the loose install's other files."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
     assert _release(scope, bundle).returncode == 0
+    if policy:
+        scope.grant(None)
     other, _other_key = scope.world.pack(plugin="rh-other")
     roots = law_c.world_roots(_Roots(scope))
     before = law_c.capture(roots)

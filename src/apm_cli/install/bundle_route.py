@@ -39,11 +39,19 @@ def route_bundle(
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
+    earlier = _earlier_declarations(bundle_info, path, global_)
+    # Before the scope's hook re-check or any other write, as the loose route refuses.
+    try:
+        _refuse_owned_servers(bundle_info, path, global_, earlier)
+    except ValueError as exc:
+        import click
+
+        raise click.ClickException(str(exc)) from exc
     from .bundle_supersede import retire_on_publication
 
     # A 1.0.0 loose install of this bundle retires once its plugin is registered.
     retire_on_publication(ctx, bundle_info, targets, global_=global_, logger=logger)
-    ctx.meta[_SUPERSEDED] = _earlier_declarations(bundle_info, path, global_)
+    ctx.meta[_SUPERSEDED] = earlier
     return None, True
 
 
@@ -106,6 +114,62 @@ def _packed_folder(folder: Path) -> bool:
         return detect_local_bundle(folder) is not None  # a folder: nothing extracted
     except (OSError, ValueError, AgentPluginError):
         return False
+
+
+def _refuse_owned_servers(
+    bundle_info: Any, path: Path, global_: bool, earlier: dict[str, str]
+) -> None:
+    """Refuse the bundle's MCP or LSP server names another owner holds (#7232), with
+    the identity the native caller uses: a bundle this scope already declares (by this
+    path or an earlier version's) owns what it recorded, any other the loose route's."""
+    if bundle_info.source_dir is None:
+        return
+    from ..bundle.local_bundle import bundle_declares_mcp
+    from ..core.scope import InstallScope, get_apm_dir
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..integration.mcp_config_view import bundle_mcp_owner_token, mcp_package_owner
+    from ..integration.mcp_integrator import MCPIntegrator
+    from .local_bundle_handler import _parse_bundle_lsp_servers, _parse_legacy_bundle_mcp_servers
+    from .lsp.integration import package_lsp_owner, refuse_bundle_lsp_owner_conflicts
+    from .mcp.ownership import refuse_mcp_owner_conflicts
+
+    source = Path(bundle_info.source_dir)
+    mcp = (
+        _parse_legacy_bundle_mcp_servers(source, bundle_format=bundle_info.format)
+        if bundle_declares_mcp(bundle_info)
+        else []
+    )
+    lsp = list(_parse_bundle_lsp_servers(source))
+    lock_dir = get_apm_dir(InstallScope.USER if global_ else InstallScope.PROJECT)
+    lockfile = LockFile.read(get_lockfile_path(lock_dir)) if (mcp or lsp) else None
+    if lockfile is None:
+        return
+    here = path.resolve()
+    recorded = [
+        key
+        for key, dep in lockfile.dependencies.items()
+        if dep.source == "local"
+        and dep.local_path
+        and (key in earlier or _resolved(dep.local_path, lock_dir) == here)
+    ]
+    package = str(bundle_info.plugin_json.get("name") or bundle_info.package_id)
+    token = (
+        mcp_package_owner(package, package_dir=source)
+        if recorded
+        else bundle_mcp_owner_token(bundle_info.package_id)
+    )
+    refuse_mcp_owner_conflicts(lockfile, MCPIntegrator.get_server_names(mcp), token)
+    own = {package_lsp_owner(key) for key in recorded}
+    refuse_bundle_lsp_owner_conflicts(
+        lockfile,
+        [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) not in own],
+        bundle_info.package_id,
+    )
+
+
+def _resolved(spelled: str, lock_dir: Path) -> Path:
+    old = Path(spelled).expanduser()
+    return (old if old.is_absolute() else lock_dir / old).resolve()
 
 
 _LOCAL_PREFIXES = ("./", "../", "/", "~/", ".\\", "..\\", "~\\")
