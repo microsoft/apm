@@ -174,8 +174,8 @@ def test_an_ado_v3_ssh_form_names_the_working_form(lifecycle_world: World, form:
 
     output = _output(result)
     working = f"dev.azure.com/{_ORG}/proj/_git/adokit"
-    # The console masks URL userinfo (credential_rendering), so a URL input is echoed
-    # without its user; the suggested form carries none and prints whole.
+    # The console masks URL userinfo, so a URL input is echoed without its user; the
+    # suggested form carries none and prints whole.
     shown = form.replace("ssh://git@", "ssh://", 1)
     message = (
         f"'{shown}' is an Azure DevOps SSH clone URL, not a dependency form APM accepts. "
