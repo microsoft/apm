@@ -3682,6 +3682,7 @@ class TestScopeResolvedHookDeployment:
         t.root_dir = root_dir
         t.prefix = f"{root_dir}/"
         t.user_root_resolver = None
+        t.managed_deploy_root = None  # a home-relative root_dir, as TargetProfile has
         t.supports = lambda prim: prim in (primitives or {"hooks"})
         if primitives is None:
             primitives = {"hooks"}
