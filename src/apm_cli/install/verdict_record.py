@@ -868,6 +868,9 @@ def replay(argv: list[str]) -> bool:
 
         lock = acquire_lifecycle_lock()  # never over a concurrent install's partial state
         record, stdout_text = _verified_stdout(argv, Path.cwd())
+        from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+        discard_staging_leftovers(Path.cwd())  # a no-op install clears them too (#7223)
         stderr_text = str(record.get("stderr", ""))
         for stream, text in ((sys.stdout, stdout_text), (sys.stderr, stderr_text)):
             text.encode(getattr(stream, "encoding", None) or "utf-8")

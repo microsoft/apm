@@ -4,12 +4,30 @@ import sys
 
 
 def main() -> None:
+    """Run the CLI; an interrupt anywhere ends as click's own does (#7235)."""
+    try:
+        _main()
+    except KeyboardInterrupt:
+        # Before click takes over (imports, the record replay) nothing prints
+        # "Aborted!"; end exactly as click does: a newline, "Aborted!", exit 1.
+        from apm_cli.utils.console import write_aborted
+
+        write_aborted()
+        sys.exit(1)
+
+
+def _main() -> None:
     """Report a standalone version without importing Git-dependent commands."""
     import gc
 
     # PROCESS-WIDE: a short-lived CLI that allocates many small acyclic objects
     # pays hundreds of young-generation collections; raise the gen-0 threshold.
     gc.set_threshold(100_000, 50, 50)
+    from apm_cli.version import get_version
+
+    # Startup work, as when the package computed it at import, but now under the
+    # interrupt handler above (#7235).
+    get_version()
     if sys.argv[1:] == ["--version"]:
         import click
 
@@ -33,6 +51,7 @@ def main() -> None:
     from apm_cli.install import local_repass_record, verdict_record
 
     argv = sys.argv[1:]
+    local_repass_record.clear_user_staging(argv)
     if verdict_record.replay(argv) or local_repass_record.replay(argv):
         return
     with verdict_record.recording(argv), local_repass_record.recording(argv):
