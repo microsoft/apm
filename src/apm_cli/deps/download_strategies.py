@@ -60,7 +60,12 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import anonymous_https_transport, backend_for, https_api_reference
+from .host_backends import (
+    anonymous_https_transport,
+    backend_for,
+    https_api_reference,
+    ssh_port_reference,
+)
 from .transport_selection import (
     fallback_port_warning,
     first_fallback_notice,
@@ -350,7 +355,10 @@ class DownloadDelegate:
             )
 
         if use_ssh:
-            return backend.build_clone_ssh_url(dep_ref)
+            from .transport_selection import ProtocolPreference
+
+            prefer_ssh = getattr(self._host, "_protocol_pref", None) == ProtocolPreference.SSH
+            return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
         if is_insecure:
             return backend.build_clone_http_url(dep_ref)
         return backend.build_clone_https_url(dep_ref)
