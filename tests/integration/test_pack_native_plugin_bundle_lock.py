@@ -79,15 +79,16 @@ def test_a_mixed_row_packs_its_loose_files_and_no_native_plugin_record(
     consumer = IsolatedApmEnvironment.create(tmp_path / "consumer", base_env=dict(os.environ))
     target = consumer.work_root
     (target / "apm.yml").write_text(
-        "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm: []\n",
         encoding="utf-8",
     )
 
+    # Copilot: a loose-route target for the bundle.
     installed = runner.run(("install", str(bundle)), cwd=target, env=consumer.subprocess_env())
 
     assert installed.returncode == 0, installed.stdout + installed.stderr
-    assert (target / ".claude" / "skills" / "demo" / "SKILL.md").is_file()
-    assert not (target / ".agents").exists(), sorted(map(str, target.rglob("*")))
+    assert (target / ".agents" / "skills" / "demo" / "SKILL.md").is_file()
+    assert not (target / ".agents" / "plugins").exists(), sorted(map(str, target.rglob("*")))
     lock = target / "apm.lock.yaml"
     assert "native_plugin" not in (lock.read_text(encoding="utf-8") if lock.exists() else "")
     settings = target / ".claude" / "settings.json"

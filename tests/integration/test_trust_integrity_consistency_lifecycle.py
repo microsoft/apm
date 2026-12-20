@@ -148,8 +148,7 @@ def test_local_bundle_applies_org_policy_on_a_cold_cache(
     with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fx:
         env = fx.child_environment(world.git_env())
         bundle = _packed_hook_bundle(world, runner, env, tmp_path / "out")
-        project = world.consumer(targets=("claude",))
-        (project / ".claude").mkdir()
+        project = world.consumer(targets=("copilot",))
         _allow(project, _bundle_key(bundle))
         world.clear_policy_cache()
 
@@ -157,7 +156,7 @@ def test_local_bundle_applies_org_policy_on_a_cold_cache(
             runner, ("install", str(bundle)), cwd=project, env=env, step="bundle-cold-cache"
         )
 
-        assert not _hooks_deployed(project), output(result)
+        assert not _target_hooks_deployed(project, "copilot"), output(result)
 
         # Control: without the org ceiling the same approved bundle deploys hooks.
         world.publish_policy(_POLICY)
@@ -165,7 +164,7 @@ def test_local_bundle_applies_org_policy_on_a_cold_cache(
         result = run_step(
             runner, ("install", str(bundle)), cwd=project, env=env, step="bundle-control"
         )
-        assert _hooks_deployed(project), output(result)
+        assert _target_hooks_deployed(project, "copilot"), output(result)
 
 
 def test_local_bundle_fails_closed_when_policy_is_unavailable_under_block(
@@ -178,9 +177,8 @@ def test_local_bundle_fails_closed_when_policy_is_unavailable_under_block(
         env = fx.child_environment(world.git_env())
         bundle = _packed_hook_bundle(world, runner, env, tmp_path / "out")
         project = world.consumer(
-            targets=("claude",), extra={"policy": {"fetch_failure_default": "block"}}
+            targets=("copilot",), extra={"policy": {"fetch_failure_default": "block"}}
         )
-        (project / ".claude").mkdir()
         _allow(project, _bundle_key(bundle))
         before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*"))
 
@@ -193,7 +191,7 @@ def test_local_bundle_fails_closed_when_policy_is_unavailable_under_block(
             step="bundle-unavailable-block-dry-run",
         )
         assert "[dry-run]" in output(preview), output(preview)
-        assert not _hooks_deployed(project)
+        assert not _target_hooks_deployed(project, "copilot")
         assert sorted(p.relative_to(project).as_posix() for p in project.rglob("*")) == before
 
         result = run_step(
@@ -206,7 +204,7 @@ def test_local_bundle_fails_closed_when_policy_is_unavailable_under_block(
         )
 
         assert "fetch_failure_default=block" in output(result)
-        assert not _hooks_deployed(project)
+        assert not _target_hooks_deployed(project, "copilot")
         after = sorted(p.relative_to(project).as_posix() for p in project.rglob("*"))
         assert after == before
 
@@ -596,7 +594,7 @@ def _user_hooks_deployed(home: Path, target: str) -> bool:
     return hooks.is_dir() and any(hooks.rglob("*"))
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 def test_global_bundle_reads_user_scope_from_apm_home_outside_home(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -674,7 +672,7 @@ def _revoke(project: Path) -> None:
     dump_yaml(manifest, project / "apm.yml")
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 @pytest.mark.parametrize(
     "command",
     [
@@ -707,7 +705,9 @@ def test_revoked_bundle_grant_retires_its_hooks(
 def test_changed_bundle_content_retires_its_approved_hooks(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    _world, runner, env, bundle, project = _bundle_hook_world(tmp_path, apm_binary_path)
+    _world, runner, env, bundle, project = _bundle_hook_world(
+        tmp_path, apm_binary_path, target="copilot"
+    )
     before = load_yaml(project / "apm.lock.yaml").get("local_deployed_files") or []
     assert any(path.endswith("/x.sh") for path in before), before
     producer = bundle.parent.parent / "producer-changed"
@@ -722,7 +722,7 @@ def test_changed_bundle_content_retires_its_approved_hooks(
         runner, ("install", str(changed), "--no-policy"), cwd=project, env=env, step="changed"
     )
 
-    assert not _hooks_deployed(project), output(result)
+    assert not _target_hooks_deployed(project, "copilot"), output(result)
     lock = load_yaml(project / "apm.lock.yaml")
     deployed = lock.get("local_deployed_files") or []
     assert not any(path.endswith("/x.sh") for path in deployed), lock
@@ -749,7 +749,9 @@ def test_copilot_bundle_hook_without_a_record_fails_closed(
 def test_audit_flags_a_revoked_bundle_hook_before_install_retires_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    _world, runner, env, _bundle, project = _bundle_hook_world(tmp_path, apm_binary_path)
+    _world, runner, env, _bundle, project = _bundle_hook_world(
+        tmp_path, apm_binary_path, target="copilot"
+    )
     run_step(runner, ("audit", "--ci", "--no-policy"), cwd=project, env=env, step="audit-ok")
     _revoke(project)
 
@@ -759,9 +761,9 @@ def test_audit_flags_a_revoked_bundle_hook_before_install_retires_it(
 
     assert "local-bundle-hooks" in output(result), output(result)
     assert "hookpkg: approval no longer granted" in output(result), output(result)
-    assert _hooks_deployed(project)
+    assert _target_hooks_deployed(project, "copilot")
     run_step(runner, ("install", "--no-policy"), cwd=project, env=env, step="retire")
-    assert not _hooks_deployed(project)
+    assert not _target_hooks_deployed(project, "copilot")
     run_step(runner, ("audit", "--ci", "--no-policy"), cwd=project, env=env, step="audit-clean")
 
 
@@ -785,8 +787,10 @@ def test_approved_bundle_hooks_survive_install_and_alias_follows_its_key(
 def test_bundle_hook_without_a_recorded_key_fails_closed(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    _world, runner, env, _bundle, project = _bundle_hook_world(tmp_path, apm_binary_path)
-    sidecar = project / ".claude" / "apm-hooks.json"
+    _world, runner, env, _bundle, project = _bundle_hook_world(
+        tmp_path, apm_binary_path, target="copilot"
+    )
+    sidecar = project / ".github" / "apm-hooks.json"
     data = json.loads(sidecar.read_text(encoding="utf-8"))
     for entries in data.values():
         for entry in entries:
@@ -795,13 +799,13 @@ def test_bundle_hook_without_a_recorded_key_fails_closed(
 
     result = run_step(runner, ("install", "--no-policy"), cwd=project, env=env, step="no-key")
 
-    assert not _hooks_deployed(project), output(result)
+    assert not _target_hooks_deployed(project, "copilot"), output(result)
     text = " ".join(output(result).split())
     assert "no approval record" in text, text
     assert "apm install <bundle>" in text, text
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 def test_org_deny_all_retires_deployed_bundle_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -826,7 +830,7 @@ def test_org_deny_all_retires_deployed_bundle_hooks(
     assert not _target_hooks_deployed(project, target), output(result)
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 def test_reinstalling_an_approved_bundle_records_a_missing_key(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -1633,7 +1637,7 @@ def _lock_bundle_rows(project: Path) -> set[str]:
     return {row for row in rows if row and "/hooks/" in row}
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 @pytest.mark.parametrize("trigger", ["revoked", "bundle-deny", "org-deny-all"])
 def test_bundle_reinstall_retires_hooks_trust_no_longer_admits(
     tmp_path: Path, apm_binary_path: Path, trigger: str, target: str

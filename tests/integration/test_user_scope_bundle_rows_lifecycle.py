@@ -19,7 +19,7 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
 ]
 
-_ROW_PATH = ".claude/skills/bundled/SKILL.md"
+_ROW_PATH = ".agents/skills/bundled/SKILL.md"  # Copilot: a loose-route target for the bundle
 
 
 def _package(root: Path, name: str, skill: str) -> Path:
@@ -47,11 +47,11 @@ def test_user_bundle_rows_keep_user_scope_across_an_unrelated_rebuild(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     home, apm_home = world.isolated.home, world.isolated.config_root
-    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
-    (home / ".claude").mkdir(exist_ok=True)
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [copilot]\n")
+    (home / ".copilot").mkdir(exist_ok=True)
     cwd = world.isolated.work_root
 
-    world.apm(cwd, "install", "-g", str(bundle), "--target", "claude", "--no-policy")
+    world.apm(cwd, "install", "-g", str(bundle), "--target", "copilot", "--no-policy")
     assert (home / _ROW_PATH).is_file()
     (installed,) = _bundle_rows(world.lock(apm_home))
     assert installed["scope"] == "user"
@@ -60,11 +60,11 @@ def test_user_bundle_rows_keep_user_scope_across_an_unrelated_rebuild(
 
     # An unrelated -g dependency install rebuilds the ledger; the bundle is not reinstalled.
     other = _package(world.isolated.work_root / "other", "other", "other")
-    world.apm(cwd, "install", "-g", str(other), "--target", "claude", "--no-policy")
-    assert (home / ".claude/skills/other/SKILL.md").is_file()
+    world.apm(cwd, "install", "-g", str(other), "--target", "copilot", "--no-policy")
+    assert (home / ".agents/skills/other/SKILL.md").is_file()
     assert _bundle_rows(world.lock(apm_home)) == [installed]
 
-    world.apm(apm_home, "install", "-g", "--frozen", "--target", "claude", "--no-policy")
+    world.apm(apm_home, "install", "-g", "--frozen", "--target", "copilot", "--no-policy")
     world.apm(apm_home, "audit", "--ci", "--no-policy")
     assert _bundle_rows(world.lock(apm_home)) == [installed]
 
@@ -72,7 +72,7 @@ def test_user_bundle_rows_keep_user_scope_across_an_unrelated_rebuild(
 def test_project_bundle_rows_keep_project_scope(tmp_path: Path, apm_binary_path: Path) -> None:
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
-    consumer = world.consumer("bundle-consumer", targets=("claude",))
+    consumer = world.consumer("bundle-consumer", targets=("copilot",))
 
     world.apm(consumer, "install", str(bundle), "--no-policy")
     other = _package(world.isolated.work_root / "other", "other", "other")
@@ -95,10 +95,10 @@ def test_a_user_bundle_edit_remedy_reinstalls_at_user_scope_and_converges(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     home, apm_home = world.isolated.home, world.isolated.config_root
-    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
-    (home / ".claude").mkdir(exist_ok=True)
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [copilot]\n")
+    (home / ".copilot").mkdir(exist_ok=True)
     cwd = world.isolated.work_root
-    world.apm(cwd, "install", "-g", str(bundle), "--target", "claude", "--no-policy")
+    world.apm(cwd, "install", "-g", str(bundle), "--target", "copilot", "--no-policy")
     deployed = home / _ROW_PATH
     deployed.write_text(deployed.read_text(encoding="utf-8") + "\nmy note\n", encoding="utf-8")
 
@@ -109,6 +109,6 @@ def test_a_user_bundle_edit_remedy_reinstalls_at_user_scope_and_converges(
     assert printed == {"apm install -g <bundle-path>"}, text
     deployed.rename(deployed.with_name("SKILL.md.aside"))  # the remedy's first step
     argv = printed.pop().replace("<bundle-path>", str(bundle)).split()[1:]
-    world.apm(cwd, *argv, "--target", "claude", "--no-policy")
+    world.apm(cwd, *argv, "--target", "copilot", "--no-policy")
     world.apm(apm_home, "audit", "--ci", "--no-policy")
     assert "my note" not in deployed.read_text(encoding="utf-8")
