@@ -244,11 +244,11 @@ def test_a_policy_enforcing_distributed_keeps_the_compile_remedy(lifecycle_world
     scenario.finish()
 
 
-# main's ``apm compile --check`` lines for a stale root AGENTS.md (the control).
-_COMPILE_CHECK_LINES = [
-    "[x] AGENTS.md is out of date",
-    "[i] AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md.",
-]
+# main's ``apm compile --check`` output for a stale root AGENTS.md (the control).
+_COMPILE_CHECK_STDOUT = (
+    "[i] AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md.\n"
+)
+_COMPILE_CHECK_STDERR = "[x] AGENTS.md is out of date\n"
 
 
 @pytest.mark.parametrize("policy", ["allow", "enforce-distributed"])
@@ -262,8 +262,8 @@ def test_compile_check_keeps_main_output_after_a_single_file_compile(lifecycle_w
 
     checked = scenario.run("compile --check", read_only=True, exit=1)
 
-    lines = (checked.result.stdout + checked.result.stderr).splitlines()
-    assert [line.rstrip() for line in lines if line.strip()] == _COMPILE_CHECK_LINES, lines
+    assert checked.result.stdout == _COMPILE_CHECK_STDOUT, checked.result.stdout
+    assert checked.result.stderr == _COMPILE_CHECK_STDERR, checked.result.stderr
     # The printed remedy, executed.
     scenario.run("compile")
     scenario.run("compile --check", read_only=True, exit=0)
