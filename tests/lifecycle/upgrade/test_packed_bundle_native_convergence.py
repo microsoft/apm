@@ -367,6 +367,8 @@ def test_a_previous_loose_skill_bundle_converges_to_its_native_plugin_at_project
 
     assert audited.returncode == 0, _evidence(audited)
     assert law_c.capture(roots) == released, _evidence(audited)
+    # A plain `apm install` would not switch it, so the audit never says it would.
+    assert not [ln for ln in _lines(audited) if "to switch" in ln], _evidence(audited)
     # The bundle is not declared in apm.yml: a plain install leaves 1.0.0's state as is,
     # and only re-running `apm install <bundle>` converges it.
     plain = _plain_install(scope)
@@ -659,3 +661,55 @@ def test_a_parked_plugin_keeps_only_the_loose_files_the_policy_allows(
     assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(loaded)
     assert not skills.exists(), _evidence(loaded)
     assert _audit_ci(scope).returncode == 0
+
+
+def _pack_without_plugin_json(world: _World) -> Path:
+    """The same skill source in the legacy APM bundle layout: no root plugin.json."""
+    bundle = _pack_skills(world, "plain-skill")
+    source = bundle.parent.parent
+    result = world.apm(source, "pack", "--format", "apm", "-o", "plain-dist")
+    assert result.returncode == 0, _evidence(result)
+    (plain,) = sorted((source / "plain-dist").glob(f"{_PLUGIN}-*"))
+    assert not (plain / "plugin.json").exists(), sorted(p.name for p in plain.iterdir())
+    return plain
+
+
+def _project_state(root: Path) -> dict[str, bytes | None]:
+    """Every path under a project, its bytes (None for a folder); the lock read apart."""
+    return {
+        path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.name != "apm.lock.yaml"
+    }
+
+
+def _loose_lock(root: Path) -> tuple[list, dict]:
+    from apm_cli.utils.yaml_io import load_yaml
+
+    lock = load_yaml(root / "apm.lock.yaml") or {}
+    return list(lock.get("local_deployed_files") or []), dict(
+        lock.get("local_deployed_file_hashes") or {}
+    )
+
+
+def test_a_bundle_without_a_root_plugin_json_gets_the_previous_release_outcome(
+    tmp_path: Path,
+) -> None:
+    """Only a root plugin.json routes a bundle natively: any other packed bundle gets the
+    previous release's outcome, the same exit code and message, and leaves the project,
+    apm.yml included, byte-equal to what that release leaves."""
+    (candidate,) = candidate_engine().command
+    previous = _Scope(_World(tmp_path / "previous", Path(candidate)), "project")
+    current = _Scope(_World(tmp_path / "current", Path(candidate)), "project")
+    bundle = _pack_without_plugin_json(previous.world)
+
+    released = _release(previous, bundle)
+    installed = _candidate(current, bundle)
+
+    assert installed.returncode == released.returncode, _evidence(installed)
+    said = [ln.strip() for ln in _lines(installed) if ln.strip()]
+    assert said == [ln.strip() for ln in _lines(released) if ln.strip()], _evidence(installed)
+    assert _registered(current.settings) is None, _evidence(installed)
+    assert _project_state(current.root) == _project_state(previous.root), _evidence(installed)
+    if (previous.root / "apm.lock.yaml").is_file():
+        assert _loose_lock(current.root) == _loose_lock(previous.root), _evidence(installed)
