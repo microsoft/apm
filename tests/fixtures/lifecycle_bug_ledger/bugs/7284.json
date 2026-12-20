@@ -1,0 +1,20 @@
+{
+  "issue": 7284,
+  "fixed_in": "Unreleased",
+  "summary": "With APM's home folder reached through a link (a dotfiles ~/.apm, or APM_HOME naming a link), every apm install, project scope and -g, exited 1 with 'Refusing symlinked lifecycle lock path' and wrote nothing, although install.md promises that APM_HOME directory symlink aliases work. The lifecycle lock and deployment receipt link checks now judge components below the home folder; a link below it is still refused.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy"
+  ],
+  "why_missed": "the lock and receipt link checks were only exercised with a link below APM home; no cell ran install with the home folder itself a link, so the documented alias promise (install.md 'User-scope skill paths') had no oracle",
+  "negative_control": "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_link_below_a_linked_apm_home_folder_is_still_refused[lifecycle-lock]",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_install_writes_through_a_linked_apm_home_folder[home-link]",
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_install_writes_through_a_linked_apm_home_folder[apm-home-link]",
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_link_below_a_linked_apm_home_folder_is_still_refused[deployment-receipts]",
+    "tests/unit/install/test_lifecycle_lock_home_alias.py::test_a_linked_apm_home_folder_takes_the_lock_through_the_alias",
+    "tests/unit/test_deployment_materialization_receipts.py::test_a_linked_apm_home_folder_keeps_evidence_through_the_alias"
+  ]
+}

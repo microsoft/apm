@@ -767,6 +767,45 @@ def test_symlinked_evidence_is_rejected_without_touching_referent(
     assert referent.read_bytes() == original
 
 
+def test_a_linked_apm_home_folder_keeps_evidence_through_the_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7284: APM home reached through a link records evidence in the real folder."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    real = tmp_path / "dotfiles" / "apm"
+    real.mkdir(parents=True)
+    (tmp_path / "apm-link").symlink_to(real)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-link"))
+    session = _session(root, lock)
+    session.record({path: compute_file_hash(path)}, [TARGET], "pkg")
+    session.flush()
+
+    assert session.state_path.is_file()
+    assert [p.name for p in (real / "deployment-receipts").glob("*.json")] == [
+        session.state_path.name
+    ]
+
+
+def test_a_linked_receipts_folder_below_the_apm_home_folder_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7284: only APM home itself may be an alias; a link below it is refused."""
+    from apm_cli.utils.path_security import PathTraversalError
+
+    root, _, lock = _fixture(tmp_path, monkeypatch)
+    apm_home = tmp_path / "apm-home"
+    # A link that stays inside APM home: only the link check can refuse it.
+    elsewhere = apm_home / "elsewhere"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "kept.txt").write_bytes(b"foreign\n")
+    (apm_home / "deployment-receipts").symlink_to(elsewhere)
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+
+    with pytest.raises(PathTraversalError, match="symlinked materialization evidence"):
+        _session(root, lock)
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["kept.txt"]
+
+
 @pytest.mark.parametrize("binding", ["identity", "state", "ignore"])
 def test_nonregular_control_path_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binding: str

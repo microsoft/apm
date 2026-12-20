@@ -45,8 +45,12 @@ def _reject_symlinked_lock(base: Path, lock_path: Path) -> None:
 
 
 def _validate_lifecycle_lock_path(lock_path: Path) -> None:
-    """Reject lock paths that traverse a symlink into the APM metadata root."""
-    _reject_symlinked_lock(get_apm_home().absolute().parent, lock_path)
+    """Reject a lock path with a linked component below the APM home folder.
+
+    The home folder itself may be a link (a dotfiles ``~/.apm``, or ``APM_HOME``
+    naming a link or a path through one); installs write through it (#7284).
+    """
+    _reject_symlinked_lock(get_apm_home().absolute(), lock_path)
 
 
 def _process_lock(lock_path: Path) -> FileLock:

@@ -223,8 +223,9 @@ class DeploymentMaterializationSession:
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
-        # Containment anchors above APM_HOME ($HOME by default); else the symlink check guards.
-        self._receipts_base = self.state_path.parent.parent.parent
+        # Anchored at APM_HOME: the home folder may be a link alias (#7284); a link
+        # below it is still refused.
+        self._receipts_base = self.state_path.parent.parent
         self._records: dict[str, DeploymentRecord] = {}
         self._destinations: dict[str, str] = {}
         self._bindings: dict[str, list[str]] = {}
