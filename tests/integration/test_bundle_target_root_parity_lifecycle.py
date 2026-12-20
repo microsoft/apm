@@ -31,6 +31,7 @@ from apm_cli.integration.hook_root_rule import hook_writer_reaches
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import _apm, _changed, _state
 from tests.integration.test_local_bundle_hooks_lifecycle import _allow, _hooked_package
@@ -62,12 +63,27 @@ _NO_USER_HOOKS = sorted(
 )
 
 
-def _producer(world: MarketplacePackWorld, target: str, *, hooks: bool = True) -> Path:
+_SERVER = {
+    "name": "root-mcp",
+    "registry": False,
+    "transport": "stdio",
+    "command": "node",
+    "args": ["--version"],
+}
+
+
+def _producer(
+    world: MarketplacePackWorld, target: str, *, hooks: bool = True, mcp: bool = False
+) -> Path:
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
     # Packed for the one target under test: Cursor refuses hooks it would also import
     # from Claude, so a package declaring both is refused (hook_cursor_preflight.py).
     manifest = (producer / "apm.yml").read_text(encoding="utf-8")
     write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
+    if mcp:
+        data = load_yaml(producer / "apm.yml")
+        data.setdefault("dependencies", {})["mcp"] = [dict(_SERVER)]
+        dump_yaml(data, producer / "apm.yml")
     if not hooks:
         shutil.rmtree(producer / ".apm" / "hooks")
     return producer
@@ -209,6 +225,8 @@ def test_the_registry_route_creates_the_same_root(
     # The executables gate parks the package's hooks; run the approval it prints.
     (hint,) = re.findall(r"Run '(apm approve -g [^']+)'", parked.stdout + parked.stderr)
     _apm(world, *shlex.split(hint)[1:], expect=0)
+    # A deliberate step, not a printed hint: the approval records consent, and this
+    # install deploys the now-approved hooks.
     installed = _apm(world, "install", "-g", str(producer), expect=0)
     bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
     bundled = _install(bundled_world, bundle, [])
@@ -311,3 +329,80 @@ def test_a_target_the_user_did_not_select_gets_no_root(
     _install(world, bundle, [])
 
     assert not _root(world, other).exists()
+
+
+def _project_mcp_root_targets() -> list[str]:
+    """Targets whose project MCP config sits in their own root folder, or at the project
+    root for a target whose root the install must create (OpenCode writes only once
+    .opencode/ exists, #7319)."""
+    from apm_cli.factory import ClientFactory
+
+    names = []
+    project = Path("/nonexistent-apm-project")
+    for name, profile in KNOWN_TARGETS.items():
+        try:
+            client = ClientFactory.create_client(name, project_root=project, user_scope=False)
+            folder = Path(client.peek_config_path()).parent
+        except (ValueError, OSError, TypeError):
+            continue
+        in_root = folder == project / profile.root_dir and profile.root_dir != ".agents"
+        if in_root or (folder == project and not profile.auto_create):
+            names.append(name)
+    return sorted(names)
+
+
+@pytest.mark.parametrize("root_state", ["missing", "present"])
+@pytest.mark.parametrize("target", _project_mcp_root_targets())
+def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_registry_route(
+    tmp_path: Path, apm_binary_path: Path, target: str, root_state: str
+) -> None:
+    """Missing or pre-created root, both routes write the MCP config the install reports."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world, target, mcp=True)
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / "hookpkg-1.0.0"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    configs = {}
+    for route in ("bundle", "registry"):
+        project = world.isolated.work_root / f"proj-{route}"
+        write(project / "apm.yml", f"name: proj\nversion: 0.1.0\ntargets: [{target}]\n")
+        manifest = load_yaml(project / "apm.yml")
+        manifest["executables"] = {"allow": {key: {"hooks": True, "mcp": True}}}
+        dump_yaml(manifest, project / "apm.yml")
+        source = str(bundle if route == "bundle" else producer)
+        root = project / KNOWN_TARGETS[target].root_dir
+        if root_state == "present":
+            root.mkdir(parents=True)  # the control: as on main, the folder already exists
+        assert root.exists() is (root_state == "present")
+        first = world.apm(project, "install", source, "--target", target, expect=None)
+        # Every printed "Run '...'" hint is executed; the bundle route prints none.
+        hints = re.findall(r"Run '(apm [^']+)'", first.stdout + first.stderr)
+        if route == "bundle":
+            assert hints == [], evidence(first)
+        for hint in hints:
+            world.apm(project, *shlex.split(hint)[1:], expect=0)
+        if hints:
+            # A deliberate step, not a printed hint: once approved, the install deploys.
+            first = world.apm(project, "install", source, "--target", target, expect=0)
+        assert first.returncode == 0, evidence(first)
+        from apm_cli.factory import ClientFactory
+
+        client = ClientFactory.create_client(target, project_root=project, user_scope=False)
+        config = Path(client.peek_config_path())
+        assert config.is_file(), evidence(first)  # the reported write is real
+        # Guard: every "wrote:" line names a file the install left behind.
+        reported = re.findall(r"wrote: (\S+)", first.stdout + first.stderr)
+        assert reported, evidence(first)
+        assert [p for p in reported if not (project / Path(p).expanduser()).is_file()] == []
+        assert _SERVER["name"] in config.read_text(encoding="utf-8"), evidence(first)
+        # Rerunning the same install, as the failure's printed remedy says, converges.
+        written = config.read_bytes()
+        again = world.apm(project, "install", source, "--target", target, expect=None)
+        assert again.returncode == 0, evidence(again)
+        assert config.read_bytes() == written
+        configs[route] = config.relative_to(project).as_posix()
+    assert configs["bundle"] == configs["registry"]
