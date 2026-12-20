@@ -291,6 +291,21 @@ def install_pipeline_options(
     )
 
 
+def _preview_native_refusal(ctx: Any) -> None:
+    """Name the refusal the native declaration would raise, as ``[!] Would fail:``; the
+    preview keeps its exit code, as for a policy block (#7186)."""
+    from apm_cli.claude_plugins.registrar import preview_native_refusal
+
+    cause = preview_native_refusal(
+        scope=ctx.scope,
+        deploy_root=ctx.project_root,
+        lockfile=ctx.existing_lockfile,
+        keys={dep.get_unique_key() for dep in ctx.deps_to_install},
+    )
+    if cause is not None and ctx.logger is not None:
+        ctx.logger.warning(f"Would fail: {cause}")
+
+
 def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
     """Stop ``--dry-run`` after the decisions an install makes before writing.
 
@@ -313,6 +328,7 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
         ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)
         _run_phase("policy_gate", _policy_gate_phase, ctx)
         check_before_deploy(ctx)
+        _preview_native_refusal(ctx)
     from .hook_retirement_preview import preview_hook_retirements
 
     hook_retirements = preview_hook_retirements(ctx) if run_gates else None

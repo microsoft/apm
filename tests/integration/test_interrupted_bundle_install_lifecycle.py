@@ -64,14 +64,14 @@ _VOLATILE = (
 )
 
 # Every named write after which main left the rerun short of a clean install.
-_USER_HOOKED = (
-    ".copilot/hooks/nb-hooked-hooks.json",
-    ".copilot/hooks/nb-hooked-hooks.json#2",
-    ".copilot/hooks/scripts/nb-hooked/scripts/start.sh",
-    ".copilot/apm-hooks.json",
-    ".claude.json",
+_USER_HOOKED = (  # -g takes the native route (#7186): the plugin copy and Copilot's loose hook
+    ".agents/plugins/nb-hooked/.claude-plugin/plugin.json",
+    ".agents/plugins/nb-hooked/scripts/start.sh",
+    ".agents/plugins/.claude-plugin/marketplace.json",
+    ".claude/settings.json",
+    ".copilot/hooks/nb-hooked-1.0.0-hooks.json",
+    ".copilot/hooks/scripts/nb-hooked-1.0.0/scripts/start.sh",
     ".copilot/mcp-config.json",
-    ".apm-local/installation",
     "@commit",
 )
 _PROJECT_HOOKED = (
@@ -82,7 +82,13 @@ _PROJECT_HOOKED = (
     ".apm-local/installation",
     "@commit",
 )
-_USER_MCP = (".claude.json", ".copilot/mcp-config.json", ".apm-local/installation", "@commit")
+_USER_MCP = (
+    ".agents/plugins/nb-mcp/.claude-plugin/plugin.json",
+    ".agents/plugins/.claude-plugin/marketplace.json",
+    ".claude/settings.json",
+    ".copilot/mcp-config.json",
+    "@commit",
+)
 
 
 def _evidence(result: CommandResult | subprocess.CompletedProcess) -> str:
@@ -295,7 +301,10 @@ def test_an_uninterrupted_bundle_without_hooks_installs_once_and_repeats_byte_eq
     world = _World(tmp_path, apm_binary_path, "user", "mcp")
     first = world.install()
     assert "restored" not in first.stdout + first.stderr, _evidence(first)
-    assert "nb-mcp-mcp" in (world.home / ".claude.json").read_text(encoding="utf-8")
+    # Native at -g (#7186): Claude reads the server from the plugin copy, Copilot from its config.
+    plugin_mcp = world.home / ".agents" / "plugins" / "nb-mcp" / ".mcp.json"
+    assert "nb-mcp-mcp" in plugin_mcp.read_text(encoding="utf-8")
+    assert "nb-mcp-mcp" in (world.home / ".copilot" / "mcp-config.json").read_text(encoding="utf-8")
     state, lock = world.state(), world.lockfile()
     world.install()
     assert world.state() == state

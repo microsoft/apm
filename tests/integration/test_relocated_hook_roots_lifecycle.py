@@ -357,3 +357,173 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     _apm(world, "install", "-g", str(bundle), expect=0)
     apm_state = _apm_state(world)
     assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
+
+
+# --- #7186 native-plugin route twins (iv) ---------------------------------------------
+# A packed bundle with a root plugin.json, Claude targeted, takes the native route: the
+# plugin copy goes under <scope>/.agents/plugins/ and its declaration into the Claude
+# settings (relocated by CLAUDE_CONFIG_DIR at -g). It keeps the bundle route's promises:
+# root resolution, dry run == real, and the link refusal, at project scope and -g.
+
+
+def _native_world(tmp_path: Path, apm_binary_path: Path, scope: str):
+    """The claude-plugin kit's hooked bundle, a scope targeting Claude (gate off, policy
+    on), and the cwd/flags that scope installs with."""
+    from tests.integration._claude_plugin_bundle_kit import _World as _KitWorld
+
+    world = _KitWorld(tmp_path / "native", apm_binary_path)
+    bundle, _key = world.pack()
+    if scope == "user":
+        write(world.home / ".apm" / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+        (world.home / ".claude").mkdir(exist_ok=True)
+        return world, bundle, world.home, world.work, ("-g",)
+    project = world.project("consumer")
+    return world, bundle, project, project, ()
+
+
+def _native_state(world) -> dict[str, str]:
+    """Every file and link under the world (links by pointer), APM's caches aside."""
+    base = world.home.parent
+    found: dict[str, str] = {}
+    for path in sorted(base.rglob("*")):
+        rel = path.relative_to(base).as_posix()
+        if rel.split("/")[0] == "cache" or ".apm-local" in rel or "lifecycle.lock" in rel:
+            continue
+        if path.is_symlink():
+            found[rel] = "-> " + os.readlink(path)
+        elif path.is_file():
+            found[rel] = path.read_bytes().hex()
+    return found
+
+
+def _native(world, cwd: Path, flags: tuple, bundle: Path, *extra: str):
+    return world.apm(cwd, "install", *flags, "--target", "claude", *extra, str(bundle))
+
+
+def _said(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _failures(result) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return [line.strip() for line in lines if line.strip().startswith("[x]")]
+
+
+def test_a_native_bundle_is_declared_in_the_relocated_claude_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g with CLAUDE_CONFIG_DIR outside HOME: the declaration lands in that root's
+    settings.json and nothing is written to ~/.claude."""
+    from tests.integration._claude_plugin_bundle_kit import _registered
+
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    profile = world.home.parent / "claude-profile"
+    profile.mkdir()
+    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+
+    installed = _native(world, cwd, flags, bundle)
+
+    assert installed.returncode == 0, _said(installed)
+    plugin = root / ".agents" / "plugins" / "rh-pack"
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), _said(installed)  # native
+    assert _registered(profile / "settings.json") == plugin.resolve(), _said(installed)
+    assert not (world.home / ".claude" / "settings.json").exists(), _said(installed)
+    assert str(profile / "settings.json") in _said(installed), _said(installed)
+
+
+@pytest.mark.parametrize("kind", ["relative", "holds-home"])
+def test_a_native_bundle_under_an_unusable_claude_root_is_refused_alike(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """A CLAUDE_CONFIG_DIR the bundle route refuses (relative, or a folder holding HOME)
+    is refused by the native route too: the dry run and the install fail with the same
+    lines and nothing is written."""
+    world, bundle, _root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    world.env["CLAUDE_CONFIG_DIR"] = "claude-rel" if kind == "relative" else str(world.home.parent)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    refused = _native(world, cwd, flags, bundle)
+
+    assert (planned.returncode, refused.returncode) == (1, 1), _said(planned) + _said(refused)
+    assert _failures(planned)[:1] == _failures(refused)[:1] != [], _said(refused)
+    assert _native_state(world) == before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_native_dry_run_lists_what_the_install_writes(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """The dry run writes nothing and names every plugin file and settings file the
+    install then writes (the bundle route's listing promise)."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, scope)
+    if scope == "user":
+        profile = world.home.parent / "claude-profile"
+        profile.mkdir()
+        world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    assert planned.returncode == 0, _said(planned)
+    assert _native_state(world) == before, _said(planned)
+    installed = _native(world, cwd, flags, bundle)
+
+    assert installed.returncode == 0, _said(installed)
+    assert (root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json").is_file()
+    base = world.home.parent
+    manifests = {"apm.yml", "apm.lock.yaml"}
+    written = sorted(
+        base / rel
+        for rel, value in _native_state(world).items()
+        if before.get(rel) != value
+        and Path(rel).name not in manifests
+        and "/.apm/" not in f"/{rel}"
+        and "apm_modules/" not in rel
+    )
+    assert written, _said(installed)
+    listed = planned.stdout
+    missing = [
+        str(path)
+        for path in written
+        if str(path) not in listed
+        and not (path.is_relative_to(root) and path.relative_to(root).as_posix() in listed)
+    ]
+    assert missing == [], (missing, planned.stdout)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """A deployed plugin file replaced by a link pointing elsewhere: the install refuses
+    (rc 1, one [x] cause) and its dry run reports the same cause once as "[!] Would fail:"
+    with rc 0 (#7294's preview contract), both changing nothing; the remedy converges."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, scope)
+    first = _native(world, cwd, flags, bundle)
+    assert first.returncode == 0, _said(first)
+    script = root / ".agents" / "plugins" / "rh-pack" / "scripts" / "start.sh"
+    assert script.is_file(), _said(first)
+    elsewhere = write(world.home.parent / "elsewhere" / "start.sh", "#!/bin/sh\necho mine\n")
+    script.unlink()
+    os.symlink(elsewhere, script)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    refused = _native(world, cwd, flags, bundle)
+
+    assert (planned.returncode, refused.returncode) == (0, 1), _said(planned) + _said(refused)
+    cause = _failures(refused)[0].removeprefix("[x] ")
+    assert str(script) in cause, _said(refused)
+    assert _said(planned).count("Would fail:") == 1, _said(planned)
+    assert f"[!] Would fail: {cause}" in _said(planned), _said(planned)
+    assert _native_state(world) == before
+    assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    script.unlink()  # the remedy: remove the link, then retry
+    retried = _native(world, cwd, flags, bundle)
+    assert retried.returncode == 0, _said(retried)
+    assert script.is_file() and not script.is_symlink(), _said(retried)
+    settled = _native_state(world)
+    again = _native(world, cwd, flags, bundle)
+    assert again.returncode == 0, _said(again)
+    assert _native_state(world) == settled
