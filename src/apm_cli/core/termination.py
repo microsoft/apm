@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 
 
 def _adopt_early_request() -> bool:
@@ -137,23 +137,6 @@ def interrupt_early(signum: int, frame: object) -> None:
     """Ctrl+C before the CLI routes it (#7274): recorded, so one Python drops inside an
     import-lock callback is raised again at the next safe point or as the command ends."""
     request_termination()
-
-
-def quiet_dropped_interrupt(unraisable: object) -> None:
-    """A ``KeyboardInterrupt`` Python could not raise prints nothing: it is recorded (#7235)."""
-    if not isinstance(getattr(unraisable, "exc_value", None), KeyboardInterrupt):
-        sys.__unraisablehook__(unraisable)
-
-
-def route_interrupt_early() -> None:
-    """The entrypoint's first step (#7274): Ctrl+C is recorded from here on, only while
-    Python's own handler holds it (an ignored SIGINT stays ignored). No file syscall."""
-    import signal
-
-    with suppress(ValueError, OSError):
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
-            signal.signal(signal.SIGINT, interrupt_early)
-            sys.unraisablehook = quiet_dropped_interrupt
 
 
 # Last, so a SIGTERM that landed at any point of this module's import is adopted (#6457).

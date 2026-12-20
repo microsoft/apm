@@ -1087,12 +1087,11 @@ def _route_sigterm_to_interrupt() -> None:
     Ctrl+C is routed only while Python's own handler, or the entrypoint's early one
     (#7274), holds it: an ignored SIGINT (a background job) stays ignored.
     """
-    early = getattr(
-        sys.modules.get("apm_cli.core.termination"), "interrupt_early", signal.default_int_handler
-    )
+    early = getattr(sys.modules.get("apm_cli.entrypoint"), "_early_interrupt", None)
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
-        if signal.getsignal(signal.SIGINT) in (signal.default_int_handler, early):
+        current = signal.getsignal(signal.SIGINT)
+        if current is signal.default_int_handler or (early is not None and current is early):
             signal.signal(signal.SIGINT, _interrupt_on_sigint)
             sys.unraisablehook = _quiet_dropped_interrupt
 
