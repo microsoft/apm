@@ -225,12 +225,32 @@ def carried_native_row(
     return None if allowed & frozenset(run_targets or ()) else prior
 
 
+def harness_user_root(harness: str) -> Path:
+    """*harness*'s user-scope home, as the bundle route contains it (#7186).
+
+    A home a variable relocated (``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME``) is
+    contained by the one owner the bundle route asks, ``hook_containment_root``
+    (as ``decide_relocated_hook_folders`` does for the bundle route):
+    a home at the filesystem root or holding HOME raises ``PathTraversalError``
+    before anything is written there.
+    """
+    from apm_cli.integration.hook_bundle import hook_containment_root
+    from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+    from apm_cli.integration.user_root_paths import configured_user_root
+    from apm_cli.utils.path_security import ensure_path_within
+
+    root = resolve_user_root(harness)
+    if configured_user_root(harness) is None:
+        return root  # the default home keeps the user-link policy of every write, as before
+    target = KNOWN_TARGETS[harness].for_scope(user_scope=True)
+    ensure_path_within(root, hook_containment_root(target, Path.home()))
+    return root
+
+
 def settings_path(harness: str, *, user_scope: bool, project_root: Path) -> Path:
     """The settings file *harness* documents for this scope (criterion A1)."""
     if user_scope:
-        from apm_cli.integration.targets import resolve_user_root
-
-        return resolve_user_root(harness) / "settings.json"
+        return harness_user_root(harness) / "settings.json"
     return Path(project_root) / PROJECT_SETTINGS_RELATIVE[harness]
 
 

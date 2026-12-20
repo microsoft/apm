@@ -36,6 +36,7 @@ def route_bundle(
         return bundle_info, False
     clean_up_on_exit(ctx, bundle_info)
     _refuse_unloadable(bundle_info, path, targets, global_)
+    _refuse_unusable_harness_homes(global_)
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
@@ -372,6 +373,18 @@ def declared_package(packages: tuple[str, ...], declared: bool) -> tuple[str, ..
     if argument.startswith(_LOCAL_PREFIXES) or Path(argument).is_absolute():
         return packages
     return (f"./{argument}",)
+
+
+def _refuse_unusable_harness_homes(global_: bool) -> None:
+    """A relocated harness home the hook containment owner refuses (the filesystem root,
+    or a folder holding HOME) fails the native route before any preview or write, as it
+    fails the loose route (#7186). The settings owner asks that owner for each harness."""
+    if not global_:
+        return
+    from ..native_plugins.scopes import HARNESSES, settings_path
+
+    for harness in HARNESSES:
+        settings_path(harness, user_scope=True, project_root=Path.home())
 
 
 def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_: bool) -> None:

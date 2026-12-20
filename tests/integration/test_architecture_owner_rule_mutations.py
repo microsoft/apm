@@ -3948,6 +3948,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm install <bundle> stops refusing what claude_plugins admission parks.",
     ),
     MutationCase(
+        guard_id="install-deployment-native-harness-home-containment",
+        rule_id="install-deployment-native-harness-home-containment",
+        path="src/apm_cli/native_plugins/scopes.py",
+        old="    ensure_path_within(root, hook_containment_root(target, Path.home()))\n",
+        new="",
+        intent="A native harness home a variable relocated to a folder holding HOME is "
+        "written to, which the bundle route refuses (#7186).",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",
