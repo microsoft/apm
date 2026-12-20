@@ -4,6 +4,7 @@
 !/*.py
 !/*.sh
 !/expected.tsv
+!/RULES.txt
 !/cells/
 !/conf/
 !/lstat_trace/

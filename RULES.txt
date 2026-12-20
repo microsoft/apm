@@ -1,0 +1,21 @@
+Cloud seat E standing rules (harness plan file; pushed per S133)
+
+S138 (Regent, 2026-12-20 ~23:2xZ): NO ROOT SHELL for test, inspection or cleanup work.
+- Run everything as the non-root test user (vscode): drivers (final.sh, regate7186.sh, run_cells.py, one.py,
+  count7186.py, lstat7186.py, perfj.py, cold7186.py), pytest wrappers, probes, disk checks.
+- Root only for an explicitly needed system step (package install, user creation, mknod), as ONE reviewed
+  command with no inline redirect or cleanup fragment. In this harness that is `sudo -n chattr +i|-i <one file>`
+  (immutable-file fault injection in A2, A2c, P-lockfail; and lifting it inside an owner-marked world before
+  removal).
+- Every removal goes through the gated safe_rm mirror (safe_rm.py / drop.sh); never rm -rf.
+Migration status: drivers move to vscode with a vscode-owned git mirror at /opt/ver/repo (the user checkout under
+/root is not readable by vscode). The push-1 483aebcf final.sh launched at 22:41Z (before S138) finishes as root;
+every later run is non-root.
+
+r0.3.6: deletes only via safe_rm with an owner marker; never on an env var, a glob, $HOME or /home/*.
+S133: push the harness to ver/harness-cloud-e on every change; CONF fragments stay local (conf/README.txt stubs).
+Harness validity: SIGINT reset to SIG_DFL + child SigIgn proof; a timed-SIGINT cell with 0 landed is INVALID.
+Hint rule (#7324): printed commands run byte-identical (shlex only, nothing added); outcome asserted.
+Disk: keep >= 6 GiB free before a job, hard-stop at 4 GiB; at most 3 build venvs; drop candidates after report.
+OPS 20:58 DO-NOT-TOUCH: ~/.local/state/{advisor-platform,alsace-invest,saverne-deal-scout},
+~/.agents/skills/saverne-deal-scout, ~/Library/LaunchAgents/com.alsace-invest.*, ~/Library/Caches/ms-playwright.
