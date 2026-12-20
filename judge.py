@@ -15,16 +15,15 @@ log = subprocess.run(["git", "-C", REPO, "log", "--format=%s", sha], capture_out
 
 
 def landed(pr):
-    # landing subjects only: squash "(#N)", GitHub merge, train rows "train: add #N (sha)" / "train 1.0.1 row 15: #N (sha)"
-    pat = rf"(?m)\(#{pr}\)$|^Merge pull request #{pr}\b|^train(?: [\d.]+)?(?: row \d+)?: (?:add )?#{pr}\b"
-    if re.search(pat, log):
-        return True
-    # second signal: any commit of the PR is an ancestor of sha (train rows merge PR heads)
+    """The PR's CURRENT head (or, once merged, its merge commit) is an ancestor of sha. An earlier head that a train
+    row took does not count: the cell flips only when the final head is in (VER 18:32)."""
+    import json
+    info = json.loads(subprocess.run(["gh", "pr", "view", pr, "-R", "microsoft/apm", "--json", "headRefOid,mergeCommit,state"],
+                                     capture_output=True, text=True, check=True).stdout)
     subprocess.run(["git", "-C", REPO, "fetch", "-q", "origin", f"refs/pull/{pr}/head"], capture_output=True)
-    oids = subprocess.run(["gh", "pr", "view", pr, "-R", "microsoft/apm", "--json", "commits", "-q", ".commits[].oid"],
-                          capture_output=True, text=True).stdout.split()
-    return any(subprocess.run(["git", "-C", REPO, "merge-base", "--is-ancestor", o, sha], capture_output=True).returncode == 0
-               for o in oids)
+    cands = [info["headRefOid"]] + ([info["mergeCommit"]["oid"]] if info.get("mergeCommit") else [])
+    return any(subprocess.run(["git", "-C", REPO, "merge-base", "--is-ancestor", c, sha], capture_output=True).returncode == 0
+               for c in cands)
 
 
 fails = pre = 0
