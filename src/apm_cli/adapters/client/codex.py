@@ -98,6 +98,9 @@ class CodexClientAdapter(MCPClientAdapter):
 
     supports_user_scope: bool = True
     target_name: str = "codex"
+    # _write_config creates the config's folder (atomic_write_text), so a project
+    # install writes .codex/config.toml even where .codex/ does not exist yet.
+    creates_config_dir: bool = True
     mcp_servers_key: str = "mcp_servers"
     refreshes_environment_renders: bool = True
 

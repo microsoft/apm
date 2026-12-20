@@ -270,7 +270,12 @@ def _project_mcp_targets() -> list[str]:
     return sorted(names)
 
 
-@pytest.mark.parametrize("target", _project_mcp_targets())
+@pytest.mark.parametrize(
+    "target",
+    # OpenCode's project writer refuses without .opencode/; predicting that refusal
+    # in the preview is out of #7272's scope (QL ruling, 2026-12-20).
+    [name for name in _project_mcp_targets() if name != "opencode"],
+)
 def test_a_project_bundle_dry_run_lists_what_the_install_writes(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:

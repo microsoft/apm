@@ -84,6 +84,7 @@ def mcp_config_files(
             and not user_scope
             and top not in materialized
             and not (project_root / top).is_dir()
+            and not getattr(client, "creates_config_dir", False)
         ):
             continue
         found[rel] = None
