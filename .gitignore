@@ -5,6 +5,7 @@
 !/*.sh
 !/cells/
 !/conf/
+!/lstat_trace/
 /conf/*
 !/conf/README.txt
 __pycache__/
