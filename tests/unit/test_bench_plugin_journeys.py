@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import shutil
@@ -46,6 +47,41 @@ def test_the_lockfile_digest_ignores_the_side_work_dir_and_version_stamps(tmp_pa
     assert base == new
     assert other != base
     assert journeys.lockfile_digest(tmp_path / "absent.yaml", base_root) == "missing"
+
+
+def _claude_world(side: Path, note: str) -> tuple[Path, Path]:
+    """A Claude deploy that names its own home and user marketplace (req-na-007)."""
+    home, apm_home = side / "home", side / "home" / ".apm"
+    token = "apm-u-" + hashlib.sha256(str(apm_home.resolve()).encode()).hexdigest()[:8]
+    settings = {"extraKnownMarketplaces": {token: {"path": str(home / ".agents" / "plugins")}}}
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    (home / ".claude" / "note.txt").write_text(note, encoding="utf-8")
+    apm_home.mkdir()
+    (apm_home / "apm.lock.yaml").write_text(
+        f"marketplace:\n  name: {token}\n  path: {home.as_posix()}/.agents/plugins\n",
+        encoding="utf-8",
+    )
+    return home, apm_home
+
+
+def test_the_claude_oracle_ignores_where_each_side_runs_but_not_one_byte(tmp_path) -> None:
+    digests = []
+    for side, note in (("base", "ok"), ("new", "ok"), ("new-1-byte", "oK")):
+        home, apm_home = _claude_world(tmp_path / side, note)
+        paths = journeys.side_paths(home, apm_home)
+        digests.append(
+            (
+                journeys.tree_digest(home / ".claude", paths),
+                journeys.lockfile_digest(apm_home / "apm.lock.yaml", tmp_path / "plugins", paths),
+            )
+        )
+    raw = [journeys.tree_digest(tmp_path / side / "home" / ".claude") for side in ("base", "new")]
+
+    assert raw[0] != raw[1], "the two sides name different paths"
+    assert digests[0] == digests[1]
+    assert digests[2][0] != digests[0][0], "one other byte still trips the oracle"
+    assert digests[2][1] == digests[0][1]
 
 
 def test_the_tree_digest_changes_with_one_deployed_byte(tmp_path) -> None:

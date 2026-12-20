@@ -1168,10 +1168,13 @@ def _claude_plugin_oracle(ctx: Context) -> dict:
     """Both sides' Claude deploy and lockfile, compared; no OpenCode skill count."""
     home = _home(ctx)
     roots = [home / ".claude", home / ".agents"]
-    digests = [tree_digest(root) if root.is_dir() else ("missing", 0) for root in roots]
+    side = side_paths(home, ctx.world.apm_home)
+    digests = [tree_digest(root, side) if root.is_dir() else ("missing", 0) for root in roots]
     return {
         "deployed": "|".join(d for d, _ in digests),
-        "lockfile": lockfile_digest(ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins"),
+        "lockfile": lockfile_digest(
+            ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins", side
+        ),
         "skills": 0,
         "files": sum(n for _, n in digests),
     }
@@ -1256,18 +1259,52 @@ def _copy_steps(ctx: Context) -> list[Step]:
     return [(Exec(argv), ctx.work)]
 
 
-def tree_digest(root: Path) -> tuple[str, int]:
-    """sha256 (16 hex) over the relative POSIX path and bytes of every file, plus the count."""
+def _path_forms(path: Path) -> set[str]:
+    """The spellings of *path* a file can hold: native, POSIX, JSON-escaped, resolved."""
+    forms = set()
+    for p in {path, path.resolve()}:
+        forms |= {str(p), p.as_posix(), str(p).replace("\\", "\\\\")}
+    return forms
+
+
+def side_paths(home: Path, apm_home: Path) -> tuple[tuple[bytes, bytes], ...]:
+    """What a Claude deploy names that depends only on where the side's world is.
+
+    The home path, and the user marketplace name ``apm-u-<8 hex>``, which is the
+    sha256 of the resolved APM home path (req-na-007): base and new run from
+    different work dirs, so these differ by path alone. Exactly that token and
+    those paths become placeholders; any other byte still changes the digest.
+    """
+    token = hashlib.sha256(str(Path(apm_home).resolve()).encode("utf-8")).hexdigest()[:8]
+    pairs = [(f"apm-u-{token}", "apm-u-<apm-home>")]
+    pairs += [(form, "<home>") for form in _path_forms(home)]
+    pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return tuple((old.encode("utf-8"), new.encode("utf-8")) for old, new in pairs)
+
+
+def _neutral(data: bytes, side: tuple[tuple[bytes, bytes], ...]) -> bytes:
+    for old, new in side:
+        data = data.replace(old, new)
+    return data
+
+
+def tree_digest(root: Path, side: tuple[tuple[bytes, bytes], ...] = ()) -> tuple[str, int]:
+    """sha256 (16 hex) over the relative POSIX path and bytes of every file, plus the count.
+
+    *side* (see :func:`side_paths`) maps per-side path bytes to placeholders first.
+    """
     digest = hashlib.sha256()
     files = sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*") if p.is_file())
     for rel, path in files:
-        data = path.read_bytes()
+        data = _neutral(path.read_bytes(), side)
         digest.update(f"{rel}\0{len(data)}\0".encode())
         digest.update(data)
     return digest.hexdigest()[:16], len(files)
 
 
-def lockfile_digest(path: Path, plugins_root: Path) -> str:
+def lockfile_digest(
+    path: Path, plugins_root: Path, side: tuple[tuple[bytes, bytes], ...] = ()
+) -> str:
     """sha256 (16 hex) of the lockfile, independent of where the side's work dir is.
 
     The plugin sources' absolute path becomes ``<plugins>`` and the version
@@ -1276,7 +1313,7 @@ def lockfile_digest(path: Path, plugins_root: Path) -> str:
     """
     if not path.is_file():
         return "missing"
-    text = path.read_text(encoding="utf-8")
+    text = _neutral(path.read_bytes(), side).decode("utf-8")
     forms = {str(plugins_root), plugins_root.as_posix(), str(plugins_root).replace("\\", "\\\\")}
     for form in sorted(forms, key=len, reverse=True):
         text = text.replace(form, "<plugins>")
