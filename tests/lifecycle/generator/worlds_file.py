@@ -1114,13 +1114,20 @@ def _check_kept_bundle_file(world: FileWorld, ctx: AxContext, before, after, res
     problems = []
     if before[root].get(rel) != after[root].get(rel):
         problems.append(f"class 3: the edited hook file {rel} changed")
-    named = _warn_lines(result, world.hook_file.name)
-    if len(named) != 1:
+    # QL ruling (20 Dec, G8): the naming is one line that names the kept file and
+    # carries the remedy; the [!] prefix is not required (a format nit under the bar).
+    name = world.hook_file.name
+    named = [line for line in _output(result).splitlines() if name in line]
+    if len(named) != 1 or not _KEPT_REMEDY.search(named[0]):
         problems.append(
-            f"class 3: {world.hook_file.name} must be named by exactly one [!] diagnostic "
-            f"with a remedy, found {[line.strip()[:120] for line in named]}"
+            f"class 3: {name} must be named by exactly one line carrying the remedy "
+            f"('apm install'), found {[line.strip()[:120] for line in named]}"
         )
     return problems
+
+
+# The remedy of the kept local file (core/remediation.py LOCAL_FILE_UNMANAGED).
+_KEPT_REMEDY = re.compile(r"\bapm install\b")
 
 
 def _check_r93s(world: FileWorld, ctx: AxContext, before, after, result) -> list[str]:
