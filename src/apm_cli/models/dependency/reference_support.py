@@ -341,31 +341,6 @@ def screen_ref(ref: str | None, raw: str) -> None:
         )
 
 
-_ADO_SSH_V3 = re.compile(
-    r"^(?:ssh://)?(?:[^@/:\s]+@)?ssh\.dev\.azure\.com(?::\d+)?[:/]v3/"
-    r"(?P<org>[^/\s]+)/(?P<project>[^/\s]+)/(?P<repo>[^/#\s]+?)(?:\.git)?/?(?:#.*)?$",
-    re.IGNORECASE,
-)
-
-
-def reject_ado_ssh_v3_form(raw: str) -> None:
-    """Refuse an Azure DevOps Services SSH ``v3/`` form, naming the working form (#7291).
-
-    The input is echoed as typed; the dependency form APM accepts is
-    ``dev.azure.com/<org>/<project>/_git/<repo>``, cloned over SSH with ``--ssh``.
-    """
-    source = raw.strip()
-    match = _ADO_SSH_V3.match(source)
-    if match is None:
-        return
-    working = f"dev.azure.com/{match['org']}/{match['project']}/_git/{match['repo']}"
-    raise ValueError(
-        f"'{source}' is an Azure DevOps SSH clone URL, not a dependency form APM accepts. "
-        f"Declare it as '{working}' and install it over SSH with: "
-        f"apm install {working} --ssh"
-    )
-
-
 def screen_source(raw: str) -> None:
     """Record *raw*'s credential components for console masking; refuse it if hostile."""
     from ...utils.credential_rendering import note_declared_source
