@@ -164,4 +164,5 @@ def test_the_relocated_hook_roots_are_every_user_root_variable_with_user_hooks()
         hooks = name in KNOWN_TARGETS and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
         assert (name in relocatable_hook_targets()) == hooks, name
     assert relocatable_hook_targets() <= set(USER_ROOT_VARIABLES)
-    assert {"claude", "codex", "copilot"} <= relocatable_hook_targets()
+    # Pinned: a new user-root variable on a hook target widens containment; review it here.
+    assert relocatable_hook_targets() == frozenset({"claude", "codex", "copilot"})
