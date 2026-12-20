@@ -602,7 +602,7 @@ def _gated(scope: _Scope) -> None:
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
+def test_a_native_plugin_skill_waits_for_the_package_trust(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
     """#7186 with the executables gate (#7197): a packed bundle whose only hook is its
@@ -654,7 +654,7 @@ def _unapproved_scripts(scope: _Scope) -> list[str]:
 
 @pytest.mark.parametrize("targets", ["claude", "claude-copilot"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_parked_native_hooked_skill_stays_parked_when_its_script_changes(
+def test_a_waiting_native_plugin_skill_keeps_waiting_when_its_script_changes(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """#7186 with #7197: a bundle parked for approval and then re-sealed with a changed
@@ -758,7 +758,7 @@ def test_one_install_for_claude_and_copilot_parks_both_then_loads_each_once(
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_again(
+def test_a_trusted_native_plugin_skill_whose_script_changes_waits_again(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
     """#7186 with #7197: the approval binds the hooked skill's supporting script.
