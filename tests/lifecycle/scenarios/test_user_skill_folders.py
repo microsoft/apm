@@ -135,8 +135,9 @@ def test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
 
 
 # #6254: a user-scope local bundle (p-pack carries one skill) is a side door past
-# the install finalize phase and the regular stale cleanup.
-_BUNDLE_TARGETS = ("--target", "claude,cursor,opencode")
+# the install finalize phase and the regular stale cleanup. Claude loads a packed
+# bundle natively (#7186), so the side door runs for the other harnesses.
+_BUNDLE_TARGETS = ("--target", "copilot,cursor,opencode")
 _PACK_OPENCODE = ".config/opencode/skills/p-pack/SKILL.md"
 _PACK_SHARED = ".agents/skills/p-pack/SKILL.md"
 
@@ -147,19 +148,25 @@ def _install_bundle(world: World, *args: str):
     return _install(world, bundle, *_BUNDLE_TARGETS, *args)
 
 
-def test_a_user_bundle_install_names_a_harness_reading_a_skill_twice(
+def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     lifecycle_world: World,
 ) -> None:
-    world = lifecycle_world
+    """Claude reads the packed bundle as a plugin, so no harness reads the skill twice.
 
-    result = _install_bundle(world)
+    A loose copy in ~/.claude/skills beside ~/.agents/skills was read twice by
+    cursor and opencode (#6254); with Claude loading the bundle natively (#7186)
+    the skill is written once and no overlap is named.
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    bundle = world.packages["p-pack:bundle"].spec
+
+    result = _install(world, bundle, "--target", "claude,cursor,opencode")
 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (world.home / _PACK_SHARED).is_file(), result.stdout
-    lines = _overlap_lines(result.stdout)
-    assert len(lines) == 1, result.stdout
-    assert "cursor (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
-    assert "opencode (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
+    assert not (world.home / ".claude" / "skills" / "p-pack").exists(), result.stdout
+    assert _overlap_lines(result.stdout) == [], result.stdout
 
 
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
@@ -208,22 +215,34 @@ def _legacy_bundle(world: World) -> None:
     assert (world.home / _PACK_OPENCODE).is_file(), earlier.stdout
 
 
+@pytest.mark.parametrize(
+    "reinstall_targets",
+    ["copilot,cursor,opencode", "claude,cursor,opencode"],
+    ids=["loose", "native"],
+)
 def test_a_user_bundle_reinstall_keeps_a_legacy_folder_holding_a_user_file(
-    lifecycle_world: World,
+    lifecycle_world: World, reinstall_targets: str
 ) -> None:
+    """The same legacy folder keeps the same whole-folder rule on both install routes.
+
+    With a Claude target the bundle reinstalls as a native plugin (#7186); the
+    legacy copy it leaves behind is retired by the same per-folder rule.
+    """
     world = lifecycle_world
     _legacy_bundle(world)
     before = (world.home / _PACK_OPENCODE).read_bytes()
     (world.home / _PACK_FOLDER / "my-notes.md").write_text("mine\n", encoding="utf-8")
 
-    result = _install_bundle(world)
+    bundle = world.packages["p-pack:bundle"].spec
+    result = _install(world, bundle, "--target", reinstall_targets)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert (world.home / _PACK_OPENCODE).read_bytes() == before, output
     assert (world.home / _PACK_FOLDER / "my-notes.md").read_text(encoding="utf-8") == "mine\n"
     said = " ".join(output.split())
-    assert f"Kept {world.home / _PACK_FOLDER}: it holds files APM did not write there." in said
+    kept = f"Kept {world.home / _PACK_FOLDER}: it holds files APM did not write there."
+    assert said.count(kept) == 1, output
 
 
 def test_a_user_bundle_reinstall_never_removes_through_a_linked_legacy_folder(

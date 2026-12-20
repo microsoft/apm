@@ -36,9 +36,10 @@ from .local_bundle_paths import bundle_rule_format_id as _bundle_rule_format
 from .local_bundle_paths import bundle_slug_validation_error as _bundle_slug_error
 from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack_files
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
-from .local_bundle_paths import report_bundle_skip as _report_skip
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
+from .local_bundle_paths import target_bundle_deploy_roots as _target_deploy_roots
+from .local_bundle_paths import warn_bundle_skips as _warn_bundle_skips
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
@@ -147,6 +148,9 @@ def _check_native_claude_transition(
         dry_run=True,
     )
     if reconcile_stats.get("errors") or reconcile_stats.get("files_removed"):
+        from apm_cli.integration.hook_ownership import refuse_special_hook_configs
+
+        refuse_special_hook_configs(project_root, targets)  # a FIFO is named as merge names it
         failed = ", ".join(reconcile_stats.get("failed_paths", []))
         recovery = f"Repair unreadable hook settings or ownership. Inspect: {failed}"
         if not reconcile_stats.get("errors"):
@@ -397,7 +401,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # or identity-target instructions from the same package active.
     if integrators.instruction is not None:
         integrators.instruction.preflight_instructions_for_targets(
-            projection_targets,
+            deployment_plan.loose_targets("instructions"),
             package_info,
             project_root,
             source_plan,
@@ -426,11 +430,6 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
-
-        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
-            return result
 
     if codex_native is not None:
         _rc = (
@@ -449,8 +448,8 @@ def integrate_package_primitives(  # noqa: PLR0913
     _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
     for _prim_name, _entry in _dispatch.items():
-        if _entry.multi_target:
-            continue  # skills handled separately
+        if _entry.multi_target or not deployment_plan.loose_targets(_prim_name):
+            continue  # skills handled separately; nothing loose for this primitive
         # Executable approval gate: skip hooks if not approved, and retire
         # the hooks this package deployed before it was gated (#3924).
         if _prim_name == "hooks" and not _hooks_approved:
@@ -512,7 +511,10 @@ def integrate_package_primitives(  # noqa: PLR0913
         _label = _prim_name
         for _target in targets:
             if _target not in projection_targets:
-                continue
+                if _target not in deployment_plan.loose_targets(_prim_name):
+                    continue
+            elif _target not in deployment_plan.loose_targets(_prim_name):
+                continue  # a personal harness keeps no packed bundle's instructions
             _mapping = _target.primitives.get(_prim_name)
             if _mapping is None:
                 continue
@@ -647,6 +649,11 @@ def integrate_package_primitives(  # noqa: PLR0913
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
     _paths.log_hook_state(_log_integration, _hook_state, _verbose)
+    from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
+
+    if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+        queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
+        return result
 
     getattr(integrators.skill, "serve_natively", lambda _harnesses: None)(
         frozenset(native_target_names)
@@ -901,7 +908,11 @@ def integrate_local_bundle(
     staged_files: list[str] = []
     staged_hashes: dict[str, str] = {}
     staged_fallback_hashes: dict[str, str] = {}
-    skipped = 0
+    skipped, _skips = 0, []  # skip warnings wait for the hook stage (#6823)
+    user_scope = scope is InstallScope.USER
+    from .local_bundle_hook_roots import MarkdownRootJudge
+
+    _md_root = MarkdownRootJudge(bundle_info, user_scope=user_scope)  # FU-6826a, no I/O
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -948,23 +959,7 @@ def integrate_local_bundle(
     # the bundle format grows primitive-typed transforms.
     for target in targets:
         _allowed_deploy_prefixes = _target_bundle_prefixes(target)
-        # Resolve deploy root for this target.  Cowork targets can return
-        # a dynamically-resolved path; fall back to root_dir under
-        # project_root otherwise.
-        resolved_root = getattr(target, "resolved_deploy_root", None)
-        if resolved_root is not None:
-            default_deploy_root = Path(resolved_root)
-        else:
-            default_deploy_root = project_root / target.root_dir
-
-        # Build a primitive→deploy_root lookup so bundle entries that fall
-        # under a primitive with an explicit ``deploy_root`` (e.g.
-        # skills→.agents) are routed to the converged directory rather
-        # than the per-client ``target.root_dir``.
-        _primitive_roots: dict[str, Path] = {}
-        for prim_name, prim_mapping in (target.primitives or {}).items():
-            if getattr(prim_mapping, "deploy_root", None) and resolved_root is None:
-                _primitive_roots[prim_name] = project_root / prim_mapping.deploy_root
+        default_deploy_root, _primitive_roots = _target_deploy_roots(target, project_root)
 
         # #3686: an older bundle may hold several renderings of one primitive.
         _superseded = _superseded_renderings(
@@ -1018,7 +1013,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    skipped += _report_skip(_skip_warning, src, diagnostics, logger, str(slug))
+                    _skips.append((_rel_norm, _skip_warning, src))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
@@ -1078,9 +1073,13 @@ def integrate_local_bundle(
             except ValueError:
                 record = dest.as_posix()
 
+            _judge = _hooks_approved_bundle and _rel_norm.endswith(".md")  # FU-6826a
             if _bundle_render_format(  # rendered (Codex TOML), never copied (#3714)
                 _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
             ):
+                if _judge and (_root_skip := _md_root.skip(_rel_norm, src, None)):
+                    _skips.append((_rel_norm, _root_skip, src))  # never written broken
+                    continue
                 skipped += _deploy_bundle_codex_agent(
                     src,
                     dest,
@@ -1100,8 +1099,12 @@ def integrate_local_bundle(
                 )
                 continue
 
+            _text = _normalized_bundle_text(src)
+            if _judge and (_root_skip := _md_root.skip(_rel_norm, src, _text)):
+                _skips.append((_rel_norm, _root_skip, src))  # never written broken
+                continue
             normalized_text, _unrenderable = _render_bundle_rule(
-                _normalized_bundle_text(src),
+                _text,
                 _bundle_rule_format(
                     _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
                 ),
@@ -1161,7 +1164,6 @@ def integrate_local_bundle(
     if _canvas_ok and not dry_run:
         from .local_bundle_canvas import record_bundle_canvas
 
-        user_scope = scope is InstallScope.USER
         record_bundle_canvas(
             project_root, targets, str(slug), approval_key, deployed_files, user_scope=user_scope
         )
@@ -1183,6 +1185,7 @@ def integrate_local_bundle(
         logger=logger,
     )
     deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
+    skipped += _warn_bundle_skips(_skips, hook_result.sources, str(slug), diagnostics, logger)
     written_files.extend(hook_result.written)
     deployed_hashes.update(hook_result.script_hashes)
     skipped += hook_result.skipped

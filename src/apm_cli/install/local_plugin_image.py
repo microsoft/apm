@@ -185,7 +185,7 @@ _STAMP_MAX = 512
 _SKILL_SOURCES = ".apm/.plugin-skill-sources.json"
 # Normalization maps these too; a plugin carrying any of them takes the full path.
 _OTHER_COMPONENTS = frozenset(
-    {"agents", "commands", "hooks", ".mcp.json", ".lsp.json", "settings.json"}
+    {"agents", "commands", "hooks", "instructions", ".mcp.json", ".lsp.json", "settings.json"}
 )
 _COMPONENT_KEYS = frozenset({"agents", "skills", "commands", "hooks", "mcpServers", "lspServers"})
 
