@@ -22,3 +22,6 @@ d215d880f6a8fbda959a7c1da2aa48638eca9de4a3b139e0bc660e3cd6802c9b  part05
 ae485be29321c342c651bf2d013980c3b8a46a49a9aced277262e6cd4a15dce0  part07
 e10cb52f1a1198ff058bef830e96608168e8bd2fe6ffc55c8edbe309000f7d46  part08
 385af1cc272985784af88ee5f6d5c2f08093910044205e7e84e988f9f395dcdf  part09
+
+UPDATE (B2 oracle commits c02aa556 + 745cba1b from ver/harness-b2, applied as a 3-hunk patch to the canonical file, AST-identical to the public functions):
+7ac113ca3befd6e7fa6c64d85619e943f6631e78671482b0ff6b88260c97d519  b2h/nb_cells.py (installed; CONF cells unchanged)
