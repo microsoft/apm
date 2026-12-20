@@ -1,0 +1,205 @@
+"""A server its author limits with ``targets:`` keeps the limit through a bundle (#7332).
+
+``apm pack --format claude-plugin`` ships the author's ``apm.yml`` MCP servers in
+the bundle's ``.mcp.json``, which has no place for ``targets:``. The bundle lock's
+``mcp_configs`` carries each limit, and ``apm install <bundle>`` reads it back, so
+a consumer with more targets configures a Claude-only server for Claude only, as
+the ``apm.yml`` route does. The consumer never adopts the bundle's row as its own
+baseline: its lock records what install wrote, and ``apm audit --ci`` stays clean.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-mcp-target-selection-precedence"),
+    pytest.mark.promise("P-OWN-pack-plugin-manifests"),
+]
+
+_URLS = {
+    "srv-claude": "https://claude.example.test/mcp",
+    "srv-any": "https://any.example.test/mcp",
+}
+_CONSUMER_TARGETS = "targets: [claude, cursor, copilot]\n"
+# What the consumer's lock records for srv-claude on both routes: install's own baseline.
+_LOCKED_SRV_CLAUDE = {
+    "name": "srv-claude",
+    "transport": "http",
+    "registry": False,
+    "url": _URLS["srv-claude"],
+    "targets": ["claude"],
+}
+
+
+def _mcp_yaml(*, limited: bool) -> str:
+    entries = ""
+    for name, url in _URLS.items():
+        entries += f"    - name: {name}\n      registry: false\n      transport: http\n"
+        entries += f"      url: {url}\n"
+        if limited and name == "srv-claude":
+            entries += "      targets: [claude]\n"
+    return "dependencies:\n  apm: []\n  mcp:\n" + entries
+
+
+def _world(tmp_path: Path, binary: Path) -> tuple[ApmLifecycleRunner, dict[str, str], Path, Path]:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    producer = isolated.work_root / "producer"
+    consumer = isolated.work_root / "consumer"
+    producer.mkdir()
+    consumer.mkdir()
+    return ApmLifecycleRunner((str(binary),)), isolated.subprocess_env(), producer, consumer
+
+
+def _pack(
+    runner: ApmLifecycleRunner, producer: Path, env: dict[str, str], *, limited: bool
+) -> Path:
+    producer.joinpath("apm.yml").write_text(
+        "name: prod7332\nversion: 1.0.0\ndescription: p\nauthor: a\nlicense: MIT\n"
+        "targets: [claude]\n" + _mcp_yaml(limited=limited),
+        encoding="utf-8",
+    )
+    skill = producer / "skills" / "hi" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: hi\ndescription: hi\n---\n# hi\n", encoding="utf-8")
+    result = runner.run(("pack", "--format", "claude-plugin"), cwd=producer, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return producer / "build" / "prod7332-1.0.0"
+
+
+def _servers(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    return set(json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {}))
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+def _assert_clean_output(text: str) -> None:
+    assert text.isascii(), text
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    assert len(lines) == len(set(lines)), text
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_packed_claude_only_server_stays_out_of_other_targets(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, limited=True)
+
+    # The plugin's .mcp.json stays Claude's format; the limit rides in the bundle lock.
+    assert _servers(bundle / ".mcp.json") == {"srv-claude", "srv-any"}
+    assert "targets" not in bundle.joinpath(".mcp.json").read_text(encoding="utf-8")
+
+    home = Path(env["HOME"])
+    if scope == "project":
+        root = consumer
+        consumer.joinpath("apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\n" + _CONSUMER_TARGETS + "dependencies:\n  apm: []\n",
+            encoding="utf-8",
+        )
+        (consumer / ".cursor").mkdir()
+        args: tuple[str, ...] = ("install", str(bundle))
+        claude, cursor = consumer / ".mcp.json", consumer / ".cursor" / "mcp.json"
+        copilot = consumer / ".mcp.json"
+    else:
+        root = home
+        for harness in (".claude", ".cursor", ".copilot"):
+            (home / harness).mkdir(exist_ok=True)
+        args = ("install", "-g", str(bundle))
+        claude, cursor = home / ".claude.json", home / ".cursor" / "mcp.json"
+        copilot = home / ".copilot" / "mcp-config.json"
+
+    before = _tree(root)
+    dry = runner.run((*args, "--dry-run"), cwd=consumer, env=env)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert _tree(root) == before
+    assert "Cursor" not in dry.stdout
+    _assert_clean_output(dry.stdout + dry.stderr)
+
+    real = runner.run(args, cwd=consumer, env=env)
+    output = real.stdout + real.stderr
+    assert real.returncode == 0, output
+    _assert_clean_output(output)
+    assert "srv-claude -> Claude Code (configured)" in output
+    assert _servers(claude) >= {"srv-claude", "srv-any"}
+    assert _servers(cursor) == {"srv-any"}
+    if scope == "user":
+        assert _servers(copilot) == {"srv-any"}
+
+    lock_path = (home / ".apm" if scope == "user" else consumer) / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    assert lock["mcp_configs"]["srv-claude"] == _LOCKED_SRV_CLAUDE
+    assert "srv-claude" not in lock["mcp_target_servers"].get("cursor", [])
+    assert "srv-claude" not in lock["mcp_target_servers"].get("copilot", [])
+
+    # The carrier: the bundle lock's mcp_configs holds only the author's limit.
+    bundle_lock = yaml.safe_load(bundle.joinpath("apm.lock.yaml").read_text(encoding="utf-8"))
+    assert bundle_lock["mcp_configs"] == {"srv-claude": {"targets": ["claude"]}}
+    configs = {path: path.read_bytes() for path in {claude, cursor, copilot} if path.is_file()}
+    again = runner.run(args, cwd=consumer, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert {path: path.read_bytes() for path in configs} == configs
+
+    if scope == "project":
+        audit = runner.run(("audit", "--ci"), cwd=consumer, env=env)
+        assert audit.returncode == 0, audit.stdout + audit.stderr
+        # Uninstalling the bundle never treats its lock rows as servers to remove.
+        runner.run(("uninstall", str(bundle)), cwd=consumer, env=env)
+        assert {path: path.read_bytes() for path in configs} == configs
+        audit = runner.run(("audit", "--ci"), cwd=consumer, env=env)
+        assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+def test_a_bundle_of_unlimited_servers_carries_no_mcp_configs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, limited=False)
+
+    assert "mcp_configs" not in yaml.safe_load(
+        bundle.joinpath("apm.lock.yaml").read_text(encoding="utf-8")
+    )
+    consumer.joinpath("apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\n" + _CONSUMER_TARGETS + "dependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    (consumer / ".cursor").mkdir()
+    result = runner.run(("install", str(bundle)), cwd=consumer, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _servers(consumer / ".mcp.json") == {"srv-claude", "srv-any"}
+    assert _servers(consumer / ".cursor" / "mcp.json") == {"srv-claude", "srv-any"}
+
+
+def test_the_apm_yml_route_limits_the_same_server_the_same_way(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    runner, env, _producer, consumer = _world(tmp_path, apm_binary_path)
+    consumer.joinpath("apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\n" + _CONSUMER_TARGETS + _mcp_yaml(limited=True),
+        encoding="utf-8",
+    )
+    (consumer / ".cursor").mkdir()
+    result = runner.run(("install",), cwd=consumer, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _servers(consumer / ".mcp.json") == {"srv-claude", "srv-any"}
+    assert _servers(consumer / ".cursor" / "mcp.json") == {"srv-any"}
+    lock = yaml.safe_load(consumer.joinpath("apm.lock.yaml").read_text(encoding="utf-8"))
+    assert lock["mcp_configs"]["srv-claude"] == _LOCKED_SRV_CLAUDE

@@ -323,6 +323,40 @@ def apm_managed_mcp_names(project_root: Path) -> frozenset[str] | None:
     return frozenset(str(name) for name in names)
 
 
+def _packed_manifest_mcp_dependencies(project_root: Path) -> list[Any]:
+    """The root ``apm.yml``'s self-defined MCP dependencies a Claude plugin ships."""
+    from ..models.apm_package import APMPackage
+
+    manifest = manifest_file(project_root)
+    if not manifest.is_file():
+        return []
+    try:
+        dependencies = APMPackage.from_apm_yml(manifest).get_mcp_dependencies()
+    except (OSError, ValueError):
+        return []
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+
+    # A server whose `targets:` leave out Claude is not Claude's to ship (#2606).
+    return [
+        dep
+        for dep in dependencies
+        if dep.is_self_defined and mcp_dependency_runtimes(dep, ["claude"])
+    ]
+
+
+def packed_mcp_target_limits(project_root: Path) -> dict[str, list[str]]:
+    """``{server: targets}`` for each packed ``apm.yml`` server its author limited.
+
+    ``.mcp.json`` has no place for ``targets:``, so ``apm pack`` records them in
+    the bundle lock, where a bundle install reads them back (#7332).
+    """
+    return {
+        dep.name: list(dep.targets)
+        for dep in _packed_manifest_mcp_dependencies(project_root)
+        if dep.targets
+    }
+
+
 def _authored_manifest_mcp_servers(project_root: Path) -> dict[str, dict]:
     """Project the root ``apm.yml``'s self-defined MCP declarations to server entries.
 
@@ -335,23 +369,10 @@ def _authored_manifest_mcp_servers(project_root: Path) -> dict[str, dict]:
     guarded merge ``apm install`` uses. Credential-bearing keys are removed later
     by :func:`_sanitize_mcp_servers`.
     """
-    from ..models.apm_package import APMPackage
     from ..models.dependency.mcp import merge_passthrough_extra
 
-    manifest = manifest_file(project_root)
-    if not manifest.is_file():
-        return {}
-    try:
-        dependencies = APMPackage.from_apm_yml(manifest).get_mcp_dependencies()
-    except (OSError, ValueError):
-        return {}
-    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
-
     servers: dict[str, dict] = {}
-    for dep in dependencies:
-        # A server whose `targets:` leave out Claude is not Claude's to ship (#2606).
-        if not dep.is_self_defined or not mcp_dependency_runtimes(dep, ["claude"]):
-            continue
+    for dep in _packed_manifest_mcp_dependencies(project_root):
         transport = (dep.transport or "stdio").lower()
         entry: dict[str, Any] = {"type": "http" if transport == "streamable-http" else transport}
         if transport == "stdio":
