@@ -17,11 +17,36 @@ anywhere else under ``src/apm_cli``.
 
 from __future__ import annotations
 
+import contextvars
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
+
+# The scope of the running command: a -g command prints every remedy in its -g form
+# (#7365). Bound once per command by bind_remedy_scope; read by every render below.
+_RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_remedy_user_scope", default=False
+)
+# Verbs whose -g flag selects the user installation, and the deps subcommands that take it.
+_SCOPED_VERBS = frozenset({"install", "uninstall", "update", "lock", "approve"})
+_SCOPED_DEPS_COMMANDS = frozenset({"list", "tree", "update"})
+
+
+def bind_remedy_scope(*, user_scope: bool) -> None:
+    """Render every remedy the running command prints in its scope's form (#7365).
+
+    Called once at the top of each ``-g``-capable command; the binding ends with the
+    command's click context, so an in-process caller never inherits it.
+    """
+    token = _RENDER_USER_SCOPE.set(user_scope)
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None:
+        ctx.call_on_close(lambda: _RENDER_USER_SCOPE.reset(token))
+
 
 # What a double-quoted shell string still interprets: a command holding any of these is
 # never wrapped in double quotes, so pasting it with its delimiters runs nothing.
@@ -64,12 +89,25 @@ class Remediation:
         return replace(self, command=command, _bound=self._bound and "{" not in command)
 
     def for_scope(self, *, user_scope: bool) -> Remediation:
-        """Return this ``apm install`` remediation in the audited scope's form: user scope
-        installs with ``-g`` (an audit at user scope never prints a project command)."""
+        """Return this remediation in the scope's form: at user scope an ``apm install``
+        (``uninstall``, ``update``, ``lock``, ``approve``, ``deps list|tree|update``) runs
+        with ``-g``, so a user-scope
+        command never prints a project command. ``-g`` is never doubled, and a command
+        naming ``--root`` (a project deploy root) is left as written."""
         words = self.command.split()
-        if not user_scope or words[1:2] != ["install"] or "-g" in words or "--global" in words:
+        if not user_scope or words[:1] != ["apm"] or {"-g", "--global", "--root"} & set(words):
             return self
-        return self.with_command(" ".join([*words[:2], "-g", *words[2:]]))
+        if words[1:2] == ["deps"] and words[2:3] and words[2] in _SCOPED_DEPS_COMMANDS:
+            at = 3
+        elif words[1:2] and words[1] in _SCOPED_VERBS:
+            at = 2
+        else:
+            return self
+        return self.with_command(" ".join([*words[:at], "-g", *words[at:]]))
+
+    def _scoped(self) -> Remediation:
+        """This remediation as the running command's scope prints it (#7365)."""
+        return self.for_scope(user_scope=_RENDER_USER_SCOPE.get())
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -97,7 +135,8 @@ class Remediation:
         quotes instead, so the printed delimiter never nests inside it (#6713).
         """
         self._require_bound()
-        return f"{delimiter(self.command)}{self.command}{delimiter(self.command)} to {self.fixes_promise}"
+        command = self._scoped().command
+        return f"{delimiter(command)}{command}{delimiter(command)} to {self.fixes_promise}"
 
     def clause(self) -> str:
         """Render the lowercase clause, e.g. ``run 'apm install' to ...`` (the command in
@@ -116,12 +155,12 @@ class Remediation:
     def argv(self) -> tuple[str, ...]:
         """Return the command split into arguments (``argv[0]`` is ``apm``)."""
         self._require_bound()
-        return tuple(shlex.split(self.command))
+        return tuple(shlex.split(self._scoped().command))
 
     def to_json(self) -> dict[str, str]:
         """Serialize for machine-readable reports (``apm audit --format json``)."""
         self._require_bound()
-        payload = {"id": self.id, "command": self.command, "fixes": self.fixes_promise}
+        payload = {"id": self.id, "command": self._scoped().command, "fixes": self.fixes_promise}
         if self.before:
             payload["before"] = self.before
         if self.then:

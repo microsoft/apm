@@ -978,6 +978,9 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     manifest_path, refused = (None, None) if global_ else _project_manifest()
     if ctx.meta.get(FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json

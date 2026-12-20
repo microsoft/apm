@@ -802,6 +802,9 @@ def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_o
 )
 def list_packages(global_, show_all, insecure_only, output_format="text"):
     """Show all installed APM dependencies with context files and agent workflows."""
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("deps-list")
 
     if output_format.lower() == "json":
@@ -1048,6 +1051,9 @@ def _build_dep_tree(apm_dir):
 )
 def tree(global_):
     """Display dependencies in hierarchical tree format using lockfile."""
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("deps-tree")
 
     try:
@@ -1285,6 +1291,9 @@ def update(packages, verbose, force, target, parallel_downloads, global_, legacy
     # breaking release.
     _rich_warning(deprecation_message("deps-update"), symbol="warning")
 
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     logger = InstallLogger(verbose=verbose, partial=bool(packages))
 
     if not APM_DEPS_AVAILABLE:
