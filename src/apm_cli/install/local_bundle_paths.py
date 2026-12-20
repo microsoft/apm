@@ -36,18 +36,24 @@ _BUNDLE_METADATA_FILES = frozenset(
 )
 
 
-def preview_bundle_mcp(
-    deps: list[Any], target_names: list[str], logger: Any, policy: Any = None
-) -> None:
-    """Name each bundle MCP server a dry run would configure and its targets, as the
-    real run narrows them (#7332). A block-mode policy that refuses any of them
-    refuses the whole install, so then none is named."""
-    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+def mcp_writes_admitted(deps: list[Any], policy: Any) -> bool:
+    """Whether the real run would write *deps*' MCP config at all (#7332, #7328).
+
+    A block-mode policy that refuses any of them refuses the whole install, so
+    then a dry run plans no MCP write: neither a server nor a config file.
+    """
     from ..policy.policy_checks import mcp_policy_checks
 
-    if policy is not None and policy.enforcement == "block" and deps:
-        if not all(check.passed for check in mcp_policy_checks(list(deps), policy)):
-            return
+    if policy is None or policy.enforcement != "block" or not deps:
+        return True
+    return all(check.passed for check in mcp_policy_checks(list(deps), policy))
+
+
+def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
+    """Name each bundle MCP server a dry run would configure and its targets, as the
+    real run narrows them (#7332)."""
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+
     for dep in deps:
         if runtimes := mcp_dependency_runtimes(dep, target_names):
             logger.dry_run_notice(
@@ -704,6 +710,9 @@ def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=(
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    # One gate for every MCP write the dry run names: a refused install writes none.
+    if not mcp_writes_admitted(deps, policy):
+        return
     if not user_scope:
         preview_user_wide_mcp(logger, deps, targets, home)
-    preview_bundle_mcp(deps, [getattr(t, "name", t) for t in targets], logger, policy)
+    preview_bundle_mcp(deps, [getattr(t, "name", t) for t in targets], logger)
