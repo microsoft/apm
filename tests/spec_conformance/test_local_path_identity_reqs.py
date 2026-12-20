@@ -81,7 +81,7 @@ def test_a_pruned_lock_records_a_declaring_parent_that_names_a_row(tmp_path: Pat
     URL or, with root replacements, by its lock key, and local_path is spelled from it;
     with only the root manifest left the field is dropped and local_path is spelled
     from the root. An ambiguous resolved_by and a present parent are left alone."""
-    from apm_cli.commands.prune import _repoint_stale_declaring_parents
+    from apm_cli.deps.path_anchoring import repoint_stale_declaring_parents
 
     for package in ("vendor/a/p0", "vendor/p2", "other/p0"):
         (tmp_path / package).mkdir(parents=True)
@@ -95,7 +95,7 @@ def test_a_pruned_lock_records_a_declaring_parent_that_names_a_row(tmp_path: Pat
     _p2(kept_lock).declaring_parent = "./vendor/a/p0"
 
     for lock in (by_url, by_key, rooted, ambiguous, kept_lock):
-        _repoint_stale_declaring_parents(lock, tmp_path)
+        repoint_stale_declaring_parents(lock, tmp_path)
 
     recorded = [
         (_p2(lock).declaring_parent, _p2(lock).local_path)

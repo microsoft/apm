@@ -58,6 +58,7 @@ from ...deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
+from ...deps.path_anchoring import repoint_stale_declaring_parents
 from ...hook_contract import HookContractError
 from ...install.errors import PolicyViolationError
 from ...install.helpers.gitattributes import keeps_generated_marking
@@ -1195,7 +1196,7 @@ def _plan_selected_profile_removal(
         return frozenset(), frozenset()
     from .profile_scope import selected_profile_survivors
 
-    retained_orphans, _, _ = _project_transitive_orphans(
+    retained_orphans, _ = _project_transitive_orphans(
         lockfile,
         retained_packages,
         modules_dir,
@@ -1436,7 +1437,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         for declaration in manifest_declarations_of(current_deps, packages_to_remove):
             surviving_deps.remove(declaration)
         removed_keys = {_removed_lock_key(package, lockfile) for package in packages_to_remove}
-        projected_orphans, _, _ = _project_transitive_orphans(
+        projected_orphans, _ = _project_transitive_orphans(
             lockfile,
             packages_to_remove,
             modules_dir,
@@ -1523,7 +1524,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             current_deps, [*packages_to_remove, *still_needed_packages]
         )
         removed_keys = {_removed_lock_key(package, lockfile) for package in packages_to_remove}
-        projected_orphans, _, _ = _project_transitive_orphans(
+        projected_orphans, _ = _project_transitive_orphans(
             lockfile,
             packages_to_remove,
             modules_dir,
@@ -1779,6 +1780,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                     lockfile_updated = True
             lockfile_updated |= _pop_lock_rows(lockfile, actual_orphans, removed_rows)
             lockfile_updated |= _reparent_still_needed(lockfile, still_needed_repairs)
+            # A rescued row names the surviving parent its resolved_by now holds (#7244).
+            lockfile_updated |= repoint_stale_declaring_parents(lockfile, manifest_path.parent)
 
         # Step 10: Sync integrations
         cleaned = {

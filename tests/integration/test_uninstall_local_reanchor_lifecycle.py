@@ -91,6 +91,13 @@ def _rows(world: ReplayWorld) -> dict[str, dict]:
     return {row["repo_url"]: row for row in lock["dependencies"]}
 
 
+def _anchored_copy(world: ReplayWorld, name: str) -> str:
+    """The one installed copy of local package *name* (apm_modules/_local/<anchor>/<name>)."""
+    modules = world.project / "apm_modules" / "_local"
+    (copy,) = [p for p in modules.glob(f"*/{name}") if p.is_dir()]
+    return copy.relative_to(world.project).as_posix()
+
+
 def _assert_reanchored_like_a_full_install(world: ReplayWorld) -> None:
     """Done-when 1: frozen passes; a REAL --no-frozen rewrites neither lock nor receipts."""
     world.apm("install", "--frozen")
@@ -1700,12 +1707,18 @@ def test_a_reanchored_child_is_shown_audited_and_removed_truthfully(
     next install rewrites nothing; deps tree shows the child under that parent,
     audit is clean, and uninstalling that parent removes the child too."""
     world = _doc_world(tmp_path, apm_binary_path)
+    copy = _anchored_copy(world, "c")
     world.apm("uninstall", "./vendor/p")
+    # What uninstall alone wrote, before any install could repair it.
     child = _rows(world)["_local/c"]
     assert (child["resolved_by"], child["declaring_parent"]) == ("_local/p2", "./vendor/p2")
-    lock = lock_bytes(world.project)
-    world.apm("install")
-    assert lock_bytes(world.project) == lock
+    assert _anchored_copy(world, "c") == copy
+    # A writable install (--no-frozen: plain install is --frozen under CI) keeps every
+    # byte: the lock, the project files, apm_modules and the receipts.
+    tree, receipts = tree_digest(world.project), _receipts(world)
+    world.apm("install", "--no-frozen")
+    assert tree_digest(world.project) == tree
+    assert _receipts(world) == receipts
 
     tree = world.apm("deps", "tree").stdout
     assert "./vendor/p2@1.0.0" in tree and "../c@1.0.0" in tree, tree
@@ -1717,5 +1730,111 @@ def test_a_reanchored_child_is_shown_audited_and_removed_truthfully(
 
     assert "_local/c" not in _rows(world)
     assert not (world.project / "apm_modules/_local/c").exists()
+    assert not (world.project / ".claude/skills/c-skill").exists()
+    world.audit_clean()
+
+
+def test_a_rescued_row_never_names_a_parent_the_lock_does_not_hold(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7244: q declares ../c but was never installed, so it holds no lock row. After
+    the uninstall of p, c's row never names q as its declaring parent."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "c", "c")
+    _skill_package(vendor / "p", "p", ("../c",))
+    _skill_package(vendor / "q", "q", ("../c",))
+    _manifest(world, ["./vendor/p"], [])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _manifest(world, ["./vendor/p", "./vendor/q"], [])
+    before = _rows(world)["_local/c"]
+
+    world.apm("uninstall", "./vendor/p", expect=None)
+
+    rows = _rows(world)
+    assert "_local/q" not in rows, sorted(rows)
+    child = rows.get("_local/c", before)
+    assert child.get("declaring_parent") != "./vendor/q", child
+    assert child.get("declaring_parent") == before.get("declaring_parent"), child
+
+
+def test_a_reanchor_leaves_every_other_row_byte_equal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7244: re-recording c's parent leaves every unrelated row as it was, including the
+    order of a replaced row's root and transitive replacement requests."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "c", "c")
+    _skill_package(vendor / "r", "r")
+    _skill_package(vendor / "p", "p", ("../c",))
+    _skill_package(vendor / "p2", "p2", ("../c",))
+    _skill_package(vendor / "f", "f", ("test/r",))
+    dump_yaml(
+        {
+            "$schema": _REPLACEMENTS_SCHEMA,
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["./vendor/p", "./vendor/p2", "./vendor/f", "test/r"]},
+            "replace": [
+                {"for": {"git": "https://github.com/test/r"}, "with": {"path": "./vendor/r"}}
+            ],
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    before = _rows(world)
+    replaced = [row for row in before.values() if row.get("replacement")]
+    assert replaced and len(replaced[0]["replacement"]["requests"]) == 2, before
+
+    world.apm("uninstall", "./vendor/p")
+
+    after = _rows(world)
+    assert after["_local/c"]["declaring_parent"] == "./vendor/p2", after["_local/c"]
+    unrelated = set(before) - {"_local/p", "_local/c"}
+    assert {key: after.get(key) for key in unrelated} == {key: before[key] for key in unrelated}
+    _assert_reanchored_like_a_full_install(world)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_a_reanchor_through_an_alias_edge_keeps_the_installed_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7244: p2 reaches c through ../c-link (a symlink to c). After the uninstall of p,
+    c's row names p2 with a local_path that, from p2's directory, resolves to the
+    anchored directory whose copy is installed; the copy never moves, frozen install
+    and audit accept the lock, and uninstalling p2 then finds and removes that copy."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "c", "c")
+    os.symlink("c", vendor / "c-link", target_is_directory=True)
+    _skill_package(vendor / "p", "p", ("../c",))
+    _skill_package(vendor / "p2", "p2", ("../c-link",))
+    _manifest(world, ["./vendor/p", "./vendor/p2"], [])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    copy = _anchored_copy(world, "c")
+
+    world.apm("uninstall", "./vendor/p")
+
+    child = _rows(world)["_local/c"]
+    assert child["declaring_parent"] == "./vendor/p2", child
+    assert child["anchored_local_path"] == "vendor/c", child
+    spelled = os.path.realpath(vendor / "p2" / child["local_path"])
+    assert spelled == os.path.realpath(vendor / "c"), child
+    assert _anchored_copy(world, "c") == copy
+    assert (world.project / ".claude/skills/c-skill").is_dir()
+    world.audit_clean()
+    lock = lock_bytes(world.project)
+    world.apm("install", "--frozen")
+    assert lock_bytes(world.project) == lock
+
+    world.apm("uninstall", "./vendor/p2")
+
+    assert "_local/c" not in _rows(world)
+    assert not list((world.project / "apm_modules" / "_local").glob("*/c"))
     assert not (world.project / ".claude/skills/c-skill").exists()
     world.audit_clean()
