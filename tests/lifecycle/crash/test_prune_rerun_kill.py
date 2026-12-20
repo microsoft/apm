@@ -12,6 +12,8 @@ KILL=<phase>:<before|after> (SIGKILL through the seam's injected kill point; no 
 from __future__ import annotations
 
 import os
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -105,7 +107,19 @@ class _World:
         return self.runner.run(args, cwd=self.project, env=env or self.env)
 
     def state(self) -> dict[str, bytes]:
-        return seam.snapshot({"project": self.project})
+        # apm_modules/ under its own label: the seam's project root leaves it out (noise).
+        return seam.snapshot({"project": self.project, "apm_modules": self.project / "apm_modules"})
+
+    def faulted(self, tmp_path: Path, hook_source: str) -> dict:
+        """The world's env with *hook_source* loaded at interpreter start (sitecustomize)."""
+        hook = tmp_path / "fault-hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(hook_source, encoding="utf-8")
+        return {
+            **self.env,
+            "COLUMNS": "4000",  # each restore line on one line, long paths unwrapped
+            "PYTHONPATH": os.pathsep.join([str(hook), self.env.get("PYTHONPATH", "")]),
+        }
 
 
 @pytest.mark.parametrize("side", [*SIDES, None], ids=[*SIDES, "uninterrupted"])
@@ -165,7 +179,7 @@ def test_a_prune_killed_at_any_step_converges_on_one_rerun(
 
 def _deployed(state: dict[str, bytes]) -> dict[str, bytes]:
     """Everything but the apm_modules cache: the lock, apm.yml and every deployed file."""
-    return {key: value for key, value in state.items() if "/apm_modules" not in key}
+    return {key: value for key, value in state.items() if not key.startswith("apm_modules/")}
 
 
 @pytest.mark.parametrize("layout", list(_LAYOUTS))
@@ -233,3 +247,133 @@ def test_a_second_prune_changes_no_byte_across_repeats(tmp_path: Path) -> None:
         assert not seam.differences(first, root, world.state(), root), (repeat, again.stdout)
         audit = world.apm("audit", "--ci", "--policy", str(world.policy))
         assert audit.returncode == 0, (repeat, audit.stdout + audit.stderr)
+
+
+# The lockfile commit fails once and then works: the writer scope's retry at exit must
+# not publish the pruned lock after the deployed files were put back.
+_FAIL_COMMIT_ONCE = """
+from apm_cli.deps import lockfile_write_authority as authority
+
+_original = authority._commit
+_calls = [0]
+
+
+def _commit(*args, **kwargs):
+    _calls[0] += 1
+    if _calls[0] == 1:
+        raise OSError(5, "injected: the first lockfile commit fails")
+    return _original(*args, **kwargs)
+
+
+authority._commit = _commit
+"""
+
+
+def test_a_failed_lock_commit_is_never_retried_after_the_rollback(tmp_path: Path) -> None:
+    """#7263 review: the first commit fails, so prune exits 1 and restores every deployed
+    file; the staged lock is discarded, so the writer scope does not publish it on the
+    way out. The lock and every deployed file stay byte-identical to before."""
+    command = seam.candidate_command()
+    own = _World(tmp_path / "own", command, "alias-via-a")
+    before = own.state()
+
+    failed = own.apm("prune", env=own.faulted(tmp_path, _FAIL_COMMIT_ONCE))
+
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, output
+    assert "Failed to update apm.lock.yaml" in output, output
+    root = str(own.project)
+    assert not seam.differences(_deployed(before), root, _deployed(own.state()), root), output
+
+
+def test_a_moved_copy_is_kept_by_its_planned_destination_not_by_its_bytes(
+    tmp_path: Path,
+) -> None:
+    """#7263 review: after a kill between the copy move and the lock commit, an unrelated
+    orphan with the moved copy's exact bytes, sorting before it, is still deleted; the
+    re-key plan keeps the copy at its planned destination, so the rerun converges to an
+    uninterrupted prune."""
+    command = seam.candidate_command()
+    control = _World(tmp_path / "control", command, "alias-via-a")
+    assert control.apm("prune").returncode == 0
+    own = _World(tmp_path / "own", command, "alias-via-a")
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(seam._PREAMBLE, encoding="utf-8")
+    phase = "apm_cli.deps.lockfile_write_authority:_commit:before"
+    with expect_output_violation("I8", reason="the seam SIGKILLs"):
+        killed = own.apm(
+            "prune",
+            env={
+                **own.env,
+                "PYTHONPATH": os.pathsep.join([str(hook), own.env.get("PYTHONPATH", "")]),
+                "APM_TEST_KILL_PHASE": phase,
+                "APM_TEST_KILL_LOG": str(tmp_path / "kill.log"),
+            },
+        )
+    assert killed.returncode in seam.KILLED, killed.stdout + killed.stderr
+    moved = [p.parent for p in (own.project / "apm_modules" / "_local").glob("*/c/apm.yml")]
+    assert len(moved) == 1, moved
+    shutil.copytree(moved[0], moved[0].parent / "0-twin", symlinks=True)
+
+    rerun = own.apm("prune")
+
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert (moved[0] / "apm.yml").is_file(), rerun.stdout
+    assert not (moved[0].parent / "0-twin").exists(), rerun.stdout
+    assert not seam.differences(
+        own.state(), str(own.project), control.state(), str(control.project)
+    ), rerun.stdout
+
+
+# The lockfile commit fails and so does every restore: the journal keeps the copies.
+_FAIL_COMMIT_AND_RESTORE = """
+from apm_cli.deps import lockfile_write_authority as authority
+from apm_cli.install.deploy_snapshot import DeployJournal
+
+
+def _commit(*args, **kwargs):
+    raise OSError(5, "injected: the lockfile commit fails")
+
+
+def _restore_unit(*args, **kwargs):
+    raise OSError(5, "injected: the restore fails")
+
+
+authority._commit = _commit
+DeployJournal._restore_unit = staticmethod(_restore_unit)
+"""
+_UNRESTORED = re.compile(r"Deploy restore path (\S+): could not restore: .*; its copy is (\S+)")
+
+
+def test_an_incomplete_restore_names_each_file_and_its_copy(tmp_path: Path) -> None:
+    """#7263 review: when a failed prune cannot put a deployed file back, it names every
+    such file and where its pre-command copy is kept (not only a summary). Following that
+    remedy, copying each copy back, restores every deployed file byte for byte, and the
+    plain rerun then converges."""
+    command = seam.candidate_command()
+    control = _World(tmp_path / "control", command, "alias-via-a")
+    assert control.apm("prune").returncode == 0
+    own = _World(tmp_path / "own", command, "alias-via-a")
+    before = own.state()
+
+    failed = own.apm("prune", env=own.faulted(tmp_path, _FAIL_COMMIT_AND_RESTORE))
+
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, output
+    assert "Some deployed files could not be restored." in output, output
+    assert "pre-install copies retained here for recovery" in output, output
+    named = _UNRESTORED.findall(output)
+    in_project = sorted(
+        Path(path).name for path, _copy in named if Path(path).is_relative_to(own.project)
+    )
+    assert in_project == ["a.instructions.md", "a.md"], output
+    for path, copy in named:  # the printed remedy: copy each one back from its copy
+        shutil.copy2(copy, path)
+    root = str(own.project)
+    assert not seam.differences(_deployed(before), root, _deployed(own.state()), root), output
+    rerun = own.apm("prune")
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert not seam.differences(
+        own.state(), str(own.project), control.state(), str(control.project)
+    ), rerun.stdout

@@ -29,10 +29,12 @@ from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
 from ..deps.lockfile_regular import read_lockfile_bytes
 from ..deps.lockfile_write_authority import (
     LockfileWriter,
+    discard_staged_lockfile_writes,
     flush_lockfile_writes,
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.deploy_replay_state import report_deploy_restore
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
@@ -43,7 +45,7 @@ from ..install.orphans import (
 )
 from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
-from ..install.transaction import journaled_apply
+from ..install.transaction import ApplyRestoreIncomplete, journaled_apply
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from ..models.apm_package import APMPackage, package_target_selection
@@ -568,7 +570,9 @@ def prune(ctx, dry_run):
         except Exception as e:
             logger.error(f"Failed to parse {APM_YML_FILENAME}: {e}")
             sys.exit(1)
-        orphaned_packages = list(decision.removed_paths)
+        orphaned_packages = _without_settled_copies(
+            list(decision.removed_paths), lockfile, decision, declared_deps, project_root
+        )
         for package in decision.retained_paths:
             logger.progress(f"Retained {package}: required package content.")
         _warn_retained_rows(decision, lockfile, logger)
@@ -923,11 +927,39 @@ def prune(ctx, dry_run):
             logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
         )
 
+    except ApplyRestoreIncomplete as e:
+        # A failed prune could not put every deployed file back: name each one and
+        # where its pre-command copy is kept, never only the summary (#7250).
+        report_deploy_restore(logger, e.issues)
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Error pruning packages: {e}")
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _without_settled_copies(orphaned: list[str], lockfile, decision, declared_deps, project_root):
+    """*orphaned* without the copies an interrupted re-anchor already moved into place
+    (#7250). The re-key plan decides, by each survivor's planned destination; a plan
+    that refuses changes nothing here, the planning before the first removal reports it."""
+    if lockfile is None or not orphaned or not getattr(decision, "rekeyed_keys", None):
+        return orphaned
+    from .uninstall.local_reanchor import LocalReanchorRefused, plan_prune_rekey
+
+    try:
+        plan, _promoted = plan_prune_rekey(
+            lockfile, decision, project_root, declared_deps, label=lambda key: key
+        )
+    except (LocalReanchorRefused, AttributeError):
+        return orphaned
+    settled = {os.path.normcase(os.path.abspath(path)) for path in plan.settled}
+    modules = Path(project_root) / APM_MODULES_DIR
+    return [
+        path
+        for path in orphaned
+        if os.path.normcase(os.path.abspath(modules.joinpath(*path.split("/")))) not in settled
+    ]
 
 
 def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
@@ -987,7 +1019,11 @@ def _exit_partial(logger, failure: str, removed_packages: list[str], remedy=PRUN
 
 
 def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
-    """The lock did not commit: move re-keyed copies back, then render the summary."""
+    """The lock did not commit: move re-keyed copies back, then render the summary.
+
+    The staged lock is discarded first, so the writer scope never retries it after
+    the deployed files were restored (#7250)."""
+    discard_staged_lockfile_writes()
     if rekey is not None and len(rekey) == 3:
         from .uninstall.local_reanchor import _report_unrestored, _restore_reanchored_dirs
 

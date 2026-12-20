@@ -85,6 +85,9 @@ class LocalReanchorPlan:
     children: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Deployed path -> the writer a fresh install records once re-ranked (#5048).
     writers: dict[str, str] = field(default_factory=dict)
+    # Re-anchored directories an interrupted run already moved into place (#7250):
+    # adopted without a move, so prune never deletes them as orphans.
+    settled: tuple[Path, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.renames or self.declaring_parents)
@@ -459,7 +462,8 @@ def plan_prune_rekey(lockfile, decision, project_root, declared_refs, *, label):
         )
         for key, node in nodes.items()
     }
-    moves = _materialization_moves(lockfile, nodes, modules_dir, label)
+    settled: list[Path] = []
+    moves = _materialization_moves(lockfile, nodes, modules_dir, label, settled)
     declaring_parents, resolved_by = reparent_rows(
         lockfile,
         walk,
@@ -481,6 +485,7 @@ def plan_prune_rekey(lockfile, decision, project_root, declared_refs, *, label):
         fresh=_stale_excluded_copies(lockfile, nodes, moves, walk, modules_dir),
         children=_won_children(walk, nodes, renames),
         visit_order=dict(getattr(walk, "visit_order", {}) or {}),
+        settled=tuple(settled),
     )
     promoted = frozenset(key for key, kind in decision.rekeyed_keys.items() if kind == "promoted")
     return plan, promoted
@@ -574,7 +579,7 @@ def _stale_excluded_copies(lockfile, nodes, moves, walk, modules_dir: Path) -> t
     return tuple(fresh)
 
 
-def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
+def _materialization_moves(lockfile, nodes, modules_dir: Path, label, settled=None):
     """Each re-keyed root's current install directory and the one install now uses.
 
     A missing current copy, or a re-anchored directory that already exists,
@@ -586,6 +591,8 @@ def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
         current = row.to_dependency_ref().get_install_path(modules_dir)
         target = node.get_install_path(modules_dir)
         if moved_copy_settled(row, current, target):
+            if settled is not None:
+                settled.append(target)
             continue  # an interrupted run already moved it; the lock commit remains
         _require_copy(current, key, label, modules_dir)
         # Compared as spelled: a case-insensitive Path equality hides a case-only rename.

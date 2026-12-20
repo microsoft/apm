@@ -498,7 +498,6 @@ def _decide_installed_paths(
     reachability: ReachabilityProbe,
 ) -> OrphanRemovalDecision:
     """Select installed roots unrelated to the retained graph (prune, inspection)."""
-    from ..core.deployment_reanchor import settled_moved_copies
     from ..deps.reachability import drawn_under_promoted, retained_lock_keys, standing_rekeys
 
     declared = [entry for entry in intended if not isinstance(entry, str)]
@@ -542,9 +541,6 @@ def _decide_installed_paths(
         _lock_keys_by_install_path(lockfile, apm_modules_dir) if lockfile is not None else {}
     )
     orphaned = set(_find_orphaned_packages(installed | set(lock_keys_by_path), expected))
-    orphaned -= settled_moved_copies(
-        lockfile, {*retained, *rekeys}, apm_modules_dir, installed & orphaned
-    )
     expected_keys = declared_keys | retained
     removed_paths = tuple(sorted(installed & orphaned))
     stale_keys = tuple(
