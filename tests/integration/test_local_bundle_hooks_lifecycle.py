@@ -2442,7 +2442,7 @@ def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _copilot_consumer(world, "plain-reader-consumer", key)
     world.apm(consumer, "install", str(bundle))
-    assert _SKILL in world.lock(consumer)["local_deployed_file_hashes"]
+    assert _SKILL in world.lock(consumer)["local_deployed_file_hashes"]  # the loose route ran
     # One locked dependency beside the bundle: the readers print lock-derived rows,
     # so a lock refusal or a silent fallback would change their output.
     dep = world.isolated.work_root / "plainpkg"
