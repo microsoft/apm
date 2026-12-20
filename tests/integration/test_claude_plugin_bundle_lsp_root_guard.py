@@ -102,12 +102,13 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     assert (project / ".agents" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
 
 
+@pytest.mark.parametrize("shape", ["packed", "plugin-folder"])
 def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
     """A bundle server with a command and no type is stdio, as the declared plugin
     parser reads it, and the Copilot config records it with ``"type": "stdio"``; a url
-    without a type is not inferred (#6826)."""
+    without a type is not inferred (#6826). A lockless plugin folder reads it alike."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "url-source"
     (source / ".apm" / "skills" / "s").mkdir(parents=True)
@@ -124,9 +125,25 @@ def test_a_type_less_command_server_in_a_bundle_installs_as_stdio(
         "url-only": {"url": "https://example.com/mcp"},
     }
     (source / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
-    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
-        assert world.apm(source, *args).returncode == 0
-    (bundle,) = sorted((source / "dist").glob("rh-url-*"))
+    if shape == "packed":
+        for args in (
+            ("install", "--no-policy"),
+            ("pack", "--format", "claude-plugin", "-o", "dist"),
+        ):
+            assert world.apm(source, *args).returncode == 0
+        (bundle,) = sorted((source / "dist").glob("rh-url-*"))
+    else:  # a lockless local bundle: a root plugin.json, no apm.yml, no apm.lock.yaml
+        bundle = world.work / "rh-url-plugin"
+        bundle.mkdir(parents=True)
+        (bundle / "plugin.json").write_text(
+            json.dumps({"name": "rh-url", "version": "1.0.0"}), "utf-8"
+        )
+        (bundle / "skills" / "s").mkdir(parents=True)
+        (bundle / "skills" / "s" / "SKILL.md").write_text(
+            "---\nname: s\ndescription: d\n---\n# s\n", encoding="utf-8"
+        )
+        (bundle / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
+        assert not (bundle / "apm.lock.yaml").exists()
     project = world.project("consumer")
 
     result = world.apm(project, "install", "--no-policy", "--target", "copilot", str(bundle))
