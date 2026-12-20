@@ -2,7 +2,7 @@
   "issue": 7330,
   "pr": 7384,
   "fixed_in": "Unreleased",
-  "summary": "A remote package declaring a dependency on its own subfolder (`- path: ./plugins/sub`) materializes that package inside its own directory; the nested package's .apm-pin and APM-written files then changed the outer package's content hash, so audit --ci reported drift and every later install -g failed with 'Content hash mismatch'. The outer hash now leaves out the whole directory of each nested row the lockfile records (that row's own hash covers it), at record and verify time, in the copy-proof owner too; locks written before the fix still verify and are re-recorded once.",
+  "summary": "A remote package declaring a dependency on its own subfolder (`- path: ./plugins/sub`) materializes that package inside its own directory; the nested package's .apm-pin and APM-written files then changed the outer package's content hash, so audit --ci reported drift and every later install -g failed with 'Content hash mismatch'. The outer hash now leaves out the whole directory of each nested row the lockfile records (that row's own hash covers it), at record and verify time, in the copy-proof owner too; locks written before the fix still verify and are re-recorded once. Which rows nest is decided once per lockfile or resolved graph from exact path segments in memory (no filesystem call); every verifier of an installed copy (install, --frozen, audit --ci, the fast-path proof) asks one owner, and a parallel fetch places a nested package after the package that holds it.",
   "failure_modes": [
     "cache",
     "idempotency",
@@ -15,12 +15,17 @@
   "regression_tests": [
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_repository_and_its_own_subfolder_package_install_audit_and_reinstall_agree[project]",
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_repository_and_its_own_subfolder_package_install_audit_and_reinstall_agree[user]",
-    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_tampered_byte_under_the_nested_folder_is_caught_by_its_own_row",
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_changed_byte_is_named_and_healed_as_main_treats_a_package_without_nested_rows[flat]",
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_changed_byte_is_named_and_healed_as_main_treats_a_package_without_nested_rows[nested]",
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_folder_no_row_records_stays_on_the_outer_hash",
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_lock_written_before_the_fix_still_verifies_and_is_re_recorded",
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_package_without_nested_rows_records_the_same_hash_as_before[plain]",
-    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_package_without_nested_rows_records_the_same_hash_as_before[shipped-pin]"
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_package_without_nested_rows_records_the_same_hash_as_before[shipped-pin]",
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_folder_differing_only_in_case_stays_on_the_outer_hash",
+    "tests/unit/install/test_nested_package_index.py::test_nesting_compares_path_segments_exactly",
+    "tests/unit/install/test_nested_package_index.py::test_a_flat_lock_is_judged_without_touching_the_disk",
+    "tests/unit/install/test_nested_package_fetch_order.py::test_a_nested_package_is_fetched_after_the_package_that_holds_it"
   ],
   "why_missed": "Lifecycle cells used remote packages without same-repository subfolder dependencies and local path packages (exempt from content_hash); none installed a remote package whose own subfolder is a dependency, so nothing materialized one package inside another.",
-  "negative_control": "mutation: locked_nested_dirs returns no directories -> [project] red (audit exits 1, Content hash mismatch); mutation: record_carried_package_hash records without the resolved graph's nested directories -> [project] red (a reinstall rewrites the lockfile); mutation: the download phase keeps a nested copy's proof when its outer package is fetched again -> test_a_folder_no_row_records_stays_on_the_outer_hash red (the nested row is re-recorded from raw bytes)"
+  "negative_control": "mutation: locked_nested_dirs returns no directories -> [project] red (audit exits 1, Content hash mismatch); mutation: record_carried_package_hash records without the resolved graph's nested directories -> [project] red (a reinstall rewrites the lockfile); mutation: the download phase keeps a nested copy's proof when its outer package is fetched again -> test_a_folder_no_row_records_stays_on_the_outer_hash red (the nested row is re-recorded from raw bytes); pre-fold control (c39fa0b9 src, this PR's first head): test_nesting_compares_path_segments_exactly red (Plugins claimed sub/), test_a_flat_lock_is_judged_without_touching_the_disk red (13530 stat/lstat/realpath calls), test_a_nested_package_is_fetched_after_the_package_that_holds_it red (the outer fetch finished last), test_a_folder_no_row_records_stays_on_the_outer_hash red (the replaced nested copy reported a mismatch of its own); guard install-deployment-nested-package-hash: the require check verifying outside the owner -> mutation case red"
 }

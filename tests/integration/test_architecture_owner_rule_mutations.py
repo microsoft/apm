@@ -3940,6 +3940,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
+        guard_id="install-deployment-nested-package-hash",
+        rule_id="install-deployment-nested-package-hash",
+        path="src/apm_cli/policy/required_graph.py",
+        old="return matches_locked_hash(path, row, self._lock)",
+        new="return verify_package_hash(path, row.content_hash or '', framed=True)",
+        intent="The require check verifies a locked copy without nested rows or old locks.",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",
@@ -10020,10 +10028,10 @@ def test_drift_reads_bundle_hashes_through_the_deployed_hash_verifier(old: str, 
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/install/phases/integrate.py",
-            "framed=_dep_locked_chk.content_hash_framed",
+            "src/apm_cli/install/nested_packages.py",
+            'framed=getattr(locked_dep, "content_hash_framed", True)',
             "framed=True",
-            id="integrate-row-stream",
+            id="locked-row-stream",
         ),
         pytest.param(
             "src/apm_cli/install/sources.py",

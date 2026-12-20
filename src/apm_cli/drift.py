@@ -612,6 +612,11 @@ def in_update_scope(dep_ref: DependencyReference, update_keys: Collection[str] |
     return update_keys is None or dep_ref.get_unique_key() in update_keys
 
 
+def locked_dependency(lockfile: LockFile | None, dep_ref: DependencyReference) -> Any:
+    """*dep_ref*'s row in *lockfile*, or ``None``."""
+    return lockfile.get_dependency(dep_ref.get_unique_key()) if lockfile else None
+
+
 def should_force_ref_recheck(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,

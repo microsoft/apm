@@ -141,29 +141,13 @@ def locked_content_mismatch(
     expected = getattr(locked_dep, "content_hash", None)
     if not expected:
         return False
-    from apm_cli.install.nested_packages import (
-        locked_hash_exclusions,
-        locked_nested_dirs,
-        matches_pre_nested_hash,
-    )
+    from apm_cli.install.nested_packages import locked_hash_exclusions, matches_locked_hash
 
-    nested = locked_nested_dirs(lockfile, locked_dep)
     if exclude is None:
         exclude = locked_hash_exclusions(locked_dep, lockfile, carried_source=package_info)
     else:
-        exclude = frozenset(exclude) | nested
-    framed = getattr(locked_dep, "content_hash_framed", True)
-    if fresh_hash is not None:
-        from apm_cli.utils.content_hash import same_package_digest
-
-        if same_package_digest(fresh_hash, expected):
-            return False
-    else:
-        from apm_cli.utils.content_hash import verify_package_hash
-
-        if verify_package_hash(package_path, expected, exclude=exclude, framed=framed):
-            return False
-    if matches_pre_nested_hash(package_path, expected, exclude, nested, framed=framed):
+        exclude = locked_hash_exclusions(locked_dep, lockfile, carried_source=()) | set(exclude)
+    if matches_locked_hash(package_path, locked_dep, lockfile, exclude=exclude, digest=fresh_hash):
         return False
     from apm_cli.install.legacy_plugin_compat import matches_fresh_legacy_plugin_hash
 
@@ -186,7 +170,7 @@ def locked_content_mismatch_line(dep_key: str, expected: str, observed: str) -> 
 
 
 def observed_package_hash(
-    locked_dep: Any, package_path: Path, *, package_info: Any = None, lockfile: Any = None
+    locked_dep: Any, package_path: Path, lockfile: Any = None, *, package_info: Any = None
 ) -> str:
     """Digest *package_path* in the stream and exclusions *locked_dep* was recorded with."""
     from apm_cli.install.nested_packages import locked_hash_exclusions
@@ -206,15 +190,21 @@ def locked_content_failure(
     package_info: Any = None,
     lockfile: Any = None,
 ) -> str:
-    """Error for replayed bytes that contradict the lock, with install's remediation."""
+    """Error for replayed bytes that contradict the lock, with install's remediation.
+
+    Without *lockfile* the scope's own is read, on this failure path only, so the
+    remediation knows a package that holds a nested one (#7349).
+    """
     from apm_cli.core.scope import get_workspace_deploy_root
     from apm_cli.install.nested_packages import nested_copy_dir
 
+    if lockfile is None:
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        lockfile = LockFile.read(get_lockfile_path(project_root))
     user_scope = get_workspace_deploy_root(project_root) != project_root.resolve()
     nested_copy = nested_copy_dir(lockfile, locked_dep, project_root / "apm_modules")
-    observed = observed_package_hash(
-        locked_dep, package_path, package_info=package_info, lockfile=lockfile
-    )
+    observed = observed_package_hash(locked_dep, package_path, lockfile, package_info=package_info)
     return (
         locked_content_mismatch_line(dep_key, locked_dep.content_hash, observed)
         + " The content at the locked commit differs from the lockfile record. "
@@ -369,15 +359,13 @@ def locked_copy_verifies(ctx: Any, dep_key: str, locked_dep: Any, install_path: 
     The integrate phase's lock-hash check, with the same owner and inputs: a
     copy that fails it is downloaded again, so the preview never reads it.
     """
-    from apm_cli.deps.carried_license import verify_locked_package
-    from apm_cli.install.nested_packages import locked_nested_dirs
+    from apm_cli.install.nested_packages import verify_locked_row
 
-    return verify_locked_package(
+    return verify_locked_row(
         install_path,
-        locked_dep.content_hash,
+        locked_dep,
+        ctx.existing_lockfile,
         locked_dep.carried_licenses or carried_licenses_for(ctx, dep_key, locked_dep),
-        framed=locked_dep.content_hash_framed,
-        nested=locked_nested_dirs(ctx.existing_lockfile, locked_dep),
     )
 
 

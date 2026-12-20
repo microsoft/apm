@@ -23,6 +23,7 @@ from apm_cli.utils.content_hash import compute_package_digests, compute_package_
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_required_lifecycle_state_machine import (
     _OWNER,
+    _hook,
     _new_scenario,
     _result_evidence,
     _Scenario,
@@ -57,7 +58,14 @@ def _write(path: Path, data: str | bytes) -> Path:
     return path
 
 
-def _publish(scenario: _Scenario, *, nested: bool, shipped_pin: bool = False) -> str:
+def _publish(
+    scenario: _Scenario,
+    *,
+    nested: bool,
+    shipped_pin: bool = False,
+    hook: bool = False,
+    cased: bool = False,
+) -> str:
     """Publish ``demo-catalog``; with *nested*, it declares its ``plugins/sub`` folder."""
     source = scenario.isolated.package_root / _NAME
     manifest: dict[str, object] = {"name": _NAME, "version": "1.0.0"}
@@ -70,6 +78,10 @@ def _publish(scenario: _Scenario, *, nested: bool, shipped_pin: bool = False) ->
         _write(source / ".apm/skills/root-skill/SKILL.md", _skill("root-skill"))
     if shipped_pin:
         _write(source / "other/.apm-pin", _SHIPPED_PIN)
+    if hook:
+        _write(source / ".apm/hooks/pretool.json", json.dumps(_hook("echo nested-catalog")))
+    if cased:
+        _write(source / "Plugins/sub/notes.md", "The repository's own, beside plugins/sub.\n")
     dump_yaml(manifest, source / "apm.yml")
     repository = scenario.repositories.create(_NAME, source_tree=source)
     commit = scenario.repositories.commit(repository, message=f"seed {_NAME}")
@@ -207,23 +219,39 @@ def _named(result: CommandResult, key: str) -> bool:
     return f"{_MISMATCH} for {key}:" in result.stdout + result.stderr
 
 
-def test_a_tampered_byte_under_the_nested_folder_is_caught_by_its_own_row(
-    tmp_path: Path, apm_binary_path: Path
+def _named_keys(result: CommandResult) -> set[str]:
+    return set(re.findall(rf"{_MISMATCH} for (\S+):", result.stdout + result.stderr))
+
+
+# What main (13d9b108) does with a changed byte in a package with no nested rows,
+# recorded by running the "flat" case below against main's src: audit --ci warns and
+# verifies the locked source (rc 0); install and install --frozen heal (rc 0).
+_MAIN_CHANGED_BYTE = {"audit": 0, "frozen": 0, "install": 0}
+
+
+@pytest.mark.parametrize("layout", ["flat", "nested"])
+def test_a_changed_byte_is_named_and_healed_as_main_treats_a_package_without_nested_rows(
+    tmp_path: Path, apm_binary_path: Path, layout: str
 ) -> None:
-    """The outer hash leaves plugins/sub/ out; the nested row's own hash still covers it."""
-    scenario, root, cwd = _world(tmp_path, apm_binary_path, user=False, nested=True)
+    """The outer hash leaves plugins/sub/ out; the nested row's own hash still covers it,
+    and a 1.0.1 lock treats that change exactly as main treats a flat package's (#7349)."""
+    nested = layout == "nested"
+    scenario, root, cwd = _world(tmp_path, apm_binary_path, user=False, nested=nested)
     first = _install(scenario, cwd, user=False, label="install")
     assert first.returncode == 0, _result_evidence(first)
     installed = _state(scenario, root)
-    skill = root / "apm_modules" / _OWNER / _NAME / "plugins/sub/skills/sub-skill/SKILL.md"
+    package = root / "apm_modules" / _OWNER / _NAME
+    if nested:
+        skill, key = package / "plugins/sub/skills/sub-skill/SKILL.md", f"{_KEY}/plugins/sub"
+    else:
+        skill, key = package / ".apm/skills/root-skill/SKILL.md", _KEY
     original = skill.read_bytes()
-    child = f"{_KEY}/plugins/sub"
 
     skill.write_bytes(original + b"tampered\n")
     audited, _payload = _audit(scenario, root, label="audit-tampered")
     # audit --ci names the cached copy, then verifies the locked source itself.
-    assert _named(audited, child) and not _named(audited, _KEY), _result_evidence(audited)
-    assert audited.returncode == 0, _result_evidence(audited)
+    assert _named_keys(audited) == {key}, _result_evidence(audited)
+    outcome = {"audit": audited.returncode}
 
     for label, run in (
         ("frozen", lambda: _frozen(scenario, cwd, label="frozen-tampered")),
@@ -231,10 +259,11 @@ def test_a_tampered_byte_under_the_nested_folder_is_caught_by_its_own_row(
     ):
         skill.write_bytes(original + b"tampered\n")
         healed = run()
-        assert healed.returncode == 0, (label, _result_evidence(healed))
-        assert _named(healed, child) and not _named(healed, _KEY), (label, healed.stdout)
+        outcome[label] = healed.returncode
+        assert _named_keys(healed) == {key}, (label, _result_evidence(healed))
         assert skill.read_bytes() == original, label
         _assert_unchanged(installed, _state(scenario, root))
+    assert outcome == _MAIN_CHANGED_BYTE, outcome
 
     # No remedy is printed on this path: each command heals the copy from the lock.
     for text in (audited.stdout + audited.stderr, healed.stdout + healed.stderr):
@@ -256,16 +285,17 @@ def test_a_folder_no_row_records_stays_on_the_outer_hash(
 
     shipped.write_bytes(b'{"note": "changed after install"}\n')
     audited, _payload = _audit(scenario, root, label="audit-tampered")
-    assert _named(audited, _KEY), _result_evidence(audited)
+    assert _named_keys(audited) == {_KEY}, _result_evidence(audited)
 
     healed = _install(scenario, cwd, user=False, label="install-tampered")
-    assert healed.returncode == 0 and _named(healed, _KEY), _result_evidence(healed)
+    # The nested copy is replaced with its outer package, silently: no mismatch of its own.
+    assert healed.returncode == 0 and _named_keys(healed) == {_KEY}, _result_evidence(healed)
     assert shipped.read_bytes() == _SHIPPED_PIN
     _assert_unchanged(installed, _state(scenario, root))
 
     shipped.write_bytes(b'{"note": "changed after install"}\n')
     frozen = _frozen(scenario, cwd, label="frozen-tampered")
-    assert _named(frozen, _KEY), _result_evidence(frozen)
+    assert _named_keys(frozen) == {_KEY}, _result_evidence(frozen)
     if frozen.returncode != 0:
         # The tip a refused frozen install prints, run verbatim.
         assert "'apm install --no-frozen'" in frozen.stdout + frozen.stderr, frozen.stdout
@@ -312,6 +342,8 @@ def test_a_lock_written_before_the_fix_still_verifies_and_is_re_recorded(
 
 
 _REMEDY = re.compile(r"If the package copies changed, remove (\S+), then run '([^']+)' to ")
+# The whole remediation, from the copy step to the lockfile step: one owner string.
+_REMEDY_TEXT = re.compile(r"If the package copies changed, remove .+? committed lockfile\.")
 
 
 @pytest.mark.parametrize("vintage", ["1.0.0", "current"])
@@ -328,19 +360,35 @@ def test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed(
     if vintage == "1.0.0":
         old = compute_package_hash(package, exclude={"plugins/sub/.apm-pin"})
         lock_path.write_text(lock_path.read_text().replace(current, old), encoding="utf-8")
-    written = lock_path.read_bytes()
     skill = package / "plugins/sub/skills/sub-skill/SKILL.md"
     original = skill.read_bytes()
     skill.write_bytes(original + b"tampered\n")
+    changed = _state(scenario, root)
 
+    refused = {}
+    if vintage == "1.0.0":
+        # I3: audit --ci and install --frozen refuse too, naming the mismatch, with the
+        # same remediation install prints; a refusal changes nothing (I7).
+        refused["audit"] = _apm(scenario, root, "audit", "--ci", label="audit-changed-copy")
+        refused["frozen"] = _frozen(scenario, cwd, label="frozen-changed-copy")
+        _assert_unchanged(changed, _state(scenario, root))
     result = _install(scenario, cwd, user=False, label="install-changed-copy")
     # A current lock heals the copy; a 1.0.0 lock refuses and prints the recovery.
     assert (result.returncode == 1) == (vintage == "1.0.0"), _result_evidence(result)
     if result.returncode != 0:
-        assert lock_path.read_bytes() == written, "a refused install wrote the lockfile"
-        printed = result.stdout + result.stderr
-        assert "apm cache clean" not in printed, printed
-        found = _REMEDY.search(printed)
+        refused["install"] = result
+        _assert_unchanged(changed, _state(scenario, root))
+        remedies = {}
+        for label, run in refused.items():
+            printed = run.stdout + run.stderr
+            assert run.returncode == 1 and _KEY in _named_keys(run), (label, printed)
+            assert "apm cache clean" not in printed, (label, printed)
+            remedies[label] = _REMEDY_TEXT.findall(" ".join(printed.split()))
+            assert len(set(remedies[label])) == 1, (label, printed)
+        assert len({text for found in remedies.values() for text in found}) == 1, remedies
+        # The remedy --frozen printed, run verbatim.
+        printed = refused["frozen"].stdout + refused["frozen"].stderr
+        found = _REMEDY.search(" ".join(printed.split()))
         assert found, printed
         folder, command = Path(found.group(1)), found.group(2)
         assert folder == package
@@ -354,9 +402,13 @@ def test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed(
     audited, payload = _audit(scenario, root, label="audit-recovered")
     assert audited.returncode == 0 and payload["passed"] is True, _result_evidence(audited)
     converged = _state(scenario, root)
-    rerun = _install(scenario, cwd, user=False, label="rerun")
-    assert rerun.returncode == 0 and _MISMATCH not in rerun.stdout + rerun.stderr
-    _assert_unchanged(converged, _state(scenario, root))
+    for label in ("frozen-rerun", "rerun"):
+        if label == "rerun":
+            rerun = _install(scenario, cwd, user=False, label=label)
+        else:
+            rerun = _frozen(scenario, cwd, label=label)
+        assert rerun.returncode == 0 and _MISMATCH not in rerun.stdout + rerun.stderr, label
+        _assert_unchanged(converged, _state(scenario, root))
 
 
 # Recorded on main c398a101 for the same fixture bytes (legacy and framed streams).
@@ -386,3 +438,76 @@ def test_a_package_without_nested_rows_records_the_same_hash_as_before(
     assert row["content_hash"] == framed
     digests = compute_package_digests(root / "apm_modules" / _OWNER / _NAME)
     assert (digests.legacy, digests.framed) == (legacy, framed)
+
+
+def test_approve_pins_an_unchanged_package_whose_lock_predates_the_fix(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """apm approve verifies installed bytes as install does: a 1.0.0 lock still matches
+    an unchanged copy, and a changed byte is still refused (#7349)."""
+    scenario, root, cwd = _world(tmp_path, apm_binary_path, user=False, nested=True, hook=True)
+    first = _install(scenario, cwd, user=False, label="install")
+    assert first.returncode == 0, _result_evidence(first)
+    package = root / "apm_modules" / _OWNER / _NAME
+    lock_path = root / "apm.lock.yaml"
+    current = load_yaml(lock_path)["dependencies"][0]["content_hash"]
+    old = compute_package_hash(package, exclude={"plugins/sub/.apm-pin"})
+    lock_path.write_text(lock_path.read_text().replace(current, old), encoding="utf-8")
+    skill = package / "plugins/sub/skills/sub-skill/SKILL.md"
+    original = skill.read_bytes()
+    refused_text = "installed files differ from apm.lock.yaml; not approved"
+
+    # Negative control: the old lock covers plugins/sub/, so a changed byte there refuses.
+    skill.write_bytes(original + b"tampered\n")
+    before = _state(scenario, root)
+    refused = _apm(scenario, root, "approve", _KEY, label="approve-changed")
+    assert refused_text in refused.stdout + refused.stderr, _result_evidence(refused)
+    _assert_unchanged(before, _state(scenario, root))
+
+    skill.write_bytes(original)
+    approved = _apm(scenario, root, "approve", _KEY, label="approve")
+    assert approved.returncode == 0, _result_evidence(approved)
+    assert refused_text not in approved.stdout + approved.stderr, approved.stdout
+    pending = _apm(scenario, root, "approve", "--pending", label="pending")
+    assert pending.returncode == 0, _result_evidence(pending)
+    assert _KEY not in pending.stdout, pending.stdout
+    for text in (refused.stdout, approved.stdout, pending.stdout):
+        assert text.isascii()
+
+
+def _case_sensitive(folder: Path) -> bool:
+    probe = _write(folder / "case-probe", "x")
+    try:
+        return not (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_folder_differing_only_in_case_stays_on_the_outer_hash(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Plugins/sub/ beside the nested plugins/sub: each is covered by exactly one hash."""
+    if not _case_sensitive(tmp_path):
+        pytest.skip("needs a case-sensitive filesystem (Linux CI; macOS case-sensitive APFS)")
+    scenario, root, cwd = _world(tmp_path, apm_binary_path, user=False, nested=True, cased=True)
+    first = _install(scenario, cwd, user=False, label="install")
+    assert first.returncode == 0, _result_evidence(first)
+    package = root / "apm_modules" / _OWNER / _NAME
+    upstream = scenario.isolated.package_root / _NAME
+    (row, *_) = load_yaml(root / "apm.lock.yaml")["dependencies"]
+    assert row["content_hash"] == compute_package_hash(upstream, exclude={"plugins/sub/"})
+    installed = _state(scenario, root)
+    child = f"{_KEY}/plugins/sub"
+
+    for changed, key in (
+        (package / "Plugins/sub/notes.md", _KEY),
+        (package / "plugins/sub/skills/sub-skill/SKILL.md", child),
+    ):
+        original = changed.read_bytes()
+        changed.write_bytes(original + b"changed after install\n")
+        audited, _payload = _audit(scenario, root, label=f"audit-{key}")
+        assert _named_keys(audited) == {key}, _result_evidence(audited)
+        healed = _frozen(scenario, cwd, label=f"frozen-{key}")
+        assert healed.returncode == 0 and _named_keys(healed) == {key}, _result_evidence(healed)
+        assert changed.read_bytes() == original
+        _assert_unchanged(installed, _state(scenario, root))

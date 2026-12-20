@@ -173,19 +173,9 @@ def _replaced(staging, path) -> bool:
 
 def _matches_lock(package_root, locked, lockfile) -> bool:
     """Whether the replaced copy is the one the lock records: the install's hash check."""
-    from apm_cli.deps.carried_license import verify_locked_package
-    from apm_cli.install.nested_packages import locked_nested_dirs
+    from apm_cli.install.nested_packages import verify_locked_row
 
-    expected = getattr(locked, "content_hash", None)
-    if not expected:
-        return False
     try:
-        return verify_locked_package(
-            package_root,
-            expected,
-            getattr(locked, "carried_licenses", ()) or (),
-            framed=getattr(locked, "content_hash_framed", True),
-            nested=locked_nested_dirs(lockfile, locked),
-        )
+        return verify_locked_row(package_root, locked, lockfile)
     except OSError:
         return False

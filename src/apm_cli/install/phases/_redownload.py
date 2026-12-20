@@ -32,15 +32,8 @@ def _should_skip_redownload(locked_dep: Any, install_path: Path, lockfile: Any =
     if not install_path.is_dir():
         return False
 
-    from apm_cli.deps.carried_license import verify_locked_package
-    from apm_cli.install.nested_packages import locked_nested_dirs
+    from apm_cli.install.nested_packages import verify_locked_row
 
     # Carried licence copies (#3556) are excluded from content_hash and must
     # still match their own recorded hash, else re-download re-carries them.
-    return verify_locked_package(
-        install_path,
-        locked_dep.content_hash,
-        getattr(locked_dep, "carried_licenses", ()) or (),
-        framed=getattr(locked_dep, "content_hash_framed", True),
-        nested=locked_nested_dirs(lockfile, locked_dep),
-    )
+    return verify_locked_row(install_path, locked_dep, lockfile)

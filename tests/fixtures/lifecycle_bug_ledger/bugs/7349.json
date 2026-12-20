@@ -2,7 +2,7 @@
   "issue": 7349,
   "pr": 7384,
   "fixed_in": "Unreleased",
-  "summary": "For a package holding a nested package, a changed copy under a lock written before 1.0.1 was refused with 'run apm cache clean --yes, then retry', which never converged: the outer package was fetched again and checked before the nested one was materialized. The printed recovery for such a package is now to remove its folder under apm_modules and run apm install, which fetches both again.",
+  "summary": "For a package holding a nested package, a changed copy under a lock written before 1.0.1 was refused with 'run apm cache clean --yes, then retry', which never converged: the outer package was fetched again and checked before the nested one was materialized. The printed recovery for such a package is now to remove its folder under apm_modules and run apm install, which fetches both again. install, install --frozen and audit --ci print that one remediation, and apm approve and the dependencies.require policy check verify such a lock as install does.",
   "failure_modes": [
     "cache",
     "outcome"
@@ -13,8 +13,13 @@
   ],
   "regression_tests": [
     "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed[1.0.0]",
-    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed[current]"
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed[current]",
+    "tests/unit/install/test_nested_package_index.py::test_every_verifier_accepts_both_lock_vintages_and_still_catches_a_change[before-1.0.1-policy-require]",
+    "tests/unit/install/test_nested_package_index.py::test_every_verifier_accepts_both_lock_vintages_and_still_catches_a_change[before-1.0.1-approve]",
+    "tests/unit/install/test_nested_package_index.py::test_every_verifier_accepts_both_lock_vintages_and_still_catches_a_change[current-policy-require]",
+    "tests/unit/install/test_nested_package_index.py::test_every_verifier_accepts_both_lock_vintages_and_still_catches_a_change[current-approve]",
+    "tests/integration/test_nested_subfolder_package_hash_lifecycle.py::test_approve_pins_an_unchanged_package_whose_lock_predates_the_fix"
   ],
   "why_missed": "The content-hash remedy cells (RA-004) used packages without nested packages, where a re-download alone restores the locked bytes; no cell executed the printed hint for a package holding a nested one.",
-  "negative_control": "main c398a101 control: the same changed copy -> install exit 1, apm cache clean --yes exit 0, retry exit 1 with the lock unchanged; the [1.0.0] cell asserts the cache-clean hint is not printed and runs the printed recovery verbatim"
+  "negative_control": "main c398a101 control: the same changed copy -> install exit 1, apm cache clean --yes exit 0, retry exit 1 with the lock unchanged; the [1.0.0] cell asserts the cache-clean hint is not printed and runs the printed recovery verbatim; pre-fold control (c39fa0b9 src): [before-1.0.1-policy-require] and [before-1.0.1-approve] red (an unchanged copy did not verify), test_approve_pins_an_unchanged_package_whose_lock_predates_the_fix red ('installed files differ from apm.lock.yaml; not approved')"
 }

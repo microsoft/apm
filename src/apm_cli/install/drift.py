@@ -382,9 +382,7 @@ def _materialize_install_path(
     if locked_content_mismatch(
         key, lock_dep, candidate, lockfile=lockfile, package_info=package_info
     ):
-        raise DirectDependencyError(
-            locked_content_failure(key, project_root, lock_dep, candidate, lockfile=lockfile)
-        )
+        raise DirectDependencyError(locked_content_failure(key, project_root, lock_dep, candidate))
     return candidate
 
 
@@ -764,10 +762,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         verify_native_plugin_cache(
                             lock_dep,
                             install_path,
-                            # The materialized replay image, not the link frame (#3901).
-                            replay_path=install_path,
+                            replay_path=install_path,  # the replay image, not the link (#3901)
                             live_modules=live_modules_dir,
                             scratch_root=scratch_root,
+                            lockfile=lock,
                         )
                         if identity := result.get("codex_source_identity"):
                             from apm_cli.codex_plugins.registrar import verify_codex_source_identity

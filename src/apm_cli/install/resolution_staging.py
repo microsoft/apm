@@ -580,7 +580,7 @@ class ResolutionStagingSession:
         ``apm_modules`` walk).
         """
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-        from apm_cli.install.nested_packages import locked_hash_exclusions
+        from apm_cli.install.nested_packages import locked_hash_exclusions, matches_locked_hash
         from apm_cli.utils.content_hash import compute_package_hash
 
         try:
@@ -600,7 +600,7 @@ class ResolutionStagingSession:
             if not dep.content_hash or destination.is_symlink() or not destination.is_dir():
                 return False
             try:
-                return digest(dep, destination) == dep.content_hash
+                return matches_locked_hash(destination, dep, lock)
             except Exception:
                 return False  # unreadable: never proven redeployed
 
@@ -612,10 +612,10 @@ class ResolutionStagingSession:
                 try:
                     if stream not in seen:
                         seen[stream] = digest(dep, slot)
+                    if matches_locked_hash(slot, dep, lock, digest=seen[stream]):
+                        return True
                 except Exception:
                     return True  # unreadable: never proven obsolete
-                if seen[stream] == dep.content_hash:
-                    return True
             return False
 
         modules = ensure_path_within(self._modules_dir, self._modules_dir)

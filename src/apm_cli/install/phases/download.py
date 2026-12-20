@@ -17,7 +17,7 @@ loop is the source of truth for error reporting.
 from __future__ import annotations
 
 import builtins
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -55,8 +55,6 @@ def run(ctx: InstallContext) -> None:
     # Phase 4 (#171): Parallel package downloads using ThreadPoolExecutor
     # Pre-download all non-cached packages in parallel for wall-clock speedup.
     # Results are stored and consumed by the sequential integration loop below.
-    from concurrent.futures import ThreadPoolExecutor
-    from concurrent.futures import as_completed as _futures_completed
 
     _pre_download_results = {}  # dep_key -> PackageInfo
     _need_download = []
@@ -121,17 +119,37 @@ def run(ctx: InstallContext) -> None:
         _need_download.append((_pd_ref, _pd_path, _pd_dlref))
 
     # A copy nested in a package fetched again is replaced with it (#7330): it is
-    # proved and materialized again after its outer package, never reused here.
+    # proved and materialized again after its outer package, never reused here, and
+    # the outer package's notice covers it (no mismatch of its own to report).
     _refetched = [_pd_path for _pd_ref, _pd_path, _pd_dlref in _need_download]
     for _pd_key, _pd_path in _reused:
         if any(folder in _pd_path.parents for folder in _refetched):
             ctx.content_hash_verified_deps.discard(_pd_key)
+            ctx.cache_mismatch_reported.add(_pd_key)
 
     if _need_download and parallel_downloads > 0:
+        from apm_cli.install.nested_packages import download_waves
+
         _max_workers = min(parallel_downloads, len(_need_download))
-        with ThreadPoolExecutor(max_workers=_max_workers) as _executor:
+        _keys = [_pd_ref.get_unique_key() for _pd_ref, _pd_path, _pd_dlref in _need_download]
+        for _wave in download_waves(ctx, _keys):
+            _batch = [_need_download[i] for i in _wave]
+            _pre_download_results.update(_fetch_wave(ctx, downloader, _batch, _max_workers))
+
+    ctx.pre_download_results = _pre_download_results
+    ctx.pre_downloaded_keys = builtins.set(_pre_download_results.keys())
+
+
+def _fetch_wave(ctx: InstallContext, downloader: Any, batch: list, max_workers: int) -> dict:
+    """Fetch *batch* in parallel; failures stay silent for the sequential loop to retry."""
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import as_completed as _futures_completed
+
+    _pre_download_results: dict[str, Any] = {}
+    if batch:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(batch))) as _executor:
             _futures = {}
-            for _pd_ref, _pd_path, _pd_dlref in _need_download:
+            for _pd_ref, _pd_path, _pd_dlref in batch:
                 _pd_disp = str(_pd_ref) if _pd_ref.is_virtual else _pd_ref.repo_url
                 _pd_short = _pd_disp.split("/")[-1] if "/" in _pd_disp else _pd_disp
                 _pd_key = _pd_ref.get_unique_key()
@@ -156,9 +174,7 @@ def run(ctx: InstallContext) -> None:
                     if ctx.tui is not None:
                         ctx.tui.task_failed(_pd_key)
                     # Silent: sequential loop below will retry and report errors
-
-    ctx.pre_download_results = _pre_download_results
-    ctx.pre_downloaded_keys = builtins.set(_pre_download_results.keys())
+    return _pre_download_results
 
 
 def _report_cache_mismatch(ctx: InstallContext, dep_key: str, locked_dep, path) -> None:

@@ -113,18 +113,13 @@ class LockEvidence:
     def content_matches(self, row: LockedDependency) -> bool:
         if not self.installed(row):
             return True
-        from ..install.nested_packages import locked_hash_exclusions
-        from ..utils.content_hash import compute_package_hash, same_package_digest
+        from ..install.nested_packages import matches_locked_hash
 
         try:
             path = row.to_dependency_ref().get_install_path(self._modules_dir)
-            exclude = locked_hash_exclusions(row, self._lock)
-            observed = compute_package_hash(
-                path, exclude=exclude, framed=getattr(row, "content_hash_framed", True)
-            )
+            return matches_locked_hash(path, row, self._lock)
         except (OSError, ValueError):
             return False
-        return same_package_digest(observed, row.content_hash or "")
 
 
 def required_presence_graph(

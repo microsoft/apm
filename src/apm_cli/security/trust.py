@@ -1941,17 +1941,10 @@ def installed_content_matches_lock(
     expected = getattr(locked_dependency, "content_hash", None)
     if locked_dependency is None or not expected or locked_dependency.is_local_source:
         return True
-    from apm_cli.install.nested_packages import locked_hash_exclusions
-    from apm_cli.utils.content_hash import verify_package_hash
+    from apm_cli.install.nested_packages import matches_locked_hash
 
-    excluded = locked_hash_exclusions(locked_dependency, lockfile)
     try:
-        return verify_package_hash(
-            package_dir,
-            expected,
-            exclude=excluded,
-            framed=getattr(locked_dependency, "content_hash_framed", True),
-        )
+        return matches_locked_hash(package_dir, locked_dependency, lockfile)
     except (OSError, ValueError):
         return False
 
