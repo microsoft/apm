@@ -73,17 +73,26 @@ def _tree(root: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("package", ["p-exec", "p-lsp"], ids=["mcp", "lsp"])
-@pytest.mark.parametrize("owned", [True, False], ids=["owned-name", "free-name"])
+@pytest.mark.parametrize(
+    ("package", "owned", "targets"),
+    [
+        pytest.param("p-exec", True, ("copilot",), id="owned-name-mcp"),
+        pytest.param("p-exec", True, ("claude", "copilot"), id="owned-name-mcp-two-targets"),
+        pytest.param("p-lsp", True, ("copilot",), id="owned-name-lsp"),
+        pytest.param("p-exec", False, ("copilot",), id="free-name-mcp"),
+        pytest.param("p-lsp", False, ("copilot",), id="free-name-lsp"),
+    ],
+)
 def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     lifecycle_world: World,  # noqa: F811
     package: str,
     owned: bool,
+    targets: tuple[str, ...],
 ) -> None:
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    data["targets"] = ["copilot"]
+    data["targets"] = list(targets)
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     if owned:
         _trust(world, world.packages[f"{package}:git"].spec)
