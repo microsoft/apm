@@ -5,6 +5,7 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
+import itertools
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -308,12 +309,21 @@ class CopilotClientAdapter(MCPClientAdapter):
 
     def _note_unwritten_overlay(self, server_config) -> None:
         """Note the apm.yml ``env:`` values written as a runtime reference (#7203)."""
-        env = server_config.get("env") if isinstance(server_config, dict) else None
-        if not isinstance(env, dict):
+        if not isinstance(server_config, dict):
             return
+        env = server_config.get("env")
+        written = dict(env) if isinstance(env, dict) else {}
+        # A Docker package carries the value as a ``-e NAME=value`` argument.
+        args = server_config.get("args")
+        if isinstance(args, list):
+            for flag, item in itertools.pairwise(args):
+                if flag in ("-e", "--env") and isinstance(item, str) and "=" in item:
+                    name, _, value = item.partition("=")
+                    written.setdefault(name, value)
         for name, value in getattr(self, "_authored_env", {}).items():
-            if name in env and env[name] != str(value) and not _ENV_VAR_RE.search(str(value)):
-                type(self)._unwritten_overlay_keys.add(name)
+            if name in written and written[name] != str(value):
+                if not _ENV_VAR_RE.search(str(value)):
+                    type(self)._unwritten_overlay_keys.add(name)
 
     @classmethod
     def emit_install_run_summary(cls):
