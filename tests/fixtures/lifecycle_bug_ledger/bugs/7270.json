@@ -1,5 +1,6 @@
 {
   "issue": 7270,
+  "pr": 7275,
   "fixed_in": "Unreleased",
   "summary": "apm install wrote a Gemini BeforeTool or AfterTool hook with the matcher copied unchanged, so a guard on Bash, Edit, Read, Write, Glob, Grep or LS never matched Gemini CLI's tools (its shell tool is run_shell_command) and never ran. Gemini matchers are now translated name by name, as Gemini CLI's own hook migration translates them.",
   "failure_modes": [
