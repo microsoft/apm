@@ -650,7 +650,9 @@ def export_patch(out_dir: str, dry_run: bool, keep: bool, verbose: bool) -> None
     try:
         from ..install.locking import lifecycle_operation
 
-        with lifecycle_operation() if not dry_run else nullcontext():
+        with (
+            lifecycle_operation(nested_command="apm export-patch") if not dry_run else nullcontext()
+        ):
             _run_export_patch(logger, out_dir, dry_run, verbose, keep=keep)
     except SystemExit:
         raise

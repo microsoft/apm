@@ -256,6 +256,37 @@ def keep_project(project: tuple[Path, Path]) -> Path:
     return root
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_nested_export_refuses_without_waiting_but_preview_stays_available(
+    keep_project: Path, monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    from apm_cli.install import locking
+
+    lock = locking.deployment_root_lock()
+    attempts = []
+
+    def busy(*, timeout):
+        attempts.append(timeout)
+        raise locking.Timeout(lock.lock_file)
+
+    monkeypatch.setenv(locking.LIFECYCLE_LOCK_HOLDER_ENV, "12345")
+    monkeypatch.setattr(lock, "acquire", busy)
+    manifest = keep_project / "apm.yml"
+    original = manifest.read_bytes()
+    args = ["export-patch", "--keep"] if keep else ["export-patch"]
+    result = _run(args)
+    assert result.exit_code == 1, result.output
+    assert attempts == [0]
+    assert "process 12345" in result.output
+    assert "run 'apm export-patch' again" in " ".join(result.output.split())
+
+    preview = _run([*args, "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    assert attempts == [0]
+    assert manifest.read_bytes() == original
+    assert not (keep_project / "patches").exists()
+
+
 def test_keep_registers_once_and_refuses_changed_reexport(keep_project: Path) -> None:
     root = keep_project
     manifest = root / "apm.yml"

@@ -1065,6 +1065,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/export_patch.py::export_patch | apm export-patch",
+      "command": "apm export-patch",
+      "placeholders": [],
+      "step": "J12:2",
+      "outcome": "the export writes patches/lifecycle__p-skill@v1.0.0.patch for the edited skill"
+    },
+    {
       "id": "src/apm_cli/commands/find.py::find | apm compile",
       "command": "apm compile",
       "placeholders": []
