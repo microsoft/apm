@@ -406,13 +406,21 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-    from apm_cli.claude_plugins.admission import plan_native_claude_plugin
+    from apm_cli.claude_plugins.admission import (
+        note_marketplace_provenance,
+        plan_native_claude_plugin,
+    )
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
+    note_marketplace_provenance(
+        package_info,
+        getattr(ctx, "marketplace_provenance", None),
+        getattr(ctx, "existing_lockfile", None),
+    )
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name
     )

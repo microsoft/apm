@@ -733,3 +733,55 @@ def test_a_packed_hookless_plugin_reads_its_sealed_root_manifest(tmp_path: Path)
     assert json.loads(admitted.read_text(encoding="utf-8"))["name"] == "hl-pack"
     assert claude_manifest_path(tampered) is None
     assert claude_manifest_path(foreign) is None
+
+
+@pytest.mark.parametrize(
+    ("declared", "native"),
+    [
+        ("local-path", True),
+        ("git", False),
+        ("marketplace-resolved", False),
+        ("marketplace-locked", False),
+    ],
+)
+def test_only_a_local_packed_bundle_loads_natively_at_project_scope(
+    tmp_path: Path, declared: str, native: bool
+) -> None:
+    """D6 = B (QL 03:07): a sealed root plugin.json makes an `apm pack` bundle native
+    at project scope only for a local source (`apm install <bundle>`, a declared
+    `path:`); a git or marketplace dependency, a local catalog's entry included,
+    keeps the route main gives it."""
+    from apm_cli.claude_plugins.admission import (
+        native_claude_harnesses,
+        note_marketplace_provenance,
+    )
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    root = _packed_hookless(tmp_path / "bundle")
+    if declared == "git":
+        reference = DependencyReference.parse("acme/plugins/hl-pack")
+    else:
+        reference = DependencyReference(
+            repo_url="_local/bundle", is_local=True, local_path=str(root), source="local"
+        )
+    info = PackageInfo(
+        package=APMPackage(name="hl-pack", version="1.0.0"),
+        install_path=root,
+        package_type=PackageType.MARKETPLACE_PLUGIN,
+        dependency_ref=reference,
+    )
+    key = reference.get_unique_key()
+    if declared == "marketplace-resolved":
+        note_marketplace_provenance(info, {key: {"discovered_via": "mkt"}}, None)
+    elif declared == "marketplace-locked":
+        lock = SimpleNamespace(get_dependency=lambda k: SimpleNamespace(discovered_via="mkt"))
+        note_marketplace_provenance(info, None, lock)
+
+    harnesses = native_claude_harnesses(
+        info,
+        targets=[SimpleNamespace(name="claude")],
+        scope=InstallScope.PROJECT,
+        skill_subset=None,
+    )
+
+    assert bool(harnesses) is native, harnesses

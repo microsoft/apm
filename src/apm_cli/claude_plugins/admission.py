@@ -667,6 +667,19 @@ def native_claude_harnesses(
     return harnesses
 
 
+def note_marketplace_provenance(package_info: Any, provenance: Any, lockfile: Any) -> None:
+    """Mark *package_info*'s reference as marketplace-resolved when this install's
+    marketplace provenance or its lock row records the marketplace that chose it: a
+    local catalog resolves to a plain local path (QL 03:07)."""
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not getattr(reference, "is_local", False):
+        return
+    key = reference.get_unique_key()
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if key in (provenance or {}) or getattr(row, "discovered_via", None):
+        reference.marketplace_resolved = True
+
+
 def is_local_source(package_info: PackageInfo) -> bool:
     """Whether *package_info* comes from a local path (``apm install <bundle>`` or a
     declared ``path:``): only there does an ``apm pack`` bundle's sealed root
@@ -677,7 +690,9 @@ def is_local_source(package_info: PackageInfo) -> bool:
         return False
     # A marketplace entry resolved to a local folder is still marketplace-declared.
     return not (
-        getattr(reference, "is_marketplace", False) or getattr(reference, "marketplace_name", None)
+        getattr(reference, "is_marketplace", False)
+        or getattr(reference, "marketplace_resolved", False)
+        or getattr(reference, "marketplace_name", None)
     )
 
 
