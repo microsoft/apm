@@ -157,19 +157,22 @@ def test_a_bundle_install_names_the_user_wide_config_and_its_manual_removal(
     assert self_config.read_bytes() == original, _evidence(again)
 
 
+@pytest.mark.parametrize("target", sorted(_USER_WIDE))
 def test_the_apm_yml_route_names_the_user_wide_config(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """The same line, without the bundle remedy, for a server declared in apm.yml."""
     world = _World(tmp_path, apm_binary_path)
-    self_config, _original = world.seed_user_config("windsurf")
-    world.manifest(world.consumer, "consumer", ["windsurf"], [{**_SERVER, "args": ["--stdio"]}])
+    self_config, _original = world.seed_user_config(target)
+    world.manifest(world.consumer, "consumer", [target], [{**_SERVER, "args": ["--stdio"]}])
 
     result = world.run(world.consumer, "install", "--policy", str(world.policy))
 
     assert result.returncode == 0, _evidence(result)
     output = _words(result)
-    notice = f"[!] {_LEAD} {self_config.absolute().as_posix()} (mcpServers: srv)."
+    assert "enforcement=block" in output, _evidence(result)
+    _relative, key = _USER_WIDE[target]
+    notice = f"[!] {_LEAD} {self_config.absolute().as_posix()} ({key}: srv)."
     assert output.count(_LEAD) == 1, _evidence(result)
     assert notice in output, _evidence(result)
     assert _BUNDLE_TAIL not in output, _evidence(result)
