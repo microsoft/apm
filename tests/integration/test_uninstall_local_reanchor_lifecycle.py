@@ -24,7 +24,9 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import (
+    NO_POLICY,
     ReplayWorld,
+    apm_package,
     lock_bytes,
     tree_digest,
 )
@@ -1519,3 +1521,75 @@ def test_a_changed_legacy_plugin_survivor_still_refuses_a_reanchor(
     )
 
     _assert_refused_before_any_write(world, "changed since it was installed")
+
+
+def _declared_bundle_world(tmp_path: Path, apm_binary_path: Path, archive: bool) -> ReplayWorld:
+    """p-parent and p-parent2 -> ../p-child, p-doc, and a packed bundle declared by path."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    producer = world.sources / "bundler"
+    apm_package(producer, "bundler")
+    write(
+        producer / "apm.yml",
+        "name: bundler\nversion: 1.0.0\ndescription: b\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    out = tmp_path / "out"
+    world.apm("pack", "-o", str(out), *(("--archive",) if archive else ()), cwd=producer)
+    bundle = out / ("bundler-1.0.0.zip" if archive else "bundler-1.0.0")
+    assert bundle.exists()
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "p-child", "p-child")
+    _skill_package(vendor / "p-parent", "p-parent", ("../p-child",))
+    _skill_package(vendor / "p-parent2", "p-parent2", ("../p-child",))
+    write(vendor / "p-doc/apm.yml", "name: p-doc\nversion: 1.0.0\n")
+    write(
+        vendor / "p-doc/.apm/instructions/p-doc.instructions.md",
+        '---\napplyTo: "**"\n---\np-doc rules.\n',
+    )
+    direct = ["./vendor/p-parent", "./vendor/p-parent2", "./vendor/p-doc", str(bundle)]
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {"apm": direct},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent"
+    return world
+
+
+@pytest.mark.parametrize("archive", [True, False], ids=["archive", "folder"])
+def test_a_declared_bundle_leaves_the_uninstall_walk_complete(
+    tmp_path: Path, apm_binary_path: Path, archive: bool
+) -> None:
+    """A packed bundle declared in apm.yml is a node the walk reads, so an uninstall
+    re-anchors a shared child and the next uninstall removes its package whole."""
+    world = _declared_bundle_world(tmp_path, apm_binary_path, archive)
+    bundle_key = "_local/bundler-1.0.0" + (".zip" if archive else "")
+    bundle_row = _rows(world)[bundle_key]
+    assert bundle_row["deployed_files"], bundle_row
+
+    parent = world.apm("uninstall", "--verbose", "./vendor/p-parent")
+
+    output = " ".join((parent.stdout + parent.stderr).split())
+    assert "could not be verified" not in output, output
+    # An unchanged bundle is neither refreshed nor redeployed by an unrelated uninstall.
+    assert "Refreshed local package" not in output, output
+    assert _rows(world)[bundle_key] == bundle_row
+    for path in bundle_row["deployed_files"]:
+        assert (world.project / path).is_file(), path
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent2"
+    assert (world.project / ".agents/skills/p-child-skill/SKILL.md").is_file()
+
+    doc = world.apm("uninstall", "./vendor/p-doc")
+
+    output = " ".join((doc.stdout + doc.stderr).split())
+    assert "no resolvable source folder" not in output, output
+    assert not (world.project / "apm_modules/_local/p-doc").exists()
+    assert not (world.project / ".github/instructions/p-doc.instructions.md").exists()
+    assert "_local/p-doc" not in _rows(world)
+    world.apm("install", "--frozen")
+    world.audit_clean()
