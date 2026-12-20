@@ -152,7 +152,7 @@ _CELLS = pytest.mark.parametrize(
 
 
 @_CELLS
-def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
+def test_a_waiting_skill_deploys_nothing_from_its_folder(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(a) Parked: no file of the hooked skill's folder lands anywhere outside APM's
@@ -189,7 +189,7 @@ def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
 
 
 @_CELLS
-def test_an_approved_hooked_skill_deploys_its_whole_folder(
+def test_a_trusted_skill_deploys_its_whole_folder(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(b) After `apm approve`, the next install deploys every file of the hooked
@@ -217,7 +217,7 @@ def test_an_approved_hooked_skill_deploys_its_whole_folder(
 
 
 @_CELLS
-def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
+def test_a_skill_script_changed_after_trust_waits_again(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(c) A republished bundle whose hooked skill script changed is a new exact
@@ -252,7 +252,7 @@ def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
 
 
 @_CELLS
-def test_with_the_gate_off_a_hooked_skill_deploys_its_whole_folder(
+def test_with_the_gate_off_a_skill_deploys_its_whole_folder(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """Gate off: nothing waits; every file of both skill folders deploys with its bytes."""
