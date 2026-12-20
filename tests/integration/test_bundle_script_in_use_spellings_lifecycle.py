@@ -114,7 +114,7 @@ def test_uninstall_bundle_keeps_a_script_a_user_hook_in_another_target_runs(
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "uninstall", str(bundle), expect=None)
+    result = world.apm(consumer, "uninstall", "hookpkg", expect=None)
     text = output(result)
 
     assert (consumer / script).is_file(), f"uninstall removed a script a user hook runs:\n{text}"
