@@ -3,7 +3,9 @@
 ``policy/explicit_source.py`` owns the per-invocation explicit policy source
 and its tighten-only composition with discovered policy. Discovery composes
 through it exactly once; only the ``apm install`` / ``apm update`` ``--policy``
-option (commands/_helpers.py) binds the source; nothing else reads it.
+option (commands/_helpers.py) binds the source; nothing else reads it. Audit's
+replacing ``--policy`` (#7192) is bound only by ``apm audit --ci`` and reaches
+every reader through the one ``with_replacing_selection`` hook on discovery.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ _COMPOSE_CALL = re.compile(r"\bcompose_explicit_policy\(")
 _ACTIVE_READ = re.compile(r"\bactive_explicit_policy_source\(")
 _SCOPE_OPEN = re.compile(r"\bexplicit_policy_scope\(")
 _MERGE_CALL = re.compile(r"\binheritance\.merge_policies\(discovered\.policy, explicit\.policy\)")
+_AUDIT = "src/apm_cli/commands/audit.py"
+_REPLACING_HOOK = re.compile(r"^@with_replacing_selection\s*$")
+_REPLACING_USE = re.compile(r"\bwith_replacing_selection\b")
+_REPLACING_BIND = re.compile(r"\breplacing_policy_scope\(policy_source\)")
+_REPLACING_OPEN = re.compile(r"\breplacing_policy_scope\(")
 # The selected source per scope (#3703): only selected_source.py reads the
 # user-scope key, and discovery picks a scope's source through it alone.
 _SELECTED_OWNER = "src/apm_cli/policy/selected_source.py"
@@ -65,6 +72,7 @@ def check_explicit_policy_source_owner(provider: FactsProvider) -> tuple[Violati
                 "discover_policy_with_chain must compose the explicit source exactly once",
             )
         )
+    findings.extend(_replacing_selection_findings(provider, rule_id, discovery))
     others = _tree_python_paths(provider, _SOURCE_TREE, excluded=(_OWNER,))
     findings.extend(
         _banned(
@@ -89,6 +97,48 @@ def check_explicit_policy_source_owner(provider: FactsProvider) -> tuple[Violati
         )
     )
     return tuple(findings)
+
+
+def _replacing_selection_findings(
+    provider: FactsProvider, rule_id: str, discovery: tuple[tuple[int, str], ...]
+) -> list[Violation]:
+    """Audit binds its replacing --policy once; discovery hands it to every reader (#7192)."""
+    audit, audit_fail = _configured(provider, _AUDIT, rule_id)
+    findings: list[Violation] = list(audit_fail)
+    if _count_re(discovery, _REPLACING_HOOK) != 1:
+        findings.append(
+            _report(
+                rule_id,
+                _POLICY_DISCOVERY,
+                "discover_policy_with_chain must carry the with_replacing_selection hook "
+                "once, so every reader of an audit --policy run applies that policy",
+            )
+        )
+    if not audit_fail and _count_re(audit, _REPLACING_BIND) != 1:
+        findings.append(
+            _report(
+                rule_id,
+                _AUDIT,
+                "apm audit --ci must bind its --policy with replacing_policy_scope once",
+            )
+        )
+    tree = _tree_python_paths(provider, _SOURCE_TREE, excluded=(_OWNER,))
+    for pattern, allowed, message in (
+        (_REPLACING_USE, (_POLICY_DISCOVERY,), "Only policy discovery applies the replacing hook"),
+        (_REPLACING_OPEN, (_AUDIT,), "Only apm audit --ci binds a replacing policy source"),
+    ):
+        findings.extend(
+            _banned(
+                provider,
+                rule_id=rule_id,
+                paths=tuple(path for path in tree if path not in allowed),
+                pattern=pattern,
+                message=message,
+                configured=False,
+                respect_exempt=False,
+            )
+        )
+    return findings
 
 
 def check_user_policy_source_scope(provider: FactsProvider) -> tuple[Violation, ...]:
