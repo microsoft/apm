@@ -64,11 +64,35 @@ def policy_get(
     if route is not EgressRoute.DIRECT:
         raise requests.RequestException(f"policy fetch route is {route.value}")
     url, url_credentials = split_url_credentials(url)
+    host, silent = _silent_policy_hosts(url)
+    if host in silent:
+        # This host already let one request run into the timeout in this command
+        # (#7222): fail the same way at once instead of waiting for it again.
+        raise requests.exceptions.ConnectTimeout(f"{host} did not answer earlier in this command")
     _announce_direct_policy_route(url)
-    return unfollowed_redirect_request(
-        "GET",
-        url,
-        headers={**(headers or {}), **url_credentials},
-        ambient_credentials=ambient_credentials,
-        timeout=POLICY_FETCH_TIMEOUT,
-    )
+    try:
+        return unfollowed_redirect_request(
+            "GET",
+            url,
+            headers={**(headers or {}), **url_credentials},
+            ambient_credentials=ambient_credentials,
+            timeout=POLICY_FETCH_TIMEOUT,
+        )
+    except requests.exceptions.Timeout:
+        silent[host] = True
+        raise
+
+
+def _silent_policy_hosts(url: str) -> tuple[str, dict[str, bool]]:
+    """*url*'s host and the hosts that timed out on a policy fetch in this command.
+
+    Only a timeout is remembered: a refused connection fails fast already, and
+    nothing is remembered across commands (outside a command the record is empty).
+    """
+    from urllib.parse import urlsplit
+
+    from ..core.invocation_memo import invocation_memo
+
+    host = (urlsplit(url).hostname or "").lower()
+    memo = invocation_memo("policy-silent-hosts")
+    return host, memo if memo is not None else {}
