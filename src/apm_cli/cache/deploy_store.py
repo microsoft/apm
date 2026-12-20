@@ -461,6 +461,8 @@ def replay_mode_matches(record: dict, rel: str, mode: int | None) -> bool:
     any other file a plain one: a mode the user changed takes the full run, and a
     replay never changes a mode either way (#7352).
     """
+    if os.name == "nt":
+        return True  # no POSIX modes: a replay there judges bytes only, as before #7352
     modes = record.get("modes") or {}
     if rel in modes:
         return mode == modes[rel]
