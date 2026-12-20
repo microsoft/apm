@@ -15,6 +15,7 @@ bundle with no other owner installs as on main.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -83,7 +84,8 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    data["targets"] = ["claude", "copilot"]
+    # Claude loads a packed bundle natively (#7186): the loose route runs for Copilot.
+    data["targets"] = ["copilot"]
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     if owned:
         _trust(world, world.packages[f"{package}:git"].spec)
@@ -102,6 +104,55 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
         return
     assert result.returncode == 1, _evidence(result)
     assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
+    assert after == before, sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    audit = _apm(world, "audit", "--ci")
+    frozen = _apm(world, "install", "--frozen")
+    assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
+    assert _tree(world.project) == before
+
+
+def _other_bundle(world: World) -> str:
+    """p-exec repacked as ``p-other``: another package declaring the same MCP server name."""
+    from tests.lifecycle.world.builder import _pack_bundle
+
+    source = world.root / "authored-p-other"
+    shutil.copytree(world.root / "packages" / "p-exec", source)
+    manifest = source / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["name"] = "p-other"
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return _pack_bundle(source, world.root / "bundles-p-other", world.env).as_posix()
+
+
+@pytest.mark.parametrize("variant", ["same-name", "other-name"])
+def test_a_native_bundle_whose_mcp_server_name_is_owned_elsewhere_changes_nothing(
+    lifecycle_world: World,  # noqa: F811
+    variant: str,
+) -> None:
+    """With a Claude target the bundle loads natively (#7186); the same owner refuses it first.
+
+    Nothing is declared to Claude or written: the git dependency keeps its
+    server entry, the lock and apm.yml are unchanged, and audit and --frozen agree.
+    """
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = ["claude", "copilot"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _trust(world, world.packages["p-exec:git"].spec)
+    bundle = (
+        world.packages["p-exec:bundle"].spec if variant == "same-name" else _other_bundle(world)
+    )
+    before = _tree(world.project)
+    assert "p-exec-mcp" in (world.project / ".mcp.json").read_text(encoding="utf-8")
+
+    result = _apm(world, "install", bundle)
+
+    assert result.returncode == 1, _evidence(result)
+    assert _CONFLICT["p-exec"] in result.stdout + result.stderr, _evidence(result)
+    after = _tree(world.project)
     assert after == before, sorted(
         name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
     )
