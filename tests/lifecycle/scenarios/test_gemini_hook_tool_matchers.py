@@ -171,3 +171,34 @@ def test_other_targets_write_the_matcher_they_wrote_before(
     files = sorted(lifecycle_world.project.glob(hook_glob))
     assert files, hook_glob
     assert [matcher for path in files for matcher in _matchers(path)] == expected
+
+
+def test_an_unattributed_translated_entry_of_a_denied_package_is_named(
+    lifecycle_world: World,
+) -> None:
+    """After ``apm deny``, a put-back ``run_shell_command`` entry is still the denied hook's."""
+    world = lifecycle_world
+    _, package = _install(world, "gemini", "PreToolUse", "Bash")
+    settings = world.project / ".gemini" / "settings.json"
+    deployed = json.loads(settings.read_text("utf-8"))
+    assert _matchers(settings) == ["run_shell_command"]
+    for argv in (["deny", str(package)], ["install"]):
+        result = driver.run(world, argv)
+        assert result.returncode == 0, result.stdout + result.stderr
+    retired = json.loads(settings.read_text("utf-8")) if settings.exists() else {}
+    assert not (retired.get("hooks") or {}).get("BeforeTool"), retired
+    (world.project / ".gemini" / "apm-hooks.json").unlink(missing_ok=True)
+    put_back = json.dumps(deployed, indent=2).encode("ascii")
+    settings.write_bytes(put_back)
+
+    install = driver.run(world, ["install"])
+    text = " ".join(f"{install.stdout} {install.stderr}".split())
+    assert install.returncode == 0, text
+    assert "Kept hook entry .gemini/settings.json: BeforeTool" in text, text
+    assert settings.read_bytes() == put_back
+
+    audit = driver.run(world, ["audit", "--ci"])
+    text = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, text
+    assert "hook-approval-pins" in text, text
+    assert ".gemini/settings.json: BeforeTool: hook entry of" in text, text
