@@ -823,7 +823,6 @@ class InstallService:
         include_dependency_mcp: bool = True,
     ) -> None:
         """Reject restored MCP drift before a package can activate native configuration."""
-        from apm_cli.core.remediation import scoped_command
         from apm_cli.install.errors import FrozenInstallError
         from apm_cli.integration.mcp_config_view import without_parked_notices
 
@@ -847,7 +846,7 @@ class InstallService:
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
-                    f"'{scoped_command('apm install --no-frozen')}' to record the intended "
+                    f"'{remediation.scoped_command('apm install --no-frozen')}' to record the intended "
                     "declarations. MCP configuration has not been activated."
                 ),
             )

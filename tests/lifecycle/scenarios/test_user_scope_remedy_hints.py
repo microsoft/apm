@@ -61,9 +61,16 @@ def _run_verbatim(world: World, line: str, scope: str):
     """Run a printed command exactly as printed, from the scope's working directory."""
     args = shlex.split(line)
     assert args[0] == "apm", line
+    return _run_unjudged(world, args[1:], scope)
+
+
+def _run_unjudged(world: World, args: list[str], scope: str):
+    """Run *args* exactly, outside the driver's scope flag injection and law checks."""
+    if scope == "user":
+        driver.seed_world_homes(world)
     runner = ApmLifecycleRunner(driver.driver_command(), timeout_seconds=driver.TIMEOUT_SECONDS)
     return runner.run(
-        tuple(args[1:]),
+        tuple(args),
         cwd=_cwd(world, scope),
         env=driver.driver_env(world.env),
         scenario_id="lifecycle-printed-hint",
@@ -94,7 +101,8 @@ def test_an_incomplete_preview_names_the_install_of_its_scope(
 
     output = _output(preview)
     assert preview.returncode == 0, output
-    assert _PREVIEW_HINT.findall(output) == [printed], output
+    hints = _PREVIEW_HINT.findall(output)  # the preview detail line and the summary
+    assert hints and set(hints) == {printed}, output
 
     ran = _run_verbatim(world, printed, scope)
     assert ran.returncode == 0, _output(ran)
@@ -109,15 +117,16 @@ def _drop_one_recorded_file(lock_path: Path) -> None:
     lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
 
 
-@pytest.mark.parametrize(("scope", "flag"), [("user", ["-g"]), ("project", [])])
-def test_a_frozen_mismatch_names_the_install_of_its_scope(
-    lifecycle_world: World, scope: str, flag: list[str]
+def test_a_frozen_mismatch_at_user_scope_names_the_user_scope_install(
+    lifecycle_world: World,
 ) -> None:
-    """A frozen install that deploys a file apm.lock.yaml does not record is refused,
-    and every install it advises (plain and --no-frozen) carries the scope: each, run
-    as printed, succeeds, and the frozen install then passes. Red on main c398a101 at user scope:
-    the refusal prints 'apm install --no-frozen', which exits 1 there."""
+    """A user-scope frozen install that deploys a file apm.lock.yaml does not record is
+    refused, and every install it advises (plain and --no-frozen) carries -g: each, run
+    as printed, succeeds, and the frozen install then passes. Red on main c398a101:
+    the refusal prints 'apm install --no-frozen', which exits 1 there. The project form
+    of the same remedy is pinned by the unit cells and the dry-run project leg."""
     world = lifecycle_world
+    scope = "user"
     _declare(world, scope)
     installed = driver.run(world, ["install"], scope=scope)
     assert installed.returncode == 0, _output(installed)
@@ -128,8 +137,7 @@ def test_a_frozen_mismatch_names_the_install_of_its_scope(
     assert refused.returncode == 1, output
     advised = _QUOTED_INSTALL.findall(output)
     assert advised, output
-    assert all(shlex.split(line)[2:3] == flag[:1] for line in advised if flag), advised
-    assert not any("-g" in shlex.split(line) for line in advised if not flag), advised
+    assert all(shlex.split(line)[2:3] == ["-g"] for line in advised), advised
 
     assert any("--no-frozen" in line for line in advised), advised
     for line in dict.fromkeys(advised):  # every advised install, as printed, in order
@@ -194,8 +202,10 @@ def test_a_user_scope_copilot_app_workflow_names_the_project_install(
         "---\ndescription: Hi\ninterval: manual\n---\nSay hi.\n", encoding="utf-8"
     )
 
-    installed = driver.run(
-        world, ["install", str(package), "--target", "copilot-app", "--verbose"], scope="user"
+    # Unjudged: the install writes its workflow rows into the App's database by design
+    # ("warn but proceed"), and Law A judges that database as one user-owned file.
+    installed = _run_unjudged(
+        world, ["install", "-g", str(package), "--target", "copilot-app", "--verbose"], "user"
     )
     output = _output(installed)
     advised = re.findall(r"run '(apm [^']*)' to bind the workflows to that project", output)

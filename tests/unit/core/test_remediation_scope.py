@@ -85,7 +85,7 @@ def test_the_user_scope_binding_ends_with_its_command(fail: bool) -> None:
 
     assert "'apm install -g'" in first.output
     assert second.output.strip() == "Run 'apm install' to generate apm.lock.yaml."
-    assert "Run 'apm install' to generate apm.lock.yaml." == LOCKFILE_MISSING.sentence()
+    assert LOCKFILE_MISSING.sentence() == "Run 'apm install' to generate apm.lock.yaml."
 
 
 def test_the_rendered_command_and_its_json_agree_at_user_scope() -> None:
