@@ -1290,6 +1290,8 @@ class SourceMachine(MachineBase):
           installed again as its hint says after the deny: the p-exec bundle's hook
           file shares the p-exec package's name), then the approvals are withdrawn
           from apm.yml; the install retires what they allowed.
+        No step denies a local bundle's key, so --all's skip-a-denied-bundle rule
+        (#7371) is covered by test_approve_all_keeps_a_denied_bundle_denied, not here.
         """
         saved = self.bench.manifest().get("executables")
         decisions = self.model.decisions
