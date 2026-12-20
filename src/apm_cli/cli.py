@@ -1065,13 +1065,6 @@ def _record_interrupt() -> None:
     request_termination()
 
 
-def _quiet_dropped_interrupt(unraisable: Any) -> None:
-    """A ``KeyboardInterrupt`` Python could not raise (inside a callback or finalizer)
-    prints nothing: it is recorded and raised again at the next safe point (#7235)."""
-    if not isinstance(getattr(unraisable, "exc_value", None), KeyboardInterrupt):
-        sys.__unraisablehook__(unraisable)
-
-
 def _raise_deferred_termination() -> None:
     """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
     termination = sys.modules.get("apm_cli.core.termination")
@@ -1084,13 +1077,18 @@ def _raise_deferred_termination() -> None:
 def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
 
-    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
-    (a background job) stays ignored.
+    Ctrl+C is routed only while Python's own handler, or the entrypoint's early one
+    (#7274), holds it: an ignored SIGINT (a background job) stays ignored.
     """
+    early = getattr(sys.modules.get("apm_cli.entrypoint"), "_early_interrupt", None)
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        current = signal.getsignal(signal.SIGINT)
+        if current is signal.default_int_handler or (early is not None and current is early):
             signal.signal(signal.SIGINT, _interrupt_on_sigint)
+            # The one dropped-interrupt policy, the entrypoint's (sys only, installed first).
+            from apm_cli.entrypoint import _quiet_dropped_interrupt
+
             sys.unraisablehook = _quiet_dropped_interrupt
 
 

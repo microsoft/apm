@@ -1,0 +1,20 @@
+{
+  "issue": 7274,
+  "pr": 7299,
+  "fixed_in": "Unreleased",
+  "summary": "A Ctrl-C that landed while the CLI's modules were still importing, before APM routed Ctrl+C, was handled by Python's default handler; inside an import-lock callback Python dropped it ('Exception ignored in ...') and the command completed with exit 0. The entrypoint now routes Ctrl+C through the termination record as its first step (entrypoint._route_interrupt_early, before any other import; the request is recorded in core/termination), only over Python's own handler, so a dropped interrupt is raised again at the next safe point or as the command ends and the command ends 'Aborted!'; an ignored SIGINT stays ignored.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_progress_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_interrupt_lifecycle.py::test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install[during-startup]",
+    "tests/integration/test_install_interrupt_lifecycle.py::test_an_ignored_ctrl_c_stays_ignored_from_the_first_statement"
+  ],
+  "why_missed": "The #7235 cells dropped the interrupt inside a callback only after the CLI had installed its handler (at the install transaction and at close); no cell dropped one during the startup imports, where Python's default handler still held SIGINT.",
+  "negative_control": "mutation: entrypoint.main skips _route_interrupt_early() -> test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install[during-startup] red (the install completes with exit 0 and stderr shows 'Exception ignored in')"
+}
