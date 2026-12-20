@@ -559,7 +559,6 @@ def withheld_plugin_root_skills(
     """
     from ..claude_plugins.admission import claude_manifest_path
     from ..models.validation import PackageType
-    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
 
     # Only a Claude plugin can be such a bundle: any other package costs no probe.
     if user_scope or package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
@@ -567,6 +566,8 @@ def withheld_plugin_root_skills(
     root = Path(package_info.install_path)
     if claude_manifest_path(root) is None:
         return frozenset()
+    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
+
     skills = root / "skills"
     withheld = set()
     for skill in sorted(skills.iterdir()) if skills.is_dir() else ():

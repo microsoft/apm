@@ -1004,8 +1004,6 @@ def _package_manifest_path(
 ) -> Path:
     """Resolve a locked package's canonical current manifest path."""
     if dependency.source == "local":
-        from apm_cli.install.local_archive_source import extracted_archive_root, is_local_archive
-
         package_dir = resolve_local_dep_dir(
             dependency,
             lockfile,
@@ -1015,8 +1013,14 @@ def _package_manifest_path(
         )
         # One stat answers both questions: a bundle archive reads from its extracted root.
         single_file = package_dir.is_file()
-        if single_file and is_local_archive(package_dir):
-            package_dir, single_file = extracted_archive_root(package_dir), False
+        if single_file:
+            from apm_cli.install.local_archive_source import (
+                extracted_archive_root,
+                is_local_archive,
+            )
+
+            if is_local_archive(package_dir):
+                package_dir, single_file = extracted_archive_root(package_dir), False
         if single_file:
             from tempfile import TemporaryDirectory
 

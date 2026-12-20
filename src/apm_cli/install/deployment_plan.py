@@ -414,12 +414,20 @@ def _admitted_or_main_route(native: Any, package_info: Any) -> Any:
 def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name):
     """A loose project install of a packed bundle withholds its plugin-root skills."""
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.bundle_route import withheld_plugin_root_skills
+    from apm_cli.models.validation import PackageType
 
     # A native plugin withholds nothing; nor does an audit replay of the loose install
-    # the lock records (Regent A): it judges that deployment as it is.
+    # the lock records (Regent A): it judges that deployment as it is. Only a project
+    # install of a Claude plugin can be such a bundle: nothing else loads the route.
     if native_plugin is not None or getattr(package_info, "replay_route_switch", False):
         return frozenset()
+    if (
+        scope is InstallScope.USER
+        or package_info.package_type is not PackageType.MARKETPLACE_PLUGIN
+    ):
+        return frozenset()
+    from apm_cli.install.bundle_route import withheld_plugin_root_skills
+
     return withheld_plugin_root_skills(
         package_info,
         user_scope=scope is InstallScope.USER,
