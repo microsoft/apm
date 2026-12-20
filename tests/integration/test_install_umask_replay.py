@@ -2,9 +2,10 @@
 
 A package deploys skill files copied from the git cache (``0o644``) and rendered
 files (``0o666``), each under the umask. ``cache/deploy_store.replayable_file_modes``
-owns the modes a deploy record binds. A file a replay restores is written
-``0o666 & ~umask`` and never gains an exec bit; a package with an executable file
-stays on the full run (#7352).
+owns the modes a deploy record binds. Under umask 0022 a replay restores a missing
+file with the full run's mode; under 0002 a record serves only the no-op path and
+a missing file takes the full run (``replay_restores_files``). A package with an
+executable file stays on the full run (#7352).
 """
 
 from __future__ import annotations
@@ -26,43 +27,6 @@ pytestmark = [
     pytest.mark.promise("P-LAW-replay.equals_full_run"),
     pytest.mark.skipif(sys.platform != "linux", reason="POSIX deployment modes"),
 ]
-
-
-@pytest.mark.parametrize("mask", [0o022, 0o002], ids=["0022", "0002"])
-def test_second_install_replays_copied_files(tmp_path: Path, apm_wheel_binary: Path, mask: int):
-    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
-    project = tree.project
-
-    def snapshot():
-        return {
-            path.relative_to(project): (path.read_bytes(), path.stat().st_mode)
-            for path in project.rglob("*")
-            if path.is_file()
-        }
-
-    with serve_offline(tree, tmp_path / "world") as world:
-
-        def install():
-            # Run the wheel's CLI directly so the outer verdict cache cannot
-            # satisfy this check in place of the package replay path.
-            result = subprocess.run(
-                [str(apm_wheel_binary.with_name("python")), "-m", "apm_cli.cli", "install"],
-                cwd=project,
-                env={**world.env, "APM_INSTALL_FAST_PATH": "trace"},
-                umask=mask,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            assert result.returncode == 0, result.stdout + result.stderr
-            return result.stderr
-
-        install()
-        before = snapshot()
-        assert Path("apm.lock.yaml") in before
-        trace = install()
-        assert snapshot() == before
-        assert "install fast path: no-op (desired state already deployed)" in trace, trace
 
 
 _FAST = "[i] install fast path: "
@@ -104,9 +68,43 @@ def _records(cache: Path) -> int:
     return sum(1 for _ in (cache / "deploy_v1" / "records").rglob("*.json"))
 
 
+def _snapshot(project: Path) -> dict[str, tuple[bytes, int]]:
+    return {
+        path.relative_to(project).as_posix(): (path.read_bytes(), path.stat().st_mode)
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+
 @pytest.mark.requires_apm_binary
 @pytest.mark.parametrize("umask", ["0022", "0002"])
-def test_deleted_deployed_files_replay_from_the_store_under_either_umask(
+def test_second_install_replays_copied_files(
+    apm_binary_path: Path, tmp_path: Path, umask: str
+) -> None:
+    """The package records serve an unchanged install even without the run's
+    attested record (another checkout, or verdict records cleared)."""
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
+    with serve_offline(tree, tmp_path / "world") as world:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+
+        assert _install(apm_binary_path, project, world.env, umask).startswith("full run")
+        before = _snapshot(project)
+        assert "apm.lock.yaml" in before
+        # Without this the attested record answers first and no package record is read.
+        verdicts = world.apm_home / "verdicts"
+        assert verdicts.is_dir(), sorted(p.name for p in world.apm_home.iterdir())
+        shutil.rmtree(verdicts)
+        assert _records(world.cache_dir) == len(_deployed(project))
+        decision = _install(apm_binary_path, project, world.env, umask)
+
+        assert decision == "no-op (desired state already deployed)", decision
+        assert _snapshot(project) == before
+
+
+@pytest.mark.requires_apm_binary
+@pytest.mark.parametrize("umask", ["0022", "0002"])
+def test_deleted_deployed_files_return_with_the_full_run_modes_under_either_umask(
     apm_binary_path: Path, tmp_path: Path, umask: str
 ) -> None:
     mask = int(umask, 8)
@@ -120,20 +118,25 @@ def test_deleted_deployed_files_replay_from_the_store_under_either_umask(
         paths = sorted(rel for rels in deployed.values() for rel in rels)
         full = _state(project, paths)
         # Copied skills and rendered files: both modes APM writes, no exec bit.
-        assert {mode for _data, mode in full.values()} <= {0o644 & ~mask, 0o666 & ~mask}
+        modes = {mode for _data, mode in full.values()}
+        assert modes <= {0o644 & ~mask, 0o666 & ~mask}
+        assert 0o644 & ~mask in modes, sorted(map(oct, modes))
         assert _records(world.cache_dir) == len(deployed)
 
         for rel in paths:
             (project / rel).unlink()
         decision = _install(apm_binary_path, project, world.env, umask)
 
-        assert decision == f"applied a verified diff ({len(paths)} files)"
         restored = _state(project, paths)
-        assert {rel: data for rel, (data, _m) in restored.items()} == {
-            rel: data for rel, (data, _m) in full.items()
-        }
+        # Bytes and modes equal the full run's, whichever path restored them.
+        assert restored == full
+        if umask == "0022":
+            assert decision == f"applied a verified diff ({len(paths)} files)"
+        else:
+            # Under 0002 a record cannot tell a copied 0o644 file from a rendered
+            # 0o664 one, so it serves only the no-op path: the full run restores.
+            assert decision == "full run (restored mode not reproducible)", decision
         for rel, (_data, mode) in restored.items():
-            assert mode == 0o666 & ~mask, (rel, oct(mode))
             assert not mode & 0o111, rel
 
         assert _install(apm_binary_path, project, world.env, umask).startswith("no-op")

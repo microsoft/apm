@@ -2,7 +2,7 @@
   "issue": 7351,
   "pr": 7363,
   "fixed_in": "Unreleased",
-  "summary": "Under umask 0002 an unchanged install repeated the full run because copied files retained mode 0644 instead of the expected 0664. The modes a deploy record binds have one owner, cache/deploy_store.replayable_file_modes() ({0o644, 0o666} & ~umask); a file the replay restores is written 0o666 & ~umask and never gains an exec bit, and a package with an executable file stays on the full run (#7352).",
+  "summary": "Under umask 0002 an unchanged install repeated the full run because copied files retained mode 0644 instead of the expected 0664. The modes a deploy record binds have one owner, cache/deploy_store.replayable_file_modes() ({0o644, 0o666} & ~umask). A replay restores a missing file only while that set holds one mode (deploy_store.replay_restores_files(), umask 0022); under 0002 a record serves only the no-op path and a missing file takes the full run, so restored modes equal the full run's. A package with an executable file stays on the full run (#7352).",
   "failure_modes": [
     "outcome"
   ],
@@ -11,9 +11,9 @@
   ],
   "regression_tests": [
     "tests/integration/test_install_umask_replay.py::test_second_install_replays_copied_files",
-    "tests/integration/test_install_umask_replay.py::test_deleted_deployed_files_replay_from_the_store_under_either_umask",
+    "tests/integration/test_install_umask_replay.py::test_deleted_deployed_files_return_with_the_full_run_modes_under_either_umask",
     "tests/integration/test_install_umask_replay.py::test_a_package_with_an_executable_file_stays_on_the_full_run"
   ],
   "why_missed": "CI umask 0022: there a new plain file and a copied checkout file both have mode 0644, so the record gate's single-mode check never failed. Checking the output alone also misses a full run.",
-  "negative_control": "Restoring the exact plain mode check makes the 0002 case report full run (no matching package record) on c398a10. The 0022 control still replays. With the single-mode gate restored, test_deleted_deployed_files_replay_from_the_store_under_either_umask[0002] finds 0 deploy records (10 expected) and the executable control 0 (9 expected); the 0022 legs stay green."
+  "negative_control": "With the single-mode gate restored (replayable_file_modes() returning only 0o666 & ~umask, as on c398a10), test_second_install_replays_copied_files[0002] finds 0 deploy records (10 expected), so the unchanged install has no package record to replay; the [0022] leg stays green. With replay_restores_files() returning True, test_deleted_deployed_files_return_with_the_full_run_modes_under_either_umask[0002] restores the copied 0o644 skill files as 0o664 and its restored == full assertion fails; the 0022 leg stays green."
 }
