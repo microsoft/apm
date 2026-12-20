@@ -670,3 +670,14 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     return (
         f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
     )
+
+
+def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=()) -> None:
+    """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323)."""
+    from .mcp.user_wide_notice import preview_user_wide_mcp
+    from .skill_path_migration import preview_bundle_legacy_skills
+
+    for path in dict.fromkeys(paths):
+        logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    preview_user_wide_mcp(logger, *(mcp or ((), ())), home)
