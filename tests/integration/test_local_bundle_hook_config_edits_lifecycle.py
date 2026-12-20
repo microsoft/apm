@@ -430,7 +430,12 @@ def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_
     assert aside.read_bytes() == edited
     assert not (home / ".apm" / "disabled-hooks").exists(), "the aside left $APM_HOME"
     assert _named(text, f"Moved hook config {rel} ") == 1, text
-    assert text.count("apm install -g <bundle>") == 1, text
+    # Two different remedies name the bundle's -g reinstall (#7365): restoring the moved
+    # config and keeping the retired hooks; never one line twice (I9), never the
+    # project form at user scope.
+    bundle_hints = re.findall(r"[^.]*'apm install -g <bundle>'[^.]*\.", text)
+    assert len(bundle_hints) == 2 and len(set(bundle_hints)) == 2, bundle_hints
+    assert "'apm install <bundle>'" not in text, text
     assert _spellings(sidecar, config) == [], "the revoked config kept its approval record"
     assert rel not in _claims(world, home), "the revoked config kept its lock claim"
     before = tree_bytes(home / ".copilot")

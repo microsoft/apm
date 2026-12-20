@@ -1,0 +1,20 @@
+{
+  "issue": 7321,
+  "pr": 7326,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install -g merged a package's hooks into a user hook config (~/.gemini/settings.json, ~/.claude/settings.json, ~/.cursor/hooks.json, ~/.codex/hooks.json), that config turning into a link that loops or lost its target made apm uninstall -g read it as empty, delete the apm-hooks.json ownership record, print 'Uninstall complete' and exit 0 without naming the file. The uninstall preflight owner (integration/hook_ownership.refused_uninstall_hook_configs) now gives such a link, when APM's record says it holds APM entries, the #7279 refusal before any change: exit 1, one line naming the link and its fix, nothing changed. A regular config and a link to a regular file uninstall as before.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_hook_config_uninstall_lifecycle.py::test_uninstall_g_refuses_a_hook_config_link_that_resolves_nowhere",
+    "tests/integration/test_user_scope_linked_hook_config_uninstall_lifecycle.py::test_uninstall_g_with_a_readable_hook_config_is_unchanged"
+  ],
+  "why_missed": "The -g link cells (#5541, #5578, #7279) judged a linked hook config that resolves to a file, a FIFO or a foreign target, and hooks folders that resolve nowhere; no cell uninstalled a package while its merged hook config was a link that resolves nowhere. The cleanup reader treats such a link as an absent config by design, so the preflight read it as empty and refused nothing (law: a failed command preserves state; status matches state).",
+  "negative_control": "With #7285 87b2edf8's src (main plus #7285, which leaves this path alone) the 8 refusal cells (claude, cursor, codex, gemini x loop, dangling) fail at refused.returncode == 1: uninstall exits 0 with 'Uninstall complete' and apm-hooks.json removed. The regular-config and link-to-a-file controls pass before and after. Dropping the unfollowable branch from refused_uninstall_hook_configs turns the 8 cells red again."
+}

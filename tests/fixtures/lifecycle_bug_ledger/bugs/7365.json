@@ -1,0 +1,27 @@
+{
+  "issue": 7365,
+  "pr": 7368,
+  "fixed_in": "Unreleased",
+  "summary": "A command run at user scope (-g) printed some remedies in their project form: a -g dry run that could not resolve the plan printed 'apm install', and a -g frozen refusal printed 'apm install' and 'apm install --no-frozen'. Run as printed from outside a project they exit 1. The remediation catalog now renders every command for the running command's scope (core/remediation.Remediation.for_scope through option, argv and to_json; bind_remedy_scope per -g command): -g is added for install, uninstall, update, lock, approve and deps list/tree/update, never doubled, and never for a command without -g or with --root. Follow-up ('then'/'before') commands take the same scope, quoted arguments keep their bytes when -g is inserted, an entry flagged project_only (COPILOT_APP_WORKFLOW_UNBOUND, TEAM_HARNESS_SHARE) keeps its project form, the frozen repair tip is rendered at refusal time, and 'deps update -g' / 'lock export -g' bind their scope before printing.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_an_incomplete_preview_names_the_install_of_its_scope[user-apm install -g]",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_an_incomplete_preview_names_the_install_of_its_scope[project-apm install]",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_a_frozen_mismatch_at_user_scope_names_the_user_scope_install",
+    "tests/unit/core/test_remediation_scope.py::test_a_user_scope_command_prints_its_remedies_with_g",
+    "tests/unit/core/test_remediation_scope.py::test_the_user_scope_binding_ends_with_its_command",
+    "tests/unit/core/test_remediation_scope.py::test_a_follow_up_step_takes_the_scope_too",
+    "tests/unit/core/test_remediation_scope.py::test_a_project_only_remedy_keeps_its_project_form_at_user_scope",
+    "tests/unit/core/test_remediation_scope.py::test_the_frozen_repair_tip_is_rendered_in_the_refusals_scope",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_deps_update_at_user_scope_points_at_the_user_scope_update",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_lock_export_at_user_scope_names_the_user_scope_lock",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_a_user_scope_copilot_app_workflow_names_the_project_install"
+  ],
+  "why_missed": "Remedy cells ran the printed command at project scope only; no cell ran a remedy a -g command printed, verbatim, from the user-scope working directory (law: every printed hint runs as printed to its stated outcome).",
+  "negative_control": "On main c398a101 the user-scope cells fail: the -g dry run prints 'apm install' and the -g frozen refusal 'apm install --no-frozen', each exiting 1 when run as printed. On 5eacc14a test_deps_update_at_user_scope_points_at_the_user_scope_update fails (the deprecation names 'apm update', rendered before the scope is bound), test_lock_export_at_user_scope_names_the_user_scope_lock fails (export prints 'apm lock', bound by the lock group as project scope), and test_a_user_scope_copilot_app_workflow_names_the_project_install fails (the project-only attach remedy prints 'apm install -g'). Mutation: make Remediation._scoped return self (drop the scope binding through _scoped()); the user-scope cells go red again: test_an_incomplete_preview_names_the_install_of_its_scope[user-apm install -g], test_a_frozen_mismatch_at_user_scope_names_the_user_scope_install, test_deps_update_at_user_scope_points_at_the_user_scope_update, test_lock_export_at_user_scope_names_the_user_scope_lock, test_a_user_scope_command_prints_its_remedies_with_g and test_a_follow_up_step_takes_the_scope_too. The project-scope controls pass on main, on 5eacc14a and under the mutation."
+}
