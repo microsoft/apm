@@ -23,7 +23,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
         ("copilot", None, False),
         ("copilot", "/", False),
         ("copilot", "home-parent", False),
-        ("codex", "outside", False),
+        ("codex", "outside", True),
+        ("hermes", "outside", False),
     ],
     ids=[
         "claude-outside-home",
@@ -34,6 +35,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
         "copilot-default",
         "copilot-filesystem-root",
         "copilot-home-parent",
+        "codex-outside-home",
         "other",
     ],
 )
@@ -150,3 +152,16 @@ def test_a_relocated_root_contains_its_files_however_the_root_is_spelled(
         assert containment == root
         script = spelled / "hooks" / "scripts" / "x.sh"
         assert ensure_path_within(script, containment) == script.resolve()
+
+
+def test_the_relocated_hook_roots_are_every_user_root_variable_with_user_hooks() -> None:
+    """The set comes from the user-root variable list and the target registry (#7267)."""
+    from apm_cli.integration.hook_bundle import relocatable_hook_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+
+    for name in USER_ROOT_VARIABLES:
+        hooks = name in KNOWN_TARGETS and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+        assert (name in relocatable_hook_targets()) == hooks, name
+    assert relocatable_hook_targets() <= set(USER_ROOT_VARIABLES)
+    assert {"claude", "codex", "copilot"} <= relocatable_hook_targets()
