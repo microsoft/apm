@@ -7259,13 +7259,35 @@ INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = (
-    MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+# Audit's replacing --policy (#7192) extends the explicit-source guard; its two hook
+# points allocate no competing guard.
+REPLACING_POLICY_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-explicit-policy-source-owner",
+        rule_id="install-deployment-explicit-policy-source-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old="@with_replacing_selection\n@memoized_per_invocation",
+        new="@memoized_per_invocation",
+        intent="Audit's trust readers stop seeing its --policy and discover the org policy again.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-explicit-policy-source-owner",
+        rule_id="install-deployment-explicit-policy-source-owner",
+        path="src/apm_cli/commands/audit.py",
+        old="with _json_error_envelope(output_format), replacing_policy_scope(policy_source):",
+        new="with _json_error_envelope(output_format):",
+        intent="apm audit --ci --policy no longer binds its source for the whole command.",
+    ),
 )
-EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".")
-    for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+
+_EDGE_MUTATIONS = (
+    USER_ROOT_ROUTING_MUTATIONS
+    + TEAM_SPLIT_SEAM_MUTATIONS
+    + INIT_PIN_EDGE_MUTATIONS
+    + REPLACING_POLICY_EDGE_MUTATIONS
 )
+EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
+EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
 
 
 def test_a_json_failure_may_show_the_click_detail_on_stderr() -> None:

@@ -156,8 +156,9 @@ Read `references/rubric.md` now.
 
 1. Severity and routing per the rubric. Record them with
    `python3 scripts/findings.py set --ledger findings.json --id RA-NNN route=<lane> pre_existing=<true|false>`.
-   A pre-existing non-security finding becomes `status=known-issue`
-   unless the release claims to fix it; a security finding never does.
+   A pre-existing should-fix or nit finding may become
+   `status=known-issue` (backlog, never listed in the release notes); a
+   blocker or a security finding never does: it is fixed before the tag.
 2. For every verified finding, write a failing-before test brief for
    `apm-lifecycle-tests` (template below). The finding keeps status
    `verified` and `lifecycle_test: null` until a test node exists that

@@ -627,6 +627,29 @@ class TestVerifyBundleIntegrity:
         errors = verify_bundle_integrity(bundle, info.lockfile)
         assert errors == [], f"Expected no errors, got: {errors}"
 
+    @pytest.mark.parametrize(
+        "alias",
+        [
+            "skills//coding/SKILL.md",
+            "skills/coding/./SKILL.md",
+            "skills/.../coding/SKILL.md",
+            "skills\\coding\\SKILL.md",
+        ],
+        ids=["empty-segment", "dot-segment", "dots-segment", "backslash"],
+    )
+    def test_verify_integrity_refuses_a_second_spelling_of_a_listed_file(
+        self, tmp_path: Path, alias: str
+    ) -> None:
+        bundle = _make_plugin_bundle(tmp_path)
+        info = detect_local_bundle(bundle)
+        assert info is not None and info.lockfile is not None
+        files = info.lockfile["pack"]["bundle_files"]
+        files[alias] = files["skills/coding/SKILL.md"]
+
+        errors = verify_bundle_integrity(bundle, info.lockfile)
+
+        assert [e for e in errors if e.startswith(f"Unsafe bundle_files entry {alias!r}")], errors
+
     def test_install_local_bundle_rejects_tampered_file(self, tmp_path: Path) -> None:
         bundle = _make_plugin_bundle(tmp_path)
         # Tamper a file after creation
