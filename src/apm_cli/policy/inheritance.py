@@ -106,7 +106,8 @@ def resolve_policy_chain(policies: list[ApmPolicy], sources: list[str] | None = 
         # to a deeper layer: it stays unattributed, never named wrongly.
         policies = [
             p
-            if p.unmanaged_files.floors
+            # A cached chain already names the layer it owes its action to (#7210).
+            if p.unmanaged_files.floors or p.unmanaged_files.origin
             else replace(p, unmanaged_files=with_origin(p.unmanaged_files, _redact_policy_ref(src)))
             for p, src in zip(policies, sources, strict=True)
         ]

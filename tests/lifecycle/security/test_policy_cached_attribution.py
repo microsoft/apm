@@ -34,8 +34,8 @@ _NEXT = "Next: "
 _CLOSED_PROXY = "http://127.0.0.1:9"
 
 
-def _policy(name: str, unmanaged: dict, extends: str | None = None) -> bytes:
-    document: dict = {"name": name, "version": "1.0", "unmanaged_files": unmanaged}
+def _policy(name: str, unmanaged: dict, extends: str | None = None, **fields: str) -> bytes:
+    document: dict = {"name": name, "version": "1.0", "unmanaged_files": unmanaged, **fields}
     if extends is not None:
         document["extends"] = extends
     return yaml.safe_dump(document).encode()
@@ -122,3 +122,34 @@ def test_a_cache_entry_from_an_earlier_release_names_no_wrong_policy(
     remedy = _next_action(earlier)
     assert "of the parent policy that checks it to suppress it" in remedy, remedy
     assert "org.yml" not in remedy, remedy
+
+
+def test_the_record_chain_names_the_parent_and_its_remedy_works(lifecycle_world: World) -> None:
+    """The #7210 record's chain: org.yml denies secrets/, child.yml extends it and
+    excludes secrets/**. Fresh and cached runs exit 1 and print the same Next line
+    naming org.yml; doing what it says (the glob in org.yml's exclude) clears it."""
+    world = lifecycle_world
+    org = world.project / "org.yml"
+    org_rule = {"action": "deny", "directories": ["secrets"]}
+    org.write_bytes(_policy("org", org_rule, enforcement="block"))
+    child = world.project / "child.yml"
+    child.write_bytes(_policy("child", {"exclude": ["secrets/**"]}, extends=str(org)))
+    (world.project / "secrets").mkdir()
+    (world.project / "secrets" / "key.txt").write_text("x\n", encoding="ascii")
+    argv = ["audit", "--ci", "--policy", str(child)]
+
+    fresh = driver.run(world, argv)
+    cached = driver.run(world, argv)
+
+    assert fresh.returncode == cached.returncode == 1, (_output(fresh), _output(cached))
+    remedy = _next_action(fresh)
+    assert "of the parent policy that checks it (file:" in remedy, remedy
+    assert "org.yml" in remedy, remedy
+    assert _next_action(cached) == remedy, (remedy, _output(cached))
+
+    # The remedy: add a glob to unmanaged_files.exclude of the policy it names.
+    org.write_bytes(_policy("org", {**org_rule, "exclude": ["secrets/**"]}, enforcement="block"))
+    suppressed = driver.run(world, argv)
+
+    assert suppressed.returncode == 0, _output(suppressed)
+    assert "secrets/key.txt" not in _output(suppressed), _output(suppressed)

@@ -233,6 +233,46 @@ def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
     assert "org.yml" not in result.details[-1], result.details
 
 
+def test_a_cached_chain_keeps_its_policy_contract(tmp_path: Path) -> None:
+    # #7210 review: restoring the cached rule's origin keeps the $schema / schema_required
+    # contract the parser recorded on the cached policy, as a chain with no floors did.
+    from apm_cli.policy.parser import load_policy, policy_schema_pin, policy_schema_required
+    from tests.unit.policy.test_policy_schema_pin import KNOWN
+
+    cached, _warnings = load_policy(
+        f"$schema: '{KNOWN}'\nschema_required: true\nname: org\n"
+        "unmanaged_files:\n  action: deny\n  directories: [docs]\n"
+    )
+    reread = with_cached_unmanaged(cached, {"unmanaged_origin": "file:/p/org.yml"})
+
+    assert reread.unmanaged_files.origin == "file:/p/org.yml"
+    assert policy_schema_pin(reread) == KNOWN
+    assert policy_schema_required(reread) is True
+
+
+def test_a_cached_chain_with_no_floor_keeps_the_policy_it_names(tmp_path: Path) -> None:
+    # #7210 review: org denies docs; middle extends it with no unmanaged block; a child
+    # excludes docs/**. A cached middle chain restored with org's origin and no floor
+    # must not be re-tagged with middle's own source when composed under the child.
+    root = _world(tmp_path, "docs/x.md")
+    org, middle = _layer("deny", ("docs",)), _layer()
+    chain = resolve_policy_chain([org, middle], ["file:/p/org.yml", "file:/p/middle.yml"])
+    rule = chain.unmanaged_files
+    reread = with_cached_unmanaged(
+        _layer(rule.action, rule.directories, rule.exclude),
+        {"unmanaged_origin": rule.origin},
+    )
+    child = _layer(exclude=("docs/**",))
+
+    composed = resolve_policy_chain([reread, child], ["file:/p/middle.yml", "file:/p/child.yml"])
+    result = _check_unmanaged_files(root, None, composed.unmanaged_files)
+
+    assert rule.origin == "file:/p/org.yml", rule.origin
+    assert result.passed is False, result
+    assert result.rule_source == "file:/p/org.yml", result
+    assert "middle.yml" not in result.details[-1], result.details
+
+
 def test_a_resolved_child_chain_keeps_its_floor_over_a_ruleless_base(tmp_path: Path) -> None:
     # T1: an explicit (or admin) source is itself a resolved chain; composing it over
     # a discovered policy with no unmanaged rule must keep the chain's floor.

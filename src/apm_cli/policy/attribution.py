@@ -421,7 +421,15 @@ def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
         for entry in raw
         if isinstance(entry, dict)
     )
-    return replace(policy, unmanaged_files=with_floors(policy.unmanaged_files, floors))
+    return _with_unmanaged(policy, with_floors(policy.unmanaged_files, floors))
+
+
+def _with_unmanaged(policy: ApmPolicy, rule: UnmanagedFilesPolicy) -> ApmPolicy:
+    """A copy of *policy* with *rule*, keeping the contract the parser recorded on it."""
+    from .parser import policy_schema_pin, policy_schema_required, with_policy_contract
+
+    copy = replace(policy, unmanaged_files=rule)
+    return with_policy_contract(copy, policy_schema_pin(policy), policy_schema_required(policy))
 
 
 def unmanaged_to_cache(policy: ApmPolicy) -> dict[str, Any]:
@@ -442,4 +450,4 @@ def with_cached_unmanaged(policy: ApmPolicy, meta: Mapping[str, Any]) -> ApmPoli
     origin = meta.get("unmanaged_origin")
     if not isinstance(origin, str) or not origin:
         return policy
-    return replace(policy, unmanaged_files=with_origin(policy.unmanaged_files, origin))
+    return _with_unmanaged(policy, with_origin(policy.unmanaged_files, origin))

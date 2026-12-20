@@ -139,7 +139,7 @@ class UnmanagedFilesPolicy:
     directories: tuple[str, ...] | None = None  # None -> no opinion; () explicit
     exclude: tuple[str, ...] | None = None  # None -> no opinion; globs to suppress
     # Each ancestor layer's own effective rule, in chain order (#7084): never authored,
-    # not a field (no YAML, cache or equality shape); only inheritance.with_floors sets it.
+    # not a field (no YAML, cache or equality shape); only attribution.with_floors sets it.
     floors: ClassVar[tuple[UnmanagedFilesPolicy, ...]] = ()
     # The redacted source of the layer that set this rule's action, so output names
     # the policy a floor flags for (#7091); only attribution.with_origin sets it.
