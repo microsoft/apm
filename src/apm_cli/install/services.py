@@ -148,6 +148,9 @@ def _check_native_claude_transition(
         dry_run=True,
     )
     if reconcile_stats.get("errors") or reconcile_stats.get("files_removed"):
+        from apm_cli.integration.hook_ownership import refuse_special_hook_configs
+
+        refuse_special_hook_configs(project_root, targets)  # a FIFO is named as merge names it
         failed = ", ".join(reconcile_stats.get("failed_paths", []))
         recovery = f"Repair unreadable hook settings or ownership. Inspect: {failed}"
         if not reconcile_stats.get("errors"):
