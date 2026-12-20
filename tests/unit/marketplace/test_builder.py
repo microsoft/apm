@@ -1905,6 +1905,7 @@ class TestFetchRemoteMetadata:
             "github.com",
             ANY,
             org="acme",
+            port=None,
             path="acme/my-tool",
             unauth_first=True,
         )

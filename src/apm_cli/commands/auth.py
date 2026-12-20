@@ -162,7 +162,7 @@ def check_token(token: str, host: str, host_kind: str) -> tuple[str, int | None]
 
     from ..core.auth import AuthResolver
 
-    host_info = AuthResolver.classify_host(host)
+    host_info = AuthResolver.classify_host(host, port=None)  # a bare host name
     api_base = (host_info.api_base or "").rstrip("/")
     if not api_base:
         # No endpoint to ask -- that is ignorance, not a rejection.
@@ -328,7 +328,7 @@ def run_auth(
         logger.error(f"Expected a bare host name like 'github.com', got '{host}'.")
         return 1
 
-    host_kind = AuthResolver.classify_host(host).kind
+    host_kind = AuthResolver.classify_host(host, port=None).kind
     env_var = token_env_var(host_kind)
     if not env_var:
         # 'generic' is also where a self-managed GHES/GitLab host lands when its

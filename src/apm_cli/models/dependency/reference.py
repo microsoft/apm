@@ -90,6 +90,9 @@ class DependencyReference(ProviderCoordinateMixin):
     explicit_scheme: str | None = (
         None  # User-stated transport: "ssh", "https", "http", or None for shorthand
     )
+    # A lock row on an explicit port whose declared scheme was not recovered (#7253):
+    # the port may be an SSH port, so its HTTPS requests go anonymously.
+    transport_unknown: bool = field(default=False, compare=False, repr=False)
     reference: str | None = None  # e.g., "main", "v1.0.0", "abc123"
     alias: str | None = None  # Optional alias for the dependency
     virtual_path: str | None = None  # Path for virtual packages (e.g., "prompts/file.prompt.md")
@@ -168,6 +171,17 @@ class DependencyReference(ProviderCoordinateMixin):
     # over-select (req-rs-018); None means the flat product is exact. Set by
     # the resolver's merge or decoded from the lockfile; never identity.
     subset_pairings: "SkillTargetSelection | None" = field(default=None, repr=False, compare=False)
+
+    @property
+    def https_port(self) -> int | None:
+        """The port of this dependency's HTTPS origin (#7253).
+
+        The declared port, except for a dependency declared over SSH: its port is
+        an SSH port and never names an HTTPS API origin, so API requests use the
+        default HTTPS port. The documented ``--allow-protocol-fallback`` clone keeps
+        the declared port and goes anonymously (``ssh_derived_https_port``).
+        """
+        return None if self.explicit_scheme == "ssh" else self.port
 
     @property
     def source_reference(self) -> "DependencyReference":
@@ -1784,6 +1798,9 @@ class DependencyReference(ProviderCoordinateMixin):
         if ssh_proto_result:
             host, port, repo_url, reference, alias, ssh_user = ssh_proto_result
             explicit_scheme = "ssh"
+            from ...core.ssh_origins import note_ssh_origin
+
+            note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)
         else:
             scp_result = cls._parse_ssh_url(dependency_str)
             if scp_result:
@@ -1922,8 +1939,17 @@ class DependencyReference(ProviderCoordinateMixin):
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
-        if self.skill_subset or self.target_subset:
+        # An ssh:// source on an explicit port keeps its URL: the scheme-free form
+        # would name that port as an HTTPS origin on the next install (#7253).
+        ssh_port = self.explicit_scheme == "ssh" and self.port is not None
+        if self.skill_subset or self.target_subset or ssh_port:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
+            if ssh_port:
+                host = f"[{self.host}]" if ":" in (self.host or "") else self.host
+                netloc = f"{self.ssh_user or 'git'}@{host}:{self.port}"
+                entry = {"git": f"ssh://{netloc}/{self.repo_url}"}
+                if self.virtual_path:
+                    entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:
@@ -1941,7 +1967,9 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        from ...core.host_providers import url_authority
+
+        netloc = url_authority(host, self.port)
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()
