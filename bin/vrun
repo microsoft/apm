@@ -7,14 +7,15 @@ asver "cd $D/t && APM_BINARY_PATH=$D/venv/bin/apm uv run -q --extra dev pytest $
 python3 - "$LOG" <<'PY'
 import re,sys
 L=open(sys.argv[1]).read().splitlines()
-cur=None; first={}
+cur=None; first={}; arrow={}
 for l in L:
-    m=re.match(r'^_{3,} (\S.*?) _{3,}$', l)
+    m=re.match(r'^_+ (\S.*?) _*$', l)
     if m: cur=m.group(1); continue
+    if cur and l.startswith('>  ') and cur not in arrow: arrow[cur]=l[:300]
     if cur and l.startswith('E ') and cur not in first: first[cur]=l[:300]
 for l in L:
     if re.match(r'^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) ', l): print(l[:200])
 print('SUMMARY:', L[-1][:200] if L else '')
-for k,v in first.items(): print('FIRST-E', k, '::', v)
+for k,v in first.items(): print('FIRST-E', k, '::', arrow.get(k,'').strip(), '||', v)
 PY
 echo "LOG $LOG"
