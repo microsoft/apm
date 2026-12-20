@@ -273,10 +273,14 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
 
 
-# The user-scope frontmatter-hook case converges through #7273's skill-folder claim.
 @pytest.mark.parametrize(
     ("scope_name", "shape"),
-    [("project", "hooked"), ("project", "frontmatter-hook"), ("user", "hooked")],
+    [
+        ("project", "hooked"),
+        ("project", "frontmatter-hook"),
+        ("user", "hooked"),
+        ("user", "frontmatter-hook"),  # Copilot's loose skill folder: #7273's claim
+    ],
 )
 def test_an_approved_loose_install_registers_and_frozen_agrees(
     tmp_path: Path, scope_name: str, shape: str
@@ -285,7 +289,7 @@ def test_an_approved_loose_install_registers_and_frozen_agrees(
     installs the bundle loose and parks its hooks; after approving the exact-content
     key it prints, the candidate install registers the plugin and ``install --frozen``
     agrees with it (I3), writing nothing: it judges by the same keys, the content key
-    included. (The converged rerun's byte identity is #7273's cell.)"""
+    included. A rerun of the converged install changes no byte either (#7273)."""
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
     from tests.integration.test_claude_plugin_bundle_whole_native_lifecycle import (
         _frontmatter_hooked_beside_plain,
@@ -329,6 +333,9 @@ def test_an_approved_loose_install_registers_and_frozen_agrees(
     for root_id, snapshot in before.items():
         diff = snapshot.diff(after[root_id])
         assert not (diff.added | diff.removed | diff.changed), (root_id, diff, _evidence(frozen))
+    rerun = scope.apm(*install)
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert law_c.capture(roots) == before, _evidence(rerun)
 
 
 def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Path) -> None:
