@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..agent_plugins.errors import AgentPluginError
 from ..bundle.local_bundle import clean_up_on_exit
 
 
@@ -42,7 +43,69 @@ def route_bundle(
 
     # A 1.0.0 loose install of this bundle retires once its plugin is registered.
     retire_on_publication(ctx, bundle_info, targets, global_=global_, logger=logger)
+    ctx.meta[_SUPERSEDED] = _earlier_declarations(bundle_info, path, global_)
     return None, True
+
+
+_SUPERSEDED = "apm.bundle_route.superseded_declarations"
+
+
+def drop_superseded_declarations(current_deps: list) -> list:
+    """*current_deps* without the earlier paths of the bundle this command declares.
+
+    A new version of a local packed bundle, named by a new path, replaces the
+    declaration of the same bundle (the same package and plugin name) as 1.0.0's
+    install replaced it; a same-named plugin from any other source stays refused.
+    """
+    earlier = set(_superseded().values())
+    return [dep for dep in current_deps if not (isinstance(dep, str) and dep in earlier)]
+
+
+def superseded_bundle_keys() -> frozenset[str]:
+    """The lock keys of the declarations :func:`drop_superseded_declarations` drops:
+    the install retires them as ``apm update`` retires a migrated root."""
+    return frozenset(_superseded())
+
+
+def _superseded() -> dict[str, str]:
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    return ctx.meta.get(_SUPERSEDED, {}) if ctx is not None else {}
+
+
+def _earlier_declarations(bundle_info: Any, path: Path, global_: bool) -> dict[str, str]:
+    from ..core.scope import InstallScope, get_apm_dir
+    from ..deps.lockfile import LockFile, get_lockfile_path
+
+    lock_dir = get_apm_dir(InstallScope.USER if global_ else InstallScope.PROJECT)
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    if lockfile is None:
+        return {}
+    plugin = str(bundle_info.plugin_json.get("name") or bundle_info.package_id)
+    here = path.resolve()
+    earlier: dict[str, str] = {}
+    for key, dep in lockfile.dependencies.items():
+        record, spelled = dep.native_plugin, dep.local_path
+        if dep.source != "local" or record is None or not spelled or dep.name != plugin:
+            continue
+        if record.name.casefold() != plugin.casefold():
+            continue
+        old = Path(spelled).expanduser()
+        old = old if old.is_absolute() else lock_dir / old
+        if old.resolve() == here or (old.is_dir() and not _packed_folder(old)):
+            continue  # the same path, or a source folder rather than a packed bundle
+        earlier[key] = spelled
+    return earlier
+
+
+def _packed_folder(folder: Path) -> bool:
+    from ..bundle.local_bundle import detect_local_bundle
+
+    try:
+        return detect_local_bundle(folder) is not None  # a folder: nothing extracted
+    except (OSError, ValueError, AgentPluginError):
+        return False
 
 
 _LOCAL_PREFIXES = ("./", "../", "/", "~/", ".\\", "..\\", "~\\")
