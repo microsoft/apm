@@ -136,6 +136,8 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
         if (None in keys or not keys) and slug not in matches
     )
     name = Path(package).name
+    if not matches:
+        _refuse_replaced_slot(package, package_id, key, identities, bundle_scope, scope, logger)
     if not matches and keyless and keyless != [package_id]:
         logger.error(
             f"'{name}' cannot be matched to an installed local bundle: "
@@ -152,6 +154,67 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
         )
         sys.exit(1)
     return matches[0] if matches else package_id
+
+
+def _refuse_replaced_slot(
+    package: str,
+    slug: str,
+    key: str,
+    identities: dict[str, set[str | None]],
+    bundle_scope: _BundleScope,
+    scope: Any,
+    logger: Any,
+) -> None:
+    """Exit 1, changing nothing, when bundle path *package* no longer holds slot *slug*.
+
+    Another bundle installed under the same name replaced it (#7243): naming the
+    slot would act on that bundle's hooks (#7261). The slot's record names its
+    source, resolved and as typed at install (1.0.1 recorded only the resolved
+    path, shown as is); a 1.0.0 record has none, so its content
+    key decides, and with no key either the path is refused rather than guessed.
+    A slot with no hooks deployed or parked keeps the default refusal.
+    """
+    import shlex
+
+    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_REPLACING, LOCAL_BUNDLE_UNINSTALL_SLOT
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_handler import bundle_source
+    from ...install.local_bundle_pending import slot_record
+
+    record = slot_record(bundle_scope.lock_dir, slug)
+    if slug not in _owned(bundle_scope) and not (record and record.exec_types):
+        return
+    user = is_user_scope(scope)
+    if record is not None and record.source is not None:
+        if bundle_source(package) == record.source.resolved:
+            return  # the slot's own source, e.g. repacked in place
+        typed = record.source.typed
+        why = (
+            f"is no longer installed: local bundle '{slug}' now holds the bundle "
+            f"installed from {typed}"
+        )
+        remedy = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shlex.quote(typed))
+    else:
+        keys = {k for k in identities.get(slug, ()) if k}
+        keys |= {record.approval_key} if record and record.approval_key else set()
+        if key in keys:
+            return
+        why = (
+            f"is no longer installed: local bundle '{slug}' now holds a different bundle"
+            if keys
+            else f"cannot be matched to local bundle '{slug}': its install recorded neither "
+            "its source nor its content"
+        )
+        remedy = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT, user, name=slug)
+    logger.error(f"'{package}' {why}; no changes were made. {remedy.sentence()}")
+    sys.exit(1)
+
+
+def _slot_remedy(entry: Any, user_scope: bool, **values: str):
+    """*entry* bound to *values*, in the ``-g`` form at user scope."""
+    if user_scope:
+        entry = entry.with_command(entry.command.replace("apm uninstall", "apm uninstall -g", 1))
+    return entry.bind(**values)
 
 
 def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope | str:

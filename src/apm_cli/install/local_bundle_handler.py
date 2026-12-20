@@ -223,7 +223,7 @@ def install_local_bundle(  # noqa: PLR0913
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
-            source=bundle_source(bundle_arg),
+            source=bundle_arg,
         )
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
@@ -688,15 +688,17 @@ def _stage_bundle_executables(
     scope_dir: Path | None,
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
-    source: str | None = None,
+    source: str,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
     ``apm approve --pending`` lists the types trust still parks (#4221);
     ``apm approve <key>`` grants only a key an install recorded (#4437).
-    The record is written only when the install commits (#4492).
+    The record is written only when the install commits (#4492). A bundle that
+    ships executables also records *source*, the path as typed, keyed or not, so
+    uninstall can tell a replaced bundle's path from the slot's (#7243, #7261).
     """
-    from .local_bundle_pending import BundleRecordStage
+    from .local_bundle_pending import BundleRecordStage, BundleSource
 
     if scope_dir is None:
         return None
@@ -709,12 +711,13 @@ def _stage_bundle_executables(
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
-        source=source if approval_key else None,
+        BundleSource.of(source) if declared else None,
     )
 
 
 def bundle_source(bundle_arg: str) -> str:
-    """The resolved path a bundle argument names: install records it, deny matches it."""
+    """The resolved path a bundle argument names: install records it, deny and
+    uninstall match it (the one owner; see ``BundleSource.of``)."""
     import os
 
     return os.path.realpath(os.path.expanduser(bundle_arg))

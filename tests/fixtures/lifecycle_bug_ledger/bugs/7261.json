@@ -1,0 +1,20 @@
+{
+  "issue": 7261,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall <A>, after twin bundle B replaced A's slot, removed B's hooks, scripts and lock claims and exited 0, whether the hooks were installed with approved content keys or with none: _path_slug fell back to the package name whenever A's key matched no recorded identity. The same owner now refuses that path, changing nothing, when the slot records another source; a 1.0.0 record without a source refuses on a different content key and, with nothing to compare, refuses rather than resolving by name.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_uninstall_of_a_replaced_path_names_the_bundle_installed_from_its_path",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_an_older_record_refuses_a_replaced_path_by_the_installed_name",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_uninstall_by_name_is_unchanged"
+  ],
+  "why_missed": "Every uninstall-by-path cell named the bundle the slot held; none installed a same-name twin, so the fallback from an unmatched content key to the package name, which acts on whatever the slot holds, was never driven (law: a command never removes what another owner deployed).",
+  "negative_control": "On main ab1a3638 the keyed and keyless twin legs and both 1.0.0-record legs fail: uninstall <A> exits 0 with \"Removed hooks from local bundle 'nb-inst'\" and B's .github/hooks are gone. Uninstall by name (control) removes B's hooks on main and here."
+}

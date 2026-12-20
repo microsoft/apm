@@ -1,0 +1,21 @@
+{
+  "issue": 7243,
+  "fixed_in": "Unreleased",
+  "summary": "When bundle B, packed under the same name, replaced local bundle A, apm uninstall <A> exited 1 changing nothing but said A had no hooks deployed. Install now records the path a bundle that ships executables was installed from in apm_modules/.local-bundle-pending.json (internal; no apm.yml or apm.lock.yaml field), and the path owner commands/uninstall/local_bundle._path_slug refuses a path whose slot holds another source, naming the bundle 'installed from' that path as typed and the command to uninstall it; a record from 1.0.0 names the installed bundle instead.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_uninstall_of_a_replaced_path_names_the_bundle_installed_from_its_path",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_an_older_record_refuses_a_replaced_path_by_the_installed_name",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_uninstall_of_the_installed_path_removes_its_hooks",
+    "tests/lifecycle/upgrade/test_local_bundle_source_record_upgrade.py::test_1_0_0_reads_a_record_that_names_the_bundle_source",
+    "tests/lifecycle/upgrade/test_local_bundle_source_record_upgrade.py::test_the_candidate_reads_a_1_0_0_record_without_a_source"
+  ],
+  "why_missed": "Local-bundle uninstall cells only uninstalled the bundle a slot held; no cell installed a same-name twin and then uninstalled the replaced path, and the record kept only the slot's content key, never where the bundle came from.",
+  "negative_control": "On main ab1a3638 the parked-twin leg fails (the refusal says 'has no hooks deployed'). The installed-path legs (this release's record and a 1.0.0-style record whose key matches) and the by-name control pass on main and here, with main's 'Removed hooks' output."
+}

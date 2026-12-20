@@ -335,6 +335,14 @@ file every workspace reads, and the install names that file. To remove the
 entry, delete the server under `mcp_servers` (Hermes) or `mcpServers` (Windsurf)
 in that file; your own entries are not touched.
 
+When another bundle installed under the same name has replaced it, the old
+bundle's path is refused (exit 1, nothing changed): the message names the bundle
+now installed, "installed from" the path given to its install, and the command
+to uninstall that bundle instead. A record from APM 1.0.1 has only the resolved
+path, which the message shows. A record from APM 1.0.0 has no path, so the
+message names the installed bundle and `apm uninstall <name>`; any later install
+records the path.
+
 ### Supply-chain guard
 
 When marketplace notation (`name@marketplace`) falls through to the registry (Stage 2), APM refuses any canonical the registry returns that is not already recorded in `apm.lock.yaml`. The refusal is reported as a warning naming the resolved canonical so you can decide whether to re-run with `apm uninstall owner/repo` directly. This prevents a poisoned marketplace registry from coercing APM into removing an unrelated installed package.
