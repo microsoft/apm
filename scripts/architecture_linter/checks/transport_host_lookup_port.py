@@ -203,7 +203,7 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/core/auth_chain.py",
         "attempt_git_env",
-        "getattr(attempt, 'anonymous', False)",
+        "getattr(attempt, 'anonymous', False) is True",
         "return anonymous_git_env(",
     ),
     (
@@ -221,19 +221,19 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/deps/clone_engine.py",
         "CloneEngine.execute",
-        "attempt.anonymous",
+        "attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
         "src/apm_cli/deps/git_reference_resolver.py",
         "GitReferenceResolver._listing_git_env",
-        "transport_attempt.anonymous",
+        "transport_attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
         "src/apm_cli/install/helpers/ref_reuse.py",
         "maybe_resolve_git_semver",
-        "selected_attempt.anonymous",
+        "selected_attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
     (
@@ -257,7 +257,7 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "src/apm_cli/install/validation.py",
         "_validate_ado_git_package",
-        "is_ado and _scheme_of(probe_url) == 'https' and (not attempt.anonymous)",
+        "is_ado and _scheme_of(probe_url) == 'https' and attempt.anonymous is not True",
         None,
     ),
 )
@@ -270,7 +270,7 @@ def _anonymous_env_first(function: ast.AST) -> bool:
         if isinstance(node, ast.FunctionDef) and node.name == "_env_for":
             for stmt in node.body:
                 if isinstance(stmt, ast.If) and any(isinstance(s, ast.Return) for s in stmt.body):
-                    return ast.unparse(stmt.test) == "attempt.anonymous"
+                    return ast.unparse(stmt.test) == "attempt.anonymous is True"
     return False
 
 

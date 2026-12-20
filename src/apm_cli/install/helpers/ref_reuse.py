@@ -340,7 +340,7 @@ def maybe_resolve_git_semver(
 
     def resolver_git_env_factory() -> dict[str, str] | None:
         """Build the remote environment only when the shared resolver is new."""
-        if selected_attempt.anonymous:
+        if selected_attempt.anonymous is True:
             from ...core.auth_chain import anonymous_git_env
 
             return anonymous_git_env(auth_resolver, None)

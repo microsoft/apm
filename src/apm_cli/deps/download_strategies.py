@@ -1044,7 +1044,7 @@ class DownloadDelegate:
             )
             effective_url = attempt.effective_url or requested_url
             # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
-            anonymous = attempt.anonymous
+            anonymous = attempt.anonymous is True
             attempt_ctx = (
                 None
                 if anonymous
