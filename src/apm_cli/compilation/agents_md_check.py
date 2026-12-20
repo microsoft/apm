@@ -164,9 +164,7 @@ def drift_messages(project_root: Path, drifts: list[Drift]) -> list[str]:
     return [f"{_relative(project_root, d.path)} is out of date" for d in drifts]
 
 
-def agents_md_check(
-    project_root: Path, targets: Iterable[object], *, policy: object | None = None
-):
+def agents_md_check(project_root: Path, targets: Iterable[object], *, policy: object | None = None):
     """``apm audit --ci``'s ``agents-md-current`` result, or ``None`` when no team
     target reads AGENTS.md. Judges only APM-owned content (see the module docstring).
 
