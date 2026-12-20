@@ -630,10 +630,9 @@ def _display_user_path(path: Path) -> str:
     A link that resolves nowhere is named as itself: following a loop raises
     before Python 3.13, and a missing target is not the file kept (#7322).
     """
-    if path.is_symlink() and not path.exists():
-        shown = path.parent.resolve() / path.name
-    else:
-        shown = path.resolve()
+    from apm_cli.utils.user_link_policy import resolves_nowhere
+
+    shown = path.parent.resolve() / path.name if resolves_nowhere(path) else path.resolve()
     try:
         rel = shown.relative_to(Path.home().resolve())
     except ValueError:

@@ -113,7 +113,9 @@ def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
 
 def _resolves_nowhere(path: Path) -> bool:
     """Whether *path* is a link that loops or names a missing target (#7322)."""
-    return path.is_symlink() and not path.exists()
+    from ..utils.user_link_policy import resolves_nowhere
+
+    return resolves_nowhere(path)
 
 
 def _contained_root(

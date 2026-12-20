@@ -187,3 +187,30 @@ def test_project_compile_keeps_a_looping_agents_md(tmp_path: Path, apm_binary_pa
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert os.readlink(project / "AGENTS.md") == "AGENTS.md"
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores search permissions"
+)
+def test_compile_g_names_a_root_link_into_a_folder_it_cannot_search(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A root link into a folder without search permission is not "nowhere": following it
+    fails with EACCES. Compile names it, never crashes, and still compiles the other roots."""
+    world = _world(tmp_path, apm_binary_path)
+    locked = world.isolated.root / "locked"
+    locked.mkdir()
+    (locked / "AGENTS.md").write_text("theirs\n", encoding="utf-8")
+    os.symlink(str(locked / "AGENTS.md"), world.cursor_root)
+    locked.chmod(0)
+    try:
+        result = world.run("compile", "-g")
+    finally:
+        locked.chmod(0o700)
+
+    flat = _flat(result)
+    assert "Traceback" not in flat and "PermissionError" not in flat, flat
+    assert "~/.cursor/AGENTS.md" in flat or str(world.cursor_root) in flat, flat
+    assert _BODY in world.codex_root.read_text(encoding="utf-8")
+    assert (locked / "AGENTS.md").read_text(encoding="utf-8") == "theirs\n"
+    assert os.readlink(world.cursor_root) == str(locked / "AGENTS.md")

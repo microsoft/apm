@@ -8,7 +8,9 @@ can import it without a cycle.
 from __future__ import annotations
 
 import contextvars
+import errno
 import functools
+import os
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
@@ -44,3 +46,22 @@ def strict_user_links(func: Callable[_P, _R]) -> Callable[_P, _R]:
             USER_LINK_ROOTS.reset(token)
 
     return strict
+
+
+# A link "resolves nowhere" only for these errors: a loop or a missing target (#7322).
+_NOWHERE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+
+
+def resolves_nowhere(path: os.PathLike[str] | str) -> bool:
+    """Whether *path* is a link that loops or names a missing target.
+
+    Any other error following it (a target folder without search permission) is
+    not "nowhere": the caller keeps its usual handling, which names that error.
+    """
+    if not os.path.islink(path):
+        return False
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return exc.errno in _NOWHERE_ERRNOS
+    return False
