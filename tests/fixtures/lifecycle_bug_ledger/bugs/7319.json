@@ -1,0 +1,17 @@
+{
+  "issue": 7319,
+  "pr": 7333,
+  "fixed_in": "Unreleased",
+  "summary": "A project-scope apm install of a local bundle with --target cursor, gemini or pi and that target's folder missing printed '<server> -> Cursor (configured)' and 'wrote: .cursor/mcp.json' with rc 0 but wrote no file; with --target opencode it failed with rc 1 and no cause, and the printed rerun remedy failed the same way. The bundle route now creates each selected target's missing root through the registry route's owner (install/phases/targets.target_roots_to_create, #7305), so the MCP writer writes the config it reports, at the same path as the apm.yml route.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_registry_route"
+  ],
+  "why_missed": "The bundle MCP cells always pre-created the target's folder, and no cell compared the bundle route with the apm.yml route for a selected target whose folder is missing, nor checked that each printed 'wrote:' line names a file the install left (law: the reported outcome matches the state).",
+  "negative_control": "On main 88783419 (VER Cloud A) the cursor, gemini and pi legs print 'wrote:' with no file and the opencode leg exits 1, so the cell fails at its config.is_file() and rc assertions. Reverting deploy_with_selected_roots to deploy_put_back_on_failure in install/local_bundle_handler.py turns the same legs red. The claude leg, whose config sits at the project root, passes on both."
+}
