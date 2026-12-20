@@ -357,11 +357,34 @@ def _extends_ref_origin(ref: str) -> tuple[str, int | None] | None:
     return origin.hostname, port
 
 
+def ado_parent_override(
+    parent_ref: str, resolved: tuple[str, str, str, str], leaf_host: str, leaf_port: int | None
+) -> str | None:
+    """The ``https://`` URL an Azure DevOps ``extends:`` parent is read as, else ``None``.
+
+    A parent naming another origin (another port) of the leaf's host is read exactly
+    as its URL form ``https://host[:port]/org/project/_git/repo`` is (#7236); one on
+    the leaf's origin, and a shorthand parent, are read through the leaf's backend.
+    """
+    from ..core.host_providers import url_authority
+    from .discovery import _extract_extends_host
+
+    org, project, repo, host = resolved
+    if _extract_extends_host(parent_ref) is None or host.lower() != leaf_host.lower():
+        return None
+    origin = _extends_ref_origin(parent_ref)
+    port = None if origin is None or origin[1] in (None, 443) else origin[1]
+    if port == (None if leaf_port in (None, 443) else leaf_port):
+        return None
+    return f"https://{url_authority(host, port)}/{org}/{project}/_git/{repo}"
+
+
 def extends_origin_crossed(leaf_host: str, leaf_port: int | None, ref: str) -> str | None:
-    """The refusal for a GitHub-family or Azure DevOps ``extends:`` ref naming the leaf's
-    host on another port (#7236), else ``None``; the host pin judges other hosts, and a
-    shorthand parent inherits the leaf's origin."""
-    if is_gitlab_hostname(leaf_host):
+    """The refusal for a GitHub-family ``host[:port]/owner/repo`` extends ref naming the
+    leaf's host on another port (#7236), else ``None``; the host pin judges other hosts.
+    An Azure DevOps parent on another port is read as its URL form
+    (:func:`ado_parent_override`)."""
+    if is_azure_devops_hostname(leaf_host) or is_gitlab_hostname(leaf_host):
         return None
     if ref.startswith(("http://", "https://")) or ref.count("/") < 2:
         return None

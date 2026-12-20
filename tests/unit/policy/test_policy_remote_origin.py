@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from apm_cli.policy._remote import (
+    ado_parent_override,
     extends_origin_crossed,
     github_policy_host,
     github_policy_origin,
@@ -71,25 +72,33 @@ def test_an_extends_ref_stays_on_the_leaf_origin(
 
 
 @pytest.mark.parametrize(
-    ("leaf_port", "ref", "refused"),
+    ("leaf_port", "ref", "override"),
     [
-        (8443, "dev.azure.com:9443/org/apm/base", True),
-        (8443, "dev.azure.com/org/apm/base", True),
-        (8443, "dev.azure.com:8443/org/apm/base", False),
-        (None, "dev.azure.com:443/org/apm/base", False),
-        (8443, "apm/base", False),
-        (8443, "org/apm/base", False),
+        (
+            8443,
+            "dev.azure.com:9443/Coll/Pol/parent",
+            "https://dev.azure.com:9443/Coll/Pol/_git/parent",
+        ),
+        (8443, "dev.azure.com/Coll/Pol/parent", "https://dev.azure.com/Coll/Pol/_git/parent"),
+        (8443, "dev.azure.com:8443/Coll/Pol/parent", None),
+        (None, "dev.azure.com:443/Coll/Pol/parent", None),
+        (8443, "Pol/parent", None),
     ],
 )
-def test_an_ado_extends_ref_stays_on_the_leaf_origin(
-    leaf_port: int | None, ref: str, refused: bool
+def test_an_ado_extends_parent_on_another_port_reads_as_its_url_form(
+    leaf_port: int | None, ref: str, override: str | None
 ) -> None:
-    """An Azure DevOps parent naming the leaf's host on another port is refused before
-    any fetch; a shorthand parent inherits the leaf's origin (#7236)."""
-    message = extends_origin_crossed("dev.azure.com", leaf_port, ref)
-    assert (message is not None) is refused, message
-    if refused:
-        assert "cross-origin reference rejected" in message
+    """An Azure DevOps ``extends:`` parent naming another port of the leaf's host is
+    read exactly as its ``https://`` URL form is, so both forms send the same requests;
+    one on the leaf's origin, or a shorthand one, is read through the leaf's backend
+    (#7236). It is never refused for the port alone."""
+    from apm_cli.policy.discovery import _resolve_ado_parent_ref
+
+    leaf = "dev.azure.com"
+    resolved = _resolve_ado_parent_ref(ref, f"org:{leaf}/Coll", leaf)
+    assert resolved is not None
+    assert ado_parent_override(ref, resolved, leaf, leaf_port) == override
+    assert extends_origin_crossed(leaf, leaf_port, ref) is None
 
 
 @pytest.mark.parametrize(

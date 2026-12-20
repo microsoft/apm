@@ -50,6 +50,7 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     _git_remote_origin_url,
     _parse_remote_url,
     _remote_url_parts,
+    ado_parent_override,
     extends_origin_crossed,
     github_policy_host,
     github_policy_origin,
@@ -675,6 +676,11 @@ def _fetch_chain_parent(
                 source=f"org:{parent_ref}",
                 error=f"Invalid Azure DevOps policy reference: {parent_ref}",
                 outcome="cache_miss_fetch_fail",
+            )
+        if override := ado_parent_override(parent_ref, resolved, leaf_host, leaf_port):
+            # Another origin of the leaf's host: read exactly as the URL form is (#7236).
+            return discover_policy(
+                project_root, policy_override=override, no_cache=no_cache, **cache_kwargs
             )
         org, project, repo, host = resolved
         # A parent on the leaf's host is read on the leaf's port (#7236).
