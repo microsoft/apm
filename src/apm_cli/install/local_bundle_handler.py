@@ -33,9 +33,10 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
+from .local_bundle_paths import list_dry_run
+from .phases.targets import deploy_with_selected_roots
+from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
-from .transaction_journal import deploy_put_back_on_failure
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -298,8 +299,8 @@ def install_local_bundle(  # noqa: PLR0913
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
-        result = deploy_put_back_on_failure()(deploy)(
-            dry_run=dry_run, logger=logger, create_config=create_config
+        result = deploy_with_selected_roots(
+            deploy, targets, project_root, explicit, dry_run, logger, create_config
         )
 
         deployed, deployed_hashes = (
@@ -331,13 +332,13 @@ def install_local_bundle(  # noqa: PLR0913
             logger.dry_run_notice(
                 f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
             )
-            # IM5: list the files in default mode too, so users see WHICH would deploy.
-            _list_dry_run(
+            list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
+                mcp=() if global_ else (bundle_mcp_deps, targets),
             )
             return
 
@@ -345,7 +346,7 @@ def install_local_bundle(  # noqa: PLR0913
             from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
             # The bundle's MCP writes are recorded like any install's (#4801).
-            with journal_mcp_writes(project_root, user_scope=global_, logger=logger):
+            with journal_mcp_writes(project_root, user_scope=global_, logger=logger, bundle=True):
                 _wire_legacy_bundle_mcp_servers(
                     bundle_format=bundle_info.format,
                     targets=targets,
@@ -806,14 +807,6 @@ def _bootstrap_project_manifest(logger) -> None:
     project_name = resolve_bootstrap_project_name(manifest_path.parent.name)
     write_minimal_manifest(bootstrap_config(project_name), target_path=manifest_path)
     logger.success(f"Created {APM_YML_FILENAME}")
-
-
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
-    """A dry run's file list (each path once: targets can share .agents/skills) and,
-    under -g, the legacy skill copies the real run would remove (#6254)."""
-    for path in dict.fromkeys(paths):
-        logger.tree_item(path)
-    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:
