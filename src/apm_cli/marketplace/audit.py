@@ -279,7 +279,7 @@ def fetch_plugin_apm_yml(
 
     host, owner, name, ref, apm_yml_path = coords
     # A plugin on the marketplace's own host is read on the marketplace's port (#7236).
-    port = marketplace_source.port if host == marketplace_source.host else None
+    port = marketplace_source.https_port if host == marketplace_source.host else None
     try:
         raw = fetch_raw(
             host,

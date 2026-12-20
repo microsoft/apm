@@ -308,6 +308,10 @@ class CloneEngine:
             else None
         )
 
+        # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
+        from .host_backends import ssh_derived_https_port
+
+        anonymous_https = dep_ref is not None and ssh_derived_https_port(dep_ref)
         anonymous_plan = self._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._protocol_pref,
@@ -317,6 +321,7 @@ class CloneEngine:
         )
         public_github_https_first = bool(
             dep_ref is not None
+            and not anonymous_https
             and not dep_ref.is_insecure
             and anonymous_plan.attempts
             and anonymous_plan.attempts[0].scheme == "https"
@@ -354,6 +359,13 @@ class CloneEngine:
                 clear_git_platform_token_env(env, remove=True)
                 return env
 
+            if anonymous_https and attempt.scheme == "https":
+                return _without_platform_credentials(
+                    host._build_noninteractive_git_env(
+                        preserve_config_isolation=True,
+                        suppress_credential_helpers=True,
+                    )
+                )
             if attempt.use_token:
                 if dep_auth_ctx is not None:
                     return host.auth_resolver.git_env_for_remote(
@@ -507,7 +519,12 @@ class CloneEngine:
                 _debug(f"Attempting clone with {attempt.label} (URL sanitized)")
                 if lazy_public_attempt:
                     url, authenticated_fallback_used = _run_public_github_attempt()
-                elif is_ado and attempt.scheme == "https" and dep_ref is not None:
+                elif (
+                    is_ado
+                    and attempt.scheme == "https"
+                    and dep_ref is not None
+                    and not anonymous_https
+                ):
                     if ado_chain_ran:
                         continue
                     ado_chain_ran = True

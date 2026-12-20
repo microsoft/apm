@@ -92,7 +92,9 @@
         "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution",
         "transport-platform-host-lookup-port",
-        "transport-platform-private-not-found-owner"
+        "transport-platform-https-api-port",
+        "transport-platform-private-not-found-owner",
+        "transport-platform-ssh-port-anonymous"
       ]
     },
     {

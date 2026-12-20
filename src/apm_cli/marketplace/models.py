@@ -329,6 +329,12 @@ class MarketplaceSource:
         return parse_marketplace_source(self.url).port
 
     @property
+    def https_port(self) -> int | None:
+        """The port of this marketplace's HTTPS API origin: an SSH URL's port is an
+        SSH port and never names an HTTPS one (#7253)."""
+        return None if self.url.lower().startswith("ssh://") else self.port
+
+    @property
     def kind(self) -> str:
         """Derived source kind: ``local`` | ``url`` | ``github`` | ``gitlab`` | ``ado`` | ``git``.
 

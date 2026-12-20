@@ -313,15 +313,14 @@ def test_a_ported_ado_leaf_reads_its_extends_parent_on_its_port(lifecycle_world:
     ],
     ids=["virtual-file", "virtual-subdirectory"],
 )
-def test_an_ssh_port_is_never_used_as_an_https_port(
+def test_an_ssh_dependency_reads_its_api_on_the_https_port(
     lifecycle_world: World, path: str, deployed: str, read: str
 ) -> None:
-    """#7253: a dependency declared from ``ssh://host:2222`` with ``path:`` clones
-    over SSH on port 2222, and every HTTPS request for it (the Contents API read,
-    the directory probe, the validation ls-remote) goes to the default HTTPS port.
-    The virtual-subdirectory case is red on main (validation tried
-    https://host:2222); the virtual-file case is red on the port-aware send sites
-    without the SSH rule (the Contents API read went to https://host:2222)."""
+    """#7253: a dependency declared from ``ssh://host:2222`` with ``path:`` clones over
+    SSH on port 2222, and its API reads (the Contents API, the directory probe) go to
+    the default HTTPS port. The virtual-subdirectory case is red on main (the install
+    took the SSH port for its HTTPS origin); the virtual-file case is red on the
+    port-aware send sites without the SSH rule."""
     world = lifecycle_world
     _publish_kit(world)
     listing = [{"type": "dir", "name": "skills", "path": f"{_BUNDLE}/skills"}]
@@ -350,7 +349,9 @@ def test_an_ssh_port_is_never_used_as_an_https_port(
         world.env.update(before)
 
     output = _output(result)
-    assert _ports(proxy, _GHES) == {f"{_GHES}:443"}, (proxy.targets, output)
+    # API reads use the HTTPS origin; Git over HTTPS may try the refused SSH port.
+    assert f"{_GHES}:443" in _ports(proxy, _GHES), (proxy.targets, output)
+    assert _ports(proxy, _GHES) <= {f"{_GHES}:443", f"{_GHES}:2222"}, proxy.targets
     assert result.returncode == 0, output
     assert (world.project / deployed).is_file(), output
     reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
@@ -358,6 +359,235 @@ def test_an_ssh_port_is_never_used_as_an_https_port(
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls
+
+
+def test_an_ssh_marketplace_audit_reads_plugins_on_the_https_port(
+    lifecycle_world: World,
+) -> None:
+    """A marketplace added from ``ssh://host:2222`` is cloned over SSH on 2222, and
+    ``marketplace audit`` reads its plugins' manifests on the default HTTPS port:
+    nothing opens https://host:2222. Red on 362045b4 (the audit read took the
+    marketplace's SSH port)."""
+    world = lifecycle_world
+    _publish_market(world)
+    _on_ghes(world)
+    ssh_log = _serve_over_ssh(world, world.services.served_repository(_MARKET))
+    added = driver.run(world, ["marketplace", "add", f"ssh://git@{_GHES}:2222/{_MARKET}.git"])
+    assert added.returncode == 0, _output(added)
+    world.services.proxy.clear()
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=(f"{_GHES}:2222",))
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["marketplace", "audit", _MARKET_NAME])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+    output = _output(result)
+    assert f"{_GHES}:2222" not in proxy.targets, (proxy.targets, output)
+    assert result.returncode == 0, output
+    reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
+    assert any(path.endswith("/contents/apm.yml") for path in reads), reads
+    assert all(" -p 2222 " in f" {call} " for call in ssh_log.read_text().splitlines())
+
+
+_HELPER_ANSWER = "LifecycleHelperAnswerForPort2222"
+
+
+def test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer(
+    lifecycle_world: World,
+) -> None:
+    """The persistent cache of an ``ssh://host:2222`` dependency may fetch
+    https://host:2222 (the canonical URL keeps the declared port), and that request
+    is anonymous: the answer configured for https://host:2222 reaches no
+    host. Red on 362045b4."""
+    world = lifecycle_world
+    _publish_kit(world)
+    listing = [{"type": "dir", "name": "skills", "path": f"{_BUNDLE}/skills"}]
+    world.services.script(
+        _GHES,
+        f"/api/v3/repos/{_KIT}/contents/{_BUNDLE}",
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps(listing).encode("ascii"),
+        when=lambda request: unquote(request.path).endswith(f"/contents/{_BUNDLE}"),
+    )
+    world.env["GITHUB_HOST"] = _GHES
+    world.env.pop("GITHUB_APM_PAT", None)
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
+        config.write(
+            f'[credential "https://{_GHES}:2222"]\n'
+            '\thelper = "!f() { echo username=x; '
+            f'echo password={_HELPER_ANSWER}; }}; f"\n'
+        )
+    _serve_over_ssh(world, world.services.served_repository(_KIT))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [{"git": f"ssh://git@{_GHES}:2222/{_KIT}.git", "path": _BUNDLE}]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "")
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["install"])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+    output = _output(result)
+    assert result.returncode == 0, output
+    assert (world.project / ".agents" / "skills" / _BUNDLE_SKILL / "SKILL.md").is_file(), output
+    assert world.services.proxy.hosts_receiving(_HELPER_ANSWER) == set()
+    assert _HELPER_ANSWER not in output
+
+
+_ADO_KIT = f"{_ADO_ORG}/adokit"
+
+
+def _ado_ssh_world(world: World, entry: object) -> Path:
+    """Serve ``_ADO_KIT`` over the SSH shim and declare *entry*; return the ssh call log."""
+    tree = world.root / "ado-kit"
+    prompt = tree / _PROMPT
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("---\ndescription: review\n---\n\nReview the change.\n", encoding="ascii")
+    (tree / "apm.yml").write_text("name: adokit\nversion: 1.0.0\n", encoding="ascii")
+    packaged = tree / ".apm" / "prompts" / "review.prompt.md"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(prompt.read_text(encoding="ascii"), encoding="ascii")
+    world.services.publish(_ADO_KIT, tree)
+    world.env["ADO_APM_PAT"] = _SENTINEL
+    log = _serve_over_ssh(world, world.services.served_repository(_ADO_KIT))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [entry]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return log
+
+
+def _run_refusing_2222(world: World, argv: list[str]) -> tuple[CommandResult, HostSplitProxy]:
+    refused = (f"{ADO_HOST}:2222", f"ssh.{ADO_HOST}:2222")
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=refused)
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        return driver.run(world, argv), proxy
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+
+def test_an_ado_ssh_virtual_file_is_read_on_the_https_port(lifecycle_world: World) -> None:
+    """An Azure DevOps virtual file declared from ``ssh://dev.azure.com:2222`` is
+    read through the Items API on the default HTTPS port: nothing opens host:2222
+    over HTTPS and the configured value reaches only dev.azure.com. Red on
+    1a314132 (the Items API read took the SSH port)."""
+    world = lifecycle_world
+    remote = f"ssh://git@{ADO_HOST}:2222/{_ADO_ORG}/lifecycle/adokit"
+    _ado_ssh_world(world, {"git": remote, "path": _PROMPT})
+    result, proxy = _run_refusing_2222(world, ["install"])
+
+    output = _output(result)
+    assert f"{ADO_HOST}:443" in proxy.targets, proxy.targets
+    assert result.returncode == 0, output
+    assert (world.project / ".github" / "prompts" / "review.prompt.md").is_file(), output
+    assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
+    assert _SENTINEL not in output
+
+
+def test_an_update_probes_an_ado_ssh_dependency_over_ssh(lifecycle_world: World) -> None:
+    """``apm install --update`` probes an explicit ``ssh://`` Azure DevOps dependency over
+    SSH, as its install does: no HTTPS request goes to its SSH port. Red on 1a314132
+    (the pre-flight probed https://host:2222)."""
+    world = lifecycle_world
+    remote = f"ssh://git@{ADO_HOST}:2222/{_ADO_ORG}/lifecycle/adokit"
+    ssh_log = _ado_ssh_world(world, remote)
+    result, proxy = _run_refusing_2222(world, ["install", "--update"])
+
+    output = _output(result)
+    assert f"{ADO_HOST}:443" not in proxy.targets, proxy.targets
+    assert result.returncode == 0, output
+    assert ssh_log.read_text(encoding="ascii").strip(), output
+    assert world.services.proxy.hosts_receiving(_SENTINEL) <= {ADO_HOST}
+    assert _SENTINEL not in output
+
+
+def _refuse_ssh(world: World) -> Path:
+    """An ``ssh`` on PATH that records its arguments and refuses every key."""
+    shim = world.root / "ssh-refusing"
+    shim.mkdir()
+    log = world.root / "ssh-refused.log"
+    log.write_text("", encoding="ascii")
+    script = shim / "ssh"
+    lines = [
+        "#!/bin/sh",
+        f"printf '%s\\n' \"$*\" >> '{log}'",
+        "echo 'git@host: Permission denied (publickey).' >&2",
+        "exit 255",
+    ]
+    script.write_text("\n".join(lines) + "\n", encoding="ascii")
+    script.chmod(0o755)
+    world.env["PATH"] = f"{shim}{os.pathsep}{world.env['PATH']}"
+    world.env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
+    return log
+
+
+_FALLBACK_HOSTS = {
+    "azure-devops": (ADO_HOST, f"{_ADO_ORG}/lifecycle/adokit"),
+    "ghes": (_GHES, f"{_ADO_ORG}/adokit"),
+    "gitlab": (HOST_ALIASES["gitlab"][0], f"{_ADO_ORG}/adokit"),
+    "generic": (HOST_ALIASES["generic"][0], f"{_ADO_ORG}/adokit"),
+}
+
+
+@pytest.mark.parametrize("argv", [["install"], ["install", "--update"]], ids=["install", "update"])
+@pytest.mark.parametrize("family", sorted(_FALLBACK_HOSTS))
+def test_a_protocol_fallback_on_an_ssh_port_is_anonymous(
+    lifecycle_world: World, family: str, argv: list[str]
+) -> None:
+    """An ``ssh://host:2222`` dependency whose SSH key is refused, installed with
+    ``--allow-protocol-fallback``, retries over HTTPS on the declared port (the
+    documented fallback) and that request is anonymous: nothing configured for the
+    host, from the environment or a Git helper, reaches it. Red on ecf055db for the
+    Azure DevOps, GitLab and GHES cases (the configured value reached host:2222)."""
+    world = lifecycle_world
+    host, path = _FALLBACK_HOSTS[family]
+    _ado_ssh_world(world, f"ssh://git@{host}:2222/{path}")
+    world.services.proxy.clear()
+    world.env["GITHUB_APM_PAT"] = _SENTINEL
+    world.env["GITLAB_APM_PAT"] = _SENTINEL
+    world.env["ADO_APM_PAT"] = _SENTINEL
+    if family == "ghes":
+        world.env["GITHUB_HOST"] = _GHES
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
+        config.write(
+            f'[credential "https://{host}:2222"]\n'
+            '\thelper = "!f() { echo username=x; '
+            f'echo password={_SENTINEL}; }}; f"\n'
+        )
+    ssh_log = _refuse_ssh(world)
+    before = sorted(p.name for p in world.project.iterdir())
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "")
+    saved = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, [*argv, "--allow-protocol-fallback"])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(saved)
+
+    output = _output(result)
+    contacted = {target for target in proxy.targets if target.startswith(f"{host}:")}
+    assert contacted <= {f"{host}:2222"}, (proxy.targets, output)
+    assert host not in world.services.proxy.hosts_receiving(_SENTINEL), world.services.egress_log()
+    assert _SENTINEL not in output
+    assert " -p 2222 " in f" {ssh_log.read_text(encoding='ascii')} ", output
+    if result.returncode != 0:
+        assert sorted(p.name for p in world.project.iterdir()) == before, output
 
 
 def _declare_shorthand(world: World, entry: str) -> None:
