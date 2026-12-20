@@ -12,3 +12,10 @@ Ruling: VER 2026-12-20 21:31Z, applying the Regent rule that the start floor is 
 - Never delete unmarked /tmp dirs (for example /tmp/apm-test-home-*), even if they look stale.
 - uv caches: only `uv cache prune` as each cache's owner (never `uv cache clean`). Pruned at 21:32Z: free 3442M -> 3485M.
 - Deletes go through /opt/vercells/bin/safe_rm.sh on owner-marked scratch only.
+
+## S138 (Regent, 2026-12-20): no root shell
+
+- Run every test, inspection and cleanup command as the non-root test user (vscode): `sudo -u vscode -H bash -c '...'`.
+- Use root only for an explicitly needed system step (package install, user creation, mknod, and on this seat reading git objects from the root-owned repo to export a tree). Each is a single reviewed command, with no inline redirect or cleanup fragments.
+- Every removal goes through /opt/vercells/bin/safe_rm.sh (gated, owner-marked scratch only), run as vscode.
+- Cause: a stray root `rm` on another seat deleted /dev/null.
