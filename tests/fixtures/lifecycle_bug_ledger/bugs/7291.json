@@ -1,0 +1,17 @@
+{
+  "issue": 7291,
+  "pr": 7302,
+  "fixed_in": "Unreleased",
+  "summary": "An Azure DevOps Services SSH clone URL with a v3/ path (git@ssh.dev.azure.com:v3/org/project/repo or its ssh:// form) given as a dependency was refused without echoing the input as typed or naming the form that works. The refusal (same exit code, nothing written) now echoes it verbatim and names dev.azure.com/<org>/<project>/_git/<repo> with apm install ... --ssh, which installs over SSH.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_ado_ssh_hosts.py::test_an_ado_v3_ssh_form_names_the_working_form"
+  ],
+  "why_missed": "The v3 refusal was covered only by its exit code; no cell read the message line or ran the form it should name.",
+  "negative_control": "On main 9168c1d9 both v3 cells fail on the exact message line; the exit code and the unchanged apm.yml hold on main and here."
+}
