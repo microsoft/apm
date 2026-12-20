@@ -347,3 +347,76 @@ def test_the_markdown_skip_line_masks_its_file_name_and_remedy(
 
     assert line is not None and line.startswith("Skipped packed bundle file agents/"), line
     assert _TOKEN not in line and short not in line, line
+
+
+_HANDLER = "Stop:\n    - hooks:\n        - type: command\n          command: " + ROOT + "/x.sh\n"
+_FLOW = '{Stop: [{hooks: [{type: command, command: "' + ROOT + '/x.sh"}]}]}'
+_SPELLINGS = {
+    "literal": "hooks:\n  " + _HANDLER,
+    "upper-case": "HOOKS:\n  " + _HANDLER,
+    "escaped": '"ho\\u006fks":\n  ' + _HANDLER,
+    "flow": "{hooks: " + _FLOW + "}\n",
+    "merge-key": "base: &a\n  hooks:\n    " + _HANDLER.replace("\n  ", "\n    ") + "<<: *a\n",
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_SPELLINGS))
+@pytest.mark.parametrize("judged_on", ["file", "deploy-text"])
+def test_every_spelling_of_a_hooks_key_is_judged_on_the_deploy_text(
+    tmp_path: Path, spelling: str, judged_on: str
+) -> None:
+    """#7186 perf (QL 01:40): judging the text the deploy already read must skip what a
+    file read skips, for each way YAML can spell a ``hooks`` key, so the owner's
+    prefilter never clears a plugin-root frontmatter hook."""
+    source = tmp_path / "run.md"
+    source.write_text(f"---\n{_SPELLINGS[spelling]}---\nbody\n", encoding="utf-8")
+    text = source.read_text(encoding="utf-8") if judged_on == "deploy-text" else None
+
+    line = markdown_plugin_root_skip("commands/run.md", source, "Fix it.", text)
+
+    assert line is not None and line.startswith("Skipped packed bundle file commands/run.md"), line
+
+
+def test_markdown_without_a_hooks_key_is_never_parsed_from_the_deploy_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deploy-text judgement costs no parse for Markdown the owner's prefilter clears."""
+    from apm_cli.utils import yaml_io
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("parsed")
+
+    monkeypatch.setattr(yaml_io, "loads_frontmatter", refuse)
+    text = "---\ndescription: " + ROOT + "/x.sh\n---\nbody\n"
+
+    assert markdown_plugin_root_skip("commands/run.md", tmp_path / "x", "Fix it.", text) is None
+
+
+_ESCAPED = b'{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_\\u0050LUGIN_ROOT}/x.sh"}]}]}}'
+_PLAIN_MANIFEST = b'{"name": "p", "version": "1.0.0"}'
+_STAGED = {
+    "literal root in a hook file": ({"hooks/h.json": b'"${CLAUDE_PLUGIN_ROOT}/x"'}, True),
+    "escaped root in a hook file": ({"hooks/h.json": _ESCAPED}, True),
+    "root in any file": ({"scripts/run.sh": b"cd ${PLUGIN_ROOT}"}, True),
+    "wide hook file": ({"hooks/h.json": "{}".encode("utf-16")}, True),
+    "escaped non-JSON file a manifest names": (
+        {"cfg/h.cfg": _ESCAPED, "plugin.json": b'{"name": "p", "hooks": "cfg/h.cfg"}'},
+        True,
+    ),
+    "escape outside any hook input": (
+        {"skills/s/SKILL.md": b"C:\\\\tools", "plugin.json": _PLAIN_MANIFEST},
+        False,
+    ),
+    "no root anywhere": ({"hooks/h.json": b'{"hooks": {}}', "plugin.json": _PLAIN_MANIFEST}, False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_STAGED))
+def test_the_staged_bytes_decide_whether_a_hook_can_name_a_plugin_root(case: str) -> None:
+    """#7186 perf: the unrewritable-hook filter is skipped only when no hook input the
+    integrator can read could spell a plugin-root reference, escapes included."""
+    from apm_cli.integration.hook_command_paths import staged_hooks_may_name_plugin_root
+
+    files, expected = _STAGED[case]
+
+    assert staged_hooks_may_name_plugin_root(files) is expected

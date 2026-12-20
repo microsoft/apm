@@ -636,12 +636,15 @@ def _bundle_hook_package(
     re-verified, so hooks come only from bytes the approval key covers.
     """
     from ..bundle.local_bundle import verify_bundle_integrity
+    from ..integration.hook_command_paths import staged_hooks_may_name_plugin_root
     from ..models.apm_package import PackageInfo
     from ..models.validation import PackageType, validate_legacy_marketplace_plugin
     from ..utils.helpers import find_plugin_json
+    from ..utils.path_security import read_regular_file
 
     bundle_dir = Path(bundle_info.source_dir)
     stage.mkdir(parents=True)
+    staged: dict[str, bytes] = {}
     for rel in verified_files:
         validate_path_segments(rel, context="bundle hook staging path")
         src = bundle_dir / rel
@@ -650,7 +653,11 @@ def _bundle_hook_package(
         dest = stage / rel
         ensure_path_within(dest, stage)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest, follow_symlinks=False)
+        # One read per file, as a copy makes; its bytes tell whether any hook input
+        # can name a plugin root (cost: substring scans, no I/O).
+        staged[rel] = data = read_regular_file(src)
+        dest.write_bytes(data)
+        shutil.copystat(src, dest, follow_symlinks=False)
     if errors := verify_bundle_integrity(stage, bundle_info.lockfile):
         raise ValueError(f"Bundle hooks from {slug!r} changed after verification: {errors[0]}")
     from .bundle_route import folder_route_fix
@@ -664,8 +671,10 @@ def _bundle_hook_package(
         raise ValueError(
             f"Bundle hooks from {slug!r} could not be read: {'; '.join(validation.errors)}"
         )
-    # After normalization: a descriptor it materialized is filtered too.
-    skip_unrewritable_hooks(stage, slug, fix, logger)
+    # After normalization: a descriptor it materialized is filtered too. Normalization
+    # keeps references as authored, so staged bytes naming no root need no filter.
+    if staged_hooks_may_name_plugin_root(staged):
+        skip_unrewritable_hooks(stage, slug, fix, logger)
     return PackageInfo(
         package=validation.package,
         install_path=stage,
@@ -834,11 +843,14 @@ def _record_per_file_approval(
 
 def _bundle_sources(integrator: Any, stage: Path) -> set[str]:
     """The bundle-relative paths of the hook sources *integrator* deployed (#6826)."""
-    root = Path(stage).resolve()  # the copy plan reads resolved source paths
+    from ..utils.realpath import resolve_path
+
+    # The copy plan reads resolved source paths; resolve_path reuses its proofs.
+    root = resolve_path(Path(stage))
     found: set[str] = set()
     for source in integrator.take_hook_sources():
         try:
-            found.add(Path(source).resolve().relative_to(root).as_posix())
+            found.add(resolve_path(Path(source)).relative_to(root).as_posix())
         except ValueError:
             continue
     return found

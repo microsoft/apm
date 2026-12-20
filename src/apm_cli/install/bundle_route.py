@@ -82,7 +82,7 @@ def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_
 
 
 def bundle_targets(
-    project_root: Path, *, target: Any, global_: bool, create_config: bool
+    project_root: Path, *, target: Any, global_: bool, create_config: bool, validate: bool = True
 ) -> tuple[Any, list[Any]]:
     """``(explicit choice, targets)`` an ``apm install <bundle>`` deploys to.
 
@@ -103,7 +103,11 @@ def bundle_targets(
         create_config=create_config,
     ).value
     targets = resolve_targets(
-        project_root, user_scope=global_, explicit_target=explicit, create_config=create_config
+        project_root,
+        user_scope=global_,
+        explicit_target=explicit,
+        create_config=create_config,
+        validate_project_roots=validate,
     )
     return explicit, targets
 
@@ -130,13 +134,16 @@ def declared_route_targets(
     if bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
         return None
     root = Path.home() if global_ else Path.cwd()
-    _explicit, targets = bundle_targets(root, target=target, global_=global_, create_config=False)
-    if not any(getattr(resolved, "name", None) == CLAUDE for resolved in targets):
+    # Routing reads target names only; the route that installs validates its roots.
+    _, names = bundle_targets(
+        root, target=target, global_=global_, create_config=False, validate=False
+    )
+    if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
         return None  # no Claude target: nothing of the bundle is read for routing
     manifest = claude_manifest_path(Path(source))
     if manifest is None or not _routes_declared(Path(source), manifest, bundle_info, global_):
         return None
-    return targets
+    return bundle_targets(root, target=target, global_=global_, create_config=False)[1]
 
 
 # D6 = B (QL 00:05): a Claude plugin bundle with a manifest installs the same shape
@@ -244,10 +251,14 @@ def withheld_plugin_root_skills(
     such skill is withheld and named once with the Claude route.
     """
     from ..claude_plugins.admission import claude_manifest_path
+    from ..models.validation import PackageType
     from .local_bundle_hook_roots import _frontmatter_plugin_root_command
 
+    # Only a Claude plugin can be such a bundle: any other package costs no probe.
+    if user_scope or package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
+        return frozenset()
     root = Path(package_info.install_path)
-    if user_scope or claude_manifest_path(root) is None:
+    if claude_manifest_path(root) is None:
         return frozenset()
     skills = root / "skills"
     withheld = set()

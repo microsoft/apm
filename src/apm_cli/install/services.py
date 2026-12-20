@@ -904,20 +904,9 @@ def integrate_local_bundle(
     staged_fallback_hashes: dict[str, str] = {}
     skipped, _skips = 0, []  # skip warnings wait for the hook stage (#6823)
     user_scope = scope is InstallScope.USER
-    from .bundle_route import FRONTMATTER_ROOT_FIX, folder_route_fix
-    from .local_bundle_hook_roots import markdown_plugin_root_skip
+    from .local_bundle_hook_roots import MarkdownRootJudge
 
-    # The remedy renders for the scope that prints it (#6823 FfeBf).
-    _root_fix = folder_route_fix(
-        archive=bool(getattr(bundle_info, "is_archive", False)), user_scope=user_scope
-    )
-    # A frontmatter hook needs the plugin loaded whole, which only -g does for this bundle.
-    _md_fix = _root_fix if user_scope else FRONTMATTER_ROOT_FIX
-    # Only a Claude plugin bundle's Markdown can name ${CLAUDE_PLUGIN_ROOT}; each file
-    # is read once for every target (cost: one frontmatter read per such .md file).
-    _md_roots: dict[str, str | None] | None = (
-        {} if getattr(bundle_info, "format", None) == "claude-plugin" else None
-    )
+    _md_root = MarkdownRootJudge(bundle_info, user_scope=user_scope)  # FU-6826a, no I/O
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -1020,20 +1009,6 @@ def integrate_local_bundle(
                 ):
                     _skips.append((_rel_norm, _skip_warning))
                 continue
-            if (
-                _hooks_approved_bundle
-                and _md_roots is not None
-                and _rel_norm.endswith(".md")
-                and (
-                    _root_skip := _md_roots.setdefault(
-                        _rel_norm, markdown_plugin_root_skip(_rel_norm, src, _md_fix)
-                    )
-                    if _rel_norm not in _md_roots
-                    else _md_roots[_rel_norm]
-                )
-            ):
-                _skips.append((_rel_norm, _root_skip))  # FU-6826a: never written broken
-                continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
             if _staged:
@@ -1092,9 +1067,18 @@ def integrate_local_bundle(
             except ValueError:
                 record = dest.as_posix()
 
-            if _bundle_render_format(  # rendered (Codex TOML), never copied (#3714)
+            _codex = _bundle_render_format(  # rendered (Codex TOML), never copied (#3714)
                 _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
+            )
+            _text = None if _codex else _normalized_bundle_text(src)
+            if (
+                _hooks_approved_bundle
+                and _rel_norm.endswith(".md")
+                and (_root_skip := _md_root.skip(_rel_norm, src, _text))
             ):
+                _skips.append((_rel_norm, _root_skip))  # FU-6826a: never written broken
+                continue
+            if _codex:
                 skipped += _deploy_bundle_codex_agent(
                     src,
                     dest,
@@ -1115,7 +1099,7 @@ def integrate_local_bundle(
                 continue
 
             normalized_text, _unrenderable = _render_bundle_rule(
-                _normalized_bundle_text(src),
+                _text,
                 _bundle_rule_format(
                     _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
                 ),

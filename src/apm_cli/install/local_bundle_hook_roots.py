@@ -67,14 +67,25 @@ def _missing_asset(command: str, stage: Path) -> str | None:
     return None
 
 
-def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
+def markdown_plugin_root_skip(
+    rel: str, source: Path, fix: str, text: str | None = None
+) -> str | None:
     """The skip line for a packed Markdown file whose frontmatter hook runs from
     ``${CLAUDE_PLUGIN_ROOT}``, or ``None`` (FU-6826a).
 
     The loose bundle route sets no plugin root and never rewrites Markdown, so such a
-    file would deploy a hook that cannot run.
+    file would deploy a hook that cannot run. *text* is the file as the deploy already
+    read it: then nothing is read again (cost: no I/O; a YAML parse only when the
+    frontmatter-hooks owner's prefilter cannot rule a ``hooks`` key out).
     """
-    command = _frontmatter_plugin_root_command(source)
+    from ..security.frontmatter_hooks import text_may_declare_hooks
+
+    if text is None:
+        command = _frontmatter_plugin_root_command(source)
+    elif not text_may_declare_hooks(text):
+        return None
+    else:
+        command = _plugin_root_command_in(text)
     if command is None:
         return None
     return _masked_line(
@@ -84,25 +95,70 @@ def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
     )
 
 
+class MarkdownRootJudge:
+    """:func:`markdown_plugin_root_skip` for one bundle install, once per packed file.
+
+    Only a Claude plugin bundle's Markdown can name ``${CLAUDE_PLUGIN_ROOT}``; for any
+    other bundle nothing is judged. The remedy renders for the scope that prints it.
+    """
+
+    def __init__(self, bundle_info: Any, *, user_scope: bool) -> None:
+        from .bundle_route import FRONTMATTER_ROOT_FIX, folder_route_fix
+
+        archive = bool(getattr(bundle_info, "is_archive", False))
+        self._fix = (
+            folder_route_fix(archive=archive, user_scope=True)
+            if user_scope
+            else FRONTMATTER_ROOT_FIX
+        )
+        claude = getattr(bundle_info, "format", None) == "claude-plugin"
+        self._memo: dict[str, str | None] | None = {} if claude else None
+
+    def skip(self, rel: str, source: Path, text: str | None) -> str | None:
+        """The skip line for *rel*, judged on *text* when the deploy already read it."""
+        if self._memo is None:
+            return None
+        if rel not in self._memo:
+            self._memo[rel] = markdown_plugin_root_skip(rel, source, self._fix, text)
+        return self._memo[rel]
+
+
 def _frontmatter_plugin_root_command(source: Path) -> str | None:
     """The first frontmatter hook command of *source* that needs the plugin root.
 
     Frontmatter that cannot be read is the approval gate's to judge (it counts as
     declaring hooks), not this check's.
     """
+    from ..utils.yaml_io import read_frontmatter_block
+
+    try:
+        block = read_frontmatter_block(source)
+    except (OSError, UnicodeError):
+        return None
+    return _plugin_root_command_in(block)
+
+
+def _plugin_root_command_in(text: str) -> str | None:
+    """The first frontmatter hook command in Markdown *text* that needs the plugin root."""
     import yaml
 
     from ..hook_contract import walk_hook_commands
-    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
+    from ..utils.yaml_io import loads_frontmatter
 
     try:
-        metadata = loads_frontmatter(read_frontmatter_block(source)).metadata
-    except (OSError, UnicodeError, ValueError, yaml.YAMLError):
+        metadata = loads_frontmatter(text).metadata
+    except (UnicodeError, ValueError, yaml.YAMLError):
         return None
-    hooks = metadata.get("hooks") if isinstance(metadata, dict) else None
-    if not isinstance(hooks, dict):
+    if not isinstance(metadata, dict):
         return None
-    for declaration in walk_hook_commands({"hooks": hooks}):
+    # A key spelled in another case is hooks too (the frontmatter-hooks owner's rule).
+    declared = [v for k, v in metadata.items() if isinstance(k, str) and k.casefold() == "hooks"]
+    for declaration in (
+        found
+        for hooks in declared
+        if isinstance(hooks, dict)
+        for found in walk_hook_commands({"hooks": hooks})
+    ):
         command = normalize_quoted_plugin_root(declaration.command)
         if next(iter_plugin_root_paths(command), None) or unresolved_plugin_root_references(
             command

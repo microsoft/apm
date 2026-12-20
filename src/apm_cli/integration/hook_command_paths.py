@@ -28,6 +28,28 @@ _PLUGIN_ROOT_REFERENCE = re.compile(rf"{_PLUGIN_ROOT_TOKEN}[^\s\"']*")
 _RELATIVE_SCRIPT_PATH = re.compile(r"(?<![.$])(\.[\\/][^\s\"']+)")
 
 
+def staged_hooks_may_name_plugin_root(files: dict[str, bytes]) -> bool:
+    """Whether any hook input among a plugin's *files* (path -> bytes) could hold a
+    supported plugin-root reference once parsed.
+
+    Every supported name ends in ``PLUGIN_ROOT``; a JSON escape needs a backslash
+    and a NUL byte marks a wide encoding, so a ``.json`` file with either may. Only a
+    plugin manifest's ``hooks`` value can make another file a hook input, so such a
+    file's escapes count only when a manifest mentions ``hooks``.
+    """
+    escaped = False
+    for rel, data in files.items():
+        if b"PLUGIN_ROOT" in data:
+            return True
+        unread = b"\\" in data or b"\x00" in data
+        if unread and rel.endswith(".json"):
+            return True
+        escaped = escaped or unread
+    return escaped and any(
+        b"hooks" in files.get(name, b"") for name in ("plugin.json", ".claude-plugin/plugin.json")
+    )
+
+
 def normalize_quoted_plugin_root(command: str) -> str:
     """Move a split closing quote after its plugin-relative path."""
 
