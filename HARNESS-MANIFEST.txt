@@ -1,0 +1,24 @@
+B2 portable lifecycle harness, canonical r0.3.6 graveyard version: files Cloud D holds (verified sha256).
+CONTENT IS NOT IN THIS BRANCH. Public parts: fetch ver/harness-b2. CONF parts: request them from B2 (e88d9fd2) by message.
+CONF = QL-confidential (never on a public branch). nb_cells.py holds the CONF cells n8(), trust() and d7232().
+
+sha256  file  class
+1e40841cf71b4dd84151799d9c0044c1241318098060c0b19e42d2b71506ff70  b2h/nb_cells.py  CONF (n8/trust/d7232 cells)
+cea5ac3753491325495ccd4efd1cbe9f9bea42dcfa10e05392b43387ce6160d1  b2h/probe_takeover.py  CONF
+eb2ce97cbf9bc45c9a504196446cbaa1216a579547021c065cb00c4a92641878  b2h/probe_n12.py  CONF
+22e92e244b4a7392558c64ee78911b4608e43883d5b3929c783d815fa441c8b7  b2h/final-expected.tsv  CONF (D7232 row)
+8a5fdbd1ac3f6dd92dbec20ed062f4d09b7b441a6b1a00c32c67a3f9f7f21b1b  b2h/nb_lib.py  public
+35e7b8880bd12fb62cd904a855f6a4cc592a4703eade965f013a6c99b9310e37  b2h/run-portable.sh  public
+c6b0dc4f187cd602bfe283e41efb8c6a8c44f5ea474d1b1acc342cedbc187a18  b2h/seam/sitecustomize.py  public
+f913c47b7be4533123bf09d6cd9de713beb04e1216bec8c55c27d92815c55fdd  b2h/README.txt  public
+
+nb_cells.py arrives in 9 parts (part01..part09, concatenated byte-for-byte):
+3088c6415cad5bcd697b3952cf5555845033a7bbd61c47308c04cb05fa2dd880  part01
+bc7c58d417522d4caafcdc5e3cb388268b48769a6d762e8f95a1ea8b87c8e1e7  part02
+71fb7c90a627e4d6b309e24dedf246c56f8192831b2cd4dd274a582a0bad9551  part03
+5d003656b3b791d238af8a578467fdabad81f49d68e519e05d7adcf2f20d6bae  part04
+d215d880f6a8fbda959a7c1da2aa48638eca9de4a3b139e0bc660e3cd6802c9b  part05
+008b880168ad90fb005793df5ef62fd35b78a4fc7e5dfbc589da2ff57cce7ed5  part06
+ae485be29321c342c651bf2d013980c3b8a46a49a9aced277262e6cd4a15dce0  part07
+e10cb52f1a1198ff058bef830e96608168e8bd2fe6ffc55c8edbe309000f7d46  part08
+385af1cc272985784af88ee5f6d5c2f08093910044205e7e84e988f9f395dcdf  part09

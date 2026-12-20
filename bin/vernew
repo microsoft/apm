@@ -1,0 +1,8 @@
+#!/bin/bash
+# vernew <label>: mktemp dir under /tmp with owner marker, chown to ver
+set -e
+SID=99c53f2c-e814-4ee6-b741-47510d84208c
+d=$(mktemp -d "/tmp/cloudD-${1:-job}.XXXXXX")
+printf '%s\n' "$SID" > "$d/.safe_rm_owner"
+chown -R ver:ver "$d"
+echo "$d"

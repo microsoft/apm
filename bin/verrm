@@ -1,0 +1,26 @@
+#!/bin/bash
+# verrm <abs path>: guarded delete
+set -e
+SID=99c53f2c-e814-4ee6-b741-47510d84208c
+FILES=/root/.copilot/session-state/735183003c1c405ebb96180ba4ad160e/files
+p="$1"
+die(){ echo "verrm REFUSE: $*" >&2; exit 2; }
+[ $# -eq 1 ] || die "exactly one arg"
+case "$p" in /*) ;; *) die "not absolute";; esac
+case "$p" in *[\*\?\[\]]*) die "glob char";; esac
+case "$p" in *..*) die "contains ..";; esac
+[ -L "$p" ] && die "symlink"
+[ -e "$p" ] || die "does not exist"
+rp=$(realpath -e -- "$p")
+exp="$(realpath -e -- "$(dirname -- "$p")")/$(basename -- "$p")"
+[ "$rp" = "$exp" ] || die "realpath mismatch $rp vs $exp"
+ok=0
+for root in /tmp ${TMPDIR:+"$TMPDIR"} "$FILES"; do
+  r=$(realpath -e -- "$root" 2>/dev/null) || continue
+  case "$rp" in "$r"/?*) ok=1;; esac
+done
+[ $ok = 1 ] || die "not strictly inside /tmp, TMPDIR or session files"
+[ -f "$rp/.safe_rm_owner" ] && [ ! -L "$rp/.safe_rm_owner" ] || die "no marker"
+[ "$(cat -- "$rp/.safe_rm_owner")" = "$SID" ] || die "marker not ours"
+rm -rf --one-file-system -- "$rp"
+echo "verrm removed $rp"
