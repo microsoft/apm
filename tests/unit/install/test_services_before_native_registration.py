@@ -53,8 +53,13 @@ def _ctx(tmp_path: Path, reconcile) -> InstallContext:
 def _stage_mcp(ctx: InstallContext):
     def reconcile(result) -> None:
         assert result.disposition is not InstallDisposition.FAILED
+        from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
         lock = LockFile.read(get_lockfile_path(ctx.apm_dir))
         lock.mcp_servers = [_SERVER]
+        # A server reconciliation wrote has its harness record (#7186: one a native
+        # plugin only carries does not, and rolls back with the plugin).
+        DeploymentLedgerCodec.replace_mcp_target_servers(lock, {"claude": [_SERVER]})
         lock.write(get_lockfile_path(ctx.apm_dir))
 
     return reconcile

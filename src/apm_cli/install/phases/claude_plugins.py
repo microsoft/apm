@@ -22,7 +22,6 @@ from apm_cli.deps.lockfile_write_authority import (
     remove_lockfile,
     restore_lockfile_bytes,
 )
-from apm_cli.utils.sealed_files import SealedImageChangedError
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -116,8 +115,12 @@ def run(ctx: InstallContext) -> None:
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
         )
-    except (ClaudeNativePluginError, SealedImageChangedError):
-        # A sealed-image refusal rolls the lock back too (#6825 review).
+    except BaseException:
+        # A refusal or an interrupt rolls the lock back too (#6825 review, I7), and the
+        # .gitignore this command edited (#7186).
+        from apm_cli.install.helpers.gitignore import restore_gitignore_edited_this_command
+
+        restore_gitignore_edited_this_command()
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
         if (
             previous is not None
@@ -253,11 +256,10 @@ def _with_reconciled_services(previous: LockFile | None, committed: LockFile | N
     When the install changed no service record, *previous* itself is returned, so
     the caller restores the previous lock's bytes (#4685).
     """
+    # Only a service written to a harness config reached disk: one a native plugin
+    # carries is rolled back with its plugin (#7186).
     if committed is None or (
-        previous is None
-        and not committed.mcp_servers
-        and not committed.lsp_servers
-        and not (committed.mcp_target_servers or committed.lsp_target_servers)
+        previous is None and not (committed.mcp_target_servers or committed.lsp_target_servers)
     ):
         return previous
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec

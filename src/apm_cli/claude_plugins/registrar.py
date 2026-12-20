@@ -455,6 +455,9 @@ def reconcile_native_plugins(
         # like any refusal, and its integrity diagnostic reaches the caller (#6825).
         rollback.undo(prior_names)
         raise
+    except BaseException:
+        rollback.undo(prior_names)  # an interrupt leaves no half declaration (I7)
+        raise
     rollback.commit()
     if legacy is not None:
         with contextlib.suppress(OSError):
