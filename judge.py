@@ -25,7 +25,7 @@ def landed(pr):
                for o in oids)
 
 
-fails = 0
+fails = pre = 0
 for line in open(ev):
     if "<<FAIL" not in line:
         continue
@@ -37,8 +37,11 @@ for line in open(ev):
             print(f"FAIL     {cell}: #{pr} IS in {sha[:8]} and the cell is still RED -- {note}")
         else:
             print(f"EXPECTED {cell}: #{pr} not in {sha[:8]} -- {note}")
+    elif re.search(r" main=RED\(", line):
+        pre += 1
+        print(f"FAIL-PRE {cell}: also RED on the main control (pre-existing, not a train regression) -- {line.strip()[:200]}")
     else:
         fails += 1
         print(f"FAIL     {cell}: not in expected.tsv -- {line.strip()[:200]}")
-print(f"judge: {fails} FAIL line(s)")
-sys.exit(1 if fails else 0)
+print(f"judge: {fails} train FAIL line(s), {pre} pre-existing-on-main FAIL line(s)")
+sys.exit(1 if fails or pre else 0)
